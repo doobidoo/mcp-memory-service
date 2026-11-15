@@ -632,13 +632,15 @@ def _get_merged_taxonomy() -> Dict[str, List[str]]:
     # place below would otherwise write custom subtypes into TAXONOMY itself.
     merged = {base: list(subtypes) for base, subtypes in TAXONOMY.items()}
 
-    # Load and merge custom types
+    # Load and merge custom types. A name the built-in taxonomy already places keeps
+    # its built-in parent, whether the custom entry extends a base or adds a new one.
+    builtin_names = {name for subtypes in TAXONOMY.values() for name in subtypes}
     custom_types = _load_custom_types_from_config()
     for base_type, subtypes in custom_types.items():
+        subtypes = [st for st in subtypes if st not in builtin_names]
         if base_type in merged:
             # Merge subtypes, avoiding duplicates
-            # Names already placed anywhere in the built-in taxonomy keep their built-in parent.
-            existing = {name for names in merged.values() for name in names}
+            existing = set(merged[base_type])
             new_subtypes = [st for st in subtypes if st not in existing]
             merged[base_type].extend(new_subtypes)
             logger.info("Extended '%s' with %d custom subtypes", base_type, len(new_subtypes))

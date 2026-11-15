@@ -485,6 +485,20 @@ def test_builtin_parent_wins_over_custom_type_of_same_name(monkeypatch):
         ontology.clear_ontology_caches()
 
 
+def test_builtin_parent_wins_over_custom_new_base_of_same_name(monkeypatch):
+    monkeypatch.setenv("MCP_CUSTOM_MEMORY_TYPES", '{"newbase": ["task", "fresh_one"]}')
+    ontology.clear_ontology_caches()
+    try:
+        merged = ontology._get_merged_taxonomy()
+        assert get_parent_type("task") == "planning"
+        assert "newbase" in merged
+        assert "task" not in merged["newbase"]
+        assert get_parent_type("fresh_one") == "newbase"
+    finally:
+        monkeypatch.delenv("MCP_CUSTOM_MEMORY_TYPES")
+        ontology.clear_ontology_caches()
+
+
 class TestBurst21CustomMemoryTypeConfiguration:
     """Test configurable memory types via MCP_CUSTOM_MEMORY_TYPES."""
 
