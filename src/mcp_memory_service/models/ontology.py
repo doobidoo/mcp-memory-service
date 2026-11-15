@@ -222,7 +222,7 @@ SEARCH_HIDDEN_TYPES: Final[frozenset[str]] = frozenset({RUN_LOG_TYPE})
 
 # Taxonomy hierarchy: base types → subtypes
 TAXONOMY: Final[Dict[str, List[str]]] = {
-    # Software Development (26 types)
+    # Software Development (40 types: 5 base + 35 subtypes)
     "observation": [
         "code_edit",
         "file_access",
@@ -238,18 +238,22 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "tool_outcome",
         "preference_signal",
         RUN_LOG_TYPE,
+        "context",
+        "test",
     ],
     "decision": [
         "architecture",
         "tool_choice",
         "approach",
-        "configuration"
+        "configuration",
+        "resolution"
     ],
     "learning": [
         "insight",
         "best_practice",
         "anti_pattern",
-        "gotcha"
+        "gotcha",
+        "discovery"
     ],
     "error": [
         "bug",
@@ -265,7 +269,7 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "workflow"
     ],
 
-    # Project Management - Agile (12 types)
+    # Project Management - Agile (16 types: 2 base + 14 subtypes)
     "planning": [
         "sprint_goal",
         "backlog_item",
@@ -273,7 +277,9 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "velocity",
         "retrospective",
         "standup_note",
-        "acceptance_criteria"
+        "acceptance_criteria",
+        "task",
+        "project"
     ],
     "ceremony": [
         "sprint_review",
@@ -283,7 +289,7 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "demo_feedback"
     ],
 
-    # Project Management - Traditional (12 types)
+    # Project Management - Traditional (14 types: 2 base + 12 subtypes)
     "milestone": [
         "deliverable",
         "dependency",
@@ -301,7 +307,7 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "status_update"
     ],
 
-    # General Knowledge Work (18 types)
+    # General Knowledge Work (18 types: 3 base + 15 subtypes)
     "meeting": [
         "action_item",
         "attendee_note",
@@ -631,7 +637,8 @@ def _get_merged_taxonomy() -> Dict[str, List[str]]:
     for base_type, subtypes in custom_types.items():
         if base_type in merged:
             # Merge subtypes, avoiding duplicates
-            existing = set(merged[base_type])
+            # Names already placed anywhere in the built-in taxonomy keep their built-in parent.
+            existing = {name for names in merged.values() for name in names}
             new_subtypes = [st for st in subtypes if st not in existing]
             merged[base_type].extend(new_subtypes)
             logger.info("Extended '%s' with %d custom subtypes", base_type, len(new_subtypes))
@@ -776,8 +783,8 @@ def get_all_types() -> List[str]:
         True
         >>> "code_edit" in types
         True
-        >>> len(types)  # 12 base + 63 subtypes (75 built-in, more with custom types)
-        75
+        >>> len(types)  # 12 base + 76 subtypes (88 built-in, more with custom types)
+        88
     """
     global _ALL_TYPES_CACHE
 

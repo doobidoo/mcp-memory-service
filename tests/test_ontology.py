@@ -457,7 +457,32 @@ class TestBurst20NewProjectManagementTypes:
         src/mcp_memory_service/models/ontology.py gains or loses a type.
         """
         all_types = get_all_types()
-        assert len(all_types) == 82, f"Expected 82 types, got {len(all_types)}"
+        assert len(all_types) == 88, f"Expected 88 types, got {len(all_types)}"
+
+
+@pytest.mark.parametrize("subtype,parent", [
+    ("discovery", "learning"),
+    ("context", "observation"),
+    ("test", "observation"),
+    ("task", "planning"),
+    ("project", "planning"),
+    ("resolution", "decision"),
+])
+def test_secondbrain_subtypes_have_expected_parent(subtype, parent):
+    assert subtype in TAXONOMY[parent]
+    assert get_parent_type(subtype) == parent
+    assert ontology.coerce_memory_type(subtype) == subtype
+
+
+def test_builtin_parent_wins_over_custom_type_of_same_name(monkeypatch):
+    monkeypatch.setenv("MCP_CUSTOM_MEMORY_TYPES", '{"milestone": ["task"]}')
+    ontology.clear_ontology_caches()
+    try:
+        assert get_parent_type("task") == "planning"
+        assert "task" not in ontology._get_merged_taxonomy()["milestone"]
+    finally:
+        monkeypatch.delenv("MCP_CUSTOM_MEMORY_TYPES")
+        ontology.clear_ontology_caches()
 
 
 class TestBurst21CustomMemoryTypeConfiguration:
