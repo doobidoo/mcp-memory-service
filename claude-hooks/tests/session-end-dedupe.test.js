@@ -22,6 +22,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 const { MemoryClient } = require('../utilities/memory-client');
 const { _internal, handler: onSessionEnd } = require('../core/session-end');
 const {
@@ -50,22 +51,33 @@ function analysisOfLength(sessionLength) {
     };
 }
 
+/** The server's content hash: sha256 of the trimmed, lowercased text. */
+function contentHash(text) {
+    return crypto.createHash('sha256').update(String(text).trim().toLowerCase()).digest('hex');
+}
+
 /**
  * In-memory stand-in for the HTTP API: POST /api/memories, POST
  * /api/search/by-tag (newest first), PUT /api/memories/{hash} (new hash, old
- * version no longer listed) and DELETE /api/memories/{hash}. With
- * `chunks` set, a store is split into that many rows the way a backend with a
- * content limit does it: same tags and metadata, plus chunk_index,
- * total_chunks and original_hash.
+ * version no longer listed) and DELETE /api/memories/{hash}.
+ *
+ * With `chunkSize` set, a store longer than that is split the way a backend
+ * with a content limit does it (memory_service.store_memory): consecutive
+ * substrings, each its own row under the hash of its own text, with the same
+ * tags and metadata plus chunk_index, total_chunks and original_hash. A chunk
+ * whose hash exists already (exact duplicate) or was deleted before (delete
+ * record, #1560) is not stored, and the store still succeeds when any chunk
+ * was stored, answering with the first stored hash, as the HTTP API does.
  */
 function installFakeServer() {
     const state = {
-        memories: [], calls: [], nextId: 1, protocol: 'http', chunks: 1,
-        lookup: null, update: null, storeOverride: null, deleteOverride: null,
+        memories: [], calls: [], nextId: 1, protocol: 'http', chunkSize: 0, deletedHashes: new Set(),
+        lookup: null, lookupAfterStore: null, update: null, storeOverride: null, deleteOverride: null,
     };
     const originals = Object.fromEntries(PATCHED.map((name) => [name, MemoryClient.prototype[name]]));
 
     MemoryClient.prototype.connect = async function () {
+        state.storedThisRun = false;
         this.activeProtocol = state.protocol;
         return { protocol: state.protocol };
     };
@@ -74,21 +86,31 @@ function installFakeServer() {
     };
     MemoryClient.prototype.storeMemory = async function (content, { tags, memoryType, metadata, timeoutMs }) {
         state.calls.push({ op: 'store', timeoutMs });
+        state.storedThisRun = true;
         if (state.storeOverride) return state.storeOverride();
-        const originalHash = `hash-${state.nextId++}`;
-        if (state.chunks <= 1) {
-            state.memories.unshift({ content_hash: originalHash, content, tags, memory_type: memoryType, metadata });
-            return { success: true, contentHash: originalHash };
+        if (!state.chunkSize || content.length <= state.chunkSize) {
+            const hash = `hash-${state.nextId++}`;
+            state.memories.unshift({ content_hash: hash, content, tags, memory_type: memoryType, metadata });
+            return { success: true, contentHash: hash };
         }
-        const rows = Array.from({ length: state.chunks }, (_, index) => ({
-            content_hash: `${originalHash}-chunk-${index}`,
-            content: `${content} [part ${index + 1}]`,
-            tags,
-            memory_type: memoryType,
-            metadata: { ...metadata, chunk_index: index, total_chunks: state.chunks, original_hash: originalHash },
-        }));
-        state.memories.unshift(...rows);
-        return { success: true, contentHash: rows[0].content_hash };
+        const pieces = [];
+        for (let at = 0; at < content.length; at += state.chunkSize) pieces.push(content.slice(at, at + state.chunkSize));
+        const originalHash = contentHash(content);
+        const stored = [];
+        pieces.forEach((piece, index) => {
+            const hash = contentHash(piece);
+            if (state.deletedHashes.has(hash) || state.memories.some((m) => m.content_hash === hash)) return;
+            stored.push({
+                content_hash: hash,
+                content: piece,
+                tags,
+                memory_type: memoryType,
+                metadata: { ...metadata, chunk_index: index, total_chunks: pieces.length, original_hash: originalHash },
+            });
+        });
+        if (stored.length === 0) return { success: false, rejected: true, error: 'Failed to store all chunks' };
+        state.memories.unshift(...stored.reverse());
+        return { success: true, contentHash: stored[stored.length - 1].content_hash };
     };
     MemoryClient.prototype.deleteMemory = async function (hash, opts) {
         state.calls.push({ op: 'delete', hash, opts });
@@ -97,11 +119,13 @@ function installFakeServer() {
             if (result) return result;
         }
         state.memories = state.memories.filter((m) => m.content_hash !== hash);
+        state.deletedHashes.add(hash);
         return { success: true };
     };
     MemoryClient.prototype.findMemoriesByTags = async function (tags, opts) {
         state.calls.push({ op: 'lookup', tags, opts });
         if (state.lookup) return state.lookup();
+        if (state.lookupAfterStore && state.storedThisRun) return state.lookupAfterStore();
         const memories = state.memories.filter((m) => tags.every((t) => m.tags.includes(t)));
         return { success: true, memories };
     };
@@ -132,11 +156,22 @@ function ops(state) {
     return state.calls.map((call) => call.op);
 }
 
-function store(sessionLength, sessionId = SESSION_ID, deadline = null) {
+function store(sessionLength, sessionId = SESSION_ID, deadline = null, content = `summary at ${sessionLength}`) {
     return storeSessionMemory(
-        'http://127.0.0.1:1', 'key', `summary at ${sessionLength}`,
+        'http://127.0.0.1:1', 'key', content,
         projectContext, analysisOfLength(sessionLength), false, { sessionId, deadline }
     );
+}
+
+// Split-summary fixtures: with chunkSize = 20, each block is exactly one chunk.
+const CHUNK = 20;
+const blocks = (...names) => names.map((name) => name.padEnd(CHUNK, '.')).join('');
+const summaryOf = (memories) => memories.map((m) => m.content).join('|');
+
+/** Whether the rows stored for the session together contain every part of `content`. */
+function covers(memories, content) {
+    const { complete } = _internal.planReplacement(content, memories, []);
+    return complete;
 }
 
 let server;
@@ -225,8 +260,8 @@ test('a rejected update is replaced: new summary stored, then the old one delete
 
     assert.strictEqual(result.success, true);
     assert.strictEqual(result.replaced, true);
-    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'update', 'store', 'delete']);
-    assert.strictEqual(server.calls[5].hash, 'hash-1');
+    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'update', 'store', 'lookup', 'delete']);
+    assert.strictEqual(server.calls[6].hash, 'hash-1');
     assert.strictEqual(server.memories.length, 1);
     assert.strictEqual(server.memories[0].metadata.session_analysis.session_length, 900);
 });
@@ -264,11 +299,11 @@ test('an update keeps the server-added source: and agent: tags of the stored sum
 });
 
 test('a split summary is compared as one and skipped while the transcript has not grown', async () => {
-    server.chunks = 3;
-    await store(500);
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro', 'body-1', 'footer-1'));
     assert.strictEqual(server.memories.length, 3);
 
-    const result = await store(500);
+    const result = await store(500, SESSION_ID, null, blocks('intro', 'body-1', 'footer-2'));
 
     assert.strictEqual(result.skipped, true);
     assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup']);
@@ -277,69 +312,133 @@ test('a split summary is compared as one and skipped while the transcript has no
 
 test('a grown split summary is replaced as a whole, never PUT chunk by chunk', async () => {
     // PUT on one chunk would replace that chunk only and leave its siblings.
-    server.chunks = 3;
-    await store(500);
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro-1', 'body-1', 'footer-1'));
     const oldChunks = server.memories.map((m) => m.content_hash);
+    const grown = blocks('intro-2', 'body-2', 'more-2', 'footer-2');
 
-    const result = await store(900);
+    const result = await store(900, SESSION_ID, null, grown);
 
-    assert.strictEqual(result.updated, true);
     assert.strictEqual(result.replaced, true);
-    assert.ok(!ops(server).includes('update'), ops(server).join(', '));
-    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'store', 'delete', 'delete', 'delete']);
+    assert.strictEqual(result.keptRows, 0);
+    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'store', 'lookup', 'delete', 'delete', 'delete']);
     assert.deepStrictEqual(server.calls.filter((c) => c.op === 'delete').map((c) => c.hash).sort(), [...oldChunks].sort());
-    assert.strictEqual(server.memories.length, 3);
-    for (const memory of server.memories) {
-        assert.strictEqual(memory.metadata.session_analysis.session_length, 900);
-        assert.ok(!oldChunks.includes(memory.content_hash));
-    }
+    assert.strictEqual(server.memories.length, 4);
+    assert.ok(server.memories.every((m) => m.metadata.session_analysis.session_length === 900));
+    assert.ok(covers(server.memories, grown));
 });
 
-test('a replacement whose store is rejected or unconfirmed deletes nothing', async () => {
-    server.chunks = 3;
-    await store(500);
+test('an old chunk whose text the new summary repeats is kept, not deleted (exact-hash dedup)', async () => {
+    // The opening section is unchanged, so the new first chunk has the same
+    // hash as the stored one; the server refuses it as a duplicate and still
+    // reports success. Deleting the old row would leave a gap.
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro', 'body-1', 'footer-1'));
+    const introHash = contentHash(blocks('intro'));
+    const grown = blocks('intro', 'body-2', 'more-2', 'footer-2');
+
+    const result = await store(900, SESSION_ID, null, grown);
+
+    assert.strictEqual(result.replaced, true);
+    assert.strictEqual(result.keptRows, 1);
+    assert.ok(!server.calls.some((c) => c.op === 'delete' && c.hash === introHash), 'the shared chunk must not be deleted');
+    assert.ok(server.memories.some((m) => m.content_hash === introHash));
+    assert.strictEqual(server.memories.length, 4, summaryOf(server.memories));
+    assert.ok(covers(server.memories, grown), summaryOf(server.memories));
+
+    // The kept row stays part of the session's rows; the next end compares
+    // with the new summary and a further replacement keeps the shared chunk again.
+    assert.strictEqual((await store(900, SESSION_ID, null, grown)).skipped, true);
+    const grownAgain = blocks('intro', 'body-3', 'footer-3');
+    const again = await store(1300, SESSION_ID, null, grownAgain);
+    assert.strictEqual(again.replaced, true);
+    assert.ok(server.memories.some((m) => m.content_hash === introHash));
+    assert.strictEqual(server.memories.length, 3, summaryOf(server.memories));
+    assert.ok(covers(server.memories, grownAgain), summaryOf(server.memories));
+});
+
+test('a chunk refused for another reason leaves the new summary incomplete, and nothing is deleted', async () => {
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro-1', 'body-1'));
+    await store(900, SESSION_ID, null, blocks('intro-2', 'body-2', 'footer-2'));
+    // intro-1 and body-1 were deleted by that replacement; a delete record now
+    // refuses intro-1's text (#1560).
+    const before = server.memories.map((m) => m.content_hash).sort();
+
+    const result = await store(1300, SESSION_ID, null, blocks('intro-1', 'body-3', 'footer-3'));
+
+    assert.strictEqual(result.notUpdated, true);
+    assert.match(result.error, /do not cover/);
+    const deletesAfter = server.calls.slice(server.calls.findLastIndex((c) => c.op === 'store')).filter((c) => c.op === 'delete');
+    assert.deepStrictEqual(deletesAfter, []);
+    for (const hash of before) assert.ok(server.memories.some((m) => m.content_hash === hash), 'old rows stay');
+});
+
+test('a replacement whose store is rejected or unconfirmed, or cannot be checked, deletes nothing', async () => {
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro-1', 'body-1', 'footer-1'));
 
     server.storeOverride = () => ({ success: false, rejected: true, error: 'HTTP 500' });
-    const rejected = await store(900);
+    const rejected = await store(900, SESSION_ID, null, blocks('intro-2', 'body-2', 'footer-2'));
     server.storeOverride = () => ({ success: false, rejected: false, error: 'Request timeout' });
-    const unconfirmed = await store(900);
+    const unconfirmed = await store(900, SESSION_ID, null, blocks('intro-2', 'body-2', 'footer-2'));
+    server.storeOverride = null;
+    server.lookupAfterStore = () => ({ success: false, memories: [], error: 'Request timeout' });
+    const unchecked = await store(900, SESSION_ID, null, blocks('intro-2', 'body-2', 'footer-2'));
 
     assert.strictEqual(rejected.notUpdated, true);
     assert.strictEqual(unconfirmed.notUpdated, true);
+    assert.strictEqual(unchecked.notUpdated, true);
     assert.ok(!ops(server).includes('delete'), ops(server).join(', '));
-    assert.strictEqual(server.memories.length, 3);
-    assert.ok(server.memories.every((m) => m.metadata.session_analysis.session_length === 500));
+    assert.ok(server.memories.filter((m) => m.metadata.session_analysis.session_length === 500).length === 3);
 });
 
 test('a replacement is not started with too little of the budget left', async () => {
-    server.chunks = 3;
-    await store(500);
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro-1', 'body-1', 'footer-1'));
 
     // 700 ms left: enough for the lookup (700 - 500 reserve), not for a replacement.
-    const result = await store(900, SESSION_ID, Date.now() + 700);
+    const result = await store(900, SESSION_ID, Date.now() + 700, blocks('intro-2', 'body-2', 'footer-2'));
     assert.strictEqual(result.notUpdated, true);
     assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup']);
 
-    // With the budget available, the store leaves room for the deletes.
-    await store(900, SESSION_ID, Date.now() + 5000);
+    // With the budget available, the store leaves room for the check and the deletes.
+    await store(900, SESSION_ID, Date.now() + 5000, blocks('intro-2', 'body-2', 'footer-2'));
     const replacementStore = server.calls.filter((c) => c.op === 'store')[1];
-    assert.ok(replacementStore.timeoutMs > 4000 && replacementStore.timeoutMs <= 4800, `store timeout ${replacementStore.timeoutMs}`);
+    assert.ok(replacementStore.timeoutMs > 4000 && replacementStore.timeoutMs <= 4700, `store timeout ${replacementStore.timeoutMs}`);
 });
 
-test('chunks a failed delete left behind are removed by the next replacement', async () => {
-    server.chunks = 3;
-    await store(500);
-    const stuck = server.memories[1].content_hash;
+test('rows a failed delete left behind are removed by the next replacement', async () => {
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro-1', 'body-1', 'footer-1'));
+    const stuck = contentHash(blocks('body-1'));
     server.deleteOverride = (hash) => (hash === stuck ? { success: false, error: 'HTTP 500' } : null);
 
-    const first = await store(900);
+    const first = await store(900, SESSION_ID, null, blocks('intro-2', 'body-2', 'footer-2'));
     assert.strictEqual(first.replaced, true);
     assert.strictEqual(server.memories.length, 4);  // 3 new chunks + the stuck one
 
     server.deleteOverride = null;
-    await store(1300);
-    assert.strictEqual(server.memories.length, 3);
+    const last = blocks('intro-3', 'body-3', 'footer-3');
+    await store(1300, SESSION_ID, null, last);
+    assert.strictEqual(server.memories.length, 3, summaryOf(server.memories));
     assert.ok(server.memories.every((m) => m.metadata.session_analysis.session_length === 1300));
+    assert.ok(covers(server.memories, last));
+});
+
+test('planReplacement keeps only old rows that fill a gap', () => {
+    const content = 'Alpha beta. Gamma delta. Epsilon.';
+    const row = (hash, text) => ({ content_hash: hash, content: text });
+    const plan = _internal.planReplacement(
+        content,
+        [row('n1', 'Gamma delta. Epsilon.')],
+        [row('o1', '  ALPHA BETA.  '), row('o2', 'Gamma delta.'), row('o3', 'Zeta.')]
+    );
+    assert.strictEqual(plan.complete, true);
+    assert.deepStrictEqual(plan.kept.map((r) => r.content_hash), ['o1']);
+    assert.deepStrictEqual(plan.doomed.map((r) => r.content_hash), ['o2', 'o3']);
+
+    assert.strictEqual(_internal.planReplacement(content, [row('n1', 'Gamma delta.')], []).complete, false);
 });
 
 test('without a usable session id the summary is stored as before, with no lookup', async () => {

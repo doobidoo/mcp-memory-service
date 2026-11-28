@@ -310,11 +310,11 @@ const STORE_RESERVE_MS = 500;
 const MIN_LOOKUP_MS = 100;
 // Floor for the update's timeout, so a nearly spent budget still sends it.
 const MIN_REQUEST_MS = 100;
-// Replacing a split summary takes a store plus one delete per old chunk.
-// With less than this left it is not started, so it cannot stop halfway.
+// Replacing a split summary takes a store, a second lookup and one delete per
+// old row. With less than this left it is not started.
 const MIN_REPLACE_MS = 800;
-// Kept back from the replacement store for the deletes after it.
-const DELETE_RESERVE_MS = 200;
+// Kept back from the replacement store for the lookup and deletes after it.
+const AFTER_STORE_RESERVE_MS = 300;
 // Process start, which is when Claude Code's budget clock starts too.
 const HOOK_STARTED_AT = Date.now() - process.uptime() * 1000;
 // Tags the server adds on its own (source:<hostname> with
@@ -460,19 +460,73 @@ function buildSessionMetadata(projectContext, analysis, sessionId) {
 }
 
 /**
- * Replace the session's stored summary: store the new one, then delete every
- * row stored for the session before (all chunks of a split summary, and any
- * copy an earlier fallback left). Used when the stored summary is split into
- * chunks, which PUT /api/memories/{hash} would only replace one of, and when
- * the server rejected a PUT.
- *
- * Nothing is deleted unless the store is confirmed. A store that the server
- * rejected or whose outcome is unknown leaves the stored summary as it is, so
- * neither case can leave two summaries. With less than MIN_REPLACE_MS of the
- * budget left the replacement is not started. A delete that fails leaves an
- * old row behind, which the next replacement removes.
+ * Mark the positions of `lower` (lowercased new content) that `text` covers,
+ * at every place it occurs. Text is compared trimmed and lowercased, the way
+ * the server normalizes content before hashing it. Returns whether any
+ * position was newly covered.
  */
-async function replaceSessionSummary(client, fields, decision, deadline) {
+function markCoverage(lower, covered, text) {
+    const needle = String(text || '').trim().toLowerCase();
+    if (!needle) return false;
+    let added = false;
+    for (let at = lower.indexOf(needle); at !== -1; at = lower.indexOf(needle, at + 1)) {
+        for (let i = at; i < at + needle.length; i++) {
+            if (!covered[i]) {
+                covered[i] = true;
+                added = true;
+            }
+        }
+    }
+    return added;
+}
+
+/**
+ * Which old rows may go once the new summary is stored.
+ *
+ * A chunking backend stores each chunk under the hash of its own text, so a
+ * chunk whose text equals an existing row (an unchanged opening section, say)
+ * is refused as a duplicate and the store still reports success. That
+ * existing row is then the only copy of that part of the new summary. So the
+ * new rows are checked against the new content first, old rows are kept
+ * where they fill a gap, and only old rows that add nothing are deleted. A
+ * gap that no row fills (a chunk refused for another reason) means the new
+ * summary is incomplete, and nothing is deleted.
+ *
+ * Kept rows keep their session tag and metadata, so the next lookup counts
+ * them with the new rows; their smaller session_length does not make them the
+ * compared summary, and the next replacement deletes them once they add
+ * nothing.
+ */
+function planReplacement(content, newRows, previous) {
+    const lower = String(content).toLowerCase();
+    const covered = new Array(lower.length).fill(false);
+    for (const row of newRows) markCoverage(lower, covered, row.content);
+    const kept = [];
+    const doomed = [];
+    for (const row of previous) {
+        (markCoverage(lower, covered, row.content) ? kept : doomed).push(row);
+    }
+    let complete = true;
+    for (let i = 0; i < lower.length && complete; i++) {
+        if (!covered[i] && !/\s/.test(lower.charAt(i))) complete = false;
+    }
+    return { complete, kept, doomed };
+}
+
+/**
+ * Replace the session's stored summary: store the new one, look the session
+ * up again to see what was actually stored, then delete the old rows that the
+ * new summary does not need (see planReplacement). Used when the stored
+ * summary is split into chunks, which PUT /api/memories/{hash} would only
+ * replace one of, and when the server rejected a PUT.
+ *
+ * Nothing is deleted when the store is rejected or its outcome is unknown,
+ * when the second lookup fails, or when the stored rows do not cover the new
+ * summary; the old rows then stay next to whatever was stored. With less than
+ * MIN_REPLACE_MS of the budget left the replacement is not started. A delete
+ * that fails leaves an old row behind, which a later replacement removes.
+ */
+async function replaceSessionSummary(client, sessionId, fields, decision, deadline) {
     if (deadline && deadline - Date.now() < MIN_REPLACE_MS) {
         return { success: false, notUpdated: true, error: 'too little of the SessionEnd time budget left to replace it' };
     }
@@ -483,7 +537,7 @@ async function replaceSessionSummary(client, fields, decision, deadline) {
             tags: tagsForUpdate(fields.tags, decision.target),
             memoryType: fields.memoryType,
             metadata: fields.metadata,
-            ...(deadline ? { timeoutMs: Math.max(MIN_REQUEST_MS, remaining() - DELETE_RESERVE_MS) } : {}),
+            ...(deadline ? { timeoutMs: Math.max(MIN_REQUEST_MS, remaining() - AFTER_STORE_RESERVE_MS) } : {}),
         });
     } catch (error) {
         stored = { success: false, rejected: false, error: error.message };
@@ -492,8 +546,21 @@ async function replaceSessionSummary(client, fields, decision, deadline) {
         return { success: false, notUpdated: true, error: `store ${stored.rejected ? 'rejected' : 'not confirmed'}: ${stored.error}` };
     }
 
+    const check = await findSessionSummaries(client, sessionId, deadline ? remaining() : SESSION_LOOKUP_TIMEOUT_MS);
+    if (!check.success) {
+        return { success: false, notUpdated: true, error: `stored, but could not check what was stored (${check.error}); old summary kept` };
+    }
+    const previousHashes = new Set(decision.previous.map((memory) => memory.content_hash));
+    const newRows = check.memories.filter(
+        (memory) => memory?.metadata?.session_id === sessionId && !previousHashes.has(memory.content_hash)
+    );
+    const plan = planReplacement(fields.content, newRows, decision.previous);
+    if (!plan.complete) {
+        return { success: false, notUpdated: true, error: 'the stored rows do not cover the new summary (a chunk was not stored); old summary kept' };
+    }
+
     const deleteOpts = deadline ? { timeoutMs: remaining() } : {};
-    const deletes = await Promise.all(decision.previous.map(async (memory) => {
+    const deletes = await Promise.all(plan.doomed.map(async (memory) => {
         try {
             return await client.deleteMemory(memory.content_hash, deleteOpts);
         } catch (error) {
@@ -502,7 +569,7 @@ async function replaceSessionSummary(client, fields, decision, deadline) {
     }));
     const leftOver = deletes.filter((result) => !result.success).length;
     if (leftOver > 0) {
-        console.warn(`[Memory Hook] Could not delete ${leftOver} of ${deletes.length} old session summary rows; the next update removes them`);
+        console.warn(`[Memory Hook] Could not delete ${leftOver} of ${deletes.length} old session summary rows; a later update removes them`);
     }
     return {
         success: true,
@@ -510,6 +577,7 @@ async function replaceSessionSummary(client, fields, decision, deadline) {
         replaced: true,
         contentHash: stored.contentHash,
         previousHash: decision.target.content_hash,
+        keptRows: plan.kept.length,
     };
 }
 
@@ -543,7 +611,7 @@ async function reconcileSessionSummary(client, sessionId, sessionLength, fields,
     }
     if (decision.action !== 'update') return null;
     if (decision.chunked) {
-        return replaceSessionSummary(client, fields, decision, deadline);
+        return replaceSessionSummary(client, sessionId, fields, decision, deadline);
     }
 
     let update;
@@ -568,7 +636,7 @@ async function reconcileSessionSummary(client, sessionId, sessionLength, fields,
         return { success: false, notUpdated: true, error: `update not confirmed: ${update.error}` };
     }
     console.warn(`[Memory Hook] Session summary update rejected (${update.error}), replacing it`);
-    return replaceSessionSummary(client, fields, decision, deadline);
+    return replaceSessionSummary(client, sessionId, fields, decision, deadline);
 }
 
 /**
@@ -777,7 +845,8 @@ module.exports = {
         sessionTag,
         sessionEndDeadline,
         lookupTimeoutMs,
-        tagsForUpdate
+        tagsForUpdate,
+        planReplacement
     }
 };
 
