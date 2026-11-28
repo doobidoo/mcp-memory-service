@@ -255,37 +255,8 @@
                             <p id="deltaSyncSchedule" class="delta-sync-meta delta-sync-schedule"></p>
                             <div id="deltaSyncPeers"></div>
                         </section>
-
-                        <!-- Compact Sync Control (Hybrid Mode Only) -->
-                        <div id="syncControl" class="sync-control-compact">
-                            <div class="sync-row">
-                                <div class="sync-status">
-                                    <span id="syncStatusDot" class="sync-dot"></span>
-                                    <span id="syncStatusText" class="sync-text-sm" data-i18n="sync.checking">Checking...</span>
-                                </div>
-                                <span id="syncProgress" class="sync-progress-sm"></span>
-                                <div class="sync-buttons-sm">
-                                    <button type="button" id="pauseSyncButton" class="btn-icon-sm" title="Pause sync" data-i18n-title="sync.pauseTitle">
-                                        <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
-                                            <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
-                                        </svg>
-                                    </button>
-                                    <button type="button" id="resumeSyncButton" class="btn-icon-sm" title="Resume sync" data-i18n-title="sync.resumeTitle">
-                                        <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
-                                            <path d="M8 5v14l11-7z"/>
-                                        </svg>
-                                    </button>
-                                    <button type="button" id="forceSyncButton" class="btn-icon-sm btn-icon-primary" title="Sync now" data-i18n-title="sync.nowTitle">
-                                        <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
-                                            <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
-                                        </svg>
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </section>
+                    </div>
                 </div>
-            </div>
 
             <!-- Search View -->
             <div id="searchView" class="view-container">
@@ -1273,6 +1244,7 @@
                 <div class="modal-footer">
                     <button class="btn btn-secondary" id="editMemoryBtn" data-i18n="modal.memoryDetails.edit">Edit</button>
                     <button class="btn btn-danger" id="deleteMemoryBtn" data-i18n="modal.memoryDetails.delete">Delete</button>
+                    <button class="btn btn-secondary" id="copyMemoryContentBtn" data-i18n="modal.memoryDetails.copyContent">Copy content</button>
                     <button class="btn btn-primary" id="shareMemoryBtn" data-i18n="modal.memoryDetails.share">Share</button>
                 </div>
             </div>
@@ -1540,8 +1512,8 @@
                                 <label for="quality-provider" data-i18n="settings.quality.provider.label">AI Provider</label>
                                 <select id="quality-provider" class="form-select">
                                     <option value="local" data-i18n="settings.quality.provider.local">Local SLM (Privacy Mode)</option>
+                                    <option value="openai-compatible" data-i18n="settings.quality.provider.openaiCompatible">OpenAI-compatible API</option>
                                     <option value="groq" data-i18n="settings.quality.provider.groq">Groq API</option>
-                                    <option value="gemini" data-i18n="settings.quality.provider.gemini">Gemini API</option>
                                     <option value="auto" data-i18n="settings.quality.provider.auto">Auto (All Available)</option>
                                     <option value="none" data-i18n="settings.quality.provider.none">Implicit Only (No AI)</option>
                                 </select>
@@ -1642,12 +1614,6 @@
                     <button type="button" id="viewBackupsCloseButton" class="btn btn-secondary" data-i18n="modal.backups.close">Close</button>
                 </div>
             </div>
-        </div>
-
-        <!-- Loading Overlay -->
-        <div id="loadingOverlay" class="loading-overlay">
-            <div class="loading-spinner"></div>
-            <p data-i18n="status.loading">Loading...</p>
         </div>
 
         <!-- Server Restart Overlay -->

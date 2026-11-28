@@ -15,7 +15,8 @@
 """Main dream-inspired consolidation orchestrator."""
 
 import inspect
-from typing import List, Dict, Any, Optional, Protocol, Sequence, Tuple
+import uuid
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import asyncio
@@ -44,11 +45,27 @@ from .relationship_inference import (
     RelationshipInferenceEngine,
     apply_review_band,
 )
+from .run_log import RUN_LOG_TYPE, build_run_log, store_run_log
 from .run_tracker import RunTracker
 from ..compat import _sanitize_log_value
 from ..utils.time_parser import memory_statement_time
 
 logger = logging.getLogger(__name__)
+
+# Lifecycle events a run announces through the consolidator's notifier (#2011).
+# Every announced start is followed by exactly one CONSOLIDATION_COMPLETED with
+# the same run_id; CONSOLIDATION_PHASE is sent when a phase that runs starts.
+CONSOLIDATION_STARTED = "consolidation_started"
+CONSOLIDATION_PHASE = "consolidation_phase"
+CONSOLIDATION_COMPLETED = "consolidation_completed"
+
+# Receives (event_type, data). The consolidator awaits it and swallows its errors.
+ConsolidationNotifier = Callable[[str, Dict[str, Any]], Awaitable[None]]
+
+# Deadline for storing a run log and pruning old ones (#2097). It also runs
+# when a timeout cancels the run, where a remote backend's retries would
+# otherwise hold the caller for minutes.
+RUN_LOG_TIMEOUT_SECONDS = 5.0
 
 
 def _said_at(memory: Memory) -> float:
@@ -70,7 +87,11 @@ def _supersede_pair(source: Memory, target: Memory) -> Tuple[str, str]:
 # Protocol for storage backend interface
 class StorageProtocol(Protocol):
     async def get_all_memories(
-        self, memory_type: Optional[str] = None
+        self,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        memory_type: Optional[str] = None,
+        tags: Optional[List[str]] = None,
     ) -> List[Memory]: pass
     async def get_memories_by_time_range(
         self, start_time: float, end_time: float, include_embeddings: bool = False
@@ -252,11 +273,19 @@ class DreamInspiredConsolidator:
         "forgetting": ["monthly", "quarterly", "yearly"],
     }
 
-    def __init__(self, storage: StorageProtocol, config: ConsolidationConfig):
+    def __init__(
+        self,
+        storage: StorageProtocol,
+        config: ConsolidationConfig,
+        notifier: Optional[ConsolidationNotifier] = None,
+    ):
         self.storage = storage
         self.config = config
         self.logger = logging.getLogger(__name__)
         self.plugin_registry = None  # Set externally to fire on_consolidate hook
+        # Lifecycle events (#2011). None is a no-op; the web application wires
+        # it to SSE, so this module does not depend on web.sse.
+        self.notifier: Optional[ConsolidationNotifier] = notifier
 
         # Initialize component engines
         self.decay_calculator = ExponentialDecayCalculator(config)
@@ -312,14 +341,16 @@ class DreamInspiredConsolidator:
                 db_path = self.storage.primary.db_path
                 self.graph_storage = GraphStorage(db_path)
                 self.logger.info(
-                    f"Initialized GraphStorage with hybrid backend: {db_path}"
+                    "Initialized GraphStorage with hybrid backend: %s",
+                    _sanitize_log_value(db_path),
                 )
             elif hasattr(self.storage, "db_path"):
                 # SQLite-vec backend
                 db_path = self.storage.db_path
                 self.graph_storage = GraphStorage(db_path)
                 self.logger.info(
-                    f"Initialized GraphStorage with SQLite backend: {db_path}"
+                    "Initialized GraphStorage with SQLite backend: %s",
+                    _sanitize_log_value(db_path),
                 )
             elif hasattr(self.storage, "uri") and hasattr(self.storage, "collection_name"):
                 # Milvus backend — use MilvusGraphStorage with async init
@@ -332,8 +363,10 @@ class DreamInspiredConsolidator:
                     )
                     await self.graph_storage.initialize()
                     self.logger.info(
-                        f"Initialized MilvusGraphStorage for consolidation "
-                        f"(uri={self.storage.uri}, collection={self.graph_storage.collection_name})"
+                        "Initialized MilvusGraphStorage for consolidation "
+                        "(uri=%s, collection=%s)",
+                        self.storage.uri,
+                        self.graph_storage.collection_name,
                     )
                 except ImportError:
                     self.logger.warning(
@@ -387,12 +420,15 @@ class DreamInspiredConsolidator:
             self.logger.debug("BASE_DIR unavailable for consolidation run tracker")
         return None
 
-    async def consolidate(self, time_horizon: str, **kwargs) -> ConsolidationReport:
+    async def consolidate(
+        self, time_horizon: str, trigger: str = "manual", **kwargs
+    ) -> ConsolidationReport:
         """
         Run full consolidation pipeline for given time horizon.
 
         Args:
             time_horizon: 'daily', 'weekly', 'monthly', 'quarterly', 'yearly'
+            trigger: 'scheduled' or 'manual', recorded in the run log
             **kwargs: Additional parameters for consolidation
 
         Returns:
@@ -407,6 +443,11 @@ class DreamInspiredConsolidator:
         )
 
         is_incremental = time_horizon == "incremental"
+        # Set once the start is announced; the finally block then owes exactly
+        # one completion. A run rejected by the incremental guard announces
+        # neither, so it cannot end the run that holds the slot (#2011).
+        run_id: Optional[str] = None
+        succeeded = False
 
         try:
             self.logger.info(
@@ -419,13 +460,21 @@ class DreamInspiredConsolidator:
                 self.logger.info("Incremental consolidation already in flight, skipping")
                 return self._finalize_report(report, ["Skipped: concurrent run in flight"])
 
+            run_id = uuid.uuid4().hex
+            await self._notify(
+                CONSOLIDATION_STARTED,
+                {"run_id": run_id, "time_horizon": time_horizon},
+            )
+
             await self._ensure_graph_storage()
 
             # Use context manager for sync pause/resume
             async with SyncPauseContext(self.storage, self.logger):
-                return await self._run_consolidation_pass(
-                    report, time_horizon, is_incremental, **kwargs
+                report = await self._run_consolidation_pass(
+                    report, time_horizon, is_incremental, run_id=run_id, **kwargs
                 )
+            succeeded = not report.errors
+            return report
 
         except ConsolidationError as e:
             # Re-raise configuration and validation errors
@@ -436,20 +485,81 @@ class DreamInspiredConsolidator:
             self.health_monitor.record_error(
                 "consolidator", e, {"time_horizon": time_horizon}
             )
+            report.errors.append(str(e))
             raise
         except Exception as e:
             self.logger.error("Error during %s consolidation: %s", _sanitize_log_value(time_horizon), _sanitize_log_value(e))
             self.health_monitor.record_error(
                 "consolidator", e, {"time_horizon": time_horizon}
             )
-            report.errors.append(str(e))
             return self._finalize_report(report, [str(e)])
+        except asyncio.CancelledError:
+            report.errors.append("Cancelled")
+            raise
         finally:
             if is_incremental and self.run_tracker:
                 self.run_tracker.release("incremental")
+            if run_id is not None:
+                # Also reached on cancellation (a timeout around this call),
+                # where succeeded is still False.
+                try:
+                    await self._log_run(report, run_id, trigger, succeeded)
+                finally:
+                    await self._notify(
+                        CONSOLIDATION_COMPLETED,
+                        {
+                            "run_id": run_id,
+                            "time_horizon": time_horizon,
+                            "success": succeeded,
+                        },
+                    )
+
+    async def _log_run(
+        self, report: ConsolidationReport, run_id: str, trigger: str, succeeded: bool
+    ) -> None:
+        """Store the run as a run log memory; its failure never fails the run (#2097).
+
+        Incremental runs that found nothing to do are not logged.
+        """
+        nothing_done = succeeded and not report.memories_processed
+        if report.time_horizon == "incremental" and nothing_done:
+            return
+        try:
+            run_log = build_run_log(report, run_id, trigger, succeeded)
+            await asyncio.wait_for(
+                store_run_log(self.storage, run_log, self.config.run_log_keep),
+                timeout=RUN_LOG_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "Failed to store consolidation run log: %s", _sanitize_log_value(exc)
+            )
+
+    async def _notify(self, event_type: str, data: Dict[str, Any]) -> None:
+        """Hand one lifecycle event to the notifier; its failure never fails the run."""
+        if self.notifier is None:
+            return
+        try:
+            await self.notifier(event_type, data)
+        except Exception as exc:
+            self.logger.debug(
+                "Consolidation notifier failed on %s: %s",
+                event_type, _sanitize_log_value(exc),
+            )
+
+    async def _announce_phase(
+        self, run_id: Optional[str], time_horizon: str, phase: str
+    ) -> None:
+        """Announce that *phase* starts. Nothing outside a run started by consolidate()."""
+        if run_id is None:
+            return
+        await self._notify(
+            CONSOLIDATION_PHASE,
+            {"run_id": run_id, "time_horizon": time_horizon, "phase": phase},
+        )
 
     async def _run_relevance_phase(
-        self, memories: List[Memory], time_horizon: str
+        self, memories: List[Memory], time_horizon: str, run_id: Optional[str] = None
     ) -> List[RelevanceScore]:
         """Phase 1/6: score memories by relevance and persist the scores.
 
@@ -459,6 +569,7 @@ class DreamInspiredConsolidator:
         if not self.config.decay_enabled:
             self.logger.info("Decay disabled, skipping Phase 1/6 (relevance scoring)")
             return []
+        await self._announce_phase(run_id, time_horizon, "relevance")
         self.logger.info(
             "📊 Phase 1/6: Calculating relevance scores for %s memories...",
             len(memories),
@@ -474,9 +585,10 @@ class DreamInspiredConsolidator:
         return relevance_scores
 
     async def _run_clustering_phase(
-        self, memories: List[Memory], time_horizon: str
+        self, memories: List[Memory], time_horizon: str, run_id: Optional[str] = None
     ) -> List:
         """Phase 2/6: cluster memories by semantic similarity."""
+        await self._announce_phase(run_id, time_horizon, "clustering")
         self.logger.info("🔗 Phase 2/6: Clustering memories by semantic similarity...")
         performance_start = time.time()
         clusters = await self.clustering_engine.process(memories)
@@ -488,9 +600,10 @@ class DreamInspiredConsolidator:
         return clusters
 
     async def _run_associations_phase(
-        self, memories: List[Memory], time_horizon: str
+        self, memories: List[Memory], time_horizon: str, run_id: Optional[str] = None
     ) -> List:
         """Phase 3/6: discover and store creative associations."""
+        await self._announce_phase(run_id, time_horizon, "associations")
         self.logger.info("🧠 Phase 3/6: Discovering creative associations...")
         performance_start = time.time()
         existing_associations = await self._get_existing_associations()
@@ -506,9 +619,14 @@ class DreamInspiredConsolidator:
         return associations
 
     async def _run_compression_phase(
-        self, clusters: List, memories: List[Memory]
+        self,
+        clusters: List,
+        memories: List[Memory],
+        time_horizon: str,
+        run_id: Optional[str] = None,
     ) -> List:
         """Phase 4/6: compress clusters and store compressed results."""
+        await self._announce_phase(run_id, time_horizon, "compression")
         self.logger.info("🗜️ Phase 4/6: Compressing memory clusters...")
         performance_start = time.time()
         compression_results = await self.compression_engine.process(
@@ -527,6 +645,7 @@ class DreamInspiredConsolidator:
         report: ConsolidationReport,
         time_horizon: str,
         is_incremental: bool,
+        run_id: Optional[str] = None,
         **kwargs,
     ) -> ConsolidationReport:
         """Run one full pipeline pass inside the sync-pause context."""
@@ -546,10 +665,10 @@ class DreamInspiredConsolidator:
         self.logger.info("✓ Found %s memories to process", len(memories))
 
         # 2-6. Run the conditional consolidation phases
-        await self._run_phase_schedule(memories, time_horizon, report)
+        await self._run_phase_schedule(memories, time_horizon, report, run_id=run_id)
 
         return await self._finalize_consolidation(
-            report, memories, is_incremental
+            report, memories, is_incremental, run_id=run_id
         )
 
     async def _acquire_incremental_slot(self, time_horizon: str) -> bool:
@@ -580,22 +699,29 @@ class DreamInspiredConsolidator:
         memories: List[Memory],
         time_horizon: str,
         report: ConsolidationReport,
+        run_id: Optional[str] = None,
     ) -> None:
-        """Run the conditional consolidation phases (1-6) and update *report*."""
-        await self._run_relevance_phase(memories, time_horizon)
+        """Run the conditional consolidation phases (1-6) and update *report*.
+
+        Each phase announces its own start, so a phase that is disabled or
+        skipped (compression without clusters) sends nothing.
+        """
+        await self._run_relevance_phase(memories, time_horizon, run_id=run_id)
 
         clusters: list = []
         if self.config.clustering_enabled and check_horizon_requirements(
             time_horizon, "clustering", self.ENABLED_PHASES
         ):
-            clusters = await self._run_clustering_phase(memories, time_horizon)
+            clusters = await self._run_clustering_phase(
+                memories, time_horizon, run_id=run_id
+            )
             report.clusters_created = len(clusters)
 
         if self.config.associations_enabled and check_horizon_requirements(
             time_horizon, "associations", self.ENABLED_PHASES
         ):
             associations = await self._run_associations_phase(
-                memories, time_horizon
+                memories, time_horizon, run_id=run_id
             )
             report.associations_discovered = len(associations)
 
@@ -607,7 +733,7 @@ class DreamInspiredConsolidator:
             )
         ):
             compression_results = await self._run_compression_phase(
-                clusters, memories
+                clusters, memories, time_horizon, run_id=run_id
             )
             report.memories_compressed = len(compression_results)
 
@@ -616,15 +742,17 @@ class DreamInspiredConsolidator:
         if self.config.forgetting_enabled and check_horizon_requirements(
             time_horizon, "forgetting", self.ENABLED_PHASES
         ):
-            await self._run_forgetting_phase(time_horizon, report)
+            await self._run_forgetting_phase(time_horizon, report, run_id=run_id)
 
     async def _finalize_consolidation(
         self,
         report: ConsolidationReport,
         memories: List[Memory],
         is_incremental: bool,
+        run_id: Optional[str] = None,
     ) -> ConsolidationReport:
         """Post-phase bookkeeping: prune, stats, timestamps, events, report."""
+        await self._announce_phase(run_id, report.time_horizon, "finalizing")
         orphaned = await self._prune_orphaned_graph_edges()
         if orphaned > 0:
             self.logger.info("🧹 Pruned %s orphaned graph edges", orphaned)
@@ -677,20 +805,25 @@ class DreamInspiredConsolidator:
             # Bootstrap: use the configured window on first run
             if last_run is None:
                 last_run = (now - window).timestamp()
-            end_time = now.timestamp()
-            memories = await self.storage.get_memories_by_time_range(
-                last_run, end_time, include_embeddings=True,
-            )
-            return memories
+            return await self._get_memories_in_range(last_run, now.timestamp())
 
-        memories = await self.storage.get_memories_by_time_range(
-            (now - window).timestamp(), now.timestamp(), include_embeddings=True,
+        memories = await self._get_memories_in_range(
+            (now - window).timestamp(), now.timestamp()
         )
 
         if self.config.incremental_mode:
             memories = self._take_oldest_batch(memories)
 
         return memories
+
+    async def _get_memories_in_range(
+        self, start_time: float, end_time: float
+    ) -> List[Memory]:
+        """Memories created in the range, with embeddings, without run logs (#2097)."""
+        memories = await self.storage.get_memories_by_time_range(
+            start_time, end_time, include_embeddings=True,
+        )
+        return [m for m in memories if m.memory_type != RUN_LOG_TYPE]
 
     async def _get_forgetting_candidates(
         self, time_horizon: str
@@ -713,9 +846,7 @@ class DreamInspiredConsolidator:
         min_age_cutoff = (now - timedelta(days=min_age_days)).timestamp()
 
         # Query everything older than the floor (the stale tail)
-        candidates = await self.storage.get_memories_by_time_range(
-            0.0, min_age_cutoff, include_embeddings=True,
-        )
+        candidates = await self._get_memories_in_range(0.0, min_age_cutoff)
 
         # Always bound the read so a deployment with thousands of stale
         # memories does not load them all into one run.
@@ -730,13 +861,14 @@ class DreamInspiredConsolidator:
         return candidates
 
     async def _run_forgetting_phase(
-        self, time_horizon: str, report: ConsolidationReport
+        self, time_horizon: str, report: ConsolidationReport, run_id: Optional[str] = None
     ) -> list:
         """Run the controlled-forgetting phase and update *report* in place.
 
         Extracted from :meth:`consolidate` to keep that method's cyclomatic
         complexity under the pre-commit gate.
         """
+        await self._announce_phase(run_id, time_horizon, "forgetting")
         self.logger.info("🗂️ Phase 5/6: Applying controlled forgetting...")
         performance_start = time.time()
         forgetting_candidates = await self._get_forgetting_candidates(time_horizon)
@@ -763,8 +895,9 @@ class DreamInspiredConsolidator:
             [r for r in forgetting_results if r.action_taken in ["archived", "deleted"]]
         )
         self.logger.info(
-            f"✓ Forgetting completed in {time.time() - performance_start:.1f}s, "
-            f"processed {len(forgetting_results)} candidates"
+            "✓ Forgetting completed in %.1fs, processed %d candidates",
+            time.time() - performance_start,
+            len(forgetting_results),
         )
 
         # Retained rows must sort behind candidates not processed yet.
@@ -790,8 +923,9 @@ class DreamInspiredConsolidator:
         batch_size = self.config.batch_size
         if len(memories) > batch_size:
             self.logger.info(
-                f"Processing {batch_size} oldest memories "
-                f"(out of {len(memories)} in the window)"
+                "Processing %d oldest memories (out of %d in the window)",
+                batch_size,
+                len(memories),
             )
             memories = memories[:batch_size]
         return memories
@@ -952,8 +1086,9 @@ class DreamInspiredConsolidator:
         if not associations:
             return
 
+        assoc_count = len(associations)
         self.logger.info(
-            f"Storing {len(associations)} associations using mode: {GRAPH_STORAGE_MODE}"
+            "Storing %d associations using mode: %s", assoc_count, GRAPH_STORAGE_MODE
         )
 
         # Store in memories table if enabled (and not suppressed by config)
@@ -1006,7 +1141,10 @@ class DreamInspiredConsolidator:
                 else:
                     failed_count += 1
                     self.logger.warning(
-                        f"Failed to store association memory for {source_hashes[0][:8]} <-> {source_hashes[1][:8]}: {reason}"
+                        "Failed to store association memory for %s <-> %s: %s",
+                        source_hashes[0][:8],
+                        source_hashes[1][:8],
+                        _sanitize_log_value(reason),
                     )
 
             except Exception as e:
@@ -1018,14 +1156,17 @@ class DreamInspiredConsolidator:
                 except (AttributeError, IndexError):
                     hash_info = ""
                 self.logger.warning(
-                    f"Error storing association {hash_info}as memory: {e}"
+                    "Error storing association %sas memory: %s",
+                    hash_info,
+                    _sanitize_log_value(e),
                 )
 
-        self.logger.info(
-            f"Stored {stored_count} associations as memories ({failed_count} failed)"
-            if failed_count > 0
-            else f"Stored {stored_count} associations as memories"
-        )
+        if failed_count > 0:
+            self.logger.info(
+                "Stored %d associations as memories (%d failed)", stored_count, failed_count
+            )
+        else:
+            self.logger.info("Stored %d associations as memories", stored_count)
 
     async def _store_associations_in_graph_table(self, associations) -> None:
         """Store associations in graph table using GraphStorage."""
@@ -1048,7 +1189,7 @@ class DreamInspiredConsolidator:
                 source_hashes = association.source_memory_hashes
                 if len(source_hashes) < 2:
                     self.logger.warning(
-                        f"Invalid association: less than 2 source hashes"
+                        "Invalid association: less than 2 source hashes"
                     )
                     failed_count += 1
                     continue
@@ -1087,12 +1228,13 @@ class DreamInspiredConsolidator:
                         if inferred_rel != "related":
                             relationship_type = inferred_rel
                             self.logger.debug(
-                                f"Inferred relationship '{inferred_rel}' (confidence: {confidence:.2f}) "
-                                f"for {source_hash[:8]} <-> {target_hash[:8]}"
+                                "Inferred relationship '%s' (confidence: %.2f) for %s <-> %s",
+                                _sanitize_log_value(inferred_rel), confidence, source_hash[:8], target_hash[:8],
                             )
                     except Exception as e:
                         self.logger.warning(
-                            f"Failed to infer relationship type for {source_hash[:8]} <-> {target_hash[:8]}: {e}"
+                            "Failed to infer relationship type for %s <-> %s: %s",
+                            source_hash[:8], target_hash[:8], _sanitize_log_value(e),
                         )
 
                 relationship_type, needs_review = apply_review_band(
@@ -1140,11 +1282,12 @@ class DreamInspiredConsolidator:
 
         await self._auto_supersede(supersede_pairs)
 
-        self.logger.info(
-            f"Stored {stored_count} associations in graph table ({failed_count} failed)"
-            if failed_count > 0
-            else f"Stored {stored_count} associations in graph table"
-        )
+        if failed_count > 0:
+            self.logger.info(
+                "Stored %d associations in graph table (%d failed)", stored_count, failed_count
+            )
+        else:
+            self.logger.info("Stored %d associations in graph table", stored_count)
 
     async def _auto_supersede(self, supersede_pairs) -> None:
         """Batch-mark older memories from eligible top-band contradictions.
@@ -1185,9 +1328,10 @@ class DreamInspiredConsolidator:
 
         for (success, msg), result in zip(results, compression_results):
             if not success:
+                cluster_id = result.cluster_id
                 logger.warning(
-                    f"Failed to store compressed memory for cluster "
-                    f"{result.cluster_id}: {msg}"
+                    "Failed to store compressed memory for cluster %s: %s",
+                    cluster_id, _sanitize_log_value(msg),
                 )
 
     async def _apply_forgetting_results(self, forgetting_results) -> None:
@@ -1200,8 +1344,9 @@ class DreamInspiredConsolidator:
                 await self.storage.delete_memory(result.memory_hash)
                 success, _ = await self.storage.store(result.compressed_version)
                 if not success:
+                    mem_hash = result.memory_hash
                     logger.warning(
-                        f"Failed to store compressed version for {result.memory_hash}"
+                        "Failed to store compressed version for %s", mem_hash
                     )
             # 'archived' memories are handled by the forgetting engine
 
@@ -1249,8 +1394,9 @@ class DreamInspiredConsolidator:
         """Mark memories with last_consolidated_at timestamp for incremental mode using batch updates."""
         consolidation_time = datetime.now().timestamp()
 
+        mem_count = len(memories)
         self.logger.info(
-            f"Marking {len(memories)} memories with consolidation timestamp (batch mode)"
+            "Marking %d memories with consolidation timestamp (batch mode)", mem_count
         )
 
         # Update all memories in-place
@@ -1264,13 +1410,14 @@ class DreamInspiredConsolidator:
             results = await self.storage.update_memories_batch(memories, preserve_timestamps=True)
             success_count = sum(results)
             self.logger.info(
-                f"Consolidation timestamps updated: {success_count}/{len(memories)} memories"
+                "Consolidation timestamps updated: %d/%d memories",
+                success_count, mem_count,
             )
 
-            if success_count < len(memories):
-                failed_count = len(memories) - success_count
+            if success_count < mem_count:
+                failed_count = mem_count - success_count
                 self.logger.warning(
-                    f"{failed_count} memories failed to update during timestamp marking"
+                    "%d memories failed to update during timestamp marking", failed_count
                 )
 
         except Exception as e:
@@ -1285,11 +1432,13 @@ class DreamInspiredConsolidator:
                         success_count += 1
                 except Exception as mem_error:
                     self.logger.warning(
-                        f"Failed to update consolidation timestamp for {memory.content_hash}: {mem_error}"
+                        "Failed to update consolidation timestamp for %s: %s",
+                        _sanitize_log_value(memory.content_hash),
+                        _sanitize_log_value(mem_error),
                     )
 
             self.logger.info(
-                f"Fallback completed: {success_count}/{len(memories)} memories updated"
+                "Fallback completed: %d/%d memories updated", success_count, mem_count
             )
 
     def _update_consolidation_stats(self, report: ConsolidationReport) -> None:
@@ -1343,14 +1492,22 @@ class DreamInspiredConsolidator:
         # Log summary
         if errors:
             self.logger.error(
-                f"Consolidation {report.time_horizon} completed with errors: {errors}"
+                "Consolidation %s completed with errors: %s",
+                report.time_horizon,
+                _sanitize_log_value(errors),
             )
         else:
             self.logger.info(
-                f"Consolidation {report.time_horizon} completed successfully: "
-                f"{report.memories_processed} memories, {report.associations_discovered} associations, "
-                f"{report.clusters_created} clusters, {report.memories_compressed} compressed, "
-                f"{report.memories_archived} archived in {duration:.2f}s"
+                "Consolidation %s completed successfully: "
+                "%d memories, %d associations, %d clusters, "
+                "%d compressed, %d archived in %.2fs",
+                report.time_horizon,
+                report.memories_processed,
+                report.associations_discovered,
+                report.clusters_created,
+                report.memories_compressed,
+                report.memories_archived,
+                duration,
             )
 
         return report

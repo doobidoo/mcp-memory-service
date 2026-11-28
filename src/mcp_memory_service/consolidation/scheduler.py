@@ -570,6 +570,7 @@ class ConsolidationScheduler:
         if storage is None:
             self.logger.warning("Delta-sync cycle skipped: consolidator has no storage")
             return
+        await self._forward_to_secondary(storage)
         peers = self._resolve_sync_peers()
         if not peers:
             self.logger.debug("Delta-sync cycle: no peers configured (MCP_SYNC_PEERS unset)")
@@ -578,6 +579,31 @@ class ConsolidationScheduler:
         for peer_id, peer in peers:
             await self._run_sync_peer_cycle(
                 storage, peer_id, peer, sync_from_peer, push_to_peer
+            )
+
+    async def _forward_to_secondary(self, storage: Any) -> None:
+        """A hybrid hub replays the events it applied to its secondary (#1506).
+
+        No-op for any storage without a secondary. Never raises: the cursor only moves
+        after the secondary acknowledged, so a failed cycle is retried by the next one.
+        """
+        from ..storage.hybrid import HybridMemoryStorage
+        if not isinstance(storage, HybridMemoryStorage) or storage.secondary is None:
+            return
+        try:
+            from ..storage.sync.forwarder import forward_to_secondary
+            result = await forward_to_secondary(storage)
+            if result is not None and (result.events_pushed or result.events_failed):
+                self.logger.info(
+                    "Secondary forward: %s forwarded, %s failed",
+                    _sanitize_log_value(result.events_pushed),
+                    _sanitize_log_value(result.events_failed),
+                )
+        except Exception as exc:
+            self.execution_stats['failed_jobs'] += 1
+            self.logger.error(
+                "Secondary forward failed: %s: %s",
+                _sanitize_log_value(type(exc).__name__), _sanitize_log_value(exc),
             )
 
     async def _run_sync_peer_cycle(
@@ -776,7 +802,7 @@ class ConsolidationScheduler:
             # Never re-raise: a failing harvest must not tear down the scheduler
             # or the consolidation jobs sharing it.
             self.execution_stats['failed_jobs'] += 1
-            self.logger.error("Scheduled session harvest failed: %s", e)
+            self.logger.error("Scheduled session harvest failed: %s", _sanitize_log_value(e))
 
     async def _read_harvest_tracker(self, memory_service) -> set:
         """Read the set of already-harvested session ids from the tracker memory."""
@@ -804,7 +830,7 @@ class ConsolidationScheduler:
                 metadata={"count": len(all_ids)},
             )
         except Exception as e:
-            self.logger.warning("Failed to update harvest tracker: %s", e)
+            self.logger.warning("Failed to update harvest tracker: %s", _sanitize_log_value(e))
 
     def _create_trigger(self, horizon: str, schedule_spec: str):
         """Create APScheduler trigger from schedule specification."""
@@ -890,7 +916,9 @@ class ConsolidationScheduler:
         
         try:
             # Run the consolidation
-            report = await self.consolidator.consolidate(time_horizon)
+            report = await self.consolidator.consolidate(
+                time_horizon, trigger="scheduled"
+            )
             
             # Run belief derivation (opt-in via MCP_BELIEFS_ENABLED)
             belief_stats = {}
@@ -961,12 +989,16 @@ class ConsolidationScheduler:
             # Log success
             duration = (job_record['end_time'] - job_record['start_time']).total_seconds()
             self.logger.info(
-                f"Completed {time_horizon} consolidation successfully in {duration:.2f}s: "
-                f"{report.memories_processed} memories processed, "
-                f"{report.associations_discovered} associations, "
-                f"{report.clusters_created} clusters, "
-                f"{report.memories_compressed} compressed, "
-                f"{report.memories_archived} archived"
+                "Completed %s consolidation successfully in %.2fs: "
+                "%d memories processed, %d associations, "
+                "%d clusters, %d compressed, %d archived",
+                _sanitize_log_value(time_horizon),
+                duration,
+                report.memories_processed,
+                report.associations_discovered,
+                report.clusters_created,
+                report.memories_compressed,
+                report.memories_archived,
             )
             
         except Exception as e:
@@ -991,17 +1023,9 @@ class ConsolidationScheduler:
             
             self.logger.error("Failed %s consolidation: %s", _sanitize_log_value(time_horizon), _sanitize_log_value(e))
             raise
-        finally:
-            # Consolidation can change counts even if a later step fails.
-            try:
-                from ..web.sse import SSEEvent, sse_manager
-
-                await sse_manager.broadcast_event(SSEEvent(
-                    event_type="consolidation_completed",
-                    data={"time_horizon": time_horizon, "success": job_record["status"] == "success"},
-                ))
-            except Exception as exc:
-                self.logger.debug("Unable to notify dashboard of consolidation: %s", _sanitize_log_value(exc))
+        # The dashboard learns of the run from consolidate() itself, which announces
+        # its start and its end for every caller (#2011); the belief work and the job
+        # history above are not part of that lifecycle.
 
     def _add_job_to_history(self, job_record: Dict[str, Any]):
         """Add job record to history with size limit."""

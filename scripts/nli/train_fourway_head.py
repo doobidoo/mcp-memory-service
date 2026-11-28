@@ -95,6 +95,71 @@ def _base_snapshot() -> str:
     return str(Path(cached).parent)
 
 
+def _balance_weights(labels, min_class=3):
+    """Inverse-frequency class weights over the classes worth balancing.
+
+    Classes with fewer than ``min_class`` examples sit the balancing out at
+    weight 1.0: the fifth real-store run had two entailment rows, and
+    inverse frequency handed that two-example class the largest weight in
+    the loss (2.6–2.8 against 0.19–0.33) — a stray label shouldn't steer
+    training. Weights over the balanced classes average 1.
+    """
+    counts = Counter(labels)
+    present = [c for c in FOUR_CLASSES if counts.get(c)]
+    eligible = [c for c in present if counts[c] >= min_class]
+    if len(eligible) <= 1:
+        return {c: 1.0 for c in present}  # nothing to balance against
+    total = sum(counts[c] for c in eligible)
+    raw = {c: total / (len(eligible) * counts[c]) for c in eligible}
+    mean = sum(raw.values()) / len(raw)  # normalize: loss scale stays
+    out = {c: 1.0 for c in present}
+    out.update({c: raw[c] / mean for c in eligible})
+    return out
+
+
+def _oversample(rows, seed, min_class=3):
+    """Duplicate minority rows up to the largest eligible class, seeded.
+
+    Classes under ``min_class`` are left at their own count, for the same
+    reason as in _balance_weights: copying one pair to a hundred rows
+    teaches the label of two examples, not the class.
+    """
+    rng = random.Random(seed)
+    counts = Counter(r[0] for r in rows)
+    eligible = [c for c, n in counts.items() if n >= min_class]
+    if len(eligible) <= 1:
+        return list(rows)
+    top = max(counts[c] for c in eligible)
+    out = list(rows)
+    for label in eligible:
+        need = top - counts[label]
+        if need > 0:
+            pool = [r for r in rows if r[0] == label]
+            out.extend(rng.choices(pool, k=need))
+    rng.shuffle(out)
+    return out
+
+
+def _weighted_ce(class_weights, id2lbl):
+    """Per-sample weighted cross entropy, plain mean over the batch.
+
+    NOT CrossEntropyLoss's default weighted mean: with reduction="mean"
+    PyTorch divides by the sum of the batch's target weights, so a batch
+    containing a single class cancels its weights entirely — at --batch 1
+    every batch is single-class and `weight` quietly becomes `none`.
+    """
+    import torch
+
+    w = torch.tensor([class_weights.get(id2lbl[i], 1.0)
+                      for i in range(len(id2lbl))], dtype=torch.float32)
+    ce_none = torch.nn.CrossEntropyLoss(weight=w, reduction="none")
+
+    def loss(logits, y):
+        return ce_none(logits, y).sum() / y.size(0)
+
+    return loss
+
+
 def _lr_multiplier(s, total, warm):
     """Linear warmup then decay, nonzero from step zero: a one-step
     adaptation must still learn — a multiplier of 0 at s=0 saved an
@@ -182,14 +247,40 @@ def train(args, lbl, id2lbl):
     torch.manual_seed(args.seed)
 
     adapt_meta = None
+    class_weights = None
     if args.resume_from:
         train_rows, skips = read_adapt_pairs(args.adapt_pairs)
         val_rows = []
+        # adapt_pairs counts what the file held, before any balancing —
+        # comparing modes against inflated counts would mislead
         adapt_meta = {"adapted_from": args.resume_from,
                       "adapt_pairs": len(train_rows),
                       "skipped_labels": skips}
-        log(f"adapt: {len(train_rows)} pairs from {args.adapt_pairs}, "
-            f"skipped {skips} (contradiction has no head class)")
+        source_counts = Counter(r[0] for r in train_rows)
+        if args.adapt_balance == "weight":
+            class_weights = _balance_weights([r[0] for r in train_rows],
+                                             min_class=args.adapt_min_class)
+            adapt_meta["balance"] = "weight"
+            adapt_meta["class_weights"] = {c: round(w, 3)
+                                           for c, w in class_weights.items()}
+        elif args.adapt_balance == "oversample":
+            train_rows = _oversample(train_rows, args.seed,
+                                     min_class=args.adapt_min_class)
+            adapt_meta["balance"] = "oversample"
+            adapt_meta["oversampled_to"] = dict(Counter(r[0] for r in train_rows))
+            adapt_meta["train_rows"] = len(train_rows)
+        else:
+            adapt_meta["balance"] = "none"
+        if args.adapt_balance != "none":
+            excluded = sorted(c for c, n in source_counts.items()
+                              if n < args.adapt_min_class)
+            if excluded:
+                adapt_meta["excluded_from_balancing"] = excluded
+        extra = (f", {len(train_rows)} rows after oversampling"
+                 if args.adapt_balance == "oversample" else "")
+        log(f"adapt: {adapt_meta['adapt_pairs']} pairs from {args.adapt_pairs} "
+            f"(balance={args.adapt_balance}{extra}), skipped {skips} "
+            f"(contradiction has no head class)")
         tok = AutoTokenizer.from_pretrained(args.resume_from)
         model = AutoModelForSequenceClassification.from_pretrained(args.resume_from)
     else:
@@ -238,7 +329,10 @@ def train(args, lbl, id2lbl):
     opt = torch.optim.AdamW(model.parameters(), lr=lr_eff, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: _lr_multiplier(s, steps, warm))
-    lossf = torch.nn.CrossEntropyLoss()
+    if class_weights:
+        lossf = _weighted_ce(class_weights, id2lbl)
+    else:
+        lossf = torch.nn.CrossEntropyLoss()
 
     val_accs = []
     for ep in range(epochs_eff):
@@ -458,6 +552,19 @@ def main():
     ap.add_argument("--adapt-lr", type=float, default=1e-5,
                     help="adaptation learning rate (default 1e-5, a third of training)")
     ap.add_argument("--adapt-epochs", type=int, default=3)
+    ap.add_argument("--adapt-balance", default="oversample",
+                    choices=("none", "weight", "oversample"),
+                    help="class balancing for adaptation (default oversample: "
+                         "duplicate rare rows up to the largest class — the fifth "
+                         "real-store run had it as the only mode beating the base "
+                         "head on both axes; weight uses inverse-frequency loss "
+                         "weights; none reproduces the majority-class collapse the "
+                         "fourth run measured)")
+    ap.add_argument("--adapt-min-class", type=int, default=3, metavar="N",
+                    help="classes with fewer than N examples sit the balancing out "
+                         "(weight 1.0, no duplication): the fifth run's two "
+                         "entailment rows got the largest weight in the loss, and a "
+                         "stray label shouldn't steer training")
     args = ap.parse_args()
     # validated before the torch import so the contract is checkable
     # everywhere, including machines that only run the test suite

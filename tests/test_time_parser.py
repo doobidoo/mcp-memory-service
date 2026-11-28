@@ -343,6 +343,47 @@ class TestTimeParser:
             for punct in (".", ",", "?", "!", ";", ":"):
                 assert parse_time_expression(query + punct) == expected, query + punct
 
+    def test_between_that_is_not_a_date_keeps_a_later_expression(self):
+        """`between Alice and Bob yesterday` is not a date range."""
+        yesterday_start, yesterday_end = parse_time_expression("yesterday")
+        for query in (
+            "between Alice and Bob yesterday",
+            "between sales and marketing yesterday",
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert (start_ts, end_ts) == (yesterday_start, yesterday_end), query
+
+    def test_between_edge_endpoints(self, monkeypatch):
+        """Month-name years are kept, `now` is today, and punctuation is accepted."""
+        start_ts, end_ts = parse_time_expression("between January 2024 and March 2024")
+        assert datetime.fromtimestamp(start_ts) == datetime(2024, 1, 1, 0, 0, 0)
+        end_dt = datetime.fromtimestamp(end_ts)
+        assert (end_dt.year, end_dt.month, end_dt.day) == (2024, 3, 31)
+
+        now_start, now_end = parse_time_expression("between 2024-01-01 and now")
+        _, today_end = parse_time_expression("today")
+        assert datetime.fromtimestamp(now_start) == datetime(2024, 1, 1, 0, 0, 0)
+        assert now_end == today_end
+
+        for query, end_expr in (
+            ("between yesterday and today in the morning", "today in the morning"),
+            ("between yesterday and today morning", "today morning"),
+        ):
+            range_start, range_end = parse_time_expression(query)
+            expected_start, _ = parse_time_expression("yesterday")
+            _, expected_end = parse_time_expression(end_expr)
+            assert (range_start, range_end) == (expected_start, expected_end)
+
+        # Sentence punctuation after the end must not shorten the endpoint
+        for query in (
+            "between January 2024 and March 2024",
+            "between 2024-01-01 and 2024-03-31",
+            "between yesterday and today in the morning",
+        ):
+            expected = parse_time_expression(query)
+            for punct in (".", ",", "?", "!", ";", ":"):
+                assert parse_time_expression(query + punct) == expected, query + punct
+
     def test_quarters(self):
         """Test quarter expressions"""
         start_ts, end_ts = parse_time_expression("first quarter of 2024")
@@ -538,6 +579,71 @@ class TestTimeParser:
         assert datetime.fromtimestamp(start_ts).date() == date(2026, 10, 1)  # noqa: DTZ006
         assert datetime.fromtimestamp(end_ts).date() == date(2026, 12, 31)  # noqa: DTZ006
     
+    def test_between_month_names_across_new_year(self, monkeypatch):
+        """Issue #2030: a cross-year month range came back inverted and matched nothing."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        for query, first, last in (
+            ("between november and january", date(2025, 11, 1), date(2026, 1, 31)),
+            ("between october and march", date(2025, 10, 1), date(2026, 3, 31)),
+            ("between december and february", date(2025, 12, 1), date(2026, 2, 28)),
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert start_ts <= end_ts, query
+            assert datetime.fromtimestamp(start_ts).date() == first, query  # noqa: DTZ006
+            assert datetime.fromtimestamp(end_ts).date() == last, query  # noqa: DTZ006
+
+        # Same-year ranges keep their year.
+        start_ts, end_ts = parse_time_expression("between january and march")
+        assert datetime.fromtimestamp(start_ts).date() == date(2026, 1, 1)  # noqa: DTZ006
+        assert datetime.fromtimestamp(end_ts).date() == date(2026, 3, 31)  # noqa: DTZ006
+
+    def test_between_month_names_before_the_end_month(self, monkeypatch):
+        """Before the end month occurs, both months stay in last year (#2030 review)."""
+        _freeze_clock(monkeypatch, date(2026, 2, 15))
+        start_ts, end_ts = parse_time_expression("between january and march")
+        assert datetime.fromtimestamp(start_ts).date() == date(2025, 1, 1)  # noqa: DTZ006
+        assert datetime.fromtimestamp(end_ts).date() == date(2025, 3, 31)  # noqa: DTZ006
+
+        start_ts, end_ts = parse_time_expression("between november and january")
+        assert datetime.fromtimestamp(start_ts).date() == date(2025, 11, 1)  # noqa: DTZ006
+        assert datetime.fromtimestamp(end_ts).date() == date(2026, 1, 31)  # noqa: DTZ006
+
+    def test_cross_year_reanchor_keeps_explicit_month_years(self, monkeypatch):
+        """Only a bare month name moves to the previous year (#2030 review)."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        # An explicit start year is not rewritten to the end's year, so this
+        # inverted window still falls back to the single-expression parse.
+        start_ts, _ = parse_time_expression("from January 2026 to March 2024")
+        assert datetime.fromtimestamp(start_ts).year == 2026  # noqa: DTZ006
+        start_ts, _ = parse_time_expression("between january 2026 and march 2024")
+        assert datetime.fromtimestamp(start_ts).year == 2026  # noqa: DTZ006
+
+        # Both years ahead of the current year: must not discard the start's
+        # future year and mistakenly accept an inverted range.
+        for q in (
+            "between January 2028 and March 2027",
+            "from January 2028 to March 2027",
+        ):
+            _, end_ts = parse_time_expression(q)
+            # Falls back to single-expression parse (January), not March 2027
+            assert datetime.fromtimestamp(end_ts).month == 1  # noqa: DTZ006
+
+    def test_extract_between_month_years(self):
+        """Extraction keeps complete month-year endpoints and removes them cleanly (#2086)."""
+        cleaned, (start_ts, end_ts) = extract_time_expression(
+            "find meetings between January 2024 and March 2024 about budget"
+        )
+        assert cleaned == "find meetings about budget"
+        assert datetime.fromtimestamp(start_ts) == datetime(2024, 1, 1, 0, 0, 0)
+        end_dt = datetime.fromtimestamp(end_ts)
+        assert (end_dt.year, end_dt.month, end_dt.day) == (2024, 3, 31)
+
+        from_cleaned, (from_start, from_end) = extract_time_expression(
+            "find meetings from January 2024 to March 2024 about budget"
+        )
+        assert from_cleaned == "find meetings about budget"
+        assert (from_start, from_end) == (start_ts, end_ts)
+
     def test_extract_time_expression(self):
         """Test extracting time expressions from queries"""
         # Test extraction with semantic content
@@ -611,6 +717,41 @@ class TestTimeParser:
         )
         assert lately_cleaned == "the auth service failed"
         assert lately_start is not None
+
+    def test_day_before_yesterday_is_two_days_ago(self, monkeypatch):
+        """Issue #2029: "day before yesterday" was parsed as yesterday."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        start_ts, end_ts = parse_time_expression("day before yesterday")
+        assert datetime.fromtimestamp(start_ts) == datetime(2026, 11, 13)  # noqa: DTZ006
+        assert datetime.fromtimestamp(end_ts) == datetime(  # noqa: DTZ006
+            2026, 11, 13, 23, 59, 59, 999999
+        )
+
+        start_ts, end_ts = parse_time_expression("day before yesterday morning")
+        assert datetime.fromtimestamp(start_ts) == datetime(2026, 11, 13, 5)  # noqa: DTZ006
+        assert datetime.fromtimestamp(end_ts).date() == date(2026, 11, 13)  # noqa: DTZ006
+
+        # Plain "yesterday" is unchanged.
+        start_ts, _ = parse_time_expression("yesterday")
+        assert datetime.fromtimestamp(start_ts).date() == date(2026, 11, 14)  # noqa: DTZ006
+
+    def test_extract_day_before_yesterday(self, monkeypatch):
+        """Issue #2029: extraction kept "day before" in the search text."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        cleaned, (start_ts, end_ts) = extract_time_expression(
+            "notes from the day before yesterday about auth"
+        )
+        assert "day" not in cleaned
+        assert "before" not in cleaned
+        assert "yesterday" not in cleaned
+        assert "auth" in cleaned
+        assert (start_ts, end_ts) == parse_time_expression("day before yesterday")
+
+        cleaned, (start_ts, end_ts) = extract_time_expression(
+            "notes day before yesterday evening"
+        )
+        assert cleaned == "notes"
+        assert (start_ts, end_ts) == parse_time_expression("day before yesterday evening")
 
     def test_edge_cases(self):
         """Test edge cases and error handling"""

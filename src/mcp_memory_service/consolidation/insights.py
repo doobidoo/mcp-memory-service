@@ -15,7 +15,9 @@ from typing import List, Dict
 
 logger = logging.getLogger(__name__)
 
+from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from .run_log import RUN_LOG_TYPE
 
 
 @dataclass
@@ -66,6 +68,7 @@ class InsightGenerator:
         Returns:
             List of InsightCard objects.
         """
+        memories = [m for m in memories if m.get("memory_type") != RUN_LOG_TYPE]
         insights: List[InsightCard] = []
         insights.extend(self._detect_patterns(memories))
         insights.extend(self._detect_trends(memories))
@@ -309,7 +312,7 @@ async def _store_ack_sentinel(card: InsightCard, ack_hash: str, storage) -> None
         await storage.store(sentinel)
     except Exception as exc:
         # Sentinel is best-effort: if storage fails, the card may regenerate after deletion.
-        logger.warning("Failed to store insight ack sentinel for %r: %s", card.title, exc)
+        logger.warning("Failed to store insight ack sentinel for %r: %s", card.title, _sanitize_log_value(exc))
 
 
 def _insight_hash(card: InsightCard) -> str:

@@ -9,6 +9,17 @@ class MemoryDashboard {
     // Delay between individual file uploads to avoid overwhelming the server (ms)
     static INDIVIDUAL_UPLOAD_DELAY = 500;
 
+    // What the island says while a consolidation phase runs (#2011). The keys are the
+    // phase names consolidate() announces; any other name shows as plain "Running".
+    static CONSOLIDATION_PHASE_TEXT = {
+        relevance: 'Scoring relevance ({horizon})',
+        clustering: 'Clustering ({horizon})',
+        associations: 'Finding associations ({horizon})',
+        compression: 'Compressing clusters ({horizon})',
+        forgetting: 'Applying forgetting ({horizon})',
+        finalizing: 'Finalizing ({horizon})',
+    };
+
     // Static configuration for settings modal system information
     static SYSTEM_INFO_CONFIG = {
         settingsVersion: {
@@ -84,9 +95,15 @@ class MemoryDashboard {
         this.supportedLanguages = ['en', 'zh'];
         this.languageMetadata = {}; // Stores language metadata (flags, names, etc.)
         this.searchResults = [];
-        this.isLoading = false;
         this.liveSearchEnabled = true;
         this.debounceTimer = null;
+        // Upload ids with a removal in flight. A re-render replaces the button with an
+        // enabled one, so the guard has to live on the dashboard, not on the DOM node.
+        this._pendingRemovals = new Set();
+        // The button currently on screen per pending upload. A re-render replaces the
+        // node removeDocument() was handed, and the finally block has to re-enable the
+        // visible one or a failed removal cannot be retried.
+        this._pendingRemovalButtons = new Map();
 
         // Authentication state
         this.authState = {
@@ -146,6 +163,7 @@ class MemoryDashboard {
         this.applyTheme();
         this.watchSystemColorScheme();
         this.setupEventListeners();
+        this.setupMemoryDeepLinks();
         this.setupStatusIsland();
         this.setupAuthListeners();
 
@@ -172,6 +190,7 @@ class MemoryDashboard {
         await this.loadVersion();
         await this.loadMemoryTypes();
         await this.loadDashboardData();
+        await this.openMemoryFromUrl();
 
         // Initialize sync status monitoring for hybrid mode
         await this.checkSyncStatus();
@@ -513,19 +532,6 @@ class MemoryDashboard {
             modeText.textContent = this.liveSearchEnabled
                 ? this.t('search.modeLive', modeText.textContent)
                 : this.t('search.modeManual', modeText.textContent);
-        }
-
-        // Compact sync control: the widget's data-i18n key is the initial
-        // "Checking..." default. Re-render the live status word from the
-        // control's state class, so switching languages does not reset a
-        // running sync to "Checking..." until the next poll.
-        const syncStatusText = document.getElementById('syncStatusText');
-        if (syncStatusText) {
-            const syncState = syncStatusText.closest('.sync-control-compact')
-                ?.className.match(/\b(paused|syncing|pending|error|synced)\b/)?.[1];
-            if (syncState) {
-                syncStatusText.textContent = this.t(`sync.status.${syncState}`, syncStatusText.textContent);
-            }
         }
 
         this.statusIsland?.refresh();
@@ -929,11 +935,19 @@ class MemoryDashboard {
      */
     _connectSSE(sseUrl) {
         this.eventSource = new EventSource(sseUrl.toString());
+        let opened = false;
 
         this.eventSource.onopen = () => {
             // Reset backoff on successful connection
             this._sseReconnectAttempts = 0;
             this.updateConnectionStatus('connected');
+            // #2011: a new EventSource carries no Last-Event-ID, so the end of a run
+            // that finished while no stream was open is never replayed to it. The
+            // browser's own retry of this same source does carry it and keeps the runs.
+            if (!opened) {
+                opened = true;
+                this._forgetConsolidationRuns();
+            }
             this._scheduleDashboardRefresh();
         };
 
@@ -988,8 +1002,30 @@ class MemoryDashboard {
             this._scheduleDashboardRefresh();
         });
 
-        this.eventSource.addEventListener('consolidation_completed', () => {
-            this._scheduleDashboardRefresh();
+        // #2011: consolidate() announces a run's start and each phase it runs.
+        this.eventSource.addEventListener('consolidation_started', (event) => {
+            try {
+                this.handleConsolidationStarted(JSON.parse(event.data));
+            } catch (error) {
+                console.error('Error parsing consolidation_started event:', error);
+            }
+        });
+
+        this.eventSource.addEventListener('consolidation_phase', (event) => {
+            try {
+                this.handleConsolidationPhase(JSON.parse(event.data));
+            } catch (error) {
+                console.error('Error parsing consolidation_phase event:', error);
+            }
+        });
+
+        this.eventSource.addEventListener('consolidation_completed', (event) => {
+            try {
+                const data = JSON.parse(event.data);
+                this.handleConsolidationCompleted(data);
+            } catch (error) {
+                console.error('Error parsing consolidation_completed event:', error);
+            }
         });
 
         this.eventSource.onerror = (error) => {
@@ -1101,13 +1137,14 @@ class MemoryDashboard {
     handleSyncProgress(data) {
         console.log('Sync progress:', data);
 
-        // Update sync status display if visible
-        const syncStatus = document.getElementById('syncStatus');
-        if (syncStatus) {
-            const progressText = `Syncing: ${data.synced_count}/${data.total_count} (${data.progress_percentage}%)`;
-            syncStatus.textContent = progressText;
-            syncStatus.className = 'sync-status syncing';
-        }
+        // The event comes every ten memories; the island shows its percentage.
+        this._syncProgressAt = Date.now();
+        this._reportSync({
+            state: 'busy',
+            text: { key: 'sync.status.syncing', fallback: 'Syncing' },
+            progress: data.progress_percentage,
+            actions: this._syncEventActions('syncing'),
+        });
 
         // Update memory count in real-time if on dashboard
         if (this.currentView === 'dashboard') {
@@ -1117,17 +1154,6 @@ class MemoryDashboard {
                 this._scheduleDashboardRefresh();
             }
         }
-
-        // Show toast notification for manual sync
-        if (data.sync_type === 'manual') {
-            this.showToast(
-                data.message || this.t('toast.syncing', 'Syncing: {synced}/{total}', {
-                    synced: data.synced_count,
-                    total: data.total_count
-                }),
-                'info'
-            );
-        }
     }
 
     /**
@@ -1136,12 +1162,23 @@ class MemoryDashboard {
     handleSyncCompleted(data) {
         console.log('Sync completed:', data);
 
-        // Update sync status display
-        const syncStatus = document.getElementById('syncStatus');
-        if (syncStatus) {
-            syncStatus.textContent = this.t('sync.status.synced', 'Synced');
-            syncStatus.className = 'sync-status synced';
+        // Inside a force sync this is only the pull: the upload follows in the same
+        // request, so the row stays running and forceSync() settles it at the end.
+        if (this._isForceSyncing) {
+            this._reportSync({
+                state: 'busy',
+                text: { key: 'sync.status.syncing', fallback: 'Syncing' },
+                progress: 'unknown',
+                actions: this._syncEventActions('syncing'),
+            });
+            return;
         }
+
+        const synced = { key: 'sync.status.synced', fallback: 'Synced' };
+        // The poll that follows keeps this confirmation, so the row carries its own
+        // actions: without them "Sync now" is gone until the next regular poll.
+        const actions = this._syncEventActions('synced');
+        this._reportSync({ state: 'success', text: synced, actions, settle: { state: 'ready', text: synced, actions } });
 
         // Refresh dashboard data to show updated counts
         if (this.currentView === 'dashboard') {
@@ -1150,15 +1187,165 @@ class MemoryDashboard {
 
         // Also refresh sync status for hybrid mode
         this.checkSyncStatus().catch(err => console.error('Error checking sync status:', err));
-
-        // Show completion notification
-        const message = data.message || `Sync completed: ${data.synced_count} memories synced`;
-        this.showToast(message, 'success');
     }
 
     /** Refresh dashboard and peer status once for a burst of cycle events. */
     handleSyncDeltaCompleted(data) {
         console.log('Delta-sync completed:', data);
+        // The event is sent per peer, but the island shows one state for the whole
+        // source: one peer finishing must not paper over another peer's error or its
+        // non-synced state, so the confirmation is skipped while the source is red, and
+        // it settles to the peers' combined state rather than a blanket "Synced"
+        // (#2003).
+        if (data?.success) {
+            const current = this.statusIsland?.get?.('delta-sync') || null;
+            const peers = this._deltaSyncPeers || [];
+            const peerFailing = peers.some((peer) => peer?.health === 'error');
+            if (current?.state !== 'error' && !peerFailing) {
+                this.statusIsland?.report('delta-sync', {
+                    state: 'success',
+                    label: { key: 'sync.deltaSync', fallback: 'Delta sync' },
+                    text: { key: 'island.deltaSync.completed', fallback: 'Delta sync finished' },
+                    settle: this._deltaSyncSettle(peers),
+                });
+            }
+        }
+        this._scheduleDashboardRefresh();
+    }
+
+    /** What a confirmation becomes after five seconds: the peers' combined state. */
+    _deltaSyncSettle(peers) {
+        const entry = peers.length
+            ? this._deltaSyncIslandEntry(peers, false)
+            : { text: { key: 'sync.status.synced', fallback: 'Synced' } };
+        return { state: 'ready', text: entry.text };
+    }
+
+    /**
+     * Runs the server announced and has not ended yet, by run_id, oldest first (#2011).
+     * Runs can overlap (a scheduled one and one started by hand), so the island shows
+     * the newest, and the end of one run cannot clear another that is still going.
+     */
+    _consolidationRuns() {
+        this._activeConsolidations ??= new Map();
+        return this._activeConsolidations;
+    }
+
+    /**
+     * A fresh stream cannot tell which tracked runs are still going (#2011): forget
+     * them, so a run that ended unseen does not stay busy. A run that is still going
+     * comes back with its next phase or its completion.
+     */
+    _forgetConsolidationRuns() {
+        const runs = this._consolidationRuns();
+        if (runs.size === 0) return;
+        runs.clear();
+        const shown = this.statusIsland?.get?.('consolidation');
+        if (shown?.state === 'busy') {
+            this.statusIsland.clear?.('consolidation');
+        } else if (shown?.state === 'error' && shown.settle) {
+            // Closing the failure must not reveal a run that may have ended.
+            this.statusIsland.report('consolidation', {
+                state: 'error', label: shown.label, text: shown.text, dismissible: shown.dismissible,
+            });
+        }
+    }
+
+    /** A run started: the island shows it as busy, without a percentage. */
+    handleConsolidationStarted(data) {
+        if (!data?.run_id) return;
+        const runs = this._consolidationRuns();
+        runs.delete(data.run_id);
+        runs.set(data.run_id, { horizon: data.time_horizon, phase: null });
+        this._reportConsolidationRunning();
+    }
+
+    /** A phase started. A dashboard opened mid-run learns of the run here. */
+    handleConsolidationPhase(data) {
+        if (!data?.run_id) return;
+        const runs = this._consolidationRuns();
+        const run = runs.get(data.run_id);
+        if (run) run.phase = data.phase;
+        else runs.set(data.run_id, { horizon: data.time_horizon, phase: data.phase });
+        this._reportConsolidationRunning();
+    }
+
+    /** The island entry for the newest run still going, or null when none is. */
+    _consolidationBusyEntry() {
+        const run = [...this._consolidationRuns().values()].pop();
+        if (!run) return null;
+        const vars = { horizon: run.horizon };
+        const phaseText = Object.hasOwn(MemoryDashboard.CONSOLIDATION_PHASE_TEXT, run.phase)
+            ? MemoryDashboard.CONSOLIDATION_PHASE_TEXT[run.phase]
+            : null;
+        return {
+            state: 'busy',
+            label: { key: 'island.source.consolidation', fallback: 'Consolidation' },
+            text: phaseText
+                ? { key: `island.consolidation.phase.${run.phase}`, fallback: phaseText, vars }
+                : { key: 'island.consolidation.running', fallback: 'Running ({horizon})', vars },
+            // Phases differ too much in cost for a percentage to be true.
+            progress: 'unknown',
+        };
+    }
+
+    /**
+     * Show the running run. A failure the reader has not closed stays in front, and
+     * closing it reveals the run that is still going.
+     */
+    _reportConsolidationRunning() {
+        const running = this._consolidationBusyEntry();
+        if (!running || !this.statusIsland) return;
+        const shown = this.statusIsland.get?.('consolidation');
+        if (shown?.state === 'error') {
+            this.statusIsland.report('consolidation', {
+                state: 'error', label: shown.label, text: shown.text, dismissible: shown.dismissible, settle: running,
+            });
+            return;
+        }
+        this.statusIsland.report('consolidation', running);
+    }
+
+    /**
+     * Handle the end of a run: a confirmation that goes after a few seconds, or a
+     * failure that stays until the reader closes it or the next run ends. While
+     * another run is still going, its busy state stays: a success only refreshes the
+     * numbers, and a failure is shown in front of it.
+     */
+    handleConsolidationCompleted(data) {
+        const vars = { horizon: data.time_horizon };
+        const label = { key: 'island.source.consolidation', fallback: 'Consolidation' };
+        if (data.run_id) this._consolidationRuns().delete(data.run_id);
+        const running = this._consolidationBusyEntry();
+        if (running) {
+            if (data.success) {
+                this._reportConsolidationRunning();
+            } else {
+                this.statusIsland?.report('consolidation', {
+                    state: 'error',
+                    label,
+                    text: { key: 'island.consolidation.failed', fallback: 'Failed ({horizon})', vars },
+                    dismissible: true,
+                    settle: running,
+                });
+            }
+            this._scheduleDashboardRefresh();
+            return;
+        }
+        if (data.success) {
+            this.statusIsland?.report('consolidation', {
+                state: 'success',
+                label,
+                text: { key: 'island.consolidation.completed', fallback: 'Finished ({horizon})', vars },
+            });
+        } else {
+            this.statusIsland?.report('consolidation', {
+                state: 'error',
+                label,
+                text: { key: 'island.consolidation.failed', fallback: 'Failed ({horizon})', vars },
+                dismissible: true,
+            });
+        }
         this._scheduleDashboardRefresh();
     }
 
@@ -1281,7 +1468,6 @@ class MemoryDashboard {
      * Load initial dashboard data
      */
     async loadDashboardData({ silent = false } = {}) {
-        if (!silent) this.setLoading(true);
 
         try {
             // Load recent memories for dashboard display
@@ -1301,8 +1487,6 @@ class MemoryDashboard {
         } catch (error) {
             console.error('Error loading dashboard data:', error);
             if (!silent) this.showToast(this.t('toast.loadDashboardFail', 'Failed to load dashboard data'), 'error');
-        } finally {
-            if (!silent) this.setLoading(false);
         }
     }
 
@@ -1310,7 +1494,6 @@ class MemoryDashboard {
      * Load browse view data (tags)
      */
     async loadBrowseData() {
-        this.setLoading(true);
         try {
             // Load tags with counts from the dedicated endpoint
             const tagsResponse = await this.apiCall('/tags');
@@ -1321,8 +1504,6 @@ class MemoryDashboard {
         } catch (error) {
             console.error('Error loading browse data:', error);
             this.showToast(this.t('toast.loadBrowseFail', 'Failed to load browse data'), 'error');
-        } finally {
-            this.setLoading(false);
         }
     }
 
@@ -1330,7 +1511,6 @@ class MemoryDashboard {
      * Load documents view data
      */
     async loadDocumentsData() {
-        this.setLoading(true);
         try {
             // Load upload history
             await this.loadUploadHistory();
@@ -1339,8 +1519,6 @@ class MemoryDashboard {
         } catch (error) {
             console.error('Error loading documents data:', error);
             this.showToast(this.t('toast.loadDocumentsFail', 'Failed to load documents data'), 'error');
-        } finally {
-            this.setLoading(false);
         }
     }
 
@@ -1434,6 +1612,11 @@ class MemoryDashboard {
         }).join('');
 
         historyContainer.innerHTML = historyHtml;
+        // A re-render during a removal rebuilds these buttons; keep the ones that
+        // are on screen now disabled and reachable from the finally block.
+        historyContainer.querySelectorAll('.upload-item').forEach((item) => {
+            this._trackRemovalButton(item.dataset.uploadId, item.querySelector('.btn-remove'));
+        });
     }
 
     /**
@@ -1604,7 +1787,7 @@ class MemoryDashboard {
                 if (button.classList.contains('btn-view-memory')) {
                     this.viewDocumentMemory(uploadId);
                 } else if (button.classList.contains('btn-remove')) {
-                    this.removeDocument(uploadId, filename);
+                    this.removeDocument(uploadId, filename, button);
                 }
             });
         }
@@ -1659,7 +1842,7 @@ class MemoryDashboard {
         const hasFiles = this.selectedFiles && this.selectedFiles.length > 0;
 
         if (uploadBtn) {
-            uploadBtn.disabled = !hasFiles;
+            uploadBtn.disabled = !hasFiles || this._uploading;
             uploadBtn.textContent = hasFiles ?
                 `Upload & Ingest ${this.selectedFiles.length} file${this.selectedFiles.length > 1 ? 's' : ''}` :
                 'Upload & Ingest';
@@ -1702,19 +1885,35 @@ class MemoryDashboard {
             this.showToast(this.t('toast.noFiles', 'No files selected'), 'error');
             return;
         }
+        // The upload button is disabled while the request runs; this also covers a second trigger.
+        if (this._uploading) return;
 
         const tags = document.getElementById('docTags')?.value || '';
         const chunkSize = this.chunkSizeInput?.value || 1000;
         const chunkOverlap = this.chunkOverlapInput?.value || 200;
         const memoryType = this.memoryTypeInput?.value || 'document';
 
+        this._clearOperationError('upload-batch');
+        // An explicit retry can switch modes; clear only the selected files.
+        for (const file of this.selectedFiles) {
+            this._clearOperationError(`upload-request-${JSON.stringify([file.name, file.size, file.lastModified])}`);
+        }
+        this._uploading = true;
+        const uploadBtn = document.getElementById('uploadBtn');
+        if (uploadBtn) uploadBtn.disabled = true;
+        // No page overlay: the island shows the transfer, then each import by its own row.
+        this.statusIsland?.report('upload-batch', {
+            state: 'busy',
+            progress: 'unknown',
+            label: { key: 'nav.documents', fallback: 'Documents' },
+            text: { key: 'island.upload.processing', fallback: 'Importing' },
+        });
         try {
-            this.setLoading(true);
-
             if (this.selectedFiles.length === 1 || this.processingMode === 'individual') {
                 // Individual file processing (single file or individual mode for multiple files)
                 for (let i = 0; i < this.selectedFiles.length; i++) {
                     const file = this.selectedFiles[i];
+                    const source = `upload-request-${JSON.stringify([file.name, file.size, file.lastModified])}`;
                     try {
                         await this.uploadSingleDocument(file, {
                             tags,
@@ -1729,13 +1928,11 @@ class MemoryDashboard {
                         }
                     } catch (error) {
                         console.error(`Failed to upload ${file.name}:`, error);
-                        this.showToast(
-                            this.t('toast.uploadFileFail', 'Failed to upload {name}: {message}', {
-                                name: file.name,
-                                message: error.message
-                            }),
-                            'error'
-                        );
+                        this._reportOperationError(source, {
+                            key: 'toast.uploadFileFail',
+                            fallback: 'Failed to upload {name}: {message}',
+                            vars: { name: file.name, message: error.message },
+                        }, { fallback: file.name });
                         // Continue with remaining files
                     }
                 }
@@ -1749,9 +1946,10 @@ class MemoryDashboard {
                 });
             }
 
+            this.statusIsland?.clear('upload-batch');
+
             // Clear selection and reload history
             this.selectedFiles = [];
-            this.updateUploadButton();
             await this.loadUploadHistory();
 
             // Reset drop zone
@@ -1775,9 +1973,12 @@ class MemoryDashboard {
 
         } catch (error) {
             console.error('Upload error:', error);
-            this.showToast(this.t('toast.uploadFailed', 'Upload failed: {message}', { message: error.message }), 'error');
+            this._reportOperationError('upload-batch', {
+                key: 'toast.uploadFailed', fallback: 'Upload failed: {message}', vars: { message: error.message },
+            }, { key: 'nav.documents', fallback: 'Documents' });
         } finally {
-            this.setLoading(false);
+            this._uploading = false;
+            this.updateUploadButton();
         }
     }
 
@@ -1891,9 +2092,12 @@ class MemoryDashboard {
         const pollStatus = async () => {
             try {
                 const statusResponse = await this.apiCall(`/documents/status/${uploadId}`);
+                this._reportUpload(uploadId, statusResponse);
                 this.updateUploadProgress(uploadId, statusResponse);
 
-                if (statusResponse.progress >= 100 || statusResponse.status === 'completed' || statusResponse.status === 'failed') {
+                // Only an end state stops the poll: a batch reaches 100% before it is
+                // marked completed, and the island has to see that answer.
+                if (statusResponse.status === 'completed' || statusResponse.status === 'failed') {
                     // Upload completed, refresh history
                     this.loadUploadHistory();
                 } else {
@@ -1901,7 +2105,8 @@ class MemoryDashboard {
                     setTimeout(pollStatus, 2000); // Poll every 2 seconds
                 }
             } catch (error) {
-                // If polling fails, try again with longer interval
+                // If polling fails, try again with longer interval. The island keeps
+                // the last answer: one failed poll is not a failed import.
                 setTimeout(pollStatus, 5000);
             }
         };
@@ -1929,99 +2134,258 @@ class MemoryDashboard {
     }
 
     /**
+     * Report one document import to the status island as its own row, named after
+     * the file, so it stays visible from every tab and parallel imports do not merge.
+     */
+    _reportUpload(uploadId, upload) {
+        if (!this.statusIsland || !upload) return;
+        // A file name is not translated, so the label has no catalog key.
+        const label = { fallback: upload.filename || String(uploadId) };
+        const reason = Array.isArray(upload.errors) && upload.errors.length ? String(upload.errors[0]) : '';
+        let entry;
+        switch (upload.status) {
+            case 'queued':
+                entry = { state: 'busy', progress: 'unknown', text: { key: 'island.upload.queued', fallback: 'Waiting to start' } };
+                break;
+            case 'processing':
+                entry = { state: 'busy', progress: upload.progress, text: { key: 'island.upload.processing', fallback: 'Importing' } };
+                break;
+            case 'completed':
+                if (reason) {
+                    // A batch is "completed" once any chunk was stored, even when other
+                    // chunks or files failed. That must stay until the reader closes it.
+                    entry = {
+                        state: 'error',
+                        dismissible: true,
+                        text: { key: 'island.upload.partial', fallback: 'Imported with errors: {error}', vars: { error: reason } },
+                    };
+                    break;
+                }
+                // No settle: the row leaves by itself after its confirmation.
+                entry = { state: 'success', text: { key: 'island.upload.completed', fallback: 'Imported' } };
+                break;
+            case 'failed': {
+                entry = {
+                    state: 'error',
+                    dismissible: true,
+                    // The server's own message; without one, a catalog text.
+                    text: reason ? { fallback: reason } : { key: 'island.upload.failed', fallback: 'Import failed' },
+                };
+                break;
+            }
+            default:
+                return;
+        }
+        this.statusIsland.report(`upload-${uploadId}`, { ...entry, label });
+    }
+
+    /** Report hybrid sync to the status island as one source, named in its panel. */
+    _reportSync(entry) {
+        this.statusIsland?.report('sync', { ...entry, label: { key: 'island.source.sync', fallback: 'Cloud sync' } });
+    }
+
+    /**
+     * Map a GET /sync/status answer to the status island. The poll runs every ten
+     * seconds and after every progress event, so it must not undo what the SSE events
+     * reported: a running sync keeps its percentage, and a confirmation keeps its time.
+     * Only an error gets through.
+     */
+    _reportSyncStatus(syncStatus) {
+        if (!this.statusIsland) return;
+        const current = this.statusIsland.get?.('sync') || null;
+        if (!syncStatus.is_hybrid) {
+            if (current) this.statusIsland.clear('sync');
+            return;
+        }
+        const entry = this._syncIslandEntry(syncStatus);
+        // An explicit paused/stopped answer must replace a running row at once:
+        // the progress guard otherwise keeps it for up to a minute and hides Resume.
+        const paused = syncStatus.is_paused || !syncStatus.is_running;
+        if (entry.state !== 'error' && !paused) {
+            if (this._syncProgressRunning(current)) {
+                // The percentage stays, but after a resume the row must offer Pause again.
+                this._reportSync({ state: 'busy', text: current.text, progress: current.progress, actions: [this._syncPauseAction()] });
+                return;
+            }
+            if (current?.state === 'success' && entry.state === 'ready') return;
+        }
+        this._reportSync(entry);
+    }
+
+    /**
+     * The actions for a row an SSE event writes. The events carry no status, so the
+     * last poll answer decides between pause and resume; its `status` is from before
+     * the event and is replaced by what the event says.
+     */
+    _syncEventActions(status) {
+        const last = this._lastSyncStatus;
+        return last?.is_hybrid ? this._syncActions({ ...last, status }) : [];
+    }
+
+    /**
+     * Whether the island shows a sync the progress events still describe. The poll
+     * cannot tell: /sync/status says "syncing" only for `actively_syncing`, which the
+     * storage never reports, so during a pull it answers "synced" or "pending". A
+     * minute without an event (a dropped stream) hands the row back to the poll.
+     */
+    _syncProgressRunning(current) {
+        return current?.state === 'busy' && typeof current.progress === 'number'
+            && Date.now() - (this._syncProgressAt || 0) < 60000;
+    }
+
+    /**
+     * The actions the sync row offers, from the status the poll holds (#2007):
+     * pause while a sync runs, resume while paused, "sync now" the rest of the
+     * time. They live where the status lives — on the island row — instead of the
+     * compact dashboard control, which a node without hybrid sync never saw anyway.
+     */
+    _syncActions(syncStatus) {
+        if (syncStatus.is_paused || !syncStatus.is_running) {
+            return [{
+                id: 'resume',
+                label: { key: 'sync.resumeTitle', fallback: 'Resume sync' },
+                run: () => this.resumeSync(),
+            }];
+        }
+        // "pending" means queued background uploads; the worker is still running,
+        // so Pause is the useful control there too. Only an idle queue gets Sync now.
+        if (syncStatus.status === 'syncing' || syncStatus.status === 'pending') {
+            return [this._syncPauseAction()];
+        }
+        return [{
+            id: 'sync-now',
+            label: { key: 'sync.nowTitle', fallback: 'Sync now' },
+            run: () => this.forceSync(),
+        }];
+    }
+
+    /** Pause rides on the running row; the SSE progress handler reuses it. */
+    _syncPauseAction() {
+        return {
+            id: 'pause',
+            label: { key: 'sync.pauseTitle', fallback: 'Pause sync' },
+            run: () => this.pauseSync(),
+        };
+    }
+
+    /** The island entry for a sync status; the poll carries no percentage. */
+    _syncIslandEntry(syncStatus) {
+        const actions = this._syncActions(syncStatus);
+        if (syncStatus.is_paused || !syncStatus.is_running) {
+            return { state: 'ready', text: { key: 'sync.status.paused', fallback: 'Paused' }, actions };
+        }
+        switch (syncStatus.status) {
+            case 'syncing':
+                return { state: 'busy', progress: 'unknown', text: { key: 'sync.status.syncing', fallback: 'Syncing' }, actions };
+            case 'pending':
+                return { state: 'ready', text: { key: 'sync.status.pending', fallback: 'Pending' }, actions };
+            case 'error':
+                return { state: 'error', text: { key: 'sync.status.error', fallback: 'Error' }, actions };
+            default:
+                return { state: 'ready', text: { key: 'sync.status.synced', fallback: 'Synced' }, actions };
+        }
+    }
+
+    /**
+     * Report the scheduled delta-sync cycles to the status island as their own
+     * source, named after the panel they belong to.
+     *
+     * The island shows one state per source, while the delta-sync panel prints a
+     * peer's error line next to the server's own verdict. So the island keys its
+     * `error` on `peer.health`, the verdict the server already computed
+     * (`_overall_sync_status` in consolidation/scheduler.py): `incomplete` means the
+     * memories synced and only the ontology backlog is retried next cycle, so it is
+     * not a failure a reader has to act on (#2003).
+     *
+     * There is no progress and no percentage: the server announces a cycle only once
+     * it has ended. A cycle that is still running is shown as "Syncing" rather than
+     * as the "Pending" a peer without a first cycle gets, because `last_cycle_at` is
+     * reset while a cycle runs and "Pending" would misdescribe it.
+     */
+    _reportDeltaSyncStatus(delta) {
+        if (!this.statusIsland) return;
+        const peers = delta?.peers || [];
+        if (!delta?.configured || !peers.length) {
+            // No peers configured means nothing to report; a source that is gone is cleared.
+            this.statusIsland.clear('delta-sync');
+            return;
+        }
+        this._deltaSyncPeers = peers;
+        const entry = this._deltaSyncIslandEntry(peers, delta.enabled === false);
+        const current = this.statusIsland.get?.('delta-sync') || null;
+        // The poll runs every ten seconds and must not replace the confirmation the
+        // completed-cycle event reported a moment earlier. Only the plain "Synced"
+        // entry is held back: "Incomplete", "Syncing" and "Pending" have to be able to
+        // correct a confirmation that a single peer's completion produced (#2003).
+        if (entry.state === 'ready' && entry.text.key === 'sync.status.synced' && current?.state === 'success') {
+            // Keep the confirmation on screen, but refresh what it will step back to: the
+            // settle was computed from the peers of the poll that reported it, which may
+            // have caught a cycle still running. Re-reporting the same text updates the
+            // settle without restarting the five-second timer (#2003).
+            this.statusIsland.report('delta-sync', {
+                state: 'success',
+                label: current.label || { key: 'sync.deltaSync', fallback: 'Delta sync' },
+                text: current.text,
+                settle: this._deltaSyncSettle(peers),
+            });
+            return;
+        }
+        this.statusIsland.report('delta-sync', {
+            ...entry,
+            label: { key: 'sync.deltaSync', fallback: 'Delta sync' },
+        });
+    }
+
+    /** The island entry for the delta-sync peers, in order of what a reader needs first. */
+    _deltaSyncIslandEntry(peers, disabled) {
+        const failed = peers.find((peer) => peer.health === 'error');
+        if (failed) {
+            // No dismiss: the next poll would report the same error again a few seconds
+            // later, so closing it would only look like it worked (#2003).
+            return {
+                state: 'error',
+                text: {
+                    key: 'sync.deltaSync.failed',
+                    fallback: 'Delta sync failed with {peer}',
+                    vars: { peer: failed.peer_id },
+                },
+            };
+        }
+        // Peers configured but the schedule off: no cycle is coming, so "Pending" would
+        // wait for something that never runs.
+        if (disabled) {
+            return { state: 'ready', text: { key: 'sync.status.disabled', fallback: 'Disabled' } };
+        }
+        if (peers.some((peer) => peer.health === 'syncing')) {
+            return { state: 'ready', text: { key: 'sync.status.syncing', fallback: 'Syncing' } };
+        }
+        if (peers.some((peer) => peer.health === 'incomplete')) {
+            return { state: 'ready', text: { key: 'sync.status.incomplete', fallback: 'Incomplete' } };
+        }
+        // A peer that has not finished a cycle yet is not "synced".
+        if (peers.every((peer) => peer.last_cycle_at)) {
+            return { state: 'ready', text: { key: 'sync.status.synced', fallback: 'Synced' } };
+        }
+        return { state: 'ready', text: { key: 'sync.status.pending', fallback: 'Pending' } };
+    }
+
+    /**
      * Check hybrid backend sync status
      */
-    async checkSyncStatus() {
-        // Skip UI updates during force sync to prevent periodic polling from overwriting the syncing state
-        if (this._isForceSyncing) {
+    async checkSyncStatus(force = false) {
+        // Skip UI updates during force sync to prevent periodic polling from overwriting the syncing state.
+        // An explicit pause/resume must still refresh the row while the force request is in flight.
+        if (this._isForceSyncing && !force) {
             return;
         }
 
         try {
             const syncStatus = await this.apiCall('/sync/status');
             this.updateDeltaSyncStatus(syncStatus.delta_sync);
-
-            // Get compact sync control element
-            const syncControl = document.getElementById('syncControl');
-            if (!syncControl) {
-                console.warn('Sync control element not found');
-                return;
-            }
-
-            if (!syncStatus.is_hybrid) {
-                syncControl.style.display = 'none';
-                return;
-            }
-
-            // Show sync control for hybrid mode
-            syncControl.style.display = 'block';
-
-            // Update sync status UI elements
-            const statusText = document.getElementById('syncStatusText');
-            const syncProgress = document.getElementById('syncProgress');
-            const pauseButton = document.getElementById('pauseSyncButton');
-            const resumeButton = document.getElementById('resumeSyncButton');
-            const syncButton = document.getElementById('forceSyncButton');
-
-            // Update pause/resume button visibility based on running state
-            const isPaused = syncStatus.is_paused || !syncStatus.is_running;
-
-            // Attach event listeners if not already attached
-            if (pauseButton && !pauseButton._listenerAttached) {
-                pauseButton.addEventListener('click', () => {
-                    this.pauseSync();
-                });
-                pauseButton._listenerAttached = true;
-            }
-            if (resumeButton && !resumeButton._listenerAttached) {
-                resumeButton.addEventListener('click', () => {
-                    this.resumeSync();
-                });
-                resumeButton._listenerAttached = true;
-            }
-            if (syncButton && !syncButton._listenerAttached) {
-                syncButton.addEventListener('click', () => {
-                    this.forceSync();
-                });
-                syncButton._listenerAttached = true;
-            }
-
-            if (pauseButton) {
-                pauseButton.style.display = isPaused ? 'none' : 'flex';
-            }
-            if (resumeButton) {
-                resumeButton.style.display = isPaused ? 'flex' : 'none';
-            }
-
-            // Determine status and update UI (dot color is handled by CSS classes)
-            if (isPaused) {
-                statusText.textContent = this.t('sync.status.paused', 'Paused');
-                syncProgress.textContent = '';
-                syncControl.className = 'sync-control-compact paused';
-                if (syncButton) syncButton.disabled = true;
-            } else if (syncStatus.status === 'syncing') {
-                statusText.textContent = this.t('sync.status.syncing', 'Syncing');
-                syncProgress.textContent = syncStatus.operations_pending > 0 ? this.t('sync.pendingOps', '{count} pending', { count: syncStatus.operations_pending }) : '';
-                syncControl.className = 'sync-control-compact syncing';
-                if (syncButton) syncButton.disabled = true;
-            } else if (syncStatus.status === 'pending') {
-                statusText.textContent = this.t('sync.status.pending', 'Pending');
-                syncProgress.textContent = this.t('sync.opsCount', '{count} ops', { count: syncStatus.operations_pending });
-                syncControl.className = 'sync-control-compact pending';
-                if (syncButton) syncButton.disabled = false;
-            } else if (syncStatus.status === 'error') {
-                statusText.textContent = this.t('sync.status.error', 'Error');
-                syncProgress.textContent = this.t('sync.failedCount', '{count} failed', { count: syncStatus.operations_failed });
-                syncControl.className = 'sync-control-compact error';
-                if (syncButton) syncButton.disabled = false;
-            } else {
-                // synced status
-                statusText.textContent = this.t('sync.status.synced', 'Synced');
-                syncProgress.textContent = '';
-                syncControl.className = 'sync-control-compact synced';
-                if (syncButton) syncButton.disabled = false;
-            }
-
+            this._reportDeltaSyncStatus(syncStatus.delta_sync);
+            this._reportSyncStatus(syncStatus);
+            // The SSE progress handler rides on this to keep its pause action current.
+            this._lastSyncStatus = syncStatus;
         } catch (error) {
             this._stopSyncCountdown();
             console.error('Error checking sync status:', error);
@@ -2030,9 +2394,7 @@ class MemoryDashboard {
                 deltaControl.className = 'sync-control-compact delta-sync-control error';
                 document.getElementById('deltaSyncStatus').textContent = this.t('sync.statusUnavailable', 'Status unavailable');
             }
-            // Hide sync control on error (likely not hybrid mode)
-            const syncControl = document.getElementById('syncControl');
-            if (syncControl) syncControl.style.display = 'none';
+
         }
     }
 
@@ -2210,17 +2572,6 @@ class MemoryDashboard {
             if (result.success) {
                 this.showToast(this.t('toast.syncPaused', 'Sync paused'), 'success');
 
-                // Update UI immediately using API response data
-                const pauseButton = document.getElementById('pauseSyncButton');
-                const resumeButton = document.getElementById('resumeSyncButton');
-                const statusText = document.getElementById('syncStatusText');
-                const syncControl = document.getElementById('syncControl');
-
-                if (pauseButton) pauseButton.style.display = 'none';
-                if (resumeButton) resumeButton.style.display = 'flex';
-                if (statusText) statusText.textContent = this.t('sync.status.paused', 'Paused');
-                if (syncControl) syncControl.className = 'sync-control-compact paused';
-
                 // Small delay to allow backend state to propagate before checking status
                 await new Promise(resolve => setTimeout(resolve, 200));
             } else {
@@ -2229,7 +2580,7 @@ class MemoryDashboard {
                     'error'
                 );
             }
-            await this.checkSyncStatus();
+            await this.checkSyncStatus(true);
         } catch (error) {
             console.error('Error pausing sync:', error);
             this.showToast(this.t('toast.syncPauseFail', 'Failed to pause sync'), 'error');
@@ -2245,17 +2596,6 @@ class MemoryDashboard {
             if (result.success) {
                 this.showToast(this.t('toast.syncResumed', 'Sync resumed'), 'success');
 
-                // Update UI immediately using API response data
-                const pauseButton = document.getElementById('pauseSyncButton');
-                const resumeButton = document.getElementById('resumeSyncButton');
-                const statusText = document.getElementById('syncStatusText');
-                const syncControl = document.getElementById('syncControl');
-
-                if (pauseButton) pauseButton.style.display = 'flex';
-                if (resumeButton) resumeButton.style.display = 'none';
-                if (statusText) statusText.textContent = this.t('sync.status.synced', 'Synced');
-                if (syncControl) syncControl.className = 'sync-control-compact synced';
-
                 // Small delay to allow backend state to propagate before checking status
                 await new Promise(resolve => setTimeout(resolve, 200));
             } else {
@@ -2264,7 +2604,7 @@ class MemoryDashboard {
                     'error'
                 );
             }
-            await this.checkSyncStatus();
+            await this.checkSyncStatus(true);
         } catch (error) {
             console.error('Error resuming sync:', error);
             this.showToast(this.t('toast.syncResumeFail', 'Failed to resume sync'), 'error');
@@ -2323,35 +2663,71 @@ class MemoryDashboard {
     /**
      * Create a backup manually
      */
+    /** Report one backup run to the status island as the "Backup" source. */
+    _reportBackup(entry) {
+        this._reportOperation('backup', { ...entry, label: { key: 'island.source.backup', fallback: 'Backup' } });
+    }
+
     async createBackup() {
+        this._clearOperationError('backup');
         const backupButton = document.getElementById('backupNowButton');
         if (backupButton) backupButton.disabled = true;
 
+        // The run reports to the header's status island, which the Settings modal
+        // covers (modal-overlay sits above the header): close the modal first so
+        // progress, the result and the retry action stay visible.
+        this._revealOperationStatus();
+
+        // The request answers only when the backup is written; until then the island
+        // shows the run as busy without a percentage (the server sends no progress).
+        this._reportBackup({
+            state: 'busy',
+            text: { key: 'toast.backupCreating', fallback: 'Creating backup...' },
+            progress: 'unknown',
+        });
+
+        const retry = {
+            id: 'retry',
+            label: { key: 'island.action.retry', fallback: 'Retry' },
+            run: () => this.createBackup(),
+        };
+
         try {
-            this.showToast(this.t('toast.backupCreating', 'Creating backup...'), 'info');
             const result = await this.apiCall('/backup/now', 'POST');
 
             if (result.success) {
                 const sizeMB = (result.size_bytes / 1024 / 1024).toFixed(2);
-                this.showToast(
-                    this.t('toast.backupCreated', 'Backup created: {name} ({size} MB)', {
-                        name: result.filename,
-                        size: sizeMB
-                    }),
-                    'success'
-                );
+                this._reportBackup({
+                    state: 'success',
+                    text: {
+                        key: 'toast.backupCreated',
+                        fallback: 'Backup created: {name} ({size} MB)',
+                        vars: { name: result.filename, size: sizeMB },
+                    },
+                });
             } else {
-                this.showToast(
-                    this.t('toast.backupFailedWithReason', 'Backup failed: {reason}', { reason: result.error }),
-                    'error'
-                );
+                this._reportBackup({
+                    state: 'error',
+                    text: {
+                        key: 'toast.backupFailedWithReason',
+                        fallback: 'Backup failed: {reason}',
+                        vars: { reason: result.error },
+                    },
+                    dismissible: true,
+                    actions: [retry],
+                });
             }
 
             await this.checkBackupStatus();
 
         } catch (error) {
             console.error('Error creating backup:', error);
-            this.showToast(this.t('toast.backupFailed', 'Failed to create backup'), 'error');
+            this._reportBackup({
+                state: 'error',
+                text: { key: 'toast.backupFailed', fallback: 'Failed to create backup' },
+                dismissible: true,
+                actions: [retry],
+            });
         } finally {
             if (backupButton) backupButton.disabled = false;
         }
@@ -2471,29 +2847,26 @@ class MemoryDashboard {
      * Manually force sync to Cloudflare
      */
     async forceSync() {
-        const syncButton = document.getElementById('forceSyncButton');
-        const originalText = syncButton.innerHTML;
+        // One force request at a time: a second one would repeat the work, and
+        // whichever finished first would clear the flag under the other.
+        if (this._isForceSyncing) return;
+        // Also keeps periodic polling from overwriting the row during the request.
+        this._isForceSyncing = true;
+        this._clearOperationError('sync-request');
 
         try {
             // Check if sync was paused before force sync
             const statusBefore = await this.apiCall('/sync/status');
             const wasPaused = statusBefore.is_paused;
 
-            // Set flag to prevent periodic polling from overwriting UI during force sync
-            this._isForceSyncing = true;
-
-            // Disable button and show loading state (just egg timer, no text - widget shows "Syncing")
-            syncButton.disabled = true;
-            syncButton.innerHTML = '<span class="sync-button-icon">⏳</span>';
-
-            // IMMEDIATELY update sync control widget to show syncing state
-            const statusText = document.getElementById('syncStatusText');
-            const syncProgress = document.getElementById('syncProgress');
-            const syncControl = document.getElementById('syncControl');
-
-            if (statusText) statusText.textContent = this.t('sync.status.syncing', 'Syncing');
-            if (syncProgress) syncProgress.textContent = statusBefore.operations_pending > 0 ? this.t('sync.pendingOps', '{count} pending', { count: statusBefore.operations_pending }) : '';
-            if (syncControl) syncControl.className = 'sync-control-compact syncing';
+            // The island owns the feedback now: show the run at once, since a force
+            // sync may finish without a single SSE progress event.
+            this._reportSync({
+                state: 'busy',
+                text: { key: 'sync.status.syncing', fallback: 'Syncing' },
+                progress: 'unknown',
+                actions: [this._syncPauseAction()],
+            });
 
             // Show toast when sync starts
             this.showToast(this.t('toast.syncStarting', 'Starting sync...'), 'info');
@@ -2519,25 +2892,23 @@ class MemoryDashboard {
                     await this.apiCall('/sync/pause', 'POST');
                 }
             } else {
-                this.showToast(
-                    this.t('toast.syncFailedWithReason', 'Sync failed: {reason}', { reason: result.message }),
-                    'error'
+                this._reportOperationError(
+                    'sync-request',
+                    { key: 'toast.syncFailedWithReason', fallback: 'Sync failed: {reason}', vars: { reason: result.message } },
+                    { key: 'island.source.sync', fallback: 'Cloud sync' }
                 );
             }
 
         } catch (error) {
             console.error('Error forcing sync:', error);
-            this.showToast(
-                this.t('toast.syncForceFailed', 'Failed to force sync: {reason}', { reason: error.message }),
-                'error'
+            this._reportOperationError(
+                'sync-request',
+                { key: 'toast.syncForceFailed', fallback: 'Failed to force sync: {reason}', vars: { reason: error.message } },
+                { key: 'island.source.sync', fallback: 'Cloud sync' }
             );
         } finally {
             // Clear flag to allow periodic polling to resume
             this._isForceSyncing = false;
-
-            // Re-enable button
-            syncButton.disabled = false;
-            syncButton.innerHTML = originalText;
 
             // Refresh sync status immediately
             await this.checkSyncStatus();
@@ -2821,7 +3192,6 @@ class MemoryDashboard {
         if (!query.trim()) return;
 
         this.switchView('search');
-        this.setLoading(true);
 
         try {
             const results = await this.searchMemories(query);
@@ -2831,8 +3201,6 @@ class MemoryDashboard {
         } catch (error) {
             console.error('Search error:', error);
             this.showToast(this.t('toast.searchFailed', 'Search failed'), 'error');
-        } finally {
-            this.setLoading(false);
         }
     }
 
@@ -3099,53 +3467,22 @@ class MemoryDashboard {
             let successMessage;
 
             if (this.editingMemory) {
-                // Smart update: check if only metadata changed vs content changes
                 const originalContentHash = this.editingMemory.content_hash;
-                const contentChanged = this.editingMemory.content !== payload.content;
-
-
-                if (!contentChanged) {
-                    // Only metadata (tags, type, metadata) changed - use PUT endpoint
-                    const updatePayload = {
-                        tags: payload.tags,
-                        memory_type: payload.memory_type,
-                        metadata: payload.metadata
-                    };
-
-                    response = await this.apiCall(`/memories/${originalContentHash}`, 'PUT', updatePayload);
-                    successMessage = this.t('toast.memoryUpdatedSuccess', 'Memory updated successfully');
-                } else {
-                    // Content changed - use create-delete approach (but with proper error handling)
-
-                    try {
-                        // Step 1: Create updated memory first
-                        response = await this.apiCall('/memories', 'POST', payload);
-
-                        // CRITICAL: Only proceed with deletion if creation actually succeeded
-                        if (response.success) {
-                            successMessage = this.t('toast.memoryUpdatedSuccess', 'Memory updated successfully');
-
-                            try {
-                                // Step 2: Delete original memory (only after successful creation)
-                                const deleteResponse = await this.apiCall(`/memories/${originalContentHash}`, 'DELETE');
-                            } catch (deleteError) {
-                                console.error('Failed to delete original memory after creating new version:', deleteError);
-                                this.showToast(
-                                    this.t('toast.duplicateMemoryWarning', 'Memory updated, but original version still exists. You may need to manually delete the duplicate.'),
-                                    'warning'
-                                );
-                            }
-                        } else {
-                            // Creation failed - do NOT delete original memory
-                            console.error('Creation failed:', response.message);
-                            throw new Error(`Failed to create updated memory: ${response.message}`);
-                        }
-                    } catch (createError) {
-                        // CREATE failed - original memory intact, no cleanup needed
-                        console.error('Failed to create updated memory:', createError);
-                        throw new Error(`Failed to update memory: ${createError.message}`);
-                    }
+                const updatePayload = {
+                    tags: payload.tags,
+                    memory_type: payload.memory_type,
+                    metadata: payload.metadata
+                };
+                // The form trims content, so outer whitespace alone is not an edit.
+                if (this.editingMemory.content.trim() !== payload.content) {
+                    updatePayload.content = payload.content;
                 }
+
+                response = await this.apiCall(`/memories/${originalContentHash}`, 'PUT', updatePayload);
+                if (!response.success) {
+                    throw new Error(response.message || 'Failed to update memory');
+                }
+                successMessage = this.t('toast.memoryUpdatedSuccess', 'Memory updated successfully');
             } else {
                 // Create new memory
                 response = await this.apiCall('/memories', 'POST', payload);
@@ -3189,6 +3526,97 @@ class MemoryDashboard {
     }
 
     /**
+     * Build a shareable deep link for a memory (?memory=<content_hash>).
+     * Starts from the current URL so the origin, path and other params are kept.
+     * `store` is carried only when the memory was loaded from that store: the
+     * page's own ?store= says nothing about where a list-opened memory lives.
+     */
+    getMemoryUrl(contentHash, store = null) {
+        const url = new URL(window.location.href);
+        url.searchParams.set('memory', contentHash);
+        if (store) {
+            url.searchParams.set('store', store);
+        } else {
+            url.searchParams.delete('store');
+        }
+        // Drop the hash: the app doesn't use it for routing, and a stale
+        // anchor could scroll or confuse the recipient's page.
+        url.hash = '';
+        return url.toString();
+    }
+
+    getMemoryIdFromUrl() {
+        return new URL(window.location.href).searchParams.get('memory');
+    }
+
+    /**
+     * Remove ?memory= from the address after the details modal closes.
+     */
+    clearMemoryUrl() {
+        if (!this.getMemoryIdFromUrl()) return;
+        if (history.state && history.state.pushed) {
+            // We pushed this entry in showMemoryDetails: return to the preceding state
+            history.back();
+        } else {
+            // Opened from a pasted link: no earlier in-app entry, so just strip the param
+            const url = new URL(window.location.href);
+            url.searchParams.delete('memory');
+            history.replaceState(null, '', url.toString());
+        }
+    }
+
+    /**
+     * Open the memory named by ?memory= (deep link, refresh, Back/Forward).
+     */
+    async openMemoryFromUrl() {
+        const id = this.getMemoryIdFromUrl();
+        if (!id) return;
+
+        // The address can change while the request is in flight (Back/Forward):
+        // only act on the result if it still matches the current URL.
+        const isCurrent = () => this.getMemoryIdFromUrl() === id;
+
+        try {
+            // Honor a non-default store carried in the page URL (e.g. ?store=work&memory=<hash>)
+            const store = new URL(window.location.href).searchParams.get('store');
+            const query = store ? `?store=${encodeURIComponent(store)}` : '';
+            const memory = await this.apiCall(`/memories/${encodeURIComponent(id)}${query}`);
+            if (!isCurrent()) return;
+            this._pendingMemoryStore = store; // tell showMemoryDetails which store this came from
+            this.showMemoryDetails(memory);
+        } catch (error) {
+            if (!isCurrent()) return; // a stale failure must not touch a newer URL
+
+            // Keep the URL on auth failures so the link survives sign-in
+            if (error.status === 401) return;
+
+            if (error.status === 404) {
+                this.showToast(this.t('toast.memoryNotFound', 'This memory could not be found. It may have been deleted or edited.'), 'warning');
+            } else {
+                this.showToast(this.t('toast.memoryLoadFailed', 'Failed to load memory'), 'error');
+            }
+            // Drop the dead param so the address matches what's on screen
+            const url = new URL(window.location.href);
+            url.searchParams.delete('memory');
+            history.replaceState(null, '', url.toString());
+        }
+    }
+
+    /**
+     * Back/Forward support for memory deep links.
+     */
+    setupMemoryDeepLinks() {
+        window.addEventListener('popstate', () => {
+            if (!this.authState.initComplete) return;
+            const modal = document.getElementById('memoryModal');
+            if (this.getMemoryIdFromUrl()) {
+                this.openMemoryFromUrl();
+            } else if (modal && modal.classList.contains('active')) {
+                this.closeModal(modal, { updateUrl: false });
+            }
+        });
+    }
+    /**
      * Show memory details in modal
      */
     showMemoryDetails(memory) {
@@ -3203,10 +3631,28 @@ class MemoryDashboard {
         document.getElementById('editMemoryBtn').onclick = () => this.editMemory(memory);
         document.getElementById('deleteMemoryBtn').onclick = () => this.deleteMemory(memory);
         document.getElementById('shareMemoryBtn').onclick = () => this.shareMemory(memory);
+        const copyBtn = document.getElementById('copyMemoryContentBtn');
+        if (copyBtn) copyBtn.onclick = () => this.copyMemoryContent(memory);
 
         this.openModal(modal);
-    }
+        // Store this memory came from: only set by openMemoryFromUrl, otherwise the default store
+        this.openMemoryStore = this._pendingMemoryStore || null;
+        this._pendingMemoryStore = null;
 
+        // Make the open memory addressable (skip if the URL already points at it)
+        const id = memory.content_hash;
+        const current = this.getMemoryIdFromUrl();
+        if (current !== id) {
+            const url = this.getMemoryUrl(id, this.openMemoryStore);
+            if (current) {
+                // Another memory is already in the address: swap it in place, so history
+                // never holds two memory entries in a row (closing would reopen the first).
+                history.replaceState({ memory: id, pushed: !!(history.state && history.state.pushed) }, '', url);
+            } else {
+                history.pushState({ memory: id, pushed: true }, '', url);
+            }
+        }
+    }
     /**
      * Render memory details HTML
      */
@@ -3361,28 +3807,38 @@ class MemoryDashboard {
      * Share memory
      */
     shareMemory(memory) {
-        // Create shareable data
-        const shareData = {
+        const link = this.getMemoryUrl(memory.content_hash, this.openMemoryStore);
+
+        if (navigator.share) {
+            navigator.share({
+                title: this.t('modal.memoryDetails.shareTitle', 'Memory from MCP Memory Service'),
+                url: link
+            }).catch(err => {
+                if (err.name === 'AbortError') return; // user dismissed the share sheet
+                this.copyMemoryLink(link);
+            });
+        } else {
+            this.copyMemoryLink(link);
+        }
+    }
+
+    copyMemoryLink(link) {
+        navigator.clipboard.writeText(link).then(() => {
+            this.showToast(this.t('toast.linkCopied', 'Memory link copied to clipboard'), 'success');
+        }).catch(err => {
+            console.error('Could not copy link: ', err);
+            this.showToast(this.t('toast.copyFailed', 'Failed to copy to clipboard'), 'error');
+        });
+    }
+
+    copyMemoryContent(memory) {
+        this.fallbackShare({
             content: memory.content,
             tags: memory.tags || [],
             type: memory.memory_type || 'note',
             created: new Date(memory.created_at * 1000).toISOString(),
             id: memory.content_hash
-        };
-
-        // Try to use Web Share API if available
-        if (navigator.share) {
-            navigator.share({
-                title: this.t('modal.memoryDetails.shareTitle', 'Memory from MCP Memory Service'),
-                text: memory.content,
-                url: window.location.href
-            }).catch(err => {
-                // Share API failed, fall back to clipboard
-                this.fallbackShare(shareData);
-            });
-        } else {
-            this.fallbackShare(shareData);
-        }
+        });
     }
 
     /**
@@ -3403,6 +3859,7 @@ class MemoryDashboard {
      * Handle data export
      */
     async handleExportData() {
+        this._clearOperationError('export');
         try {
         this.showToast(this.t('toast.exportPreparing', 'Preparing export...'), 'info');
 
@@ -3461,7 +3918,11 @@ class MemoryDashboard {
             );
         } catch (error) {
             console.error('Export error:', error);
-            this.showToast(this.t('toast.exportFailed', 'Failed to export data'), 'error');
+            this._reportOperationError(
+                'export',
+                { key: 'toast.exportFailed', fallback: 'Failed to export data' },
+                { key: 'actions.exportData', fallback: 'Export Data' }
+            );
         }
     }
 
@@ -3528,9 +3989,11 @@ class MemoryDashboard {
                 // Remove button
                 const removeBtn = groupEl.querySelector('.btn-remove');
                 if (removeBtn) {
+                    // A re-render during a removal must not hand out a fresh, enabled button.
+                    this._trackRemovalButton(group.upload_id, removeBtn);
                     removeBtn.addEventListener('click', async (e) => {
                         e.stopPropagation();
-                        await this.removeDocument(group.upload_id, group.source_file);
+                        await this.removeDocument(group.upload_id, group.source_file, removeBtn);
                         // removeDocument() already handles view refresh
                     });
                 }
@@ -4076,7 +4539,7 @@ class MemoryDashboard {
                     text: text('status.disconnected', 'Disconnected'),
                     actions: this.authState.requiresAuth && !this.authState.isAuthenticated ? [] : [{
                         id: 'reconnect',
-                        label: text('analytics.refresh', 'Refresh'),
+                        label: text('island.reconnect', 'Reconnect'),
                         run: () => this.setupSSE(),
                     }],
                 };
@@ -4088,6 +4551,7 @@ class MemoryDashboard {
             default:
                 entry = { state: 'error', text: text('status.unknown', 'Unknown') };
         }
+        entry.label = text('island.source.connection', 'Live updates');
         // A connection failure is not dismissible: it ends with the next report of this source.
         this.statusIsland.report('connection', entry);
     }
@@ -4135,7 +4599,9 @@ class MemoryDashboard {
         // Handle 401 responses
         if (response.status === 401) {
             this.handleAuthFailure();
-            throw new Error(this.t('error.authRequired', 'Authentication required'));
+            const authError = new Error(this.t('error.authRequired', 'Authentication required'));
+            authError.status = 401;
+            throw authError;
         }
 
         if (!response.ok) {
@@ -4250,6 +4716,7 @@ class MemoryDashboard {
             // Load dashboard data
             await this.loadVersion();
             await this.loadDashboardData();
+            await this.openMemoryFromUrl();
             this.checkSyncStatus();
             this.startSyncStatusMonitoring();
             this.showToast(this.t('toast.authSuccess', 'Authentication successful'), 'success');
@@ -4387,6 +4854,7 @@ class MemoryDashboard {
             return;
         }
 
+        this._clearOperationError('server-update');
         const actionStatus = document.getElementById('serverActionStatus');
         const actionText = document.getElementById('serverActionText');
 
@@ -4410,14 +4878,24 @@ class MemoryDashboard {
             // substring-matching the message — error wording can change
             // between releases and gets translated, status codes don't.
             if (error.status === 409) {
-                this.showToast(this.t('modal.settings.server.updateBlocked', 'Update blocked: {error}', { error: msg }), 'error');
+                // Keep Settings visible while the force retry reports progress.
+                // Only close it to reveal a persistent final/declined error.
                 if (confirm(this.t('modal.settings.server.confirmForcePull', 'The server has uncommitted local changes that will block the pull.\n\n{error}\n\nForce-pull anyway? (Local changes may be overwritten.)', { error: msg }))) {
                     return this.updateAndRestart(true);
                 }
+                this._reportOperationError(
+                    'server-update',
+                    { key: 'modal.settings.server.updateBlocked', fallback: 'Update blocked: {error}', vars: { error: msg } },
+                    { key: 'modal.settings.tabs.server', fallback: 'Server' }
+                );
                 return;
             }
 
-            this.showToast(this.t('modal.settings.server.updateFailed', 'Update failed: {error}', { error: msg }), 'error');
+            this._reportOperationError(
+                'server-update',
+                { key: 'modal.settings.server.updateFailed', fallback: 'Update failed: {error}', vars: { error: msg } },
+                { key: 'modal.settings.tabs.server', fallback: 'Server' }
+            );
         }
     }
 
@@ -4430,6 +4908,7 @@ class MemoryDashboard {
             return;
         }
 
+        this._clearOperationError('server-restart');
         try {
             const data = await this.apiCall('/server/restart', 'POST', { confirm: true });
             this.showRestartOverlay(data.pre_restart_pid, data.pre_restart_version);
@@ -4438,7 +4917,11 @@ class MemoryDashboard {
             if (error.message && error.message.includes('fetch')) {
                 this.showRestartOverlay(null, null);
             } else {
-                this.showToast(this.t('modal.settings.server.restartFailed', 'Restart failed: {error}', { error: error.message }), 'error');
+                this._reportOperationError(
+                    'server-restart',
+                    { key: 'modal.settings.server.restartFailed', fallback: 'Restart failed: {error}', vars: { error: error.message } },
+                    { key: 'modal.settings.tabs.server', fallback: 'Server' }
+                );
             }
         }
     }
@@ -4560,23 +5043,14 @@ class MemoryDashboard {
         }
     }
 
-    closeModal(modal) {
+    closeModal(modal, { updateUrl = true } = {}) {
+        const wasActive = modal.classList.contains('active');
         modal.classList.remove('active');
         document.body.style.overflow = '';
-    }
 
-    /**
-     * Loading state management
-     */
-    setLoading(loading) {
-        this.isLoading = loading;
-        const indicator = document.getElementById('loadingOverlay');
-        if (indicator) {
-            if (loading) {
-                indicator.classList.remove('hidden');
-            } else {
-                indicator.classList.add('hidden');
-            }
+        // Closing the details modal also restores the address (only once per open)
+        if (wasActive && updateUrl && modal.id === 'memoryModal') {
+            this.clearMemoryUrl();
         }
     }
 
@@ -4585,7 +5059,6 @@ class MemoryDashboard {
      */
     async viewDocumentMemory(uploadId) {
         try {
-            this.setLoading(true);
             const response = await this.apiCall(`/documents/search-content/${uploadId}`);
 
             if (response.status === 'success' || response.status === 'partial') {
@@ -4647,8 +5120,6 @@ class MemoryDashboard {
         } catch (error) {
             console.error('Error viewing document memory:', error);
             this.showToast(this.t('toast.errorLoadingDocumentMemories', 'Error loading document memories'), 'error');
-        } finally {
-            this.setLoading(false);
         }
     }
 
@@ -4665,16 +5136,34 @@ class MemoryDashboard {
     /**
      * Remove document and its memories
      */
-    async removeDocument(uploadId, filename) {
+    async removeDocument(uploadId, filename, button = null) {
         console.log('removeDocument called with:', { uploadId, filename, currentView: this.currentView });
+
+        // One removal per upload: a second click after a re-render (Dashboard or
+        // Documents) must not start another DELETE, and it must not clear the island
+        // row that the running removal owns.
+        if (this._pendingRemovals.has(uploadId)) {
+            console.log('Removal already in flight for:', uploadId);
+            return;
+        }
 
         if (!confirm(this.t('documents.removeConfirm', 'Remove "{filename}" and all its memory chunks?\n\nThis action cannot be undone.', { filename }))) {
             console.log('User cancelled removal');
             return;
         }
 
+        this._clearOperationError(`document-remove-${uploadId}`);
+        this._pendingRemovals.add(uploadId);
+        this._pendingRemovalButtons.set(uploadId, button);
+        // No page overlay: the island shows the removal, the button shows it is running.
+        if (button) button.disabled = true;
+        this._reportOperation(`document-remove-${uploadId}`, {
+            state: 'busy',
+            progress: 'unknown',
+            label: { fallback: filename },
+            text: { key: 'island.document.removing', fallback: 'Removing document' },
+        });
         try {
-            this.setLoading(true);
             console.log('Making DELETE request to:', `/documents/remove/${uploadId}`);
 
             const response = await this.apiCall(`/documents/remove/${uploadId}`, 'DELETE');
@@ -4689,6 +5178,7 @@ class MemoryDashboard {
                     }),
                     'success'
                 );
+                this.statusIsland?.clear(`document-remove-${uploadId}`);
                 // Refresh the current view (Dashboard or Documents tab)
                 console.log('Refreshing view:', this.currentView);
                 if (this.currentView === 'dashboard') {
@@ -4698,15 +5188,39 @@ class MemoryDashboard {
                 }
             } else {
                 console.error('Removal failed with response:', response);
-                this.showToast(this.t('toast.removeDocumentFailed', 'Failed to remove document'), 'error');
+                this._reportOperationError(
+                    `document-remove-${uploadId}`,
+                    { key: 'toast.removeDocumentFailed', fallback: 'Failed to remove document' },
+                    { fallback: filename }
+                );
             }
         } catch (error) {
             console.error('Error removing document:', error);
             console.error('Error stack:', error.stack);
-            this.showToast(this.t('toast.errorRemovingDocument', 'Error removing document'), 'error');
+            this._reportOperationError(
+                `document-remove-${uploadId}`,
+                { key: 'toast.errorRemovingDocument', fallback: 'Error removing document' },
+                { fallback: filename }
+            );
         } finally {
-            this.setLoading(false);
+            // A re-render while the request ran replaced the button we were handed;
+            // re-enable the one that is on screen now so a failed removal can be
+            // retried without waiting for the next render.
+            const current = this._pendingRemovalButtons.get(uploadId) || button;
+            this._pendingRemovals.delete(uploadId);
+            this._pendingRemovalButtons.delete(uploadId);
+            if (current) current.disabled = false;
         }
+    }
+
+    /**
+     * Track the button that is currently on screen for an upload and keep it
+     * disabled while a removal for that upload is in flight.
+     */
+    _trackRemovalButton(uploadId, button) {
+        if (!button || !uploadId || !this._pendingRemovals.has(uploadId)) return;
+        this._pendingRemovalButtons.set(uploadId, button);
+        button.disabled = true;
     }
 
     /**
@@ -4714,7 +5228,6 @@ class MemoryDashboard {
      */
     async searchDocumentContent(query) {
         try {
-            this.setLoading(true);
             const resultsContainer = document.getElementById('docSearchResults');
             const resultsList = document.getElementById('docSearchResultsList');
             const resultsCount = document.getElementById('docSearchCount');
@@ -4777,8 +5290,65 @@ class MemoryDashboard {
         } catch (error) {
             console.error('Error searching documents:', error);
             this.showToast(this.t('toast.errorPerformingSearch', 'Error performing search'), 'error');
-        } finally {
-            this.setLoading(false);
+        }
+    }
+
+    /** Reveal the header without discarding an unsaved Settings draft. */
+    _revealOperationStatus() {
+        const settingsModal = document.getElementById('settingsModal');
+        if (settingsModal && settingsModal.classList.contains('active')) {
+            // Closing the modal would discard unsaved preference edits, since
+            // openSettingsModal repopulates from this.settings: stash the values
+            // that differ from the saved preferences and restore them the next
+            // time Settings opens. Untouched fields are not stashed, so a newer
+            // choice saved in the meantime (e.g. the header theme toggle) is not
+            // silently overwritten on the next save.
+            const preferenceKeys = { themeSelect: 'theme', viewDensity: 'viewDensity', previewLines: 'previewLines' };
+            const draft = {};
+            Object.entries(preferenceKeys).forEach(([id, key]) => {
+                const field = document.getElementById(id);
+                if (field && field.value !== String(this.settings[key])) draft[id] = field.value;
+            });
+            this._settingsDraft = Object.keys(draft).length > 0 ? draft : null;
+            this.closeModal(settingsModal);
+        }
+    }
+
+    /** Clear a previous failure only when that operation is explicitly retried. */
+    _clearOperationError(source) {
+        this._operationErrorToasts?.get(source)?.remove();
+        this._operationErrorToasts?.delete(source);
+        try {
+            this.statusIsland?.clear(source);
+        } catch (error) {
+            console.warn('Could not clear operation status:', error);
+        }
+    }
+
+    /** Keep a long operation's failure until dismissal or another attempt. */
+    _reportOperationError(source, text, label) {
+        this._revealOperationStatus();
+        this._reportOperation(source, { state: 'error', text, label, dismissible: true });
+    }
+
+    /** Preserve error feedback even if the optional island could not initialize. */
+    _reportOperation(source, entry) {
+        try {
+            if (this.statusIsland) {
+                this.statusIsland.report(source, entry);
+                // The view guards its own exceptions. A missing model entry means
+                // reporting failed silently, so retain the fallback as well.
+                if (!this.statusIsland.get || this.statusIsland.get(source)) return;
+            }
+        } catch (error) {
+            console.warn('Could not report operation status:', error);
+        }
+        if (entry.state === 'error') {
+            const text = entry.text;
+            this._operationErrorToasts ??= new Map();
+            this._operationErrorToasts.get(source)?.remove();
+            const toast = this.showToast(text.key ? this.t(text.key, text.fallback, text.vars) : text.fallback, 'error', 0);
+            if (toast) this._operationErrorToasts.set(source, toast);
         }
     }
 
@@ -4793,15 +5363,18 @@ class MemoryDashboard {
 
         container.appendChild(toast);
 
-        // Auto-remove after duration
-        setTimeout(() => {
-            toast.remove();
-        }, duration);
+        // A duration of zero keeps long-operation fallback errors until clicked.
+        if (duration > 0) {
+            setTimeout(() => {
+                toast.remove();
+            }, duration);
+        }
 
         // Click to remove
         toast.addEventListener('click', () => {
             toast.remove();
         });
+        return toast;
     }
 
     /**
@@ -4957,23 +5530,43 @@ class MemoryDashboard {
      * Open settings modal
      */
     async openSettingsModal() {
-        const modal = document.getElementById('settingsModal');
+        // Ignore overlapping opens while the first one is loading.
+        if (this._settingsOpening) return;
+        this._settingsOpening = true;
+        try {
+            const modal = document.getElementById('settingsModal');
 
-        // Populate form with current settings
-        document.getElementById('themeSelect').value = this.settings.theme;
-        document.getElementById('viewDensity').value = this.settings.viewDensity;
-        document.getElementById('previewLines').value = this.settings.previewLines;
+            // Populate form with current settings
+            document.getElementById('themeSelect').value = this.settings.theme;
+            document.getElementById('viewDensity').value = this.settings.viewDensity;
+            document.getElementById('previewLines').value = this.settings.previewLines;
 
-        // Reset system info to loading state
-        this.resetSystemInfoLoadingState();
+            // A backup started from Settings closes the modal; unsaved edits stashed
+            // at that point are restored here instead of being lost. The stash is
+            // cleared only once the modal is visible: a second open during the
+            // loading wait below repopulates the form and would otherwise find no
+            // stash to re-apply.
+            if (this._settingsDraft) {
+                Object.entries(this._settingsDraft).forEach(([id, value]) => {
+                    const field = document.getElementById(id);
+                    if (field) field.value = value;
+                });
+            }
 
-        // Load system information and backup status
-        await Promise.all([
-            this.loadSystemInfo(),
-            this.checkBackupStatus()
-        ]);
+            // Reset system info to loading state
+            this.resetSystemInfoLoadingState();
 
-        this.openModal(modal);
+            // Load system information and backup status
+            await Promise.all([
+                this.loadSystemInfo(),
+                this.checkBackupStatus()
+            ]);
+
+            this.openModal(modal);
+            this._settingsDraft = null;
+        } finally {
+            this._settingsOpening = false;
+        }
     }
 
     /**
@@ -5445,7 +6038,7 @@ class MemoryDashboard {
             const providerValue = (provider?.value || 'local').toLowerCase();
             const option = Array.from(providerSelect?.options || []).find(opt => opt.value === providerValue);
             if (providerSelect) {
-                // A provider the dropdown does not offer (e.g. openai-compatible) is left as it is on save
+                // A provider the dropdown does not offer (e.g. gemini set in .env) is left as it is on save
                 providerSelect.disabled = !option;
                 providerSelect.value = providerValue;
             }
@@ -5724,7 +6317,6 @@ class MemoryDashboard {
     }
 
     async ontologyWrite(endpoint, method, body) {
-        this.setLoading(true);
         try {
             await this.apiCall(endpoint, method, body);
             this.showToast(this.t('toast.ontologyUpdated', 'Ontology updated'), 'success');
@@ -5736,8 +6328,6 @@ class MemoryDashboard {
             console.error('Ontology write failed:', error);
             this.showToast(error.message || this.t('toast.operationFailed', 'Operation failed'), 'error');
             return false;
-        } finally {
-            this.setLoading(false);
         }
     }
 
@@ -5930,7 +6520,16 @@ class MemoryDashboard {
             return;
         }
 
-        this.setLoading(true);
+        this._clearOperationError('bulk-delete-tag');
+        // No page overlay: the island shows the deletion, the button shows it is running.
+        const deleteBtn = document.getElementById('deleteByTagBtn');
+        if (deleteBtn) deleteBtn.disabled = true;
+        this._reportOperation('bulk-delete-tag', {
+            state: 'busy',
+            progress: 'unknown',
+            label: { key: 'manage.bulk.deleteTag.title', fallback: 'Delete by Tag' },
+            text: { key: 'manage.bulk.deleting', fallback: 'Deleting memories' },
+        });
         try {
             const result = await this.apiCall('/manage/bulk-delete', 'POST', {
                     tag: tag,
@@ -5939,16 +6538,25 @@ class MemoryDashboard {
 
             if (result.success) {
                 this.showToast(result.message, 'success');
+                this.statusIsland?.clear('bulk-delete-tag');
                 await this.loadManageData(); // Refresh data
                 await this.loadDashboardData(); // Refresh dashboard stats
             } else {
-                this.showToast(result.message || 'Operation failed', 'error');
+                this._reportOperationError(
+                    'bulk-delete-tag',
+                    (result.message ? { fallback: result.message } : { key: 'toast.operationFailed', fallback: 'Operation failed' }),
+                    { key: 'manage.bulk.deleteTag.title', fallback: 'Delete by Tag' }
+                );
             }
         } catch (error) {
             console.error('Bulk delete failed:', error);
-            this.showToast(this.t('toast.bulkDeleteFailed', 'Bulk delete operation failed'), 'error');
+            this._reportOperationError(
+                'bulk-delete-tag',
+                { key: 'toast.bulkDeleteFailed', fallback: 'Bulk delete operation failed' },
+                { key: 'manage.bulk.deleteTag.title', fallback: 'Delete by Tag' }
+            );
         } finally {
-            this.setLoading(false);
+            if (deleteBtn) deleteBtn.disabled = false;
         }
     }
 
@@ -5960,22 +6568,40 @@ class MemoryDashboard {
             return;
         }
 
-        this.setLoading(true);
+        this._clearOperationError('cleanup-duplicates');
+        // No page overlay: the island shows the cleanup, the button shows it is running.
+        const cleanupBtn = document.getElementById('cleanupDuplicatesBtn');
+        if (cleanupBtn) cleanupBtn.disabled = true;
+        this._reportOperation('cleanup-duplicates', {
+            state: 'busy',
+            progress: 'unknown',
+            label: { key: 'manage.bulk.cleanup.title', fallback: 'Cleanup Duplicates' },
+            text: { key: 'manage.bulk.deleting', fallback: 'Deleting memories' },
+        });
         try {
             const result = await this.apiCall('/manage/cleanup-duplicates', 'POST');
 
             if (result.success) {
                 this.showToast(result.message, 'success');
+                this.statusIsland?.clear('cleanup-duplicates');
                 await this.loadManageData();
                 await this.loadDashboardData();
             } else {
-                this.showToast(result.message || 'Operation failed', 'error');
+                this._reportOperationError(
+                    'cleanup-duplicates',
+                    (result.message ? { fallback: result.message } : { key: 'toast.operationFailed', fallback: 'Operation failed' }),
+                    { key: 'manage.bulk.cleanup.title', fallback: 'Cleanup Duplicates' }
+                );
             }
         } catch (error) {
             console.error('Cleanup duplicates failed:', error);
-            this.showToast(this.t('toast.cleanupFailed', 'Cleanup operation failed'), 'error');
+            this._reportOperationError(
+                'cleanup-duplicates',
+                { key: 'toast.cleanupFailed', fallback: 'Cleanup operation failed' },
+                { key: 'manage.bulk.cleanup.title', fallback: 'Cleanup Duplicates' }
+            );
         } finally {
-            this.setLoading(false);
+            if (cleanupBtn) cleanupBtn.disabled = false;
         }
     }
 
@@ -5995,7 +6621,16 @@ class MemoryDashboard {
             return;
         }
 
-        this.setLoading(true);
+        this._clearOperationError('bulk-delete-date');
+        // No page overlay: the island shows the deletion, the button shows it is running.
+        const deleteDateBtn = document.getElementById('deleteByDateBtn');
+        if (deleteDateBtn) deleteDateBtn.disabled = true;
+        this._reportOperation('bulk-delete-date', {
+            state: 'busy',
+            progress: 'unknown',
+            label: { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' },
+            text: { key: 'manage.bulk.deleting', fallback: 'Deleting memories' },
+        });
         try {
             const result = await this.apiCall('/manage/bulk-delete', 'POST', {
                     before_date: date
@@ -6003,16 +6638,25 @@ class MemoryDashboard {
 
             if (result.success) {
                 this.showToast(result.message, 'success');
+                this.statusIsland?.clear('bulk-delete-date');
                 await this.loadManageData();
                 await this.loadDashboardData();
             } else {
-                this.showToast(result.message || 'Operation failed', 'error');
+                this._reportOperationError(
+                    'bulk-delete-date',
+                    (result.message ? { fallback: result.message } : { key: 'toast.operationFailed', fallback: 'Operation failed' }),
+                    { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' }
+                );
             }
         } catch (error) {
             console.error('Bulk delete by date failed:', error);
-            this.showToast(this.t('toast.bulkDeleteFailed', 'Bulk delete operation failed'), 'error');
+            this._reportOperationError(
+                'bulk-delete-date',
+                { key: 'toast.bulkDeleteFailed', fallback: 'Bulk delete operation failed' },
+                { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' }
+            );
         } finally {
-            this.setLoading(false);
+            if (deleteDateBtn) deleteDateBtn.disabled = false;
         }
     }
 
@@ -6033,22 +6677,40 @@ class MemoryDashboard {
             return;
         }
 
-        this.setLoading(true);
+        this._clearOperationError('delete-untagged');
+        // No page overlay: the island shows the deletion, the button shows it is running.
+        const untaggedBtn = document.getElementById('deleteUntaggedBtn');
+        if (untaggedBtn) untaggedBtn.disabled = true;
+        this._reportOperation('delete-untagged', {
+            state: 'busy',
+            progress: 'unknown',
+            label: { key: 'manage.bulk.deleteUntagged.title', fallback: 'Delete Untagged' },
+            text: { key: 'manage.bulk.deleting', fallback: 'Deleting memories' },
+        });
         try {
             const result = await this.apiCall(`/manage/delete-untagged?confirm_count=${count}`, 'POST');
 
             if (result.success) {
                 this.showToast(result.message, 'success');
+                this.statusIsland?.clear('delete-untagged');
                 await this.loadManageData();
                 await this.loadDashboardData();
             } else {
-                this.showToast(result.message || this.t('toast.operationFailed', 'Operation failed'), 'error');
+                this._reportOperationError(
+                    'delete-untagged',
+                    (result.message ? { fallback: result.message } : { key: 'toast.operationFailed', fallback: 'Operation failed' }),
+                    { key: 'manage.bulk.deleteUntagged.title', fallback: 'Delete Untagged' }
+                );
             }
         } catch (error) {
             console.error('Delete untagged failed:', error);
-            this.showToast(this.t('toast.deleteUntaggedFailed', 'Delete untagged operation failed'), 'error');
+            this._reportOperationError(
+                'delete-untagged',
+                { key: 'toast.deleteUntaggedFailed', fallback: 'Delete untagged operation failed' },
+                { key: 'manage.bulk.deleteUntagged.title', fallback: 'Delete Untagged' }
+            );
         } finally {
-            this.setLoading(false);
+            if (untaggedBtn) untaggedBtn.disabled = false;
         }
     }
 

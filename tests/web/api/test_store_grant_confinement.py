@@ -17,6 +17,7 @@ These drive the real /mcp shim and the real REST routes against sqlite-vec,
 with the authenticated user replaced by one holding exactly the given scope.
 """
 
+import json
 import os
 import tempfile
 
@@ -309,25 +310,25 @@ def test_store_grant_refused_on_a_backend_that_cannot_confine(make_client, stora
 
 
 @pytest.mark.integration
-def test_global_hash_lookup_fails_closed_for_scopes_backend_cannot_enforce(
-    make_client, storage, hash_memories_in_two_stores, monkeypatch,
+def test_global_hash_lookup_is_confined_by_the_backend(
+    make_client, storage, hash_memories_in_two_stores,
 ):
-    _ignore_store_like_cloudflare(storage, monkeypatch)
+    """No handler guard is left (#2120): the backend confines the lookup, so a
+    named store returns only its own memory and another store's hash is
+    missing."""
     client = make_client("read")
-    error = (
-        "Error: store-scoped content_hash lookup is not supported on this "
-        "storage backend"
-    )
-    for arguments in (
-        {"content_hash": hash_memories_in_two_stores["projectA"]},
-        {
-            "content_hash": hash_memories_in_two_stores["projectA"],
-            "store": "projectA",
-        },
-    ):
-        response = _call(client, "memory_search", arguments)
-        text = response.json()["result"]["content"][0]["text"]
-        assert text == error
+    own = _call(client, "memory_search", {
+        "content_hash": hash_memories_in_two_stores["projectA"], "store": "projectA",
+    })
+    own_text = own.json()["result"]["content"][0]["text"]
+    assert "hash lookup memory in projectA" in own_text
+
+    other = _call(client, "memory_search", {
+        "content_hash": hash_memories_in_two_stores["projectB"], "store": "projectA",
+    })
+    other_text = other.json()["result"]["content"][0]["text"]
+    assert "hash lookup memory in projectB" not in other_text
+    assert "not supported" not in other_text
 
     cross_store = _call(client, "memory_search", {
         "content_hash": hash_memories_in_two_stores["projectB"], "store": "all",
@@ -367,3 +368,144 @@ def test_rest_global_grant_unchanged_on_a_backend_that_cannot_confine(
     client = make_client("read")
     response = client.get(f"/api/memories/{other_store_hash}", params={"store": "projectB"})
     assert response.status_code == 200
+
+
+def _live_rows(storage, store):
+    return storage.conn.execute(
+        "SELECT content_hash, superseded_by FROM memories "
+        "WHERE store = ? AND deleted_at IS NULL", (store,)
+    ).fetchall()
+
+
+async def _seed(storage, text, store):
+    memory = Memory(
+        content=text, content_hash=generate_content_hash(text),
+        memory_type="decision", tags=["baseline"],
+    )
+    ok, msg = await storage.store(memory, store=store)
+    assert ok, msg
+    return memory.content_hash
+
+
+@pytest.fixture
+async def near_duplicates(storage, monkeypatch):
+    """One memory each in "default" and "projectB"; every text embeds identically."""
+    unit_vec = [1.0] + [0.0] * (storage.embedding_dimension - 1)
+    monkeypatch.setattr(storage, "_generate_embedding", lambda _text: list(unit_vec))
+    return {
+        "default": await _seed(
+            storage, "I decided to use WAL mode because readers were blocking writers.", "default"
+        ),
+        "projectB": await _seed(
+            storage, "I decided to use Redis Pub/Sub for event dispatch in projectB.", "projectB"
+        ),
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_write_grant_memory_store_auto_extract_confined_to_granted_store(
+    make_client, storage, near_duplicates,
+):
+    """GHSA-989p-hfjf-q97q (RISCON Labs): with auto_extract=true a write:projectA
+    grant replaced a similar memory in "default" and inserted candidates there."""
+    response = _call(make_client("read:projectA write:projectA"), "memory_store", {
+        "content": (
+            "Session notes.\n"
+            "I decided to use WAL mode for concurrent SQLite because readers were blocking writers."
+        ),
+        "store": "projectA",
+        "auto_extract": True,
+        "min_extract_confidence": 0.5,
+    })
+
+    result = response.json()["result"]
+    assert "Auto-capture:" in result["content"][0]["text"]
+    assert _live_rows(storage, "default") == [(near_duplicates["default"], None)]
+    assert _live_rows(storage, "projectB") == [(near_duplicates["projectB"], None)]
+    assert len(_live_rows(storage, "projectA")) >= 2
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_write_grant_conflict_detection_stays_in_the_granted_store(
+    make_client, storage, monkeypatch,
+):
+    """Conflict detection on store compared the new memory with every store. A
+    write:projectA grant tagged a near-identical memory in "default" as
+    conflict:unresolved and linked the two with contradicts edges."""
+    unit_vec = [1.0] + [0.0] * (storage.embedding_dimension - 1)
+    monkeypatch.setattr(storage, "_generate_embedding", lambda _text: list(unit_vec))
+    in_default = await _seed(storage, "The cache is flushed every night at two.", "default")
+    in_a = await _seed(storage, "The cache gets flushed nightly by the cron job.", "projectA")
+
+    response = _call(make_client("read:projectA write:projectA"), "memory_store", {
+        "content": "Nobody ever flushes the cache, it only grows.", "store": "projectA",
+    })
+
+    assert not response.json()["result"].get("isError")
+
+    def tags_of(content_hash):
+        return storage.conn.execute(
+            "SELECT tags FROM memories WHERE content_hash = ?", (content_hash,)
+        ).fetchone()[0]
+
+    # Inside the store the conflict is still found; a query that finds nothing
+    # anywhere would pass the two assertions below as well.
+    assert "conflict:unresolved" in tags_of(in_a)
+    assert "conflict:unresolved" not in tags_of(in_default)
+    edges = storage.conn.execute(
+        "SELECT COUNT(*) FROM memory_graph WHERE source_hash = ? OR target_hash = ?",
+        (in_default, in_default),
+    ).fetchone()[0]
+    assert edges == 0
+
+
+# --------------------------------------------------------------------------
+# Graph reads under a per-store grant (#2120)
+# --------------------------------------------------------------------------
+
+@pytest_asyncio.fixture
+async def entity_in_two_stores(storage, temp_db, monkeypatch):
+    """One entity, ``Shared``, linked from a memory in each of two stores, with
+    the graph opened on the same SQLite file the handlers use."""
+    from mcp_memory_service.server.handlers import graph as graph_handlers
+    from mcp_memory_service.storage.graph import GraphStorage
+
+    monkeypatch.setattr(graph_handlers, "STORAGE_BACKEND", "sqlite_vec")
+    monkeypatch.setattr(graph_handlers, "SQLITE_VEC_PATH", temp_db)
+    hashes = {}
+    graph = GraphStorage(temp_db)
+    try:
+        for store in ("projectA", "projectB"):
+            text = f"Shared entity note kept in {store}"
+            memory = Memory(content=text, content_hash=generate_content_hash(text), tags=["e"])
+            ok, _ = await storage.store(memory, store=store)
+            assert ok
+            assert await graph.store_entity_link(memory.content_hash, "Shared", "concept")
+            hashes[store] = memory.content_hash
+    finally:
+        await graph.close()
+    return hashes
+
+
+@pytest.mark.integration
+def test_store_grant_memory_detail_returns_only_the_granted_store(
+    make_client, entity_in_two_stores,
+):
+    client = make_client("read:projectA")
+    response = _call(client, "memory_detail", {"entity_id": "shared", "store": "projectA"})
+    assert not _refused(response)
+    detail = json.loads(response.json()["result"]["content"][0]["text"])
+    assert [chunk["hash"] for chunk in detail["chunks"]] == [entity_in_two_stores["projectA"]]
+    assert "projectB" not in json.dumps(detail)
+
+
+@pytest.mark.integration
+def test_store_grant_memory_detail_refused_where_backend_cannot_confine(
+    make_client, storage, entity_in_two_stores, monkeypatch,
+):
+    monkeypatch.setattr(storage, "get_by_hash_is_store_scoped", False)
+    client = make_client("read:projectA")
+    response = _call(client, "memory_detail", {"entity_id": "shared", "store": "projectA"})
+    assert _refused(response)

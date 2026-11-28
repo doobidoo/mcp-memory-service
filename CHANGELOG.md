@@ -17,6 +17,417 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [13.1.0] - 2026-11-27
+
+### Added
+
+- **Every consolidation run is recorded as a memory, so its history survives restarts and reaches other nodes (#2097, seung-waedet).**
+  A run used to leave nothing behind but an SSE event and, for scheduled runs, an
+  in-memory list the next restart cleared, so a failed overnight run or a run on
+  another node could not be seen. `consolidate()` now stores one `consolidation-run`
+  memory per run, scheduled, manual or failed, tagged `horizon:<h>` and `node:<id>`
+  (`MCP_AGENT_ID`, else the hostname), with the report counters, the errors, the run
+  id and a new `trigger` (`scheduled` or `manual`) in its metadata. The normal sync
+  carries it to other nodes, and a failing write never fails the run. Incremental runs
+  that found nothing are not recorded. Each node keeps its newest 50 runs
+  (`MCP_CONSOLIDATION_RUN_LOG_KEEP`); set `MCP_AGENT_ID` where the hostname changes, as
+  in containers, or every new hostname starts a history of its own. Consolidation,
+  forgetting, compression and insight cards skip these memories.
+  `GET /api/consolidation/runs` (read scope) lists them newest first, filtered by
+  `node` and `horizon`.
+- **The OpenCode plugin can start the memory service when nothing answers (#2088, testx1011).**
+  `memoryService.autoStart` is off by default. With `enabled: true` the plugin runs the
+  configured argv (`["memory", "launch"]` by default, with the port taken from
+  `memoryService.endpoint`, because `memory launch` moves to a free port when the
+  configured one is taken) once the health check fails, and waits under a single
+  `startTimeoutMs` deadline before the session continues without memories. The launcher
+  runs from the user's home directory, so a cloned checkout cannot shadow `uvicorn` or
+  supply the server's `.env`, and the start decision uses the storage-free
+  `/api/health`, so a slow detailed check cannot make a running service look stopped. A
+  reachable endpoint is used as-is and a started service is never stopped: the
+  dashboard, a second editor and other MCP clients share it. The block is honoured from
+  the user configuration only, so a cloned repository cannot name the command the editor
+  runs; server settings such as `MCP_ALLOW_ANONYMOUS_ACCESS` stay in the service's own
+  `.env`.
+- **DeepSeek Harness gets a project-memory plugin (#2111, #2114).** DSH has no
+  shell hooks, so `dsh/memory-hooks/` is a Cordis bundle: on `agent/created` it
+  searches the service for the working directory's project and contributes one
+  delimited `<project-memory>` snapshot (5 results, 2000 characters) to the
+  agent's system prompt, labelled as recalled data and never as instructions.
+  Retrieval only; capture is still open. A missing or slow service is ignored, so
+  agent creation never fails because memory is unavailable.
+- **DeepSeek Harness captures turn outcomes and skips non-project directories
+  (#2111, #2115).** The `dsh/memory-hooks/` bundle now buffers each turn's human
+  prompt and assistant text through `session/event` and stores it on
+  `agent/turn-stopping` when the shared classifier matches a decision, error,
+  learning, implementation, important or code pattern. `#skip` forces a skip,
+  `#remember` forces a capture, subagent turns stay out by default, and the
+  stored memory is tagged `dsh-capture`. Project context now requires a project
+  marker (`.git`, `package.json`, `pyproject.toml`, ...) and walks up to the
+  root, so a workspace like `default-workspace` no longer gets arbitrary
+  high-scoring memories injected; `requireProjectMarker: false` restores the old
+  directory-name behaviour.
+- **`memory ontology add` / `list`, and a tool schema that names them (#2126).** The ontology has been writable at runtime since #1897 — `ontology_entries`, `storage.add_memory_type()`, and `POST /api/ontology/memory-types` — but the schema an agent reads for the `type` field named only `MCP_CUSTOM_MEMORY_TYPES`, which needs a restart and is process-wide. An agent storing `memory_type: lesson` was told to set an environment variable and never learned the overlay existed. The schema now names `memory ontology add <name>` first, and the command is new: it writes the overlay straight from the CLI against the resolved database path, so no server is needed. `memory ontology add lesson`, `memory ontology add standup --parent meeting`, `memory ontology list`. docs/memory-ontology.md now separates the runtime path from the startup one at the top of "Registering custom types" instead of leading with the env var.
+
+### Fixed
+
+- **A hybrid hub forwards the delta-sync events it applied to its Cloudflare secondary (#1506).** `apply_remote_event` writes through the primary's SQLite connection, so a spoke's create, edit or delete reached the hub and every other spoke but never D1, which silently became a partial copy holding only the hub's own writes. The scheduled sync cycle now tails the hub's `sync_events` with a persisted per-secondary cursor (the `push_cursor` table and `push_to_peer` loop spokes already use) and replays each event to the secondary: a create or edit stores or updates the current row in its store, a delete deletes it. The cursor moves only after the secondary acknowledged, so a restart or a D1 outage between "applied" and "forwarded" re-delivers instead of dropping. A hub that upgrades starts at the end of its log; the drift scan keeps the backlog. Each forwarded event is recorded in the new `secondary_forwarded` table (migration 023), the identity a later pull-side guard can check. Part 1 of 2: the pull-side echo guard follows separately.
+- **Windows dashboard restart left the old server running, and the scheduled-task wrapper misread exit codes (#1943, munjikesh).**
+  The restart background task called `sys.exit()`, which only raises `SystemExit` inside the ASGI app, so the process kept serving. It now ends with `os._exit()`: under `run_http_server_background.ps1` (marked by `MCP_WRAPPER_SUPERVISED`) with exit code 75, which the wrapper relaunches at once without using up a crash attempt or the restart delay, and unsupervised after starting a replacement. The wrapper also reads `.Handle` after `Start-Process`, because Windows PowerShell 5.1 otherwise returns `$null` for the exit code and logged even a graceful stop as an error.
+- **Milvus read paths honour the claimed store, and the backend claims store scoping (#1958, part of #1683).** Since #1962 the hash-addressed calls confine, but the eleven read paths accepted `store` and dropped it — `search_memories`, `retrieve`, `recall`, `get_all_memories`, `count_all_memories`, `get_memories_by_time_range`, `get_by_exact_content`, `get_all_tags_with_counts`, `get_memory_timestamps`, `delete_by_tags` and `get_graph_visualization_data`. A `read:<store>` credential would have searched, listed, counted and recalled across every partition, which is why `get_by_hash_is_store_scoped` stayed `False` on this backend. Each path now builds its filter through `_store_scope()`, so `None` and `"all"` stay unscoped and `"default"` confines like the other backends; a collection without the `store` field refuses a named store instead of serving every partition. The graph view reads the association collection's own `store` field from #2119 and fails closed when that collection predates it. The flag is `True` now, so `memory_explore` and `memory_detail` can take per-store grants once #2120 adds them to `STORE_CONFINED_TOOLS`.
+- **Dashboard edits no longer reject a memory as a duplicate of itself (#2044, zlg-codes).** Content changes now use the original memory's versioned-update endpoint, while tag-only edits ignore outer whitespace instead of creating a new version. Oversized edits split on every backend, Milvus stores restored text as a new version within the selected store, and reused chunks must match the edited text and fields exactly. Repeated chunks keep separate rows and position indexes.
+- **Document removal and the bulk operations no longer cover the dashboard with the
+  loading overlay (#2009).** `removeDocument()` and the four Manage bulk operations now
+  report busy to the status island on their existing sources, clear the entry on success
+  and keep their failure there, disable the triggering button while the request runs and
+  rely on it instead of `setLoading(true)`. A removal in flight is tracked per upload id,
+  so a re-render cannot start a second delete for the same document. The overlay stays on
+  the view loads, search, the document viewer and ontology writes, which the island does
+  not report.
+- **CSV files with a trailing newline keep their detected delimiter (#2093).**
+  `_detect_delimiter()` split the sample on `\n`, so a trailing newline or a blank row
+  added an empty sample line with zero delimiters, the consistency check failed and
+  detection fell back to a comma. Files separated by `;`, tab, `|` or `:` were then
+  ingested as a single column, losing the header and the table structure. The sample now
+  splits only at CSV line endings and drops blank rows.
+- **Store-scoped entity reads no longer cross partitions (#2118, part of #1880).** `memory_graph` has no store column, so every `GraphStorage` entity read was global: `list_entities`, `get_entity_profile`, `find_memories_by_entity` and `get_entities_for_memory` counted and returned links from every store, and `_discover_related_entities` walked `common_neighbors` unfiltered. A credential scoped to one store therefore received `related_entities` reachable only through another store's memories — `chunks` was already confined by post-filtering `get_by_hash`, `related_entities` was not. The graph shares its SQLite file with `memories`, so each of those reads now confines through the store of the edge's source memory, and `memory_detail` passes its claimed store down instead of scanning a `limit * 10` window and discarding the difference. `None` and `"all"` stay unscoped, so single-store installs and every unscoped caller see exactly what they saw before. `MilvusGraphStorage` accepts the same `store` keyword to keep the signature-parity guard green and returns nothing for a named store until #2119 gives its collection the field — refusing rather than serving the global answer.
+- **Milvus graph: edges carry the store, and entity reads honour it (#2119, part of #1880).** The association collection is separate from the memories, so unlike the SQLite graph (#2118) it cannot join to find out which partition an edge belongs to — and nobody who writes an edge knows it, because `Memory` carries no store and the call sites hold only the hash. The collection now has a `store` field (`VARCHAR`, `default_value="default"`, INVERTED index), and the backend resolves the store from the paired memory collection when it writes an entity link or an association. A cross-store association pair is refused, and a memory the collection does not hold falls back to the default partition — the same place an unwritten row lands — while a lookup that actually fails is refused rather than guessed. `list_entities`, `get_entity_profile`, `find_memories_by_entity`, `get_entities_for_memory` and `common_neighbors` filter on it, `None` and `"all"` stay unscoped. A collection created before the field has nothing to confine on, so a named store is refused there until it is recreated — the same decision as #1879 on the memory collection. A `shares_entity` pair that spans two stores is now unwritable on Milvus, so a rebuild over a multi-store backend stops at the first one; the graph is derived data and re-running regenerates it, and making the rebuild store-aware is #2123.
+- **A coerced memory type still pointed at the env var that needs a restart (#2127, Dhruv-Sharma29).**
+  When a store names a type the ontology does not know, the MCP `memory_store` response and
+  `POST /api/memories` warn that it was stored as `observation`. Both warnings told the caller
+  to set `MCP_CUSTOM_MEMORY_TYPES`, which only takes effect after a restart, although #2126
+  added a runtime path. They now name `memory ontology add <name>` first and keep the env var
+  as the startup alternative. To make that one-line change possible, `handle_store_memory` and
+  the REST `store_memory` were split into module-level helpers (failure handling, the response
+  message, the on-store checks); every other part of both responses is unchanged.
+- **An entity rebuild over a multi-store Milvus backend completes instead of stopping
+  after it has deleted the old edges (#2123).** Since #2119 the Milvus graph refuses a
+  `shares_entity` pair whose two memories live in different stores, and the rebuild
+  planned such pairs, deleted every entity edge, then raised on the first refused write.
+  The Milvus scan the rebuild counts now carries each row's store, and the plan drops a
+  pair whose ends are in two stores, or whose store it cannot tell, before the preview is
+  shown. The report gains `shares_entity_pairs_skipped_cross_store` and
+  `shares_entity_pairs_skipped_unknown_store`, with one warning per run. A preview now
+  reads the association collection's schema, and an unreadable schema stops the rebuild
+  before anything is deleted, with a message that names it. SQLite and hybrid are
+  unchanged.
+- **A Milvus count no longer reports purged tombstones as live memories (#2136).**
+  `count_all_memories`, `count_memories_by_tag` and the two totals in `get_stats`
+  subtracted a later tombstone scan from an earlier raw `count(*)`, so a
+  `purge_deleted()` landing between the two reads turned the deleted rows into live
+  ones for that call. The count now adds up rows that carry no tombstone instead of
+  subtracting the ones that do, so a purge between the reads has nothing to inflate.
+- **A Milvus live total is counted from one scan, so a concurrent metadata write cannot
+  count a memory twice (#2139).** The fix for #2136 still made two reads: a `count(*)`
+  over the rows whose metadata never mentions `deleted_at` and a scan of the rows that
+  do. A write that added `"deleted_at": null` between them moved a live row from the
+  first set into the second. `count_all_memories`, `count_memories_by_tag` and both
+  totals in `get_stats` now read the rows once; the price is a scan where there was a
+  `count(*)`.
+- **The dashboard's compact sync control is gone; its actions live on the status
+  island (#2007).** Pause, resume and "sync now" are now actions of the `sync`
+  source's island row, offered by the same status the row already shows: pause
+  while a sync runs, resume while paused, "sync now" the rest of the time. A
+  node without hybrid sync sees neither row nor actions, exactly as it never saw
+  the control. `forceSync()` reports the run to the island at once, since a
+  force sync may finish without a single SSE progress event, and a running sync
+  keeps its pause action across SSE progress events. The delta-sync panel stays.
+
+### Internal
+
+- **The dashboard's full-page loading overlay is removed (#2096).**
+  `setLoading()`, `this.isLoading`, the `#loadingOverlay` element and the `.loading-overlay` CSS rules never showed anything: the stylesheet hid the overlay with `display: none` and no code added the `active` class that would show it. The 24 `setLoading` calls in `app.js` and the `finally` blocks that held only a `setLoading(false)` are deleted. The `.loading-spinner` rule and the `status.loading` translation key stay, as inline spinners and settings fields still use them.
+- **DeepSeek Harness is documented as another MCP client (#2112).** DSH's
+  `dsh-mcp-client` speaks Streamable HTTP, and the service already serves MCP at
+  `/mcp` from the same core as the stdio transport; `dsh/README.md` carries the
+  profile row, the authenticated variant, the tool namespace `mcp__memory__<tool>`
+  and the TLS limit (DSH cannot accept a self-signed certificate). Automatic
+  retrieval and capture are not included: DSH 0.2.x has no shell hooks, tracked
+  in #2111.
+- **The DeepSeek Harness bundle ships a live functional test (#2116).**
+  `dsh/tests/functional-live.mjs` runs six scenarios against a real service:
+  project snapshot from a marker above the working directory, skip for a
+  directory without a marker, decision capture with tags and type, `#skip`, the
+  subagent default and a forced `#remember`. It deletes every memory it creates
+  and stays out of the CI glob because it needs a running service.
+- **`storage/sync/orchestrator.py` joins `GUARDED_MODULES` (#1146).**
+  The apply reason in the "Applied event" and "not applied" log lines, which can carry the peer's envelope data or an exception text from `apply_remote_event()`, is wrapped with `_sanitize_log_value`. A sentinel test pins the wrapper.
+
+## [13.0.0] - 2026-11-20
+
+### Added
+
+- **The status island now reports scheduled delta-sync cycles (#2003).**
+  A node that syncs with a hub through delta sync showed nothing on the island, so a
+  peer that kept failing looked the same as one that had never been configured.
+  `checkSyncStatus()` now reports the `delta-sync` source from data it already loads:
+  `ready` once every peer's last cycle succeeded, `error` naming the failing peer when
+  one did not, and `pending` while a peer is still waiting for its first cycle. A
+  completed cycle reported over SSE becomes a confirmation that steps back to `ready`
+  after a few seconds. There is no busy state and no percentage: the server announces a
+  cycle only when it ends. `error` follows the server's own `peer.health` verdict, so a
+  cycle whose ontology exchange is retried next cycle (`incomplete`) does not turn the
+  island red, and a cycle that is still running reads as `Syncing` instead of `Pending`.
+  One peer's completion never covers another peer's error and settles to the peers'
+  combined state, a configured but switched-off schedule reads `Disabled`, the
+  failure is not dismissible because the next poll would report it again, and a
+  confirmation refreshes what it settles to from every poll while it is on screen.
+- **Document imports report to the status island (#2004, jilsnshah).**
+  An import's progress was visible only while the Documents tab was open.
+  `monitorUploadProgress()` now reports every `GET /api/documents/status/{upload_id}`
+  answer to the island as its own row, `upload-<id>`, named after the file: waiting
+  while `queued`, a percentage while `processing`, a confirmation that leaves by itself
+  when `completed`, and the first server error, closable, when `failed` or when a
+  `completed` import still carries errors (a batch where only some files or chunks
+  were stored). Parallel imports are separate rows, and a single failed poll keeps the
+  last state instead of reporting an error. The poll now stops only on `completed` or
+  `failed`, so a batch that reaches 100% before it is marked completed still ends with
+  a confirmation.
+- **A manual backup now reports to the dashboard's status island (#2005, OnlineBunker).**
+  `createBackup()` showed a "Creating backup..." toast that disappeared after five
+  seconds while the request kept running, and a failure was only a toast too. The run
+  now appears as the island's "Backup" source: busy without a percentage while
+  `POST /api/backup/now` is in flight, a confirmation with the file name and size when
+  it succeeds, and a dismissible failure with a retry action when it does not. The
+  three toasts are gone; the island carries the whole run, and starting a backup
+  from Settings closes the modal so the run, its result and the retry action stay
+  visible (the island lives in the header, below the modal). Unsaved preference
+  edits are stashed when the modal closes for a backup and restored when Settings
+  reopens, so starting a backup no longer discards them. Only fields that differ
+  from the saved preferences are stashed, so a choice saved while the backup runs
+  (such as the header theme toggle) is not overwritten on the next save, and the
+  stash survives overlapping Settings opens until the modal is visible.
+- **Consolidation reports its progress to the dashboard (#2011).**
+  `consolidate()` now owns the run's lifecycle for every caller (scheduler, HTTP API,
+  MCP tool): it announces `consolidation_started`, a `consolidation_phase` when a phase
+  that runs starts (relevance, clustering, associations, compression, forgetting,
+  finalizing), and exactly one `consolidation_completed` per announced start, also
+  when the selection is empty, the report carries errors (`success: false`), an
+  exception is raised, or the call is cancelled. Events carry a `run_id`; the
+  `time_horizon` and `success` fields of `consolidation_completed` are unchanged. The
+  events go through an optional notifier given to `DreamInspiredConsolidator` (a no-op
+  by default; the web application wires it to SSE), and a failing notifier never fails
+  the run. The scheduler no longer sends its own completion. The status island shows a
+  running consolidation as busy with the current phase as text (no percentage), and
+  the end of an older run no longer clears a newer one that is still going.
+- **Dashboard: a single memory can now be opened, bookmarked and shared by URL (#2065,#2046, Shivraj-G).**
+  Opening a memory in the details modal left the address unchanged, so copying the URL could not reopen it and a refresh lost the selection, and Share copied the content text (or shared the bare dashboard URL). The modal now sets `?memory=<content_hash>`: opening that link, refreshing, or going Back/Forward reopens the memory, closing the modal restores the previous URL, and a missing or edited memory shows a clear message (an edit changes the content hash, so old links to it report not found). Share copies the direct link or passes it to the native share sheet; the previous text copy remains available as a new "Copy content" button.
+- **A server that is a git checkout can follow release tags on its own (#2098).**
+  A sync hub nobody logs in to falls behind, and `POST /api/server/update` pulls
+  `origin/main` without a backup, which is not what a hub should run.
+  `scripts/service/update_to_latest_release.sh` moves a checkout to the newest
+  `vX.Y.Z` tag: online backup of `sqlite_vec.db` and `oauth.db`, checkout, reinstall,
+  restart, health probe, and back to the previous revision if the install or the probe
+  fails. Pre-releases are never picked and a checkout ahead of the newest release is
+  left alone. `mcp-memory-update.service` and `.timer` run it daily, and
+  `scripts/update_and_restart.sh` can start that unit on a hub over SSH when
+  `MCP_HUB_UPDATE_SSH_HOST` is set. See "Following releases automatically" in
+  `docs/deployment/systemd-service.md`.
+
+### Fixed
+
+- **Per-store credentials work on Cloudflare (closes #1915, tonydzi).** With the read paths
+  and the hybrid sync queue confined to `store`, `CloudflareStorage` now sets
+  `get_by_hash_is_store_scoped`, so a `read:<s>`/`write:<s>` credential is granted
+  `memory_search`, `memory_list` and the other store-confined tools for that store, as on
+  sqlite-vec, instead of being refused. Three gaps closed first. `store()` staged the Vectorize
+  vector and R2 body, both keyed by content hash alone, before D1 rejected a duplicate row,
+  so storing content that already lived in another store overwrote that memory's vector
+  metadata; it now refuses an exact duplicate before staging, with the same message as
+  sqlite-vec. Storing content whose D1 row is a tombstone in another store purged that
+  tombstone and moved the hash into the caller's store; that is refused now too, with the same message, while
+  re-storing content deleted from the same store works as before.
+  `DELETE /api/memories/{hash}?store=` checked the hash in the store but then
+  deleted unscoped; the delete itself now carries the store on backends that confine.
+- **A failed scheduled consolidation was shown nowhere on the dashboard (#2006, dodoshell).**
+  The scheduler sends `consolidation_completed` with the time horizon and whether the run
+  succeeded, but the dashboard only refreshed its numbers on it. A finished run is now
+  confirmed on the status island as its own "Consolidation" source for a few seconds,
+  with the horizon in the text, and a failed run stays on the island until the reader
+  closes it.
+- **Keep long-operation dashboard failures visible (#2008, OnlineBunker).** Import submissions, forced sync, exports, document removal, bulk maintenance and server actions now leave dismissible status-island errors instead of five-second toasts. Explicit retries clear their own failure; if the optional island is unavailable, the error stays as a click-to-dismiss toast. Cross-mode upload retries clear matching file failures without clearing unrelated files, and accepted force-update retries keep Settings progress visible.
+- **Starting a document upload no longer covers the dashboard with the loading overlay (#2009).**
+  `handleDocumentUpload()` blocked the whole page with `setLoading(true)` although the
+  status island already reports imports. It now reports the transfer to the island as a
+  busy "Documents" source, disables the upload button while the request runs and ignores
+  a second trigger. The overlay stays on the other `setLoading` call sites, which the
+  island does not report.
+- **The dashboard stays within the viewport on tablet widths (#2012).** The localized navigation could exceed the available row width between the mobile and desktop breakpoints; it now wraps at tablet widths, while the header keeps its compact icon controls so long translations do not force horizontal scrolling.
+- **`between` month ranges across New Year are no longer inverted.** `time_expr="between november and january"` resolved each month to its most recent occurrence on its own, so the start landed after the end and `memory_search`, the HTTP time search and recall returned nothing. When a `between` range is still inverted after anchoring, the start now moves to the year before the end, the same rule yearless M/D ranges follow since #1347.
+- **Directory ingestion silently ignored `memory_type` and `chunk_overlap` (#2040).**
+  Calls to `memory_ingest` with `directory_path` did not parse `memory_type` or
+  `chunk_overlap`, and `FileIngestionProcessor` did not accept them or configure
+  loaders with them. As a result, all memories created during directory ingestion
+  silently defaulted to `memory_type="document"` and the loader's default chunk overlap.
+  The arguments are now propagated through `handle_ingest_directory` and configured on
+  both loaders and created memory objects.
+- **Document upload API swallowed 400 validation errors as 500 and leaked temporary files (#2041).**
+  `POST /api/documents/upload` and `POST /api/documents/batch-upload` caught generic `Exception` without re-raising `HTTPException`, transforming client validation errors into 500 Internal Server Errors. Batch uploads that failed validation also orphaned temporary files created for preceding files. `HTTPException` is now re-raised and temporary files are cleaned up on failure.
+- **The dashboard quick-search placeholder is readable in both themes.** It now
+  uses the theme's muted text color instead of the browser default, which stayed
+  a dark gray on the dark input background: `#92a6b8` on `#0a111b` is a 7.55:1
+  contrast ratio, against 4.11:1 before. `opacity: 1` also stops Firefox from
+  dimming the placeholder to 54% by default.
+  Focusing the field also keeps the theme's surface now: `.search-input:focus`
+  set a literal white background, which put the dark theme's light text and
+  placeholder on white (2.51:1 for the focused placeholder, 6.9:1 after).
+- **Character-based chunking no longer emits a duplicate trailing chunk.**
+  `TextChunker._chunk_by_characters` (used by the CSV and JSON loaders) stepped back by the overlap even after a chunk had reached the end of the text, so it appended one extra chunk that was entirely contained in the previous one and stored the same tail twice. The loop now stops once a chunk reaches the end of the text.
+- **Cloudflare analytics counted deleted memories (#2059).** On the standalone `cloudflare` backend, the timestamp query behind the memory growth, activity heatmap and activity breakdown endpoints (`_fetch_d1_timestamps()`) read every row of `memories`, tombstones included, so memories that had been deleted were still counted. Both of its statements, with and without a cutoff, now filter on `deleted_at IS NULL`.
+- **Duplicate refusals no longer name the other store (closes #2060).** `content_hash` is
+  unique across stores, so storing content that already exists in a different store is
+  refused. The refusal used to say which store held it, which let a store-scoped credential
+  learn store names that are often tenant or project names. It now says only
+  `Duplicate content detected (exact match); already exists in another store`, on sqlite-vec
+  and Cloudflare alike. The same-store message is unchanged. An operator can still find the
+  row with `store="all"`.
+- **Cloudflare search confined to a named store no longer comes back empty when a larger store's vectors are nearer.**
+  Vectorize holds every store's vectors and `retrieve()` only dropped the other stores' matches after the query, so a small store next to a big one could get back few results or none. A named store now asks Vectorize for the full neighbour page, stops loading once `n_results` of its own matches are found, and the incomplete-recall warning reports how many candidates belonged to other stores.
+- **Hub ONNX models failed past 512 tokens and embedding regeneration aborted on existing rows (#2073, #2074, @SalyyS1).**
+  Pre-exported Hugging Face Hub models such as `intfloat/multilingual-e5-small` ship `tokenizer.json` with `"truncation": null`, so inputs longer than the position embedding table crashed ONNX Runtime with `BroadcastIterator::Init`, and `scripts/maintenance/regenerate_embeddings.py` used `INSERT OR REPLACE` on the `sqlite-vec` `vec0` virtual table, raising `UNIQUE constraint failed` whenever a row already had a vector. `_init_model` now enables truncation when unset using the model's usable sequence length (accounting for RoBERTa/XLM-RoBERTa/MPNet padding offsets and ignoring Hugging Face `model_max_length` sentinels), and `regenerate_embeddings.py` replaces vectors via per-row savepoints inside 10-row batch transactions.
+- `delete_memories` fallback path validates time boundaries upfront with `parse_boundary()` and preserves sub-day timestamp precision (#2079).
+- **`GET /api/search/similar/{content_hash}` returned 404 in multi-memory databases (#2083).**
+  The endpoint passed the 64-character SHA-256 hex string to `storage.retrieve()`, running a vector similarity search instead of looking up the memory by primary key. When the database had more than one memory, the nearest vector match to the hex string almost never matched the target memory, causing the lookup to fail. The endpoint now calls `storage.get_by_hash()`, guaranteeing O(1) indexed retrieval and eliminating unnecessary embedding computation.
+- **Natural language time search `between` ranges now preserve month years, accept `now`, and fall through on non-dates (#2086).**
+  Queries with non-date words between `between` and `and` (such as "between Alice and Bob yesterday") returned `(None, None)` instead of falling through to match the relative date, failing time search queries with 400. In addition, explicit years following month names in the second position were truncated to bare month names and resolved to the current year, and `now` was rejected. Range extraction and `between` range parsing now keep complete endpoints with sentence punctuation tolerance, skip yearless re-anchoring when explicit month years are present, and fall through cleanly.
+- Preserve sentence-ending punctuation (`.`, `!`, `?`) and sentence boundary detection in sentence-aware text chunking.
+- **Directory ingestion accepts comma-separated extensions (#2092, @alksv1).** The documented `--extensions pdf,md` option previously skipped ordinary PDF and Markdown files. It now imports both file types, and repeating `--extensions` still works.
+- **The dashboard's Update pulled `origin/main` whatever the update check compared against, and changed the checkout without a backup (#2100).** `POST /api/server/update` ran a hardcoded `git pull origin main`, while `GET /api/version/check` reads `MCP_UPDATE_GIT_REMOTE` and `MCP_UPDATE_GIT_BRANCH`, so an install that set them was told about one branch and updated from another. Both now resolve the remote and branch in one place, and the pull is `git pull <remote> <branch>` (default `origin main`). The update also backs up the database directly before the pull, after the confirm, dirty-tree and installer checks; the response names the backup in `backup_filename`. A backend without a local database file (Cloudflare) skips the backup and says so, and any other backup failure returns 500 without running `git pull`.
+- **The HTTP compose file shipped a working API key that was printed in the docs (GHSA-xv2j-8j5x-m228, de3erve).**
+  `tools/docker/docker-compose.http.yml` fell back to the literal `your-secure-api-key-here`
+  when `MCP_API_KEY` was unset and published port 8000 on every interface, so a quickstart
+  deployment accepted a key anyone could read in `tools/docker/README.md`. The compose file
+  now has no default and refuses to start without `MCP_API_KEY`, and it publishes on
+  `127.0.0.1` unless `HTTP_BIND` says otherwise. Independently of Docker, the HTTP server
+  and the SSE / Streamable HTTP transports refuse to start when `MCP_API_KEY` equals one of the example values from this repository's
+  documentation. `examples/start_https_example.sh` requires the variable instead of exporting
+  the placeholder. **If you run the HTTP compose file without your own `MCP_API_KEY`, set one
+  now** (`openssl rand -hex 32`) and treat the stored memories as exposed to your network.
+  Deployments that reach the container from other machines need `HTTP_BIND=0.0.0.0`.
+
+### Removed
+
+- **BREAKING: five tools renamed to the `memory_*` prefix, old names removed (#2052).**
+  `commit_session_legacy` is now `memory_commit_session`, `get_bootstrap_profile` is
+  `memory_bootstrap_profile`, `get_onboarding_guide` is `memory_onboarding_guide`,
+  `get_quarantined_memories` is `memory_quarantine_list` and `unquarantine_memory` is
+  `memory_quarantine_release`. Arguments and stored data are unchanged. There is no
+  alias layer, so prompts, tool allowlists and scripts that name an old tool must be
+  updated; see `docs/MIGRATION.md`. The server instructions and the onboarding guide
+  already use the new names. The descriptions of the store and retrieval tools now
+  say when to use each one and which sibling to use instead.
+
+  | Old name | New name |
+  | --- | --- |
+  | `commit_session_legacy` | `memory_commit_session` |
+  | `get_bootstrap_profile` | `memory_bootstrap_profile` |
+  | `get_onboarding_guide` | `memory_onboarding_guide` |
+  | `get_quarantined_memories` | `memory_quarantine_list` |
+  | `unquarantine_memory` | `memory_quarantine_release` |
+
+  The old names are gone and no longer resolve. Clients must update.
+
+### Internal
+
+- Semantic dedup now reads its nearest neighbor through the same KNN pushdown retrieval uses (`MATCH` + `k` + `rowid IN`) instead of ranking the whole 24h window per store — ~4x faster on the SQL layer at busy window sizes (229 ms -> 58 ms at 20k rows), with the answer row verified identical to the scan (#2032).
+- **Remote setup guide names a browser inspector for checking the endpoint (#2055).**
+  The testing section of `docs/remote-mcp-setup.md` only had curl. It now points to
+  Glama's hosted MCP Inspector for listing tools and running single calls, and says
+  what that costs: the proxy sees the token and the traffic, and tool calls change
+  real data.
+- **CONTRIBUTING.md decides repeated unclaimed PRs (#2064).** The decision table had
+  no row for an author who keeps opening PRs without claiming the issue. After a
+  written warning on an earlier unclaimed PR, the next one is closed without review.
+  The section also says that GitHub assigns only people who commented on the issue,
+  so an assignment can wait for that comment.
+- **Maintainer comments no longer block an automatic claim (#2068).**
+  A maintainer settling an issue's scope in prose that reads like a claim or a
+  withdrawal ("...no longer...") sent the next contributor's `/claim` on a free
+  issue to manual confirmation. Maintainer comments now join the claim history
+  only as explicit `/claim` commands, which collaborators may still use; the
+  claiming contributor's own prose keeps its full meaning.
+- **CONTRIBUTING.md says when an account is blocked (#2076).** The decision table
+  stopped at "closed without review" for an author who had been warned. An author who
+  opens another unclaimed PR after such a close now has it closed and the account
+  blocked from the repository; the section spells out the sequence of pointer,
+  warning, close and block.
+- **A bot tells PR authors promptly what blocks their PR (#2077).** Open review
+  threads, a conflict with `main` and a red changelog or tests-prove-fix check are
+  named in one comment, once per item, usually within a couple of hours. The scan
+  is a second step of the Merge Train job and adds no workflow runs. The 48-hour
+  review reminder stays as the second stage.
+- **`quality/onnx_ranker.py`, `server/handlers/graph.py`, `server/handlers/quality.py`, `storage/sync/bootstrap.py`, `web/api/configuration.py` and `web/api/documents.py` join `GUARDED_MODULES` (#1146).**
+  The three remaining f-string logger calls are converted to lazy `%`-style; the quality handler's `error_msg`, the upload's `file_path`, the OAuth `client_id`/`auth_method` in the two configuration AUDIT lines and the bootstrap summary that carries the peer's watermark are wrapped with `_sanitize_log_value`; the graph handler reads its path, node and edge counts into named values before logging them. A sentinel test pins the wrapper requirement across the six modules.
+
+## [12.11.0] - 2026-11-16
+
+### Security
+
+- **A per-store write grant could write to and supersede memories in another store through `memory_store` (GHSA-989p-hfjf-q97q, reported by [RISCON Labs](https://www.risconlabs.com), @RISCON-Labs).**
+  With `auto_extract=true`, `handle_store_memory` stored the memory in the granted store but ran auto-capture without it. `AutoCaptureService.capture()`, `SessionHarvester._try_evolve()` and `MemoryService.evolve_memory()` took no `store`, so the extracted candidates were compared with the `default` store, replaced a similar memory there, or were inserted there. A client holding only `write:projectA` could overwrite `default`. The NLI contradiction check on store (`MCP_NLI_ON_STORE`, inline and background) had the same gap: it compared a memory with the `default` store whatever store it was written to, linked the two with a `contradicts` edge and reported the hit count to the caller. It also missed contradictions inside a named store for the same reason. Conflict detection on store, which runs on every write without any flag, compared the new memory with every store as well and tagged a near-identical memory in another store `conflict:unresolved`, with `contradicts` edges between the two; it is confined to the store of the write now. `store` is now passed down all of these paths, and `evolve_memory()` refuses a hash from another store by itself. Setting `MCP_AUTO_EXTRACT_DEFAULT=false` was never a mitigation: an explicit `auto_extract` argument wins. Affected: 12.4.0 to 12.10.0, on backends that confine by store (sqlite-vec, hybrid). On Cloudflare and Milvus a per-store grant never authorized these calls; there, auto-capture for a named store now stores candidates in that store without evolving existing ones.
+
+### Added
+
+- **The dashboard offers the `openai-compatible` quality provider (#1668, KshitijKasodkar).**
+  The Quality tab and the environment listing offered `local, groq, gemini, auto, none`, so
+  the provider behind Ollama, vLLM, MLX-LM, LiteLLM and `fm serve` could not be picked, and
+  `MCP_QUALITY_AI_BASE_URL`, `MCP_QUALITY_AI_MODEL` and `MCP_QUALITY_AI_API_KEY` were not
+  listed. They are now, with the API key masked like `MCP_MILVUS_TOKEN`. Gemini is no longer
+  offered while `_score_with_gemini` raises `NotImplementedError`. Saving `openai-compatible`
+  from the Quality tab is refused until the base URL and model are set, the same way `groq`
+  needs `GROQ_API_KEY`, so the restart cannot come back to a server that fails validation.
+
+### Fixed
+
+- **Hybrid sync progress was shown nowhere on the dashboard (#2002, InlitX).**
+  `handleSyncProgress()` and `handleSyncCompleted()` wrote the `sync_progress` and
+  `sync_completed` events into a `#syncStatus` element that `index.html` no longer has,
+  a manual sync raised one toast per progress event, and every finished sync raised one
+  more. Hybrid sync now reports to the status island as its own "Cloud sync" source: a
+  rising percentage while it runs, a confirmation that steps back to "Synced" when it
+  ends, and a failure that stays until the next sync status. The ten-second
+  `GET /api/sync/status` poll maps `synced`, `syncing`, `pending`, `error` and paused to
+  the island without overwriting a measured percentage or a confirmation, and a backend
+  without hybrid sync reports nothing.
+- **The session-start hook reported every install as 10.13.0 (outdated) (#2019).**
+  `readLocalVersion()` in `claude-hooks/utilities/version-checker.js` took the first
+  `__version__` literal in `__init__.py`, which is only the fallback for a missing
+  `_version.py`. It now reads `_version.py` first and keeps `__init__.py` as the
+  fallback.
+- **The dashboard status island labeled its reconnect action "Refresh" (#2010,#2022 Shivraj-G).**
+  The island was built without catalog keys of its own, so it borrowed `analytics.refresh`,
+  `manage.ontology.column.detail` and `modal.close`. The reconnect action therefore read
+  "Refresh" instead of "Reconnect", and the connection row in the panel had no name. The
+  island now has its own keys (`island.reconnect`, `island.details`, `island.dismiss`,
+  `island.source.connection`) in all eleven catalogs, and the connection row is named
+  "Live updates".
+- **`scripts/maintenance/sync_status.py` no longer carries Cloudflare credentials.** It fell back to a hardcoded API token, account ID and D1 database ID when the environment did not set them, so the token sat in the public repository since January. The fallbacks are gone and the script exits with a clear message naming the missing variables. CI now runs gitleaks over each pull request's own commits, and the pre-commit hook scans staged changes when gitleaks is installed.
+- **`time_expr="day before yesterday"` now selects the day before yesterday.** `parse_time_expression` matched the word "yesterday" inside the phrase and returned yesterday's window, so `memory_search`, the HTTP time search and recall silently returned the wrong day. `extract_time_expression` also left "day before" in the search text. Both now treat the whole phrase as two days ago, with or without a daypart.
+
+### Internal
+
+- **A request to take over an assigned issue went unnoticed, and so did a claim with a condition attached (#2020).**
+  On #1668 a contributor wrote "I would like to take this if ..." on an issue whose
+  assignee had been silent for a week. `Claim Pending` logged "comment is not a claim":
+  the phrase had to end its clause, and an assigned issue was never labelled anyway. A
+  claim followed by `if`, `unless` or `once` now counts, and a prose claim on an issue
+  assigned to someone else gets `claim-pending`. The assignee's own comment and a bare
+  `/claim` do not. A declined takeover leaves the label for manual removal.
+- **`storage/mixins/retrieve.py` and `storage/shared.py` join `GUARDED_MODULES` (#2026, part of #1146, massimiliano1991).**
+  In `retrieve.py` the two f-string logger calls (result count with the sanitised
+  query, result count with the tag list) are lazy `%d`/`%s` calls, the tag list goes
+  through `_sanitize_log_value` as `storage/mixins/delete.py` already does, and the
+  tag count and a rejected tag's type name are read into their own names before they
+  are logged. In `shared.py` the `exc` of `_safe_json_loads` is wrapped: the text it
+  parses is the `metadata` column read back off a row. A sample test pins the three forms.
+- **`consolidation/consolidator.py`, `decay.py`, `health.py`, `insights.py`, and `scheduler.py` join `GUARDED_MODULES` (#1146).**
+  All f-string logger calls are converted to lazy `%`-style; memory hashes (`content_hash`), exception values (`e`, `exc`, `errors`, `msg`) and config paths (`db_path`) are wrapped with `_sanitize_log_value`; ternary message selects are split into plain `if`/`else` branches; `insights.py` gains the `_sanitize_log_value` import. A sentinel test pins the wrapper requirement for content hashes, exception values, and f-string logger calls across the five modules.
+- **`web/api/health.py` sanitizes its logged exception (#1146).**
+  When the embedding integrity check behind `/api/health/detailed` fails, the
+  exception is now passed through `_sanitize_log_value`, like the same message
+  in `utils/health_check.py`, so a newline in it cannot forge a log line. The
+  module is added to `GUARDED_MODULES`.
+
 ## [12.10.0] - 2026-11-14
 
 ### Security

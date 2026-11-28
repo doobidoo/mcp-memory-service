@@ -59,7 +59,7 @@ TIME_OF_DAY = {
 # characters, which prevents ReDoS on adversarial inputs.
 PATTERNS = {
     # Use \d{1,4} instead of \d+ to bound digit repetition and avoid polynomial backtracking
-    "relative_days": re.compile(r'(?:(\d{1,4})\s+days?\s+ago)|(?:yesterday)|(?:today)'),
+    "relative_days": re.compile(r'(?:(\d{1,4})\s+days?\s+ago)|(?:day\s+before\s+yesterday)|(?:yesterday)|(?:today)'),
     "relative_weeks": re.compile(r'(\d{1,4})\s+weeks?\s+ago'),
     "relative_months": re.compile(r'(\d{1,4})\s+months?\s+ago'),
     "relative_years": re.compile(r'(\d{1,4})\s+years?\s+ago'),
@@ -68,7 +68,7 @@ PATTERNS = {
     "this_period": re.compile(r'this\s+(day|week|month|year|summer|spring|winter|fall|autumn)'),
     "month_name": re.compile(r'(january|february|march|april|may|june|july|august|september|october|november|december)'),
     # Use \S[^&]*? instead of .+? to prevent backtracking on whitespace-only strings
-    "date_range": re.compile(r'between\s+(\S[^&]{0,50}?)\s+and\s+(\S[^&]{0,50}?)(?=\s|$)'),
+    # "date_range": re.compile(r'between\s+(\S[^&]{0,50}?)\s+and\s+(\S[^&]{0,50}?)(?=\s|$)'),
     "time_of_day": re.compile(r'(morning|afternoon|evening|night|noon|midnight)'),
     "recent": re.compile(r'recent|lately|recently'),
     "specific_date": re.compile(r'(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?'),
@@ -86,12 +86,18 @@ _RANGE_ENDPOINT_PATTERNS = (
 _RANGE_DAYPART_ENDPOINT = re.compile(
     rf"(?:{PATTERNS['relative_days'].pattern})\s+(?:in\s+the\s+)?"
     rf"(?:{PATTERNS['time_of_day'].pattern})|"
-    rf"(?:{PATTERNS['time_of_day'].pattern})\s+(?:yesterday|today)"
+    rf"(?:{PATTERNS['time_of_day'].pattern})\s+(?:day\s+before\s+yesterday|yesterday|today)"
 )
 _RANGE_ENDPOINT = "|".join(
     f"(?:{PATTERNS[name].pattern})" for name in _RANGE_ENDPOINT_PATTERNS
 )
+_BARE_MONTH = re.compile(PATTERNS["month_name"].pattern)
 _RANGE_MONTH_YEAR = re.compile(rf"{PATTERNS['month_name'].pattern}\s+(\d{{4}})")
+PATTERNS["date_range"] = re.compile(
+    rf"between\s+(\S[^&]{{0,50}}?)\s+and\s+"
+    rf"({_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_MONTH_YEAR.pattern}|{_RANGE_ENDPOINT}|now)"
+    rf"(?=[\s.,;:!?]|$)"
+)
 PATTERNS["from_to"] = re.compile(
     rf"from\s+(\S[^&]{{0,50}}?)\s+to\s+"
     rf"({_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_MONTH_YEAR.pattern}|{_RANGE_ENDPOINT}|now)"
@@ -152,7 +158,7 @@ def _anchor_yearless_range(
     start_match = _YEARLESS_MD.match(start_expr.strip().lower())
     end_match = _YEARLESS_MD.match(end_expr.strip().lower())
     if start_match is None or end_match is None:
-        if start_ts > end_ts:
+        if start_ts > end_ts and not _RANGE_MONTH_YEAR.fullmatch(start_expr.strip().lower()):
             end_year = datetime.fromtimestamp(end_ts).year
             reanchored_ts, _ = parse_time_expression(start_expr, base_year=end_year)
             if reanchored_ts is not None and reanchored_ts <= end_ts:
@@ -258,16 +264,34 @@ def parse_time_expression(
         # First check for date ranges like "between X and Y"
         date_range_match = PATTERNS["date_range"].search(query)
         if date_range_match:
-            start_expr = date_range_match.group(1)
-            end_expr = date_range_match.group(2)
-            start_ts, _ = parse_time_expression(start_expr)
-            _, end_ts = parse_time_expression(end_expr)
-            # Both sides roll back independently; keep the result inside
-            # one annual window (see _anchor_yearless_range).
-            start_ts, end_ts = _anchor_yearless_range(
-                start_expr, end_expr, start_ts, end_ts
-            )
-            return start_ts, end_ts
+            start_expr = date_range_match.group(1).rstrip(".,;:!?")
+            end_expr = date_range_match.group(2).rstrip(".,;:!?")
+            start_ts, _ = _parse_range_side(start_expr)
+            _, end_ts = _parse_range_side(end_expr)
+            if start_ts is not None and end_ts is not None:
+                # Both sides roll back independently; keep the result inside
+                # one annual window (see _anchor_yearless_range).
+                start_ts, end_ts = _anchor_yearless_range(
+                    start_expr, end_expr, start_ts, end_ts
+                )
+                # A cross-year month window ("between november and january")
+                # starts the year before its end, like the yearless M/D case;
+                # left inverted it matches nothing. Only a bare month name moves:
+                # a start with an explicit year keeps the year the user gave.
+                if start_ts > end_ts:
+                    bare_month = _BARE_MONTH.fullmatch(start_expr.strip().lower())
+                    if bare_month:
+                        # Same year as the end first ("between january and march"
+                        # in February, when March is last year's), then the year
+                        # before it ("between november and january").
+                        end_year = datetime.fromtimestamp(end_ts).year
+                        for year in (end_year, end_year - 1):
+                            reanchored_ts, _ = get_month_range(bare_month.group(1), year)
+                            if reanchored_ts <= end_ts:
+                                start_ts = reanchored_ts
+                                break
+                if start_ts <= end_ts:
+                    return start_ts, end_ts
 
         # Documented recall example. Ends that are not times fall through
         # ("from Alice to Bob yesterday" is still yesterday).
@@ -334,7 +358,10 @@ def parse_time_expression(
         # Relative days: "X days ago", "yesterday", "today"
         days_ago_match = PATTERNS["relative_days"].search(query)
         if days_ago_match:
-            if "yesterday" in query:
+            # "day before yesterday" contains "yesterday"; check it first.
+            if re.search(r"\bday\s+before\s+yesterday\b", query):
+                days = 2
+            elif "yesterday" in query:
                 days = 1
             elif "today" in query:
                 days = 0
@@ -821,15 +848,15 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     daypart = "morning|afternoon|evening|night|noon|midnight"
     time_expressions = [
         rf'\b\d+\s+days?\s+ago(?:\s+(?:{daypart}))?\b',
-        rf'\b(?:{daypart})\s+(?:yesterday|today)\b',
-        rf'\b(?:yesterday|today)(?:\s+(?:{daypart}))?\b',
+        rf'\b(?:{daypart})\s+(?:day\s+before\s+yesterday|yesterday|today)\b',
+        rf'\b(?:day\s+before\s+yesterday|yesterday|today)(?:\s+(?:{daypart}))?\b',
         r'\b\d+\s+weeks?\s+ago\b',
         r'\b\d+\s+months?\s+ago\b',
         r'\b\d+\s+years?\s+ago\b',
         r'\blast\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
         r'\bthis\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
         r'\b(january|february|march|april|may|june|july|august|september|october|november|december)\b',
-        r'\bbetween\s+.+?\s+and\s+.+?(?:\s|$)',
+        rf'\bbetween\s+\S[^&]{{0,50}}?\s+and\s+(?:{_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_MONTH_YEAR.pattern}|{_RANGE_ENDPOINT}|now)\b',
         r'\bin\s+the\s+(morning|afternoon|evening|night|noon|midnight)\b',
         r'\b(?:recently|lately|recent)\b',
         r'\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b',
@@ -837,7 +864,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         r'\b(spring|summer|winter|fall|autumn|christmas|new\s*year|valentine|halloween|thanksgiving|spring\s*break|summer\s*break|winter\s*break)\b',
         r'\b(first|second)\s+half\s+of\s+\d{4}\b',
         r'\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter(?:\s+of\s+\d{4})?\b',
-        r'\bfrom\s+.+\s+to\s+.+\b'
+        rf'\bfrom\s+\S[^&]{{0,50}}?\s+to\s+(?:{_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_MONTH_YEAR.pattern}|{_RANGE_ENDPOINT}|now)\b'
     ]
     
     # Combine all patterns
