@@ -368,7 +368,7 @@ test('a chunk refused for another reason leaves the new summary incomplete, and 
     const result = await store(1300, SESSION_ID, null, blocks('intro-1', 'body-3', 'footer-3'));
 
     assert.strictEqual(result.notUpdated, true);
-    assert.match(result.error, /do not cover/);
+    assert.match(result.error, /coverage incomplete/);
     const deletesAfter = server.calls.slice(server.calls.findLastIndex((c) => c.op === 'store')).filter((c) => c.op === 'delete');
     assert.deepStrictEqual(deletesAfter, []);
     for (const hash of before) assert.ok(server.memories.some((m) => m.content_hash === hash), 'old rows stay');

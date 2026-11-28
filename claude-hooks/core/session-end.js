@@ -550,13 +550,15 @@ async function replaceSessionSummary(client, sessionId, fields, decision, deadli
     if (!check.success) {
         return { success: false, notUpdated: true, error: `stored, but could not check what was stored (${check.error}); old summary kept` };
     }
+    // Two concurrent SessionEnds for one session could delete a row the other run
+    // needs; accepted, since Claude Code does not fire them concurrently.
     const previousHashes = new Set(decision.previous.map((memory) => memory.content_hash));
     const newRows = check.memories.filter(
         (memory) => memory?.metadata?.session_id === sessionId && !previousHashes.has(memory.content_hash)
     );
     const plan = planReplacement(fields.content, newRows, decision.previous);
     if (!plan.complete) {
-        return { success: false, notUpdated: true, error: 'the stored rows do not cover the new summary (a chunk was not stored); old summary kept' };
+        return { success: false, notUpdated: true, error: 'coverage incomplete (a chunk was not stored): old rows kept next to the partial new summary' };
     }
 
     const deleteOpts = deadline ? { timeoutMs: remaining() } : {};
