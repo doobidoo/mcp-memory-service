@@ -75,6 +75,24 @@ def _parse_score_response(response_text: str) -> float:
     return score
 
 
+def _ranker_lacks_its_query(ranker: ONNXRankerModel, query: str) -> bool:
+    """True when ``ranker`` scores query relevance and there is no query to score.
+
+    A cross-encoder (ms-marco-MiniLM-L-6-v2, the default local model) rates how
+    well a document answers a query, and ONNXRankerModel.score_quality returns
+    0.0 for it on an empty query. Callers that evaluate a memory on its own pass
+    "" (the /evaluate endpoint without a body since #797, store-time async
+    scoring), so with the model loaded every such memory scored 0.0 (#2155).
+    Treating the model as unavailable for that call lets the remaining tiers,
+    and finally implicit signals, score it instead. A classifier
+    (nvidia-quality-classifier-deberta) ignores the query and is unaffected.
+    """
+    # getattr: a ranker without a model_config (test doubles) keeps the old path.
+    model_type = getattr(ranker, 'model_config', {}).get('type')
+    is_cross_encoder = model_type == 'cross-encoder'
+    return is_cross_encoder and not (query and query.strip())
+
+
 class QualityEvaluator:
     """
     Multi-tier AI quality evaluator with fallback chain.
@@ -266,6 +284,12 @@ class QualityEvaluator:
                 except Exception as e:
                     logger.error("Fallback scoring failed: %s, falling back to single model", _sanitize_log_value(str(e)))
                     score = None
+            elif self._onnx_ranker and _ranker_lacks_its_query(self._onnx_ranker, query):
+                logger.debug(
+                    "Local model %s needs a query and none was given; skipping it",
+                    _sanitize_log_value(self.config.local_model)
+                )
+                score = None
             # Single model mode (existing code)
             elif self._onnx_ranker:
                 try:
@@ -349,8 +373,9 @@ class QualityEvaluator:
                     return self._score_with_fallback_batch(query, memories)
                 except Exception as e:
                     logger.error("Batch fallback scoring failed: %s", _sanitize_log_value(str(e)))
-            # Single model mode
-            elif self._onnx_ranker:
+            # Single model mode. Without a query a cross-encoder cannot score;
+            # the sequential path below skips it per memory.
+            elif self._onnx_ranker and not _ranker_lacks_its_query(self._onnx_ranker, query):
                 try:
                     pairs = [(query, m.content) for m in memories]
                     scores = self._onnx_ranker.score_quality_batch(pairs)
