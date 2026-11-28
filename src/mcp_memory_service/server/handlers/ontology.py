@@ -49,8 +49,7 @@ def _require_writable_storage(server) -> Any:
     return storage
 
 
-def _build_ontology_snapshot(storage: Any, section: str = "all") -> Dict[str, Any]:
-    ensure_env_namespaces()
+def _memory_type_taxonomy() -> Dict[str, List[str]]:
     taxonomy: Dict[str, List[str]] = {}
     for base in sorted(ontology.get_base_types()):
         taxonomy[base] = []
@@ -58,9 +57,13 @@ def _build_ontology_snapshot(storage: Any, section: str = "all") -> Dict[str, An
         parent = ontology.get_parent_type(t)
         if parent and parent != t:
             taxonomy.setdefault(parent, []).append(t)
+    return taxonomy
 
+
+def _build_ontology_snapshot(storage: Any, section: str = "all") -> Dict[str, Any]:
+    ensure_env_namespaces()
     sections: Dict[str, Any] = {
-        "memory_types": taxonomy,
+        "memory_types": _memory_type_taxonomy(),
         "relationships": ontology.get_relationship_types(),
         "type_patterns": [
             {"source": s, "target": t, "relationship": rel, "confidence": conf}
@@ -85,124 +88,161 @@ def _build_ontology_snapshot(storage: Any, section: str = "all") -> Dict[str, An
     return {"success": True, **sections, "writable": writable}
 
 
+
+async def _get(server, arguments):
+    section = arguments.get("section", "all")
+    storage = getattr(server, "storage", None)
+    return _json_response(_build_ontology_snapshot(storage, section=section))
+
+
+async def _resolve_alias(server, arguments):
+    name = arguments.get("name") or arguments.get("entity_name") or arguments.get("alias")
+    if not isinstance(name, str) or not name.strip():
+        return _error("name (or entity_name) is required for 'resolve_alias'")
+    canonical = ontology.resolve_entity_alias(name)
+    return _json_response({
+        "success": True,
+        "input": name,
+        "canonical": canonical,
+        "forms": ontology.get_aliases_for_entity(canonical),
+    })
+
+
+async def _add_type(server, arguments):
+    storage = _require_writable_storage(server)
+    name = arguments.get("name")
+    if not name:
+        return _error("name is required for 'add_type'")
+    created = await storage.add_memory_type(name, arguments.get("parent"))
+    logger.info("MCP ontology: added memory type %s", _sanitize_log_value(created))
+    return _json_response({"success": True, "name": created, "parent": arguments.get("parent")})
+
+
+async def _remove_type(server, arguments):
+    storage = _require_writable_storage(server)
+    name = arguments.get("name")
+    if not name:
+        return _error("name is required for 'remove_type'")
+    removed = await storage.remove_memory_type(name)
+    return _json_response({"success": bool(removed), "removed": name if removed else None})
+
+
+async def _add_relationship(server, arguments):
+    storage = _require_writable_storage(server)
+    name = arguments.get("name")
+    valid_patterns = arguments.get("valid_patterns")
+    if not name or not valid_patterns:
+        return _error("name and valid_patterns are required for 'add_relationship'")
+    created = await storage.add_relationship_type(
+        name,
+        valid_patterns,
+        arguments.get("description", ""),
+        bool(arguments.get("symmetric", False)),
+    )
+    logger.info("MCP ontology: added relationship %s", _sanitize_log_value(created))
+    return _json_response({"success": True, "name": created})
+
+
+async def _remove_relationship(server, arguments):
+    storage = _require_writable_storage(server)
+    name = arguments.get("name")
+    if not name:
+        return _error("name is required for 'remove_relationship'")
+    removed = await storage.remove_relationship_type(name)
+    return _json_response({"success": bool(removed), "removed": name if removed else None})
+
+
+async def _set_type_pattern(server, arguments):
+    storage = _require_writable_storage(server)
+    source = arguments.get("source")
+    target = arguments.get("target")
+    relationship = arguments.get("relationship")
+    confidence = arguments.get("confidence")
+    if not source or not target or not relationship or confidence is None:
+        return _error("source, target, relationship, and confidence are required for 'set_type_pattern'")
+    key = await storage.set_type_pattern(source, target, relationship, confidence)
+    return _json_response({
+        "success": True,
+        "key": key,
+        "relationship": relationship,
+        "confidence": confidence,
+    })
+
+
+async def _clear_type_pattern(server, arguments):
+    storage = _require_writable_storage(server)
+    source = arguments.get("source")
+    target = arguments.get("target")
+    if not source or not target:
+        return _error("source and target are required for 'clear_type_pattern'")
+    removed = await storage.clear_type_pattern(source, target)
+    return _json_response({"success": bool(removed), "removed": f"{source} → {target}" if removed else None})
+
+
+async def _set_retention(server, arguments):
+    storage = _require_writable_storage(server)
+    memory_type = arguments.get("memory_type") or arguments.get("name")
+    days = arguments.get("days")
+    if not memory_type or days is None:
+        return _error("memory_type and days are required for 'set_retention'")
+    resolved = await storage.set_retention(memory_type, days)
+    return _json_response({"success": True, "memory_type": resolved, "days": days})
+
+
+async def _clear_retention(server, arguments):
+    storage = _require_writable_storage(server)
+    memory_type = arguments.get("memory_type") or arguments.get("name")
+    if not memory_type:
+        return _error("memory_type is required for 'clear_retention'")
+    removed = await storage.clear_retention(memory_type)
+    return _json_response({"success": bool(removed), "removed": memory_type if removed else None})
+
+
+async def _add_alias(server, arguments):
+    storage = _require_writable_storage(server)
+    alias = arguments.get("alias")
+    canonical = arguments.get("canonical")
+    if not alias or not canonical:
+        return _error("alias and canonical are required for 'add_alias'")
+    res = await storage.add_entity_alias(alias, canonical)
+    logger.info("MCP ontology: added entity alias %s", _sanitize_log_value(res["alias"]))
+    return _json_response({"success": True, **res})
+
+
+async def _remove_alias(server, arguments):
+    storage = _require_writable_storage(server)
+    alias = arguments.get("alias") or arguments.get("name")
+    if not alias:
+        return _error("alias is required for 'remove_alias'")
+    removed = await storage.remove_entity_alias(alias)
+    return _json_response({"success": bool(removed), "removed": alias if removed else None})
+
+
+_ACTION_HANDLERS = {
+    "get": _get,
+    "resolve_alias": _resolve_alias,
+    "add_type": _add_type,
+    "remove_type": _remove_type,
+    "add_relationship": _add_relationship,
+    "remove_relationship": _remove_relationship,
+    "set_type_pattern": _set_type_pattern,
+    "clear_type_pattern": _clear_type_pattern,
+    "set_retention": _set_retention,
+    "clear_retention": _clear_retention,
+    "add_alias": _add_alias,
+    "remove_alias": _remove_alias,
+}
+
+
 async def handle_memory_ontology(server, arguments: dict) -> List[types.TextContent]:
-    """Inspect or extend the merged ontology (types, relationships, patterns, aliases)."""
+    """Initialize storage and dispatch a validated ontology action."""
     arguments = arguments or {}
     action = arguments.get("action", "get")
     if action not in ONTOLOGY_ACTIONS:
         return _error(f"Invalid action '{action}'. Must be one of: {', '.join(ONTOLOGY_ACTIONS)}")
-
     try:
-        if action == "get":
-            section = arguments.get("section", "all")
-            storage = getattr(server, "storage", None)
-            return _json_response(_build_ontology_snapshot(storage, section=section))
-
-        if action == "resolve_alias":
-            name = arguments.get("name") or arguments.get("entity_name") or arguments.get("alias")
-            if not isinstance(name, str) or not name.strip():
-                return _error("name (or entity_name) is required for 'resolve_alias'")
-            canonical = ontology.resolve_entity_alias(name)
-            return _json_response({
-                "success": True,
-                "input": name,
-                "canonical": canonical,
-                "forms": ontology.get_aliases_for_entity(canonical),
-            })
-
-        storage = _require_writable_storage(server)
-
-        if action == "add_type":
-            name = arguments.get("name")
-            if not name:
-                return _error("name is required for 'add_type'")
-            created = await storage.add_memory_type(name, arguments.get("parent"))
-            logger.info("MCP ontology: added memory type %s", _sanitize_log_value(created))
-            return _json_response({"success": True, "name": created, "parent": arguments.get("parent")})
-
-        if action == "remove_type":
-            name = arguments.get("name")
-            if not name:
-                return _error("name is required for 'remove_type'")
-            removed = await storage.remove_memory_type(name)
-            return _json_response({"success": bool(removed), "removed": name if removed else None})
-
-        if action == "add_relationship":
-            name = arguments.get("name")
-            valid_patterns = arguments.get("valid_patterns")
-            if not name or not valid_patterns:
-                return _error("name and valid_patterns are required for 'add_relationship'")
-            created = await storage.add_relationship_type(
-                name,
-                valid_patterns,
-                arguments.get("description", ""),
-                bool(arguments.get("symmetric", False)),
-            )
-            logger.info("MCP ontology: added relationship %s", _sanitize_log_value(created))
-            return _json_response({"success": True, "name": created})
-
-        if action == "remove_relationship":
-            name = arguments.get("name")
-            if not name:
-                return _error("name is required for 'remove_relationship'")
-            removed = await storage.remove_relationship_type(name)
-            return _json_response({"success": bool(removed), "removed": name if removed else None})
-
-        if action == "set_type_pattern":
-            source = arguments.get("source")
-            target = arguments.get("target")
-            relationship = arguments.get("relationship")
-            confidence = arguments.get("confidence")
-            if not source or not target or not relationship or confidence is None:
-                return _error("source, target, relationship, and confidence are required for 'set_type_pattern'")
-            key = await storage.set_type_pattern(source, target, relationship, confidence)
-            return _json_response({
-                "success": True,
-                "key": key,
-                "relationship": relationship,
-                "confidence": confidence,
-            })
-
-        if action == "clear_type_pattern":
-            source = arguments.get("source")
-            target = arguments.get("target")
-            if not source or not target:
-                return _error("source and target are required for 'clear_type_pattern'")
-            removed = await storage.clear_type_pattern(source, target)
-            return _json_response({"success": bool(removed), "removed": f"{source} → {target}" if removed else None})
-
-        if action == "set_retention":
-            memory_type = arguments.get("memory_type") or arguments.get("name")
-            days = arguments.get("days")
-            if not memory_type or days is None:
-                return _error("memory_type and days are required for 'set_retention'")
-            resolved = await storage.set_retention(memory_type, days)
-            return _json_response({"success": True, "memory_type": resolved, "days": days})
-
-        if action == "clear_retention":
-            memory_type = arguments.get("memory_type") or arguments.get("name")
-            if not memory_type:
-                return _error("memory_type is required for 'clear_retention'")
-            removed = await storage.clear_retention(memory_type)
-            return _json_response({"success": bool(removed), "removed": memory_type if removed else None})
-
-        if action == "add_alias":
-            alias = arguments.get("alias")
-            canonical = arguments.get("canonical")
-            if not alias or not canonical:
-                return _error("alias and canonical are required for 'add_alias'")
-            res = await storage.add_entity_alias(alias, canonical)
-            logger.info("MCP ontology: added entity alias %s", _sanitize_log_value(res["alias"]))
-            return _json_response({"success": True, **res})
-
-        if action == "remove_alias":
-            alias = arguments.get("alias") or arguments.get("name")
-            if not alias:
-                return _error("alias is required for 'remove_alias'")
-            removed = await storage.remove_entity_alias(alias)
-            return _json_response({"success": bool(removed), "removed": alias if removed else None})
-
-        return _error(f"Unhandled action '{action}'")
+        await server._ensure_storage_initialized()
+        return await _ACTION_HANDLERS[action](server, arguments)
     except (ValueError, NotImplementedError) as e:
         return _error(str(e))
     except Exception as e:

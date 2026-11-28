@@ -1,8 +1,10 @@
 """Tests for Phase 2: memory_ontology MCP tool and entity alias/synonym layer."""
 
 import json
+import asyncio
 import pytest
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from mcp_memory_service.models import ontology
 from mcp_memory_service.reasoning.entities import EntityExtractor
@@ -39,6 +41,54 @@ async def graph(storage):
 
 
 class TestEntityAliases:
+    async def test_long_chain_resolves_to_terminal_name(self, storage):
+        names = list("abcdefghij")
+        for alias, target in zip(names, names[1:]):
+            await storage.add_entity_alias(alias, target)
+        assert {ontology.resolve_entity_alias(name) for name in names} == {"j"}
+        with pytest.raises(ValueError, match="Circular"):
+            await storage.add_entity_alias("j", "a")
+
+    @pytest.mark.parametrize("separate_connection", [False, True])
+    async def test_concurrent_aliases_cannot_form_cycle(self, storage, separate_connection):
+        other = SqliteVecMemoryStorage(storage.db_path) if separate_connection else storage
+        if separate_connection:
+            await other.initialize()
+        try:
+            results = await asyncio.gather(
+                storage.add_entity_alias("a", "b"),
+                other.add_entity_alias("b", "a"),
+                return_exceptions=True,
+            )
+            aliases = ontology.get_entity_aliases()
+        finally:
+            if separate_connection:
+                await other.close()
+        assert sum(isinstance(result, dict) for result in results) == 1
+        assert sum(isinstance(result, ValueError) for result in results) == 1
+        assert len(aliases) == 1
+
+    @pytest.mark.parametrize("legacy_alias, alias", [("PG", "pg"), ("pg", "pg"), ("Älias", "älias")])
+    async def test_legacy_alias_case_and_distinct_counts(self, storage, graph, legacy_alias, alias):
+        await graph.store_entity_link("old", legacy_alias, "service")
+        await graph.store_entity_link("old", "PostgreSQL", "service")
+        await graph.store_entity_link("new", alias, "service")
+        await storage.add_entity_alias(alias, "PostgreSQL")
+        assert set(await graph.find_memories_by_entity("PostgreSQL")) == {"old", "new"}
+        assert (await graph.get_entity_profile(alias))["memory_count"] == 2
+        listed = await graph.list_entities()
+        assert len(listed) == 1
+        assert listed[0]["count"] == 2
+        for index in range(3):
+            await graph.store_entity_link(f"other_{index}", "Other", "service")
+        assert (await graph.list_entities(limit=1))[0]["entity_name"] == "Other"
+
+    async def test_filtered_shortest_path_uses_actual_sql(self, graph):
+        await graph.store_association("a", "b", 0.9, ["causal"], relationship_type="causes")
+        await graph.store_association("b", "c", 0.9, ["causal"], relationship_type="causes")
+        assert await graph.shortest_path("a", "c", relationship_types=["causes"]) == ["a", "b", "c"]
+        assert await graph.shortest_path("a", "c", relationship_types=["supports"]) is None
+
     @pytest.mark.asyncio
     async def test_alias_round_trip_and_validation(self, storage):
         res = await storage.add_entity_alias("pg", "PostgreSQL")
@@ -100,9 +150,23 @@ class TestEntityAliases:
 
 
 class TestMemoryOntologyMCPTool:
+    @pytest.mark.parametrize("action", ["get", "resolve_alias", "add_alias"])
+    async def test_first_call_initializes_storage(self, storage, monkeypatch, action):
+        server = MemoryServer()
+        assert server.storage is None
+        async def initialize():
+            server.storage = storage
+        initializer = AsyncMock(side_effect=initialize)
+        monkeypatch.setattr(server, "_ensure_storage_initialized", initializer)
+        result = await handle_memory_ontology(server, {
+            "action": action, "name": "pg", "alias": "pg", "canonical": "PostgreSQL",
+        })
+        assert json.loads(result[0].text)["success"] is True
+        initializer.assert_awaited_once()
+
     @pytest.mark.asyncio
     async def test_get_and_section_filter(self, storage):
-        server = SimpleNamespace(storage=storage)
+        server = SimpleNamespace(storage=storage, _ensure_storage_initialized=AsyncMock())
         res = await handle_memory_ontology(server, {"action": "get"})
         data = json.loads(res[0].text)
         assert data["success"] is True
@@ -121,7 +185,7 @@ class TestMemoryOntologyMCPTool:
 
     @pytest.mark.asyncio
     async def test_mcp_mutations_and_resolve_alias(self, storage):
-        server = SimpleNamespace(storage=storage)
+        server = SimpleNamespace(storage=storage, _ensure_storage_initialized=AsyncMock())
 
         # Add custom subtype, relationship, type_pattern, retention, and entity alias
         assert json.loads((await handle_memory_ontology(server, {
@@ -167,7 +231,7 @@ class TestMemoryOntologyMCPTool:
 
     @pytest.mark.asyncio
     async def test_non_writable_storage_returns_clear_error(self):
-        server = SimpleNamespace(storage=SimpleNamespace())
+        server = SimpleNamespace(storage=SimpleNamespace(), _ensure_storage_initialized=AsyncMock())
         res = await handle_memory_ontology(server, {
             "action": "add_alias", "alias": "k8s", "canonical": "Kubernetes",
         })

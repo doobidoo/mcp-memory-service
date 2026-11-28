@@ -65,6 +65,40 @@ def normalize_entity_id(name: str) -> str:
         return 'e-' + hashlib.sha1((name or '').encode('utf-8')).hexdigest()[:8]
     return slug
 
+
+def _merge_entity_alias_rows(rows, limit):
+    """Rank canonical entities by distinct linked memories, merging legacy aliases."""
+    merged = {}
+    memories = {}
+    for row in rows:
+        canonical = resolve_entity_alias(row["entity_name"])
+        entry = merged.setdefault(canonical, {
+            "entity_name": canonical, "count": 0, "last_activity": row["last_activity"],
+        })
+        memories.setdefault(canonical, set()).add(row["source_hash"])
+        entry["count"] = len(memories[canonical])
+        entry["last_activity"] = max(entry["last_activity"], row["last_activity"])
+    return sorted(merged.values(), key=lambda e: e["count"], reverse=True)[:limit]
+
+
+def _entity_types(rows):
+    types = set()
+    for row in rows:
+        try:
+            metadata = json.loads(row['metadata']) if row['metadata'] else {}
+            if 'entity_type' in metadata:
+                types.add(metadata['entity_type'])
+        except (json.JSONDecodeError, TypeError):
+            pass
+    return list(types)
+
+
+def _compare_entity_names(left, right):
+    """Use the alias resolver's Unicode lowercase semantics in SQLite too."""
+    left, right = left.lower(), right.lower()
+    return (left > right) - (left < right)
+
+
 # SQL query templates for graph traversal
 # These templates use .format() for safe variable substitution (not user input)
 _QUERY_TEMPLATE_FIND_CONNECTED = """
@@ -251,6 +285,7 @@ class GraphStorage:
         """Create database connection with performance optimizations."""
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row  # Enable column access by name
+        conn.create_collation("ENTITY_NOCASE", _compare_entity_names)
 
         # Performance optimizations
         conn.execute("PRAGMA journal_mode=WAL")
@@ -584,14 +619,15 @@ class GraphStorage:
 
             # Build WHERE clause for relationship_types filter
             relationship_filter = ""
-            params = [hash1, f',{hash1},', max_depth, hash2, hash2]
+            params = [hash1, f',{hash1},', max_depth, hash2]
 
-            if relationship_types is not None and len(relationship_types) > 0:
+            if relationship_types:
                 # Create IN clause for relationship types
                 placeholders = ','.join('?' * len(relationship_types))
                 relationship_filter = f"AND mg.relationship_type IN ({placeholders})"
                 params.extend(relationship_types)
 
+            params.append(hash2)
             query = _QUERY_TEMPLATE_SHORTEST_PATH.format(
                 relationship_filter=relationship_filter
             )
@@ -603,7 +639,7 @@ class GraphStorage:
 
                 if result:
                     # Path format: ",hash1,,hash2,,hash3," - filter empty strings
-                    path = [h for h in result['path'].split(',') if h]
+                    path = list(filter(None, result['path'].split(',')))
                     logger.debug(f"Found path of length {_sanitize_log_value(len(path))}: {_sanitize_log_value(hash1)} → {_sanitize_log_value(hash2)}")
                     return path
                 else:
@@ -1014,29 +1050,11 @@ class GraphStorage:
                              "last_activity": row['last_activity']} for row in cursor.fetchall()]
 
                 cursor.execute(f"""
-                    SELECT target_hash as entity_name, COUNT(*) as count, MAX(created_at) as last_activity
+                    SELECT target_hash as entity_name, source_hash, created_at as last_activity
                     FROM memory_graph WHERE relationship_type = 'has_entity'
                     {store_filter}
-                    GROUP BY target_hash
                 """, store_params)
-                merged: Dict[str, Dict[str, Any]] = {}
-                for row in cursor.fetchall():
-                    canonical = resolve_entity_alias(row['entity_name'])
-                    entry = merged.get(canonical)
-                    if entry is None:
-                        merged[canonical] = {
-                            "entity_name": canonical,
-                            "count": row['count'],
-                            "last_activity": row['last_activity'],
-                        }
-                    else:
-                        entry["count"] += row['count']
-                        if row['last_activity'] and (
-                            entry["last_activity"] is None or row['last_activity'] > entry["last_activity"]
-                        ):
-                            entry["last_activity"] = row['last_activity']
-                ranked = sorted(merged.values(), key=lambda e: e["count"], reverse=True)
-                return ranked[:limit]
+                return _merge_entity_alias_rows(cursor.fetchall(), limit)
             finally:
                 cursor.close()
         except sqlite3.Error as e:
@@ -1074,7 +1092,7 @@ class GraphStorage:
                     placeholders = ",".join("?" for _ in forms)
                     cursor.execute(f"""
                         SELECT source_hash FROM memory_graph
-                        WHERE target_hash IN ({placeholders}) AND relationship_type = 'has_entity'
+                        WHERE target_hash COLLATE ENTITY_NOCASE IN ({placeholders}) AND relationship_type = 'has_entity'
                         {store_filter}
                         GROUP BY source_hash
                         ORDER BY MAX(created_at) DESC LIMIT ?
@@ -1134,7 +1152,7 @@ class GraphStorage:
                 cursor.execute(f"""
                     SELECT COUNT(DISTINCT source_hash) as count, MAX(created_at) as last_activity
                     FROM memory_graph
-                    WHERE target_hash IN ({placeholders}) AND relationship_type = 'has_entity'
+                    WHERE target_hash COLLATE ENTITY_NOCASE IN ({placeholders}) AND relationship_type = 'has_entity'
                     {store_filter}
                 """, (*forms, *store_params))
                 row = cursor.fetchone()
@@ -1143,21 +1161,13 @@ class GraphStorage:
                 # Gather distinct entity_types
                 cursor.execute(f"""
                     SELECT DISTINCT metadata FROM memory_graph
-                    WHERE target_hash IN ({placeholders}) AND relationship_type = 'has_entity'
+                    WHERE target_hash COLLATE ENTITY_NOCASE IN ({placeholders}) AND relationship_type = 'has_entity'
                     {store_filter}
                 """, (*forms, *store_params))
-                types = set()
-                for r in cursor.fetchall():
-                    try:
-                        meta = json.loads(r['metadata']) if r['metadata'] else {}
-                        if 'entity_type' in meta:
-                            types.add(meta['entity_type'])
-                    except (json.JSONDecodeError, TypeError):
-                        pass
                 return {
                     "entity_name": canonical,
                     "memory_count": row['count'],
-                    "entity_types": list(types),
+                    "entity_types": _entity_types(cursor.fetchall()),
                     "last_activity": row['last_activity'],
                 }
             finally:

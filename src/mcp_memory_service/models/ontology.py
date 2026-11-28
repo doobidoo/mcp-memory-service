@@ -902,37 +902,43 @@ def is_valid_entity_name(name: str) -> bool:
     return not any(ch in stripped for ch in ("\r", "\n", "\x1b", "\x00"))
 
 
+def entity_alias_targets(entries: dict) -> Dict[str, str]:
+    """Validate overlay rows and return their immediate alias targets."""
+    targets = {}
+    for key, spec in entries.items():
+        if not isinstance(key, str) or not isinstance(spec, dict):
+            continue
+        alias = canonicalize_entity_alias_key(key)
+        target = canonicalize_entity_name(spec.get("canonical", ""))
+        if is_valid_entity_name(alias) and is_valid_entity_name(target):
+            targets[alias] = target
+    return targets
+
+
+def resolve_alias_target(alias: str, target: str, targets: Dict[str, str]) -> str:
+    """Follow a complete chain, rejecting cycles including self-aliases."""
+    seen = {alias.lower()}
+    while target.lower() not in seen:
+        key = target.lower()
+        if key not in targets:
+            return target
+        seen.add(key)
+        target = targets[key]
+    raise ValueError(f"Circular entity alias: '{alias}'")
+
+
 def get_entity_aliases() -> Dict[str, str]:
-    """Return mapping of lowercased entity alias -> canonical entity name from the DB overlay."""
+    """Return alias -> terminal name, excluding malformed or cyclic chains."""
     global _ENTITY_ALIASES_CACHE
     _refresh_overlay()
     if _ENTITY_ALIASES_CACHE is None:
-        raw: Dict[str, str] = {}
-        for key, spec in _OVERLAY_ENTITY_ALIASES.items():
-            if not isinstance(key, str) or not isinstance(spec, dict):
+        targets = entity_alias_targets(_OVERLAY_ENTITY_ALIASES)
+        resolved = {}
+        for alias, target in targets.items():
+            try:
+                resolved[alias] = resolve_alias_target(alias, target, targets)
+            except ValueError:
                 continue
-            alias_key = canonicalize_entity_alias_key(key)
-            canonical = canonicalize_entity_name(spec.get("canonical", ""))
-            if (
-                not is_valid_entity_name(alias_key)
-                or not is_valid_entity_name(canonical)
-                or alias_key == canonical.lower()
-            ):
-                continue
-            raw[alias_key] = canonical
-
-        resolved: Dict[str, str] = {}
-        for alias_key, target in raw.items():
-            current = target
-            seen = {alias_key}
-            for _ in range(5):
-                nxt_key = current.lower()
-                if nxt_key in seen or nxt_key not in raw:
-                    break
-                seen.add(nxt_key)
-                current = raw[nxt_key]
-            if current.lower() != alias_key:
-                resolved[alias_key] = current
         _ENTITY_ALIASES_CACHE = resolved
     return dict(_ENTITY_ALIASES_CACHE)
 
@@ -947,27 +953,27 @@ def resolve_entity_alias(name: str) -> str:
     return get_entity_aliases().get(stripped.lower(), stripped)
 
 
+def _alias_surface_forms(alias: str) -> List[str]:
+    spec = _OVERLAY_ENTITY_ALIASES.get(alias, {})
+    display = spec.get("display_alias") if isinstance(spec, dict) else None
+    if isinstance(display, str) and display.strip():
+        return [display.strip(), alias]
+    return [alias]
+
+
 def get_aliases_for_entity(name: str) -> List[str]:
-    """Return all known surface forms (canonical name + registered aliases) for an entity."""
+    """Return distinct surface forms: terminal name, input, and registered aliases."""
     if not isinstance(name, str) or not name.strip():
         return []
     aliases = get_entity_aliases()
     canonical = resolve_entity_alias(name)
-    forms: List[str] = [canonical]
-    seen = {canonical.lower()}
-    if name.strip().lower() not in seen:
+    forms = [canonical]
+    if name.strip().lower() != canonical.lower():
         forms.append(name.strip())
-        seen.add(name.strip().lower())
-    for alias_key, target in aliases.items():
-        if target.lower() == canonical.lower() and alias_key not in seen:
-            spec = _OVERLAY_ENTITY_ALIASES.get(alias_key, {})
-            display = spec.get("display_alias") if isinstance(spec, dict) else None
-            surface = display.strip() if isinstance(display, str) and display.strip() else alias_key
-            forms.append(surface)
-            seen.add(alias_key)
-            if alias_key != surface and alias_key not in forms:
-                forms.append(alias_key)
-    return forms
+    for alias, target in aliases.items():
+        if target.lower() == canonical.lower():
+            forms.extend(_alias_surface_forms(alias))
+    return list(dict.fromkeys(forms))
 
 
 class MemoryTypeOntology:

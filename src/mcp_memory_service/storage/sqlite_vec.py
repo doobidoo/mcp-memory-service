@@ -35,7 +35,6 @@ from .ontology_overlay import (
     upsert_relationship,
     upsert_retention,
     upsert_type_pattern,
-    validate_entity_alias_entry,
     validate_memory_type_entry,
     validate_relationship_entry,
     validate_retention_entry,
@@ -223,9 +222,9 @@ class SqliteVecMemoryStorage(
 
     async def add_entity_alias(self, alias: str, canonical: str) -> dict:
         """Map an entity alias/synonym to a canonical entity name in the overlay."""
-        key, payload = validate_entity_alias_entry(alias, canonical)
-        await self._write_ontology(lambda conn: upsert_entity_alias(conn, key, payload, self._append_sync_event))
-        return {"alias": key, "canonical": payload["canonical"]}
+        return await self._write_ontology(
+            lambda conn: upsert_entity_alias(conn, alias, canonical, self._append_sync_event)
+        )
 
     async def remove_entity_alias(self, alias: str) -> bool:
         """Tombstone an entity alias mapping from the overlay."""

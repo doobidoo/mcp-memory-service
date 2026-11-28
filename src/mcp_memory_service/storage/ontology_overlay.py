@@ -380,7 +380,9 @@ def tombstone_type_pattern(conn: sqlite3.Connection, key: str, emit: Emit = None
     return _tombstone(conn, "type_pattern", key, emit)
 
 
-def validate_entity_alias_entry(alias: str, canonical: str) -> Tuple[str, dict]:
+def validate_entity_alias_entry(
+    alias: str, canonical: str, existing: Optional[Dict[str, str]] = None
+) -> Tuple[str, dict]:
     """Validate an entity alias mapping (alias -> canonical entity name).
 
     Raises ValueError for invalid names, self-aliases, or circular alias chains.
@@ -394,26 +396,22 @@ def validate_entity_alias_entry(alias: str, canonical: str) -> Tuple[str, dict]:
     canonical_name = ontology.canonicalize_entity_name(canonical)
     if key == canonical_name.lower():
         raise ValueError("Entity alias and canonical name cannot be the same.")
-    # Prevent cycles: if canonical_name already resolves back to key, reject.
-    existing = ontology.get_entity_aliases()
-    current = canonical_name
-    visited = {key}
-    for _ in range(5):
-        nxt = current.lower()
-        if nxt in visited:
-            raise ValueError(f"Circular entity alias: '{alias_display}' -> '{canonical_name}'")
-        visited.add(nxt)
-        if nxt not in existing:
-            break
-        current = existing[nxt]
+    if existing is None:
+        existing = ontology.get_entity_aliases()
+    current = ontology.resolve_alias_target(key, canonical_name, existing)
     return key, {"canonical": current, "display_alias": alias_display}
 
 
 def upsert_entity_alias(
-    conn: sqlite3.Connection, key: str, payload: dict, emit: Emit = None
-) -> None:
-    """Set (or replace) an entity alias mapping and bump the ontology version."""
-    _upsert_payload(conn, "entity_alias", key, payload, emit)
+    conn: sqlite3.Connection, alias: str, canonical: str, emit: Emit = None
+) -> dict:
+    """Validate against current rows under a write reservation, then persist."""
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = ontology.entity_alias_targets(read_payload_overlay(conn, "entity_alias"))
+        key, payload = validate_entity_alias_entry(alias, canonical, existing)
+        _upsert_payload(conn, "entity_alias", key, payload, emit)
+    return {"alias": key, "canonical": payload["canonical"]}
 
 
 def tombstone_entity_alias(conn: sqlite3.Connection, alias: str, emit: Emit = None) -> bool:
