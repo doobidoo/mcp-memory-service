@@ -20,6 +20,13 @@ logger = logging.getLogger(__name__)
 # depending on a provider-specific tokenizer.
 OPENAI_COMPAT_CONTENT_PREVIEW_CHARS = 2000
 
+# Groq calls in flight at once per evaluator. The bridge is synchronous and used
+# to run on the event loop, which blocked the server but also serialized the
+# calls; it now runs on a worker thread, and this keeps the old request rate so a
+# store batch (MCP_QUALITY_BATCH_SIZE, default 32) does not burst into Groq's
+# rate limit.
+GROQ_MAX_CONCURRENT_CALLS = 1
+
 _SCORE_NUMBER_PATTERN = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 
 
@@ -117,6 +124,7 @@ class QualityEvaluator:
         self._onnx_models: dict = {}  # For fallback mode (multiple models)
         self._implicit_evaluator = ImplicitSignalsEvaluator()
         self._groq_bridge = None
+        self._groq_semaphore = asyncio.Semaphore(GROQ_MAX_CONCURRENT_CALLS)
         self._httpx_client: Optional[httpx.AsyncClient] = None
         self._initialized = False
         self._init_lock = asyncio.Lock()
@@ -563,13 +571,17 @@ class QualityEvaluator:
 
         last_error = None
         for model in models:
-            result = self._groq_bridge.call_model(
-                prompt=prompt,
-                model=model,
-                max_tokens=50,
-                temperature=0,
-                system_message="You are a quality scorer. Respond only with a number between 0.0 and 1.0."
-            )
+            # call_model is synchronous (the sync groq client): run it on a
+            # worker thread so the event loop keeps serving other requests.
+            async with self._groq_semaphore:
+                result = await asyncio.to_thread(
+                    self._groq_bridge.call_model,
+                    prompt=prompt,
+                    model=model,
+                    max_tokens=50,
+                    temperature=0,
+                    system_message="You are a quality scorer. Respond only with a number between 0.0 and 1.0."
+                )
 
             if result["status"] != "success":
                 error_msg = result.get("error", "Unknown error")
