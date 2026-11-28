@@ -74,6 +74,7 @@ class TestEntityAliases:
         await graph.store_entity_link("old", "PostgreSQL", "service")
         await graph.store_entity_link("new", alias, "service")
         await storage.add_entity_alias(alias, "PostgreSQL")
+        assert await graph.get_entities_for_memory("old") == ["PostgreSQL"]
         assert set(await graph.find_memories_by_entity("PostgreSQL")) == {"old", "new"}
         assert (await graph.get_entity_profile(alias))["memory_count"] == 2
         listed = await graph.list_entities()

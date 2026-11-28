@@ -1125,7 +1125,9 @@ class GraphStorage:
                     f"AND relationship_type = 'has_entity' {store_filter}",
                     (memory_hash, *store_params)
                 )
-                return [row['target_hash'] for row in cursor.fetchall()]
+                return list(dict.fromkeys(
+                    resolve_entity_alias(row['target_hash']) for row in cursor.fetchall()
+                ))
             finally:
                 cursor.close()
         except Exception:
