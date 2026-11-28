@@ -295,7 +295,9 @@ const SESSION_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 // 'sys:' is the taxonomy namespace for system-generated tags; the
 // '<source>:<id>' shape follows the mem0 importer's 'sys:mem0-run:<id>'.
 const SESSION_TAG_PREFIX = 'sys:claude-session:';
-const SESSION_LOOKUP_LIMIT = 10;
+// The by-tag endpoint's maximum. Every chunk of a split summary is its own
+// row, so a small limit could cut a chunk group short.
+const SESSION_LOOKUP_LIMIT = 100;
 const SESSION_LOOKUP_TIMEOUT_MS = 1000;
 // Claude Code gives all SessionEnd hooks 1.5 s together unless
 // CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS raises it; a `timeout` on a
@@ -308,6 +310,11 @@ const STORE_RESERVE_MS = 500;
 const MIN_LOOKUP_MS = 100;
 // Floor for the update's timeout, so a nearly spent budget still sends it.
 const MIN_REQUEST_MS = 100;
+// Replacing a split summary takes a store plus one delete per old chunk.
+// With less than this left it is not started, so it cannot stop halfway.
+const MIN_REPLACE_MS = 800;
+// Kept back from the replacement store for the deletes after it.
+const DELETE_RESERVE_MS = 200;
 // Process start, which is when Claude Code's budget clock starts too.
 const HOOK_STARTED_AT = Date.now() - process.uptime() * 1000;
 // Tags the server adds on its own (source:<hostname> with
@@ -369,10 +376,14 @@ function sessionTag(sessionId) {
  * for memory_type 'session' (#898) and the timestamp footer defeats the
  * exact-hash check.
  *
- * When a fallback left two summaries for one session, the longest is the one
- * compared and updated; the other stays as it is.
+ * A backend with a content limit (Cloudflare and hybrid: 800 characters by
+ * default) stores a long summary as several chunks, each a memory of its own
+ * with the same session_id and session_length plus chunk metadata
+ * (total_chunks, original_hash). The longest summary, chunked or not, is the
+ * one compared; `previous` lists every row stored for the session, so that a
+ * replacement can remove them all.
  *
- * @returns {{action: 'store'|'skip'|'update', target?: object}}
+ * @returns {{action: 'store'|'skip'|'update', target?: object, chunked?: boolean, previous?: object[]}}
  *   store  - nothing stored for this session yet
  *   skip   - the transcript has not grown since the stored summary
  *   update - it has grown; replace the stored summary's content
@@ -389,7 +400,8 @@ function decideSessionWrite(existing, sessionId, sessionLength) {
     if ((Number(sessionLength) || 0) <= storedLength(target)) {
         return { action: 'skip', target };
     }
-    return { action: 'update', target };
+    const chunked = Number(target.metadata?.total_chunks) > 1;
+    return { action: 'update', target, chunked, previous: matches };
 }
 
 /**
@@ -448,15 +460,70 @@ function buildSessionMetadata(projectContext, analysis, sessionId) {
 }
 
 /**
+ * Replace the session's stored summary: store the new one, then delete every
+ * row stored for the session before (all chunks of a split summary, and any
+ * copy an earlier fallback left). Used when the stored summary is split into
+ * chunks, which PUT /api/memories/{hash} would only replace one of, and when
+ * the server rejected a PUT.
+ *
+ * Nothing is deleted unless the store is confirmed. A store that the server
+ * rejected or whose outcome is unknown leaves the stored summary as it is, so
+ * neither case can leave two summaries. With less than MIN_REPLACE_MS of the
+ * budget left the replacement is not started. A delete that fails leaves an
+ * old row behind, which the next replacement removes.
+ */
+async function replaceSessionSummary(client, fields, decision, deadline) {
+    if (deadline && deadline - Date.now() < MIN_REPLACE_MS) {
+        return { success: false, notUpdated: true, error: 'too little of the SessionEnd time budget left to replace it' };
+    }
+    const remaining = () => Math.max(MIN_REQUEST_MS, deadline - Date.now());
+    let stored;
+    try {
+        stored = await client.storeMemory(fields.content, {
+            tags: tagsForUpdate(fields.tags, decision.target),
+            memoryType: fields.memoryType,
+            metadata: fields.metadata,
+            ...(deadline ? { timeoutMs: Math.max(MIN_REQUEST_MS, remaining() - DELETE_RESERVE_MS) } : {}),
+        });
+    } catch (error) {
+        stored = { success: false, rejected: false, error: error.message };
+    }
+    if (!stored.success) {
+        return { success: false, notUpdated: true, error: `store ${stored.rejected ? 'rejected' : 'not confirmed'}: ${stored.error}` };
+    }
+
+    const deleteOpts = deadline ? { timeoutMs: remaining() } : {};
+    const deletes = await Promise.all(decision.previous.map(async (memory) => {
+        try {
+            return await client.deleteMemory(memory.content_hash, deleteOpts);
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    }));
+    const leftOver = deletes.filter((result) => !result.success).length;
+    if (leftOver > 0) {
+        console.warn(`[Memory Hook] Could not delete ${leftOver} of ${deletes.length} old session summary rows; the next update removes them`);
+    }
+    return {
+        success: true,
+        updated: true,
+        replaced: true,
+        contentHash: stored.contentHash,
+        previousHash: decision.target.content_hash,
+    };
+}
+
+/**
  * Skip or update the session's stored summary when there is one. Returns the
  * result to report, or null to store a new memory as before (nothing stored
- * yet, too little time left, lookup failed, or the update was rejected).
+ * yet, too little time left for the lookup, or the lookup failed).
  *
- * The update replaces the content and the tag list (keeping server-added
- * tags, see SERVER_TAG_PREFIXES); the server merges the new metadata keys
- * into the stored metadata. An update that times out or fails on the network
- * may still have been applied, so it is not followed by a store: at worst the
- * stored summary stays one exit behind.
+ * An unsplit summary is updated with PUT, which replaces the content and the
+ * tag list (keeping server-added tags, see SERVER_TAG_PREFIXES); the server
+ * merges the new metadata keys into the stored metadata. A PUT that times out
+ * or fails on the network may still have been applied, so nothing follows it:
+ * at worst the stored summary stays one exit behind. A rejected PUT and a
+ * split summary go through replaceSessionSummary.
  */
 async function reconcileSessionSummary(client, sessionId, sessionLength, fields, deadline) {
     const timeoutMs = lookupTimeoutMs(deadline);
@@ -474,31 +541,34 @@ async function reconcileSessionSummary(client, sessionId, sessionLength, fields,
     if (decision.action === 'skip') {
         return { success: true, skipped: true, contentHash: decision.target.content_hash };
     }
-    if (decision.action === 'update') {
-        let update;
-        try {
-            const updateOpts = deadline
-                ? { timeoutMs: Math.max(MIN_REQUEST_MS, deadline - Date.now() - STORE_RESERVE_MS) }
-                : {};
-            const updateFields = { ...fields, tags: tagsForUpdate(fields.tags, decision.target) };
-            update = await client.updateMemory(decision.target.content_hash, updateFields, updateOpts);
-        } catch (error) {
-            update = { success: false, rejected: false, error: error.message };
-        }
-        if (update.success) {
-            return {
-                success: true,
-                updated: true,
-                contentHash: update.contentHash,
-                previousHash: decision.target.content_hash,
-            };
-        }
-        if (!update.rejected) {
-            return { success: false, updateUnconfirmed: true, error: update.error };
-        }
-        console.warn(`[Memory Hook] Session summary update rejected (${update.error}), storing a new summary`);
+    if (decision.action !== 'update') return null;
+    if (decision.chunked) {
+        return replaceSessionSummary(client, fields, decision, deadline);
     }
-    return null;
+
+    let update;
+    try {
+        const updateOpts = deadline
+            ? { timeoutMs: Math.max(MIN_REQUEST_MS, deadline - Date.now() - STORE_RESERVE_MS) }
+            : {};
+        const updateFields = { ...fields, tags: tagsForUpdate(fields.tags, decision.target) };
+        update = await client.updateMemory(decision.target.content_hash, updateFields, updateOpts);
+    } catch (error) {
+        update = { success: false, rejected: false, error: error.message };
+    }
+    if (update.success) {
+        return {
+            success: true,
+            updated: true,
+            contentHash: update.contentHash,
+            previousHash: decision.target.content_hash,
+        };
+    }
+    if (!update.rejected) {
+        return { success: false, notUpdated: true, error: `update not confirmed: ${update.error}` };
+    }
+    console.warn(`[Memory Hook] Session summary update rejected (${update.error}), replacing it`);
+    return replaceSessionSummary(client, fields, decision, deadline);
 }
 
 /**
@@ -645,9 +715,9 @@ async function onSessionEnd(context) {
             console.log('[Memory Hook] Session summary unchanged since it was last stored, skipping');
             return;
         }
-        if (result.updateUnconfirmed) {
-            // Not followed by a store: the server may have applied it.
-            console.warn(`[Memory Hook] Session summary update not confirmed (${result.error}), leaving the stored summary`);
+        if (result.notUpdated) {
+            // Not followed by a store, which could leave two summaries.
+            console.warn(`[Memory Hook] Session summary not updated (${result.error}), leaving the stored summary`);
             return;
         }
 

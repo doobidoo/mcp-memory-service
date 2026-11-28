@@ -259,15 +259,17 @@ class MemoryClient {
     /**
      * Store a memory using the active protocol.
      * @param {string} content - Memory content
-     * @param {object} opts - { tags, memoryType, metadata }
-     * @returns {Promise<{success: boolean, contentHash?: string, error?: string}>}
+     * @param {object} opts - { tags, memoryType, metadata, timeoutMs (HTTP only, default 5000) }
+     * @returns {Promise<{success: boolean, contentHash?: string, error?: string, rejected?: boolean}>}
+     *   Over HTTP, rejected tells a refusal by the server (true) from an
+     *   unknown outcome such as a timeout (false).
      */
     async storeMemory(content, opts = {}) {
-        const { tags = [], memoryType = null, metadata = {} } = opts;
+        const { tags = [], memoryType = null, metadata = {}, timeoutMs } = opts;
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
             return this.storeMemoryMCP(content, { tags, memoryType, metadata });
         } else if (this.activeProtocol === 'http') {
-            return this.storeMemoryHTTP(content, { tags, memoryType, metadata });
+            return this.storeMemoryHTTP(content, { tags, memoryType, metadata, timeoutMs });
         } else {
             throw new Error('No active connection available');
         }
@@ -277,7 +279,7 @@ class MemoryClient {
      * Store memory via HTTP REST API.
      * @private
      */
-    storeMemoryHTTP(content, { tags, memoryType, metadata }) {
+    storeMemoryHTTP(content, { tags, memoryType, metadata, timeoutMs }) {
         return new Promise((resolve) => {
             const url = new URL('/api/memories', this.httpConfig.endpoint);
             const isHttps = url.protocol === 'https:';
@@ -299,7 +301,7 @@ class MemoryClient {
                     'X-API-Key': this.httpConfig.apiKey,
                     'Connection': 'close',
                 },
-                timeout: 5000,
+                timeout: timeoutMs || 5000,
                 agent: false,  // Disable keepAlive — one-shot CLI, avoids ECONNRESET from reused sockets
             };
             this._applySelfSignedCertsOption(options, isHttps);
@@ -312,26 +314,28 @@ class MemoryClient {
                     if (res.statusCode >= 200 && res.statusCode < 300) {
                         try {
                             const parsed = JSON.parse(data);
+                            const success = parsed.success !== false;
                             resolve({
-                                success: parsed.success !== false,
+                                success,
                                 contentHash: parsed.content_hash || parsed.contentHash,
+                                ...(success ? {} : { rejected: true, error: parsed.message || 'Store rejected' }),
                             });
                         } catch (err) {
-                            resolve({ success: false, error: `Parse error: ${err.message}` });
+                            resolve({ success: false, rejected: false, error: `Parse error: ${err.message}` });
                         }
                     } else {
-                        resolve({ success: false, error: `HTTP ${res.statusCode}: ${data}` });
+                        resolve({ success: false, rejected: true, error: `HTTP ${res.statusCode}: ${data}` });
                     }
                 });
             });
 
             req.on('error', (error) => {
-                resolve({ success: false, error: error.message });
+                resolve({ success: false, rejected: false, error: error.message });
             });
 
             req.on('timeout', () => {
                 req.destroy();
-                resolve({ success: false, error: 'Request timeout' });
+                resolve({ success: false, rejected: false, error: 'Request timeout' });
             });
 
             req.write(payload);
@@ -511,6 +515,31 @@ class MemoryClient {
             return { success: false, rejected: true, error: result.body?.message || 'Update rejected' };
         }
         return { success: true, contentHash: result.body.content_hash || contentHash };
+    }
+
+    /**
+     * Delete a memory (DELETE /api/memories/{hash}). A hash the server no
+     * longer has (404) counts as deleted. HTTP only, like findMemoriesByTags.
+     * @param {string} contentHash
+     * @param {object} opts - { timeoutMs = 3000 }
+     * @returns {Promise<{success: boolean, error?: string}>}
+     */
+    async deleteMemory(contentHash, { timeoutMs = 3000 } = {}) {
+        if (this.activeProtocol !== 'http') {
+            return { success: false, error: `delete not supported over ${this.activeProtocol || 'no connection'}` };
+        }
+        const result = await this._requestJson(
+            'DELETE',
+            `/api/memories/${encodeURIComponent(contentHash)}`,
+            undefined,
+            timeoutMs,
+        );
+        if (result.status === 404) return { success: true };
+        if (!result.ok) return { success: false, error: result.error };
+        if (result.body?.success === false) {
+            return { success: false, error: result.body?.message || 'Delete rejected' };
+        }
+        return { success: true };
     }
 
     /**

@@ -34,7 +34,7 @@ const {
 } = _internal;
 
 const SESSION_ID = '00893aaf-19fa-41d2-8238-13269b9b3ca0';
-const PATCHED = ['connect', 'disconnect', 'storeMemory', 'findMemoriesByTags', 'updateMemory'];
+const PATCHED = ['connect', 'disconnect', 'storeMemory', 'findMemoriesByTags', 'updateMemory', 'deleteMemory'];
 
 const projectContext = { name: 'widget-repo', language: 'JavaScript', frameworks: [] };
 
@@ -52,11 +52,17 @@ function analysisOfLength(sessionLength) {
 
 /**
  * In-memory stand-in for the HTTP API: POST /api/memories, POST
- * /api/search/by-tag (newest first) and PUT /api/memories/{hash} (new hash,
- * old version no longer listed).
+ * /api/search/by-tag (newest first), PUT /api/memories/{hash} (new hash, old
+ * version no longer listed) and DELETE /api/memories/{hash}. With
+ * `chunks` set, a store is split into that many rows the way a backend with a
+ * content limit does it: same tags and metadata, plus chunk_index,
+ * total_chunks and original_hash.
  */
 function installFakeServer() {
-    const state = { memories: [], calls: [], nextId: 1, lookup: null, update: null, protocol: 'http' };
+    const state = {
+        memories: [], calls: [], nextId: 1, protocol: 'http', chunks: 1,
+        lookup: null, update: null, storeOverride: null, deleteOverride: null,
+    };
     const originals = Object.fromEntries(PATCHED.map((name) => [name, MemoryClient.prototype[name]]));
 
     MemoryClient.prototype.connect = async function () {
@@ -66,11 +72,32 @@ function installFakeServer() {
     MemoryClient.prototype.disconnect = async function () {
         this.activeProtocol = null;
     };
-    MemoryClient.prototype.storeMemory = async function (content, { tags, memoryType, metadata }) {
-        state.calls.push({ op: 'store' });
-        const memory = { content_hash: `hash-${state.nextId++}`, content, tags, memory_type: memoryType, metadata };
-        state.memories.unshift(memory);
-        return { success: true, contentHash: memory.content_hash };
+    MemoryClient.prototype.storeMemory = async function (content, { tags, memoryType, metadata, timeoutMs }) {
+        state.calls.push({ op: 'store', timeoutMs });
+        if (state.storeOverride) return state.storeOverride();
+        const originalHash = `hash-${state.nextId++}`;
+        if (state.chunks <= 1) {
+            state.memories.unshift({ content_hash: originalHash, content, tags, memory_type: memoryType, metadata });
+            return { success: true, contentHash: originalHash };
+        }
+        const rows = Array.from({ length: state.chunks }, (_, index) => ({
+            content_hash: `${originalHash}-chunk-${index}`,
+            content: `${content} [part ${index + 1}]`,
+            tags,
+            memory_type: memoryType,
+            metadata: { ...metadata, chunk_index: index, total_chunks: state.chunks, original_hash: originalHash },
+        }));
+        state.memories.unshift(...rows);
+        return { success: true, contentHash: rows[0].content_hash };
+    };
+    MemoryClient.prototype.deleteMemory = async function (hash, opts) {
+        state.calls.push({ op: 'delete', hash, opts });
+        if (state.deleteOverride) {
+            const result = state.deleteOverride(hash);
+            if (result) return result;
+        }
+        state.memories = state.memories.filter((m) => m.content_hash !== hash);
+        return { success: true };
     };
     MemoryClient.prototype.findMemoriesByTags = async function (tags, opts) {
         state.calls.push({ op: 'lookup', tags, opts });
@@ -133,6 +160,8 @@ test('first summary of a session is stored with session_id metadata and a sessio
     assert.deepStrictEqual(server.calls[0].tags, [sessionTag(SESSION_ID)]);
     assert.strictEqual(server.calls[0].opts.timeoutMs, 1000);
     assert.strictEqual(server.calls[0].opts.matchAll, true);
+    // The endpoint's maximum, so a split summary's chunks are not cut short.
+    assert.strictEqual(server.calls[0].opts.limit, 100);
 });
 
 test('repeated session ends on an unchanged transcript leave one summary', async () => {
@@ -188,16 +217,18 @@ test('a lookup that throws falls back to storing a new summary', async () => {
     assert.strictEqual(server.memories.length, 1);
 });
 
-test('a rejected update falls back to storing a new summary', async () => {
+test('a rejected update is replaced: new summary stored, then the old one deleted', async () => {
     await store(500);
     server.update = () => ({ success: false, rejected: true, error: 'HTTP 500' });
 
     const result = await store(900);
 
     assert.strictEqual(result.success, true);
-    assert.ok(!result.updated);
-    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'update', 'store']);
-    assert.strictEqual(server.memories.length, 2);
+    assert.strictEqual(result.replaced, true);
+    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'update', 'store', 'delete']);
+    assert.strictEqual(server.calls[5].hash, 'hash-1');
+    assert.strictEqual(server.memories.length, 1);
+    assert.strictEqual(server.memories[0].metadata.session_analysis.session_length, 900);
 });
 
 test('an update with an unknown outcome is not followed by a store', async () => {
@@ -207,13 +238,13 @@ test('an update with an unknown outcome is not followed by a store', async () =>
     server.update = () => ({ success: false, rejected: false, error: 'Request timeout' });
     const timedOut = await store(900);
     assert.strictEqual(timedOut.success, false);
-    assert.strictEqual(timedOut.updateUnconfirmed, true);
+    assert.strictEqual(timedOut.notUpdated, true);
 
     server.update = () => {
         throw new Error('socket hang up');
     };
     const threw = await store(900);
-    assert.strictEqual(threw.updateUnconfirmed, true);
+    assert.strictEqual(threw.notUpdated, true);
 
     assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'update', 'lookup', 'update']);
     assert.strictEqual(server.memories.length, 1);
@@ -230,6 +261,85 @@ test('an update keeps the server-added source: and agent: tags of the stored sum
     assert.ok(memory.tags.includes('agent:reviewer-1'), memory.tags.join(', '));
     assert.ok(!memory.tags.includes('stale-topic'), 'other tags are regenerated, not carried over');
     assert.ok(memory.tags.includes(sessionTag(SESSION_ID)));
+});
+
+test('a split summary is compared as one and skipped while the transcript has not grown', async () => {
+    server.chunks = 3;
+    await store(500);
+    assert.strictEqual(server.memories.length, 3);
+
+    const result = await store(500);
+
+    assert.strictEqual(result.skipped, true);
+    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup']);
+    assert.strictEqual(server.memories.length, 3);
+});
+
+test('a grown split summary is replaced as a whole, never PUT chunk by chunk', async () => {
+    // PUT on one chunk would replace that chunk only and leave its siblings.
+    server.chunks = 3;
+    await store(500);
+    const oldChunks = server.memories.map((m) => m.content_hash);
+
+    const result = await store(900);
+
+    assert.strictEqual(result.updated, true);
+    assert.strictEqual(result.replaced, true);
+    assert.ok(!ops(server).includes('update'), ops(server).join(', '));
+    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'store', 'delete', 'delete', 'delete']);
+    assert.deepStrictEqual(server.calls.filter((c) => c.op === 'delete').map((c) => c.hash).sort(), [...oldChunks].sort());
+    assert.strictEqual(server.memories.length, 3);
+    for (const memory of server.memories) {
+        assert.strictEqual(memory.metadata.session_analysis.session_length, 900);
+        assert.ok(!oldChunks.includes(memory.content_hash));
+    }
+});
+
+test('a replacement whose store is rejected or unconfirmed deletes nothing', async () => {
+    server.chunks = 3;
+    await store(500);
+
+    server.storeOverride = () => ({ success: false, rejected: true, error: 'HTTP 500' });
+    const rejected = await store(900);
+    server.storeOverride = () => ({ success: false, rejected: false, error: 'Request timeout' });
+    const unconfirmed = await store(900);
+
+    assert.strictEqual(rejected.notUpdated, true);
+    assert.strictEqual(unconfirmed.notUpdated, true);
+    assert.ok(!ops(server).includes('delete'), ops(server).join(', '));
+    assert.strictEqual(server.memories.length, 3);
+    assert.ok(server.memories.every((m) => m.metadata.session_analysis.session_length === 500));
+});
+
+test('a replacement is not started with too little of the budget left', async () => {
+    server.chunks = 3;
+    await store(500);
+
+    // 700 ms left: enough for the lookup (700 - 500 reserve), not for a replacement.
+    const result = await store(900, SESSION_ID, Date.now() + 700);
+    assert.strictEqual(result.notUpdated, true);
+    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup']);
+
+    // With the budget available, the store leaves room for the deletes.
+    await store(900, SESSION_ID, Date.now() + 5000);
+    const replacementStore = server.calls.filter((c) => c.op === 'store')[1];
+    assert.ok(replacementStore.timeoutMs > 4000 && replacementStore.timeoutMs <= 4800, `store timeout ${replacementStore.timeoutMs}`);
+});
+
+test('chunks a failed delete left behind are removed by the next replacement', async () => {
+    server.chunks = 3;
+    await store(500);
+    const stuck = server.memories[1].content_hash;
+    server.deleteOverride = (hash) => (hash === stuck ? { success: false, error: 'HTTP 500' } : null);
+
+    const first = await store(900);
+    assert.strictEqual(first.replaced, true);
+    assert.strictEqual(server.memories.length, 4);  // 3 new chunks + the stuck one
+
+    server.deleteOverride = null;
+    await store(1300);
+    assert.strictEqual(server.memories.length, 3);
+    assert.ok(server.memories.every((m) => m.metadata.session_analysis.session_length === 1300));
 });
 
 test('without a usable session id the summary is stored as before, with no lookup', async () => {

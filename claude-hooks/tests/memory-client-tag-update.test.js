@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * Tests for MemoryClient.findMemoriesByTags() and updateMemory(), which the
- * SessionEnd hook uses to keep one summary per session (#2150).
+ * Tests for MemoryClient.findMemoriesByTags(), updateMemory(), deleteMemory()
+ * and storeMemory()'s rejected flag, which the SessionEnd hook uses to keep
+ * one summary per session (#2150).
  *
  * Run: node --test claude-hooks/tests/memory-client-tag-update.test.js
  *
@@ -159,5 +160,40 @@ test('updateMemory reports a timeout as an unknown outcome, not a rejection', as
     await withServer(() => { /* never answers */ }, async (client) => {
         const result = await client.updateMemory('h1', { content: 'x' }, { timeoutMs: 50 });
         assert.deepStrictEqual(result, { success: false, rejected: false, error: 'Request timeout' });
+    });
+});
+
+test('deleteMemory sends DELETE and treats 404 as already deleted', async () => {
+    const statuses = [200, 404, 500];
+    await withServer((req, res) => {
+        const status = statuses.shift();
+        json(res, status, status === 200 ? { success: true, content_hash: 'h1' } : { detail: 'x' });
+    }, async (client, requests) => {
+        assert.deepStrictEqual(await client.deleteMemory('h1'), { success: true });
+        assert.deepStrictEqual(await client.deleteMemory('gone'), { success: true });
+        assert.deepStrictEqual(await client.deleteMemory('h2'), { success: false, error: 'HTTP 500: {"detail":"x"}' });
+        assert.deepStrictEqual(requests.map((r) => `${r.method} ${r.url}`), [
+            'DELETE /api/memories/h1', 'DELETE /api/memories/gone', 'DELETE /api/memories/h2',
+        ]);
+    });
+});
+
+test('storeMemory over HTTP tells a rejected store from an unknown outcome', async () => {
+    const answers = [
+        (res) => json(res, 500, { detail: 'boom' }),
+        (res) => json(res, 200, { success: false, message: 'Not stored' }),
+        () => { /* never answers */ },
+    ];
+    await withServer((req, res) => answers.shift()(res), async (client) => {
+        const httpError = await client.storeMemory('a', { tags: [] });
+        assert.strictEqual(httpError.success, false);
+        assert.strictEqual(httpError.rejected, true);
+
+        assert.deepStrictEqual(await client.storeMemory('b', { tags: [] }), {
+            success: false, contentHash: undefined, rejected: true, error: 'Not stored',
+        });
+
+        const timedOut = await client.storeMemory('c', { tags: [], timeoutMs: 50 });
+        assert.deepStrictEqual(timedOut, { success: false, rejected: false, error: 'Request timeout' });
     });
 });
