@@ -20,11 +20,11 @@ logger = logging.getLogger(__name__)
 # depending on a provider-specific tokenizer.
 OPENAI_COMPAT_CONTENT_PREVIEW_CHARS = 2000
 
-# Groq calls in flight at once per evaluator. The bridge is synchronous and used
-# to run on the event loop, which blocked the server but also serialized the
-# calls; it now runs on a worker thread, and this keeps the old request rate so a
-# store batch (MCP_QUALITY_BATCH_SIZE, default 32) does not burst into Groq's
-# rate limit.
+# Groq calls in flight at once, per evaluator. The bridge is synchronous and
+# used to run on the event loop; it now runs on a worker thread, and this bound
+# keeps one evaluator's store batch (MCP_QUALITY_BATCH_SIZE, default 32) from
+# bursting into Groq's rate limit. Separate evaluators (the async scorer, and
+# each /evaluate request's QualityScorer) each have their own.
 GROQ_MAX_CONCURRENT_CALLS = 1
 
 _SCORE_NUMBER_PATTERN = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"

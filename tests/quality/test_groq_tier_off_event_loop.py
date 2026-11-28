@@ -11,6 +11,8 @@ when the local model fails to load.
 The bridge is replaced through sys.modules with a stand-in whose call_model blocks
 like a network call; the evaluator's own initialization imports it, so the real
 tier chain runs. A heartbeat coroutine measures whether the loop stays free.
+Needs a source checkout: _ensure_initialized imports the bridge only when
+scripts/utils exists next to the package.
 """
 
 import asyncio
