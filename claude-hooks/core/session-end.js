@@ -321,6 +321,13 @@ const HOOK_STARTED_AT = Date.now() - process.uptime() * 1000;
 // MCP_MEMORY_INCLUDE_HOSTNAME, agent:<id> from X-Agent-ID). An update
 // replaces the tag list, so these are carried over from the stored summary.
 const SERVER_TAG_PREFIXES = ['source:', 'agent:'];
+// Metadata a replacement does not carry over from the stored summary: chunk
+// fields the server sets per row, fields it manages on versions (the same
+// ones _build_memory_replacement drops), and the hook's incomplete marker.
+const NON_INHERITED_METADATA = new Set([
+    'chunk_index', 'total_chunks', 'original_hash', 'source_content_hash',
+    'superseded_by', 'evolution_reason', 'tags', 'type', 'summary_incomplete',
+]);
 
 /**
  * When the SessionEnd budget runs out, as an epoch-ms deadline.
@@ -352,6 +359,18 @@ function tagsForUpdate(tags, target) {
 }
 
 /**
+ * The metadata for a replacement: the stored summary's metadata (custom keys
+ * someone added), minus NON_INHERITED_METADATA, under the fresh fields. A PUT
+ * gets the same merge from the server.
+ */
+function metadataForReplacement(storedMetadata, freshMetadata) {
+    const inherited = Object.fromEntries(
+        Object.entries(storedMetadata || {}).filter(([key]) => !NON_INHERITED_METADATA.has(key))
+    );
+    return { ...inherited, ...freshMetadata };
+}
+
+/**
  * Normalize the hook input's session_id, or null when it is missing, the
  * 'unknown' placeholder, or not a plain token.
  */
@@ -380,8 +399,8 @@ function sessionTag(sessionId) {
  * default) stores a long summary as several chunks, each a memory of its own
  * with the same session_id and session_length plus chunk metadata
  * (total_chunks, original_hash). The longest summary, chunked or not, is the
- * one compared; `previous` lists every row stored for the session, so that a
- * replacement can remove them all.
+ * one compared, unless it is marked summary_incomplete; `previous` lists
+ * every row stored for the session, so that a replacement can remove them all.
  *
  * @returns {{action: 'store'|'skip'|'update', target?: object, chunked?: boolean, previous?: object[]}}
  *   store  - nothing stored for this session yet
@@ -395,12 +414,17 @@ function decideSessionWrite(existing, sessionId, sessionLength) {
     if (matches.length === 0) return { action: 'store' };
 
     const storedLength = (memory) => Number(memory.metadata?.session_analysis?.session_length) || 0;
+    // Rows of a replacement that did not cover its summary are never the
+    // baseline, so the next end retries it instead of skipping.
+    const incomplete = (memory) => memory.metadata?.summary_incomplete === true;
+    const complete = matches.filter((memory) => !incomplete(memory));
+    const candidates = complete.length > 0 ? complete : matches;
     // Strict '>' keeps the newest of equally long summaries.
-    const target = matches.reduce((best, memory) => (storedLength(memory) > storedLength(best) ? memory : best));
-    if ((Number(sessionLength) || 0) <= storedLength(target)) {
+    const target = candidates.reduce((best, memory) => (storedLength(memory) > storedLength(best) ? memory : best));
+    if (!incomplete(target) && (Number(sessionLength) || 0) <= storedLength(target)) {
         return { action: 'skip', target };
     }
-    const chunked = Number(target.metadata?.total_chunks) > 1;
+    const chunked = Number(target.metadata?.total_chunks) > 1 || incomplete(target);
     return { action: 'update', target, chunked, previous: matches };
 }
 
@@ -522,7 +546,9 @@ function planReplacement(content, newRows, previous) {
  *
  * Nothing is deleted when the store is rejected or its outcome is unknown,
  * when the second lookup fails, or when the stored rows do not cover the new
- * summary; the old rows then stay next to whatever was stored. With less than
+ * summary; the old rows then stay next to whatever was stored, and partial
+ * new rows are marked summary_incomplete so the next end retries. The new
+ * summary inherits the stored summary's custom metadata. With less than
  * MIN_REPLACE_MS of the budget left the replacement is not started. A delete
  * that fails leaves an old row behind, which a later replacement removes.
  */
@@ -536,7 +562,7 @@ async function replaceSessionSummary(client, sessionId, fields, decision, deadli
         stored = await client.storeMemory(fields.content, {
             tags: tagsForUpdate(fields.tags, decision.target),
             memoryType: fields.memoryType,
-            metadata: fields.metadata,
+            metadata: metadataForReplacement(decision.target.metadata, fields.metadata),
             ...(deadline ? { timeoutMs: Math.max(MIN_REQUEST_MS, remaining() - AFTER_STORE_RESERVE_MS) } : {}),
         });
     } catch (error) {
@@ -558,7 +584,22 @@ async function replaceSessionSummary(client, sessionId, fields, decision, deadli
     );
     const plan = planReplacement(fields.content, newRows, decision.previous);
     if (!plan.complete) {
-        return { success: false, notUpdated: true, error: 'coverage incomplete (a chunk was not stored): old rows kept next to the partial new summary' };
+        // Mark the partial rows so the next end retries instead of skipping
+        // on them (a metadata-only PUT, which the server merges in place).
+        const marks = await Promise.all(newRows.map(async (memory) => {
+            try {
+                return await client.updateMemory(memory.content_hash, { metadata: { summary_incomplete: true } }, deadline ? { timeoutMs: remaining() } : {});
+            } catch (error) {
+                return { success: false, error: error.message };
+            }
+        }));
+        const unmarked = marks.filter((result) => !result.success).length;
+        return {
+            success: false,
+            notUpdated: true,
+            error: 'coverage incomplete (a chunk was not stored): old rows kept next to the partial new summary'
+                + (unmarked > 0 ? `; ${unmarked} partial row(s) could not be marked, so the next end may skip instead of retrying` : ''),
+        };
     }
 
     const deleteOpts = deadline ? { timeoutMs: remaining() } : {};
@@ -848,7 +889,8 @@ module.exports = {
         sessionEndDeadline,
         lookupTimeoutMs,
         tagsForUpdate,
-        planReplacement
+        planReplacement,
+        metadataForReplacement
     }
 };
 

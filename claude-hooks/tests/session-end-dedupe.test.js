@@ -73,6 +73,7 @@ function installFakeServer() {
     const state = {
         memories: [], calls: [], nextId: 1, protocol: 'http', chunkSize: 0, deletedHashes: new Set(),
         lookup: null, lookupAfterStore: null, update: null, storeOverride: null, deleteOverride: null,
+        failChunk: null,  // (text) => true to make that chunk fail to store, as a backend error would
     };
     const originals = Object.fromEntries(PATCHED.map((name) => [name, MemoryClient.prototype[name]]));
 
@@ -100,6 +101,7 @@ function installFakeServer() {
         pieces.forEach((piece, index) => {
             const hash = contentHash(piece);
             if (state.deletedHashes.has(hash) || state.memories.some((m) => m.content_hash === hash)) return;
+            if (state.failChunk && state.failChunk(piece)) return;
             stored.push({
                 content_hash: hash,
                 content: piece,
@@ -134,6 +136,12 @@ function installFakeServer() {
         if (state.update) return state.update();
         const index = state.memories.findIndex((m) => m.content_hash === hash);
         if (index < 0) return { success: false, error: 'HTTP 404' };
+        if (fields.content === undefined) {
+            // Metadata-only update: merged in place, same hash.
+            const memory = state.memories[index];
+            state.memories[index] = { ...memory, metadata: { ...memory.metadata, ...fields.metadata } };
+            return { success: true, contentHash: hash };
+        }
         const memory = {
             content_hash: `hash-${state.nextId++}`,
             content: fields.content,
@@ -372,6 +380,66 @@ test('a chunk refused for another reason leaves the new summary incomplete, and 
     const deletesAfter = server.calls.slice(server.calls.findLastIndex((c) => c.op === 'store')).filter((c) => c.op === 'delete');
     assert.deepStrictEqual(deletesAfter, []);
     for (const hash of before) assert.ok(server.memories.some((m) => m.content_hash === hash), 'old rows stay');
+});
+
+test('a replacement that stored only part of its chunks is retried on the next end, not skipped', async () => {
+    server.chunkSize = CHUNK;
+    const old = blocks('intro-1', 'body-1', 'footer-1');
+    await store(500, SESSION_ID, null, old);
+    const grown = blocks('intro-2', 'body-2', 'footer-2');
+    server.failChunk = (piece) => piece === blocks('body-2');
+
+    const partial = await store(900, SESSION_ID, null, grown);
+
+    assert.strictEqual(partial.notUpdated, true);
+    assert.ok(!ops(server).includes('delete'), ops(server).join(', '));
+    const flagged = server.memories.filter((m) => m.metadata.summary_incomplete === true);
+    assert.deepStrictEqual(flagged.map((m) => m.content).sort(), [blocks('footer-2'), blocks('intro-2')].sort());
+    assert.ok(covers(server.memories, old), 'the old summary is still whole');
+
+    // Same transcript on the next end: the partial rows are not a baseline to skip on.
+    server.failChunk = null;
+    const retried = await store(900, SESSION_ID, null, grown);
+    assert.strictEqual(retried.replaced, true);
+    assert.ok(covers(server.memories, grown), summaryOf(server.memories));
+    assert.ok(!server.memories.some((m) => m.metadata.session_analysis.session_length === 500), 'old rows are gone');
+
+    // Now complete: a further end with the same transcript skips.
+    assert.strictEqual((await store(900, SESSION_ID, null, grown)).skipped, true);
+});
+
+test('a replacement keeps the stored summary\'s custom metadata, not its chunk fields', async () => {
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro-1', 'body-1', 'footer-1'));
+    for (const memory of server.memories) memory.metadata = { ...memory.metadata, custom_key: 'kept', summary_incomplete: true };
+
+    await store(900, SESSION_ID, null, blocks('intro-2', 'body-2', 'more-2', 'footer-2'));
+
+    assert.strictEqual(server.memories.length, 4);
+    for (const memory of server.memories) {
+        assert.strictEqual(memory.metadata.custom_key, 'kept');
+        assert.strictEqual(memory.metadata.summary_incomplete, undefined);
+        assert.strictEqual(memory.metadata.total_chunks, 4);
+        assert.strictEqual(memory.metadata.session_analysis.session_length, 900);
+    }
+
+    // Also after a rejected PUT on an unsplit summary.
+    server.chunkSize = 0;
+    await store(500, 'second-session', null, 'single summary');
+    server.memories[0].metadata.custom_key = 'kept too';
+    server.update = () => ({ success: false, rejected: true, error: 'HTTP 500' });
+    await store(900, 'second-session', null, 'single summary, grown');
+    const [replaced] = server.memories.filter((m) => m.metadata.session_id === 'second-session');
+    assert.strictEqual(replaced.content, 'single summary, grown');
+    assert.strictEqual(replaced.metadata.custom_key, 'kept too');
+});
+
+test('metadataForReplacement drops chunk and server-managed fields', () => {
+    const merged = _internal.metadataForReplacement(
+        { custom: 1, chunk_index: 2, total_chunks: 3, original_hash: 'o', superseded_by: 's', summary_incomplete: true, session_id: 'old' },
+        { session_id: 'new', generated_at: 'now' }
+    );
+    assert.deepStrictEqual(merged, { custom: 1, session_id: 'new', generated_at: 'now' });
 });
 
 test('a replacement whose store is rejected or unconfirmed, or cannot be checked, deletes nothing', async () => {
