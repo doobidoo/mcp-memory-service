@@ -197,16 +197,50 @@ every store, so a `write:<store>` token is refused.
 | `DELETE` | `/api/ontology/relationships/{name}` | none |
 | `PUT` | `/api/ontology/type-patterns/{source}/{target}` | `{"relationship", "confidence"}` |
 | `DELETE` | `/api/ontology/type-patterns/{source}/{target}` | none |
+| `PUT` | `/api/ontology/entity-aliases` | `{"alias", "canonical"}` |
+| `DELETE` | `/api/ontology/entity-aliases/{alias}` | none |
 
-`GET` returns the merged memory types, relationships, type patterns and
-retention periods, plus `stored`: the live overlay rows, which are the only
+`GET` returns the merged memory types, relationships, type patterns, retention
+periods and entity aliases, plus `stored`: the live overlay rows, which are the
 entries the `DELETE` routes can remove. A write the storage refuses is a
 `400` with the reason; a `DELETE` with nothing stored is a `404`. On a
 backend without the overlay table the writes return `501`.
 
 The dashboard's **Manage** tab has an **Ontology** section that adds memory
 types, sets retention periods and lists the stored rows with a remove button.
-Relationship types and type patterns are added through the API.
+Relationship types, type patterns and entity aliases are managed through the API
+or the `memory_ontology` MCP tool.
+
+### Entity aliases (synonym resolution)
+
+On the `sqlite_vec` backend, entity synonyms (for example `"pg"` / `"postgres"`
+→ `"PostgreSQL"`) can be registered in the ontology overlay (`kind = "entity_alias"`),
+either through the REST API or `memory_ontology(action="add_alias")`:
+
+```python
+await storage.add_entity_alias("pg", "PostgreSQL")
+await storage.remove_entity_alias("pg")
+```
+
+- `EntityExtractor`, `EntityLinker` and `GraphStorage.store_entity_link`
+  automatically resolve aliases to their canonical entity name.
+- `find_memories_by_entity`, `get_entity_profile`, `list_entities`,
+  `memory_search(entity=...)` and `memory_detail` unify both canonical links
+  and older memories stored under registered alias names.
+- Self-aliases and circular alias chains are rejected.
+
+### MCP tool (`memory_ontology`)
+
+Agents can inspect and extend the active ontology directly over MCP via
+`memory_ontology`:
+
+- Read actions (`read` scope): `get` (with optional `section`: `all`,
+  `memory_types`, `relationships`, `type_patterns`, `retention`,
+  `tag_namespaces`, `entity_aliases`) and `resolve_alias`.
+- Write actions (`write` scope, `sqlite_vec` only): `add_type`, `remove_type`,
+  `add_relationship`, `remove_relationship`, `set_type_pattern`,
+  `clear_type_pattern`, `set_retention`, `clear_retention`, `add_alias`,
+  `remove_alias`.
 
 ## When in doubt
 

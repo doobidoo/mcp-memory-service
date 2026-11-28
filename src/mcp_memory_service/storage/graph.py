@@ -34,7 +34,13 @@ import unicodedata
 from typing import List, Dict, Any, Tuple, Optional
 from datetime import datetime, timezone
 
-from mcp_memory_service.models.ontology import is_symmetric_relationship, validate_relationship
+from mcp_memory_service.models.ontology import (
+    get_aliases_for_entity,
+    get_entity_aliases,
+    is_symmetric_relationship,
+    resolve_entity_alias,
+    validate_relationship,
+)
 from mcp_memory_service.compat import _sanitize_log_value
 
 logger = logging.getLogger(__name__)
@@ -884,6 +890,7 @@ class GraphStorage:
         """Store an entity link using memory_graph with relationship_type='has_entity'."""
         if not memory_hash or not entity_name:
             return False
+        entity_name = resolve_entity_alias(entity_name)
         try:
             conn = await self._get_connection()
             metadata_json = json.dumps({"entity_type": entity_type})
@@ -905,14 +912,40 @@ class GraphStorage:
         try:
             conn = await self._get_connection()
             cursor = conn.cursor()
+            aliases = get_entity_aliases()
             try:
+                if not aliases:
+                    cursor.execute("""
+                        SELECT target_hash as entity_name, COUNT(*) as count, MAX(created_at) as last_activity
+                        FROM memory_graph WHERE relationship_type = 'has_entity'
+                        GROUP BY target_hash ORDER BY count DESC LIMIT ?
+                    """, (limit,))
+                    return [{"entity_name": row['entity_name'], "count": row['count'],
+                             "last_activity": row['last_activity']} for row in cursor.fetchall()]
+
                 cursor.execute("""
                     SELECT target_hash as entity_name, COUNT(*) as count, MAX(created_at) as last_activity
                     FROM memory_graph WHERE relationship_type = 'has_entity'
-                    GROUP BY target_hash ORDER BY count DESC LIMIT ?
-                """, (limit,))
-                return [{"entity_name": row['entity_name'], "count": row['count'],
-                         "last_activity": row['last_activity']} for row in cursor.fetchall()]
+                    GROUP BY target_hash
+                """)
+                merged: Dict[str, Dict[str, Any]] = {}
+                for row in cursor.fetchall():
+                    canonical = resolve_entity_alias(row['entity_name'])
+                    entry = merged.get(canonical)
+                    if entry is None:
+                        merged[canonical] = {
+                            "entity_name": canonical,
+                            "count": row['count'],
+                            "last_activity": row['last_activity'],
+                        }
+                    else:
+                        entry["count"] += row['count']
+                        if row['last_activity'] and (
+                            entry["last_activity"] is None or row['last_activity'] > entry["last_activity"]
+                        ):
+                            entry["last_activity"] = row['last_activity']
+                ranked = sorted(merged.values(), key=lambda e: e["count"], reverse=True)
+                return ranked[:limit]
             finally:
                 cursor.close()
         except sqlite3.Error as e:
@@ -920,18 +953,28 @@ class GraphStorage:
             return []
 
     async def find_memories_by_entity(self, entity_name: str, limit: int = 20) -> List[str]:
-        """Find memory hashes linked to a given entity name."""
+        """Find memory hashes linked to a given entity name (including registered aliases)."""
         if not entity_name:
             return []
         try:
             conn = await self._get_connection()
             cursor = conn.cursor()
+            forms = get_aliases_for_entity(entity_name) or [entity_name]
             try:
-                cursor.execute("""
-                    SELECT source_hash FROM memory_graph
-                    WHERE target_hash = ? AND relationship_type = 'has_entity'
-                    ORDER BY created_at DESC LIMIT ?
-                """, (entity_name, limit))
+                if len(forms) == 1:
+                    cursor.execute("""
+                        SELECT source_hash FROM memory_graph
+                        WHERE target_hash = ? AND relationship_type = 'has_entity'
+                        ORDER BY created_at DESC LIMIT ?
+                    """, (forms[0], limit))
+                else:
+                    placeholders = ",".join("?" for _ in forms)
+                    cursor.execute(f"""
+                        SELECT source_hash FROM memory_graph
+                        WHERE target_hash IN ({placeholders}) AND relationship_type = 'has_entity'
+                        GROUP BY source_hash
+                        ORDER BY MAX(created_at) DESC LIMIT ?
+                    """, (*forms, limit))
                 return [row['source_hash'] for row in cursor.fetchall()]
             finally:
                 cursor.close()
@@ -964,20 +1007,23 @@ class GraphStorage:
         try:
             conn = await self._get_connection()
             cursor = conn.cursor()
+            canonical = resolve_entity_alias(entity_name)
+            forms = get_aliases_for_entity(canonical) or [canonical]
+            placeholders = ",".join("?" for _ in forms)
             try:
-                cursor.execute("""
-                    SELECT COUNT(*) as count, MAX(created_at) as last_activity
+                cursor.execute(f"""
+                    SELECT COUNT(DISTINCT source_hash) as count, MAX(created_at) as last_activity
                     FROM memory_graph
-                    WHERE target_hash = ? AND relationship_type = 'has_entity'
-                """, (entity_name,))
+                    WHERE target_hash IN ({placeholders}) AND relationship_type = 'has_entity'
+                """, forms)
                 row = cursor.fetchone()
                 if not row or row['count'] == 0:
                     return {}
                 # Gather distinct entity_types
-                cursor.execute("""
+                cursor.execute(f"""
                     SELECT DISTINCT metadata FROM memory_graph
-                    WHERE target_hash = ? AND relationship_type = 'has_entity'
-                """, (entity_name,))
+                    WHERE target_hash IN ({placeholders}) AND relationship_type = 'has_entity'
+                """, forms)
                 types = set()
                 for r in cursor.fetchall():
                     try:
@@ -987,7 +1033,7 @@ class GraphStorage:
                     except (json.JSONDecodeError, TypeError):
                         pass
                 return {
-                    "entity_name": entity_name,
+                    "entity_name": canonical,
                     "memory_count": row['count'],
                     "entity_types": list(types),
                     "last_activity": row['last_activity'],

@@ -44,6 +44,9 @@ async def test_round_trip_through_every_kind(storage):
         "name": "cites", "valid_patterns": ["research -> any"]}).status_code == 201
     assert c.put("/api/ontology/type-patterns/decision/error",
                  json={"relationship": "fixes", "confidence": 0.8}).json()["key"] == "decision → error"
+    assert c.put("/api/ontology/entity-aliases",
+                 json={"alias": "pg", "canonical": "PostgreSQL"}).json() == {
+        "alias": "pg", "canonical": "PostgreSQL"}
 
     body = c.get("/api/ontology").json()
     assert {"name": "postmortem", "parent": "learning"} in body["memory_types"]
@@ -53,13 +56,16 @@ async def test_round_trip_through_every_kind(storage):
     assert body["relationships"]["cites"]["valid_patterns"] == ["research → any"]
     assert {"source": "decision", "target": "error", "relationship": "fixes",
             "confidence": 0.8} in body["type_patterns"]
+    assert body["entity_aliases"] == {"pg": "PostgreSQL"}
     assert {(r["kind"], r["key"]) for r in body["stored"]} == {
         ("memory_type", "legal"), ("memory_type", "postmortem"), ("retention", "legal"),
-        ("relationship", "cites"), ("type_pattern", "decision → error")}
+        ("relationship", "cites"), ("type_pattern", "decision → error"),
+        ("entity_alias", "pg")}
     assert body["writable"] is True
 
     for path in ("/api/ontology/type-patterns/decision/error", "/api/ontology/relationships/cites",
-                 "/api/ontology/retention/legal", "/api/ontology/memory-types/postmortem"):
+                 "/api/ontology/retention/legal", "/api/ontology/memory-types/postmortem",
+                 "/api/ontology/entity-aliases/pg"):
         assert c.delete(path).status_code == 200
         assert c.delete(path).status_code == 404
     assert [(r["kind"], r["key"]) for r in c.get("/api/ontology").json()["stored"]] == [

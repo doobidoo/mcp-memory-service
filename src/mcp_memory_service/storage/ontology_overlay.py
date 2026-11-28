@@ -28,10 +28,10 @@ RETENTION_MIN_DAYS = 1
 RETENTION_MAX_DAYS = 3650
 
 # Kinds that models.ontology reads through read_payload_overlay(kind).
-PAYLOAD_KINDS = ("relationship", "type_pattern")
+PAYLOAD_KINDS = ("relationship", "type_pattern", "entity_alias")
 
 # Sync (phase 2). Every overlay write records one of these events next to the row.
-ONTOLOGY_KINDS = ("memory_type", "retention", "relationship", "type_pattern")
+ONTOLOGY_KINDS = ("memory_type", "retention", "relationship", "type_pattern", "entity_alias")
 ONTOLOGY_UPSERT = "ontology_upsert"
 ONTOLOGY_DELETE = "ontology_delete"
 ONTOLOGY_OPS = (ONTOLOGY_UPSERT, ONTOLOGY_DELETE)
@@ -378,6 +378,50 @@ def upsert_type_pattern(
 def tombstone_type_pattern(conn: sqlite3.Connection, key: str, emit: Emit = None) -> bool:
     """Tombstone an inference type pattern."""
     return _tombstone(conn, "type_pattern", key, emit)
+
+
+def validate_entity_alias_entry(alias: str, canonical: str) -> Tuple[str, dict]:
+    """Validate an entity alias mapping (alias -> canonical entity name).
+
+    Raises ValueError for invalid names, self-aliases, or circular alias chains.
+    """
+    if not ontology.is_valid_entity_name(alias) or not ontology.is_valid_entity_name(canonical):
+        raise ValueError(
+            "Entity alias and canonical name must be non-empty single-line strings (<= 200 chars)."
+        )
+    alias_display = ontology.canonicalize_entity_name(alias)
+    key = ontology.canonicalize_entity_alias_key(alias)
+    canonical_name = ontology.canonicalize_entity_name(canonical)
+    if key == canonical_name.lower():
+        raise ValueError("Entity alias and canonical name cannot be the same.")
+    # Prevent cycles: if canonical_name already resolves back to key, reject.
+    existing = ontology.get_entity_aliases()
+    current = canonical_name
+    visited = {key}
+    for _ in range(5):
+        nxt = current.lower()
+        if nxt in visited:
+            raise ValueError(f"Circular entity alias: '{alias_display}' -> '{canonical_name}'")
+        visited.add(nxt)
+        if nxt not in existing:
+            break
+        current = existing[nxt]
+    return key, {"canonical": current, "display_alias": alias_display}
+
+
+def upsert_entity_alias(
+    conn: sqlite3.Connection, key: str, payload: dict, emit: Emit = None
+) -> None:
+    """Set (or replace) an entity alias mapping and bump the ontology version."""
+    _upsert_payload(conn, "entity_alias", key, payload, emit)
+
+
+def tombstone_entity_alias(conn: sqlite3.Connection, alias: str, emit: Emit = None) -> bool:
+    """Tombstone an entity alias mapping."""
+    key = ontology.canonicalize_entity_alias_key(alias)
+    if not key:
+        return False
+    return _tombstone(conn, "entity_alias", key, emit)
 
 
 def ontology_event_error(op, content_hash, payload) -> Optional[str]:

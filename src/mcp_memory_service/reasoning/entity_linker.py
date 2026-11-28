@@ -12,6 +12,7 @@ import os
 from typing import List
 
 from ..compat import _sanitize_log_value
+from ..models.ontology import resolve_entity_alias
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +53,8 @@ class EntityLinker:
         edges_created = 0
         seen_pairs = set()
 
-        # Deduplicate entities to avoid redundant queries
-        unique_entities = list(dict.fromkeys(entities))
+        # Deduplicate entities after alias resolution to avoid redundant queries
+        unique_entities = list(dict.fromkeys(resolve_entity_alias(e) for e in entities if e))
 
         for entity_name in unique_entities:
             try:

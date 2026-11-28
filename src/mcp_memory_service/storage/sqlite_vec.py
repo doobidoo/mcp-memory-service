@@ -25,14 +25,17 @@ from ..models import ontology
 from .base import MemoryStorage
 from .ontology_overlay import (
     OverlaySource,
+    tombstone_entity_alias,
     tombstone_memory_type,
     tombstone_relationship,
     tombstone_retention,
     tombstone_type_pattern,
+    upsert_entity_alias,
     upsert_memory_type,
     upsert_relationship,
     upsert_retention,
     upsert_type_pattern,
+    validate_entity_alias_entry,
     validate_memory_type_entry,
     validate_relationship_entry,
     validate_retention_entry,
@@ -217,3 +220,16 @@ class SqliteVecMemoryStorage(
             return False
         key = "{} → {}".format(*pair)
         return await self._write_ontology(lambda conn: tombstone_type_pattern(conn, key, self._append_sync_event))
+
+    async def add_entity_alias(self, alias: str, canonical: str) -> dict:
+        """Map an entity alias/synonym to a canonical entity name in the overlay."""
+        key, payload = validate_entity_alias_entry(alias, canonical)
+        await self._write_ontology(lambda conn: upsert_entity_alias(conn, key, payload, self._append_sync_event))
+        return {"alias": key, "canonical": payload["canonical"]}
+
+    async def remove_entity_alias(self, alias: str) -> bool:
+        """Tombstone an entity alias mapping from the overlay."""
+        key = ontology.canonicalize_entity_alias_key(alias)
+        if not key:
+            return False
+        return await self._write_ontology(lambda conn: tombstone_entity_alias(conn, key, self._append_sync_event))

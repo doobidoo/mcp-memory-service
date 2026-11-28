@@ -41,12 +41,13 @@ _MERGED_TAXONOMY_CACHE: Optional[Dict[str, List[str]]] = None
 _ALLOWED_PAIRS_CACHE: Optional[Dict[str, set]] = None
 _MERGED_RELATIONSHIPS_CACHE: Optional[Dict[str, dict]] = None
 _TYPE_PATTERNS_CACHE: Optional[Dict[Tuple[str, str], Tuple[str, float]]] = None
+_ENTITY_ALIASES_CACHE: Optional[Dict[str, str]] = None
 
 
 def clear_ontology_caches():
     """Clear all ontology caches. Useful for testing and dynamic configuration changes."""
     global _ALL_TYPES_CACHE, _PARENT_TYPE_MAP_CACHE, _BASE_TYPES_CACHE, _MERGED_TAXONOMY_CACHE
-    global _ALLOWED_PAIRS_CACHE, _MERGED_RELATIONSHIPS_CACHE, _TYPE_PATTERNS_CACHE
+    global _ALLOWED_PAIRS_CACHE, _MERGED_RELATIONSHIPS_CACHE, _TYPE_PATTERNS_CACHE, _ENTITY_ALIASES_CACHE
     _ALL_TYPES_CACHE = None
     _PARENT_TYPE_MAP_CACHE = None
     _BASE_TYPES_CACHE = None
@@ -54,6 +55,7 @@ def clear_ontology_caches():
     _ALLOWED_PAIRS_CACHE = None
     _MERGED_RELATIONSHIPS_CACHE = None
     _TYPE_PATTERNS_CACHE = None
+    _ENTITY_ALIASES_CACHE = None
 
 
 # DB overlay (#1897). The sqlite_vec storage registers a source with four
@@ -68,6 +70,7 @@ _OVERLAY_RETENTION: Dict[str, int] = {}
 _OVERLAY_STORED_PARENTS: Dict[str, str] = {}
 _OVERLAY_RELATIONSHIPS: Dict[str, dict] = {}
 _OVERLAY_TYPE_PATTERNS: Dict[str, dict] = {}
+_OVERLAY_ENTITY_ALIASES: Dict[str, dict] = {}
 _OVERLAY_VERSION: Optional[int] = None
 _OVERLAY_CHECKED_AT = float("-inf")
 # ponytail: polled at most once per second, so a write in another process can
@@ -78,13 +81,14 @@ _OVERLAY_POLL_SECONDS = 1.0
 def set_overlay_source(source) -> None:
     """Register the DB overlay source. The last storage to register wins."""
     global _OVERLAY_SOURCE, _OVERLAY_ENTRIES, _OVERLAY_RETENTION, _OVERLAY_VERSION
-    global _OVERLAY_STORED_PARENTS, _OVERLAY_RELATIONSHIPS, _OVERLAY_TYPE_PATTERNS
+    global _OVERLAY_STORED_PARENTS, _OVERLAY_RELATIONSHIPS, _OVERLAY_TYPE_PATTERNS, _OVERLAY_ENTITY_ALIASES
     _OVERLAY_SOURCE = source
     _OVERLAY_ENTRIES = []
     _OVERLAY_RETENTION = {}
     _OVERLAY_STORED_PARENTS = {}
     _OVERLAY_RELATIONSHIPS = {}
     _OVERLAY_TYPE_PATTERNS = {}
+    _OVERLAY_ENTITY_ALIASES = {}
     _OVERLAY_VERSION = None
     invalidate_overlay()
 
@@ -105,7 +109,7 @@ def invalidate_overlay() -> None:
 def _refresh_overlay() -> None:
     """Reload the overlay when the stored ontology_version has moved."""
     global _OVERLAY_ENTRIES, _OVERLAY_RETENTION, _OVERLAY_VERSION, _OVERLAY_CHECKED_AT
-    global _OVERLAY_STORED_PARENTS, _OVERLAY_RELATIONSHIPS, _OVERLAY_TYPE_PATTERNS
+    global _OVERLAY_STORED_PARENTS, _OVERLAY_RELATIONSHIPS, _OVERLAY_TYPE_PATTERNS, _OVERLAY_ENTITY_ALIASES
     source = _OVERLAY_SOURCE
     now = time.monotonic()
     if source is None or now - _OVERLAY_CHECKED_AT < _OVERLAY_POLL_SECONDS:
@@ -119,6 +123,7 @@ def _refresh_overlay() -> None:
         retention = dict(source.read_retention_overlay())
         relationships = dict(source.read_payload_overlay("relationship"))
         type_patterns = dict(source.read_payload_overlay("type_pattern"))
+        entity_aliases = dict(source.read_payload_overlay("entity_alias"))
     except Exception as e:  # keep the last overlay we had; retry on the next poll
         logging.getLogger(__name__).warning(
             "Could not read the ontology overlay: %s", _sanitize_log_value(e)
@@ -129,6 +134,7 @@ def _refresh_overlay() -> None:
     _OVERLAY_RETENTION = retention
     _OVERLAY_RELATIONSHIPS = relationships
     _OVERLAY_TYPE_PATTERNS = type_patterns
+    _OVERLAY_ENTITY_ALIASES = entity_aliases
     _OVERLAY_VERSION = version
     clear_ontology_caches()
 
@@ -323,7 +329,17 @@ RELATIONSHIPS: Final[Dict[str, Dict[str, List[str]]]] = {
     },
     "supports": {
         "description": "A supports B (reinforcement relationship)",
-        "valid_patterns": ["learning → decision", "observation → learning", "pattern → learning"]
+        "valid_patterns": [
+            "learning → decision",
+            "observation → learning",
+            "pattern → learning",
+            "pattern → decision",
+            "research → decision",
+            "research → learning",
+            "meeting → decision",
+            "stakeholder → decision",
+            "planning → milestone",
+        ]
     },
     "follows": {
         "description": "A follows B (temporal/sequential relationship)",
@@ -367,6 +383,15 @@ TYPE_PATTERNS: Final[Dict[Tuple[str, str], Tuple[str, float]]] = {
     ("observation", "learning"): ("supports", 0.6),
     ("observation", "error"): ("causes", 0.55),
     ("observation", "observation"): ("follows", 0.5),
+    # Knowledge work & project management patterns
+    ("research", "decision"): ("supports", 0.65),
+    ("research", "learning"): ("supports", 0.65),
+    ("meeting", "decision"): ("supports", 0.6),
+    ("stakeholder", "decision"): ("supports", 0.6),
+    ("planning", "milestone"): ("supports", 0.6),
+    ("ceremony", "planning"): ("follows", 0.55),
+    ("communication", "stakeholder"): ("follows", 0.55),
+    ("milestone", "decision"): ("derived_from", 0.55),
 }
 
 
@@ -850,6 +875,98 @@ def is_symmetric_relationship(rel_type: str) -> bool:
         raise ValueError(f"Invalid relationship type: '{rel_type}'")
 
     return _get_merged_relationships()[rel_type].get("symmetric", False)
+
+
+def canonicalize_entity_name(name: str) -> str:
+    """Normalize whitespace on an entity display/canonical name while preserving case."""
+    if not isinstance(name, str):
+        return ""
+    return name.strip()
+
+
+def canonicalize_entity_alias_key(alias: str) -> str:
+    """Return the canonical lookup key for an entity alias (stripped and lowercased)."""
+    if not isinstance(alias, str):
+        return ""
+    return alias.strip().lower()
+
+
+def is_valid_entity_name(name: str) -> bool:
+    """Check whether an entity name or alias is a valid non-empty single-line string."""
+    if not isinstance(name, str):
+        return False
+    stripped = name.strip()
+    if not stripped or len(stripped) > 200:
+        return False
+    return not any(ch in stripped for ch in ("\r", "\n", "\x1b", "\x00"))
+
+
+def get_entity_aliases() -> Dict[str, str]:
+    """Return mapping of lowercased entity alias -> canonical entity name from the DB overlay."""
+    global _ENTITY_ALIASES_CACHE
+    _refresh_overlay()
+    if _ENTITY_ALIASES_CACHE is None:
+        raw: Dict[str, str] = {}
+        for key, spec in _OVERLAY_ENTITY_ALIASES.items():
+            if not isinstance(key, str) or not isinstance(spec, dict):
+                continue
+            alias_key = canonicalize_entity_alias_key(key)
+            canonical = canonicalize_entity_name(spec.get("canonical", ""))
+            if (
+                not is_valid_entity_name(alias_key)
+                or not is_valid_entity_name(canonical)
+                or alias_key == canonical.lower()
+            ):
+                continue
+            raw[alias_key] = canonical
+
+        resolved: Dict[str, str] = {}
+        for alias_key, target in raw.items():
+            current = target
+            seen = {alias_key}
+            for _ in range(5):
+                nxt_key = current.lower()
+                if nxt_key in seen or nxt_key not in raw:
+                    break
+                seen.add(nxt_key)
+                current = raw[nxt_key]
+            if current.lower() != alias_key:
+                resolved[alias_key] = current
+        _ENTITY_ALIASES_CACHE = resolved
+    return dict(_ENTITY_ALIASES_CACHE)
+
+
+def resolve_entity_alias(name: str) -> str:
+    """Resolve an entity name through registered aliases, returning canonical name or original."""
+    if not isinstance(name, str):
+        return name
+    stripped = name.strip()
+    if not stripped:
+        return name
+    return get_entity_aliases().get(stripped.lower(), stripped)
+
+
+def get_aliases_for_entity(name: str) -> List[str]:
+    """Return all known surface forms (canonical name + registered aliases) for an entity."""
+    if not isinstance(name, str) or not name.strip():
+        return []
+    aliases = get_entity_aliases()
+    canonical = resolve_entity_alias(name)
+    forms: List[str] = [canonical]
+    seen = {canonical.lower()}
+    if name.strip().lower() not in seen:
+        forms.append(name.strip())
+        seen.add(name.strip().lower())
+    for alias_key, target in aliases.items():
+        if target.lower() == canonical.lower() and alias_key not in seen:
+            spec = _OVERLAY_ENTITY_ALIASES.get(alias_key, {})
+            display = spec.get("display_alias") if isinstance(spec, dict) else None
+            surface = display.strip() if isinstance(display, str) and display.strip() else alias_key
+            forms.append(surface)
+            seen.add(alias_key)
+            if alias_key != surface and alias_key not in forms:
+                forms.append(alias_key)
+    return forms
 
 
 class MemoryTypeOntology:
