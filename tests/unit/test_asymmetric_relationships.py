@@ -1,30 +1,11 @@
 """Tests for asymmetric relationship semantic correctness."""
-import sys
-from pathlib import Path
 import pytest
 import tempfile
 import shutil
 import os
 import sqlite3
-import importlib.util
 
-# Load GraphStorage module directly without importing the package to avoid numpy issues
-repo_root = Path(__file__).parent.parent.parent
-graph_path = repo_root / "src" / "mcp_memory_service" / "storage" / "graph.py"
-ontology_path = repo_root / "src" / "mcp_memory_service" / "models" / "ontology.py"
-
-# Load ontology module first (dependency of graph)
-spec = importlib.util.spec_from_file_location("ontology", ontology_path)
-ontology_module = importlib.util.module_from_spec(spec)
-sys.modules['mcp_memory_service.models.ontology'] = ontology_module
-spec.loader.exec_module(ontology_module)
-
-# Load graph module
-spec = importlib.util.spec_from_file_location("graph", graph_path)
-graph_module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(graph_module)
-
-GraphStorage = graph_module.GraphStorage
+from mcp_memory_service.storage.graph import GraphStorage
 
 
 @pytest.fixture

@@ -13,9 +13,9 @@ import itertools
 import pytest
 
 from mcp_memory_service.consolidation.relationship_inference import RelationshipInferenceEngine
-from mcp_memory_service.models.ontology import RELATIONSHIPS, is_allowed_pair
+from mcp_memory_service.models.ontology import BaseMemoryType, RELATIONSHIPS, is_allowed_pair
 
-BASE_TYPES = ["observation", "decision", "learning", "error", "pattern"]
+BASE_TYPES = [member.value for member in BaseMemoryType]
 
 
 @pytest.fixture
@@ -108,3 +108,22 @@ class TestContradictions:
             target_content="Caching error was incorrect for the session store",
         )
         assert rel_type != "contradicts"
+
+    @pytest.mark.asyncio
+    async def test_bare_subtypes_resolve_to_parent_in_content_analysis(self, engine):
+        """Bare ontology subtypes (bug, architecture, finding) resolve via parent type."""
+        rel_type, _ = await engine.infer_relationship_type(
+            source_type="insight",
+            target_type="bug",
+            source_content="Fixed the connection pool exhaustion by capping retries",
+            target_content="Connection pool exhaustion causes intermittent timeouts",
+        )
+        assert rel_type == "fixes"
+
+        rel_support, _ = await engine.infer_relationship_type(
+            source_type="finding",
+            target_type="architecture",
+            source_content="Benchmark supports switching the cache backend",
+            target_content="Cache backend architecture uses Redis cluster",
+        )
+        assert rel_support == "supports"

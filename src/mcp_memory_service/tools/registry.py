@@ -15,6 +15,7 @@ from typing import Any
 # action added here is everywhere; tests/web/api/test_transport_consistency.py
 # pins the derivation.
 from ..server.handlers.graph import GRAPH_ACTIONS
+from ..server.handlers.ontology import ONTOLOGY_ACTIONS
 
 
 @dataclass(frozen=True)
@@ -1102,7 +1103,13 @@ Examples:
                 },
                 "rel_type": {
                     "type": "string",
-                    "description": "For 'infer': relationship type to traverse",
+                    "description": "Relationship type filter (for 'infer', 'connected', 'path', 'subgraph')",
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["outgoing", "incoming", "both"],
+                    "default": "both",
+                    "description": "For 'connected': traversal direction ('outgoing', 'incoming', or 'both')",
                 },
                 "entity_name": {
                     "type": "string",
@@ -1551,5 +1558,98 @@ Examples:
             "required": ["entity_id"],
         },
         annotations={"readOnlyHint": True},
+    ),
+    ToolDef(
+        name="memory_ontology",
+        description="""Inspect and extend the memory & entity ontology (types, relationships, inference patterns, retention, tag namespaces, entity aliases).
+
+ACTIONS:
+- get: Return the active merged ontology (read-only). Optional: section ('all', 'memory_types', 'relationships', 'type_patterns', 'retention', 'tag_namespaces', 'entity_aliases')
+- resolve_alias: Resolve an entity name/alias to its canonical form and known surface forms (read-only). Params: name
+- add_type / remove_type: Add or remove custom memory types in the DB overlay (write). Params: name, parent (optional)
+- add_relationship / remove_relationship: Add or remove custom relationship types (write). Params: name, valid_patterns, description, symmetric
+- set_type_pattern / clear_type_pattern: Set or clear inference patterns (write). Params: source, target, relationship, confidence
+- set_retention / clear_retention: Set or clear retention days for a memory type (write). Params: memory_type, days
+- add_alias / remove_alias: Map an entity synonym/alias to a canonical entity name (write). Params: alias, canonical
+
+Examples:
+{"action": "get", "section": "memory_types"}
+{"action": "resolve_alias", "name": "pg"}
+{"action": "add_alias", "alias": "pg", "canonical": "PostgreSQL"}
+{"action": "add_type", "name": "runbook", "parent": "pattern"}
+""",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": list(ONTOLOGY_ACTIONS),
+                    "default": "get",
+                    "description": "Ontology operation to perform",
+                },
+                "section": {
+                    "type": "string",
+                    "enum": ["all", "memory_types", "relationships", "type_patterns", "retention", "tag_namespaces", "entity_aliases"],
+                    "default": "all",
+                    "description": "For 'get': slice of the ontology to return",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Type, relationship, or entity name",
+                },
+                "parent": {
+                    "type": "string",
+                    "description": "For 'add_type': parent base type (omit for a new base type)",
+                },
+                "valid_patterns": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "For 'add_relationship': list of 'source → target' patterns (or '->')",
+                },
+                "description": {
+                    "type": "string",
+                    "description": "For 'add_relationship': relationship description",
+                },
+                "symmetric": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "For 'add_relationship': whether relationship is bidirectional",
+                },
+                "source": {
+                    "type": "string",
+                    "description": "For 'set_type_pattern'/'clear_type_pattern': source base type",
+                },
+                "target": {
+                    "type": "string",
+                    "description": "For 'set_type_pattern'/'clear_type_pattern': target base type",
+                },
+                "relationship": {
+                    "type": "string",
+                    "description": "For 'set_type_pattern': relationship name",
+                },
+                "confidence": {
+                    "type": "number",
+                    "description": "For 'set_type_pattern': confidence in (0, 1]",
+                },
+                "memory_type": {
+                    "type": "string",
+                    "description": "For 'set_retention'/'clear_retention': target memory type",
+                },
+                "days": {
+                    "type": "integer",
+                    "description": "For 'set_retention': retention period in days (1..3650)",
+                },
+                "alias": {
+                    "type": "string",
+                    "description": "For 'add_alias'/'remove_alias': alias/synonym name",
+                },
+                "canonical": {
+                    "type": "string",
+                    "description": "For 'add_alias': canonical entity name",
+                },
+            },
+            "required": ["action"],
+        },
+        annotations={"readOnlyHint": False},
     ),
 ]

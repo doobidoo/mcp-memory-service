@@ -111,6 +111,8 @@ async def handle_memory_graph(server, arguments: dict) -> List[types.TextContent
             return await handle_find_connected_memories(server, {
                 "hash": hash_val,
                 "max_hops": arguments.get("max_hops", 2),
+                "rel_type": arguments.get("rel_type"),
+                "direction": arguments.get("direction", "both"),
                 # Issue #1724: forward the point-in-time bound — dropping it
                 # here silently disabled as_of for the memory_graph tool.
                 "as_of": arguments.get("as_of"),
@@ -126,7 +128,8 @@ async def handle_memory_graph(server, arguments: dict) -> List[types.TextContent
             return await handle_find_shortest_path(server, {
                 "hash1": hash1,
                 "hash2": hash2,
-                "max_depth": arguments.get("max_depth", 5)
+                "max_depth": arguments.get("max_depth", 5),
+                "rel_type": arguments.get("rel_type"),
             })
 
         elif action == "subgraph":
@@ -137,7 +140,8 @@ async def handle_memory_graph(server, arguments: dict) -> List[types.TextContent
 
             return await handle_get_memory_subgraph(server, {
                 "hash": hash_val,
-                "radius": arguments.get("radius", 2)
+                "radius": arguments.get("radius", 2),
+                "rel_type": arguments.get("rel_type"),
             })
 
         elif action == "extract_entities":
@@ -387,7 +391,18 @@ async def handle_find_connected_memories(
 
     # Get optional parameters
     max_hops = arguments.get("max_hops", 2)
+    rel_type = arguments.get("rel_type")
+    direction = arguments.get("direction") or "both"
     as_of = arguments.get("as_of")
+
+    if direction not in ("outgoing", "incoming", "both"):
+        result = {
+            "success": False,
+            "error": f"Invalid direction '{direction}', must be 'outgoing', 'incoming', or 'both'",
+            "connected": [],
+            "count": 0,
+        }
+        return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
 
     try:
         # Parse as_of (issue #1724): point-in-time traversal. Invalid values
@@ -411,7 +426,11 @@ async def handle_find_connected_memories(
 
         # Perform graph traversal
         connected = await graph.find_connected(
-            memory_hash, max_hops=max_hops, as_of=as_of_ts
+            memory_hash,
+            max_hops=max_hops,
+            relationship_type=rel_type,
+            direction=direction,
+            as_of=as_of_ts,
         )
 
         # Format results
@@ -505,10 +524,16 @@ async def handle_find_shortest_path(
 
     # Get optional parameters
     max_depth = arguments.get("max_depth", 5)
+    rel_type = arguments.get("rel_type")
+    relationship_types = (
+        [rel_type] if isinstance(rel_type, str) and rel_type else (list(rel_type) if rel_type else None)
+    )
 
     try:
         # Find shortest path
-        path = await graph.shortest_path(hash1, hash2, max_depth=max_depth)
+        path = await graph.shortest_path(
+            hash1, hash2, max_depth=max_depth, relationship_types=relationship_types
+        )
 
         # Format results
         if path is not None:
@@ -618,10 +643,13 @@ async def handle_get_memory_subgraph(
 
     # Get optional parameters
     radius = arguments.get("radius", 2)
+    rel_type = arguments.get("rel_type")
 
     try:
         # Extract subgraph
-        subgraph = await graph.get_subgraph(memory_hash, radius=radius)
+        subgraph = await graph.get_subgraph(
+            memory_hash, radius=radius, relationship_type=rel_type
+        )
 
         # Format results
         node_count = len(subgraph["nodes"])
@@ -899,17 +927,24 @@ async def handle_memory_explore(server, arguments: dict) -> List[types.TextConte
 
 
 async def _resolve_entity_name(graph, entity_id: str, store=None):
-    """Resolve a canonical slug back to its stored entity name (or None).
+    """Resolve a canonical slug (or alias slug) back to its stored entity name (or None)."""
+    from ...models.ontology import get_entity_aliases
 
-    ``store`` keeps the resolution inside the caller's partition, so a slug that
-    only exists elsewhere does not resolve to another store's entity (#2118).
-    """
     entities = await graph.list_entities(limit=500, store=store)
-    return next(
+    direct = next(
         (e.get("entity_name", "") for e in entities
          if normalize_entity_id(e.get("entity_name", "")) == entity_id),
         None,
     )
+    if direct is not None:
+        return direct
+
+    for alias_key, canonical in get_entity_aliases().items():
+        if normalize_entity_id(alias_key) == entity_id and any(
+            e.get("entity_name") == canonical for e in entities
+        ):
+            return canonical
+    return None
 
 
 async def _hydrate_chunks(
