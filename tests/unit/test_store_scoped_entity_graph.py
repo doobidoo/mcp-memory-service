@@ -25,6 +25,7 @@ import pytest
 
 from mcp_memory_service.server.handlers.graph import (
     _discover_related_entities,
+    _resolve_entity_name,
     get_entity_detail,
 )
 from mcp_memory_service.storage.graph import GraphStorage
@@ -168,6 +169,47 @@ class _StoreFilteringStorage(_Storage):
 
 
 class TestEntityReadsAreStoreScoped:
+    @pytest.mark.parametrize("store, expected", [
+        (STORE_A, {MEM_A1, MEM_A2}),
+        (STORE_B, {MEM_B1, MEM_B2}),
+        (None, {MEM_A1, MEM_A2, MEM_B1, MEM_B2}),
+        ("all", {MEM_A1, MEM_A2, MEM_B1, MEM_B2}),
+        ("missing", set()),
+    ])
+    async def test_alias_reads_preserve_store_scope(self, graph, monkeypatch, store, expected):
+        from mcp_memory_service.models import ontology
+        from mcp_memory_service.storage import graph as graph_module
+
+        conn = await graph._get_connection()
+        conn.execute(
+            "UPDATE memory_graph SET target_hash = 'legacy' "
+            "WHERE source_hash = ? AND target_hash = 'Shared'", (MEM_A1,)
+        )
+        conn.execute(
+            "UPDATE memory_graph SET metadata = ? WHERE source_hash = ?",
+            (json.dumps({"entity_type": "foreign"}), MEM_B1),
+        )
+        conn.commit()
+        aliases = {"legacy": "Shared", "private": "OnlyB", "deleted": "Ghost"}
+        monkeypatch.setattr(ontology, "get_entity_aliases", lambda: aliases)
+        monkeypatch.setattr(graph_module, "get_entity_aliases", lambda: aliases)
+
+        assert set(await graph.find_memories_by_entity("legacy", store=store)) == expected
+        listed = {e["entity_name"]: e["count"] for e in await graph.list_entities(store=store)}
+        assert listed.get("Shared", 0) == len(expected)
+        assert "legacy" not in listed
+        profile = await graph.get_entity_profile("legacy", store=store)
+        assert profile.get("memory_count", 0) == len(expected)
+        assert await _resolve_entity_name(graph, "legacy", store=store) == (
+            "Shared" if expected else None
+        )
+        if store == STORE_A:
+            assert profile["entity_types"] == ["concept"]
+            for alias in ("private", "deleted"):
+                assert await graph.find_memories_by_entity(alias, store=store) == []
+                assert await graph.get_entity_profile(alias, store=store) == {}
+                assert await _resolve_entity_name(graph, alias, store=store) is None
+
     async def test_list_entities_counts_only_the_claimed_store(self, graph):
         entities = {e["entity_name"]: e["count"] for e in await graph.list_entities(store=STORE_A)}
 

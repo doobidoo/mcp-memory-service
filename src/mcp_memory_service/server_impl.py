@@ -1690,6 +1690,9 @@ class MemoryServer:
             # links and stays out of the read set.
             from mcp_memory_service.server.handlers.graph import GRAPH_READ_ACTIONS
             return not (arguments and arguments.get("action") in GRAPH_READ_ACTIONS)
+        if name == "memory_ontology":
+            from mcp_memory_service.server.handlers.ontology import ONTOLOGY_READ_ACTIONS
+            return not (arguments and arguments.get("action") in ONTOLOGY_READ_ACTIONS)
         try:
             tools = await self.list_tools()
         except Exception:
