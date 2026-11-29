@@ -72,9 +72,12 @@ uvicorn at all (`cli/main.py`, `server`), so it serves plain HTTP whatever `MCP_
 says, and clients configured with `https://hub.example.com:8443` cannot connect. With
 `MCP_HTTPS_ENABLED=true` and no `MCP_SSL_CERT_FILE` / `MCP_SSL_KEY_FILE`, both entry points
 above generate a self-signed development certificate; the hybrid client verifies the hub's
-certificate against the system trust store and has no switch to accept a self-signed one, so
+certificate against httpx's default trust (the `certifi` bundle, or `SSL_CERT_FILE` /
+`SSL_CERT_DIR` when set for the process) and has no switch to accept a self-signed one, so
 for a hub that other machines connect to, either point the two variables at a certificate the
 clients trust, or leave `MCP_HTTPS_ENABLED` unset and terminate TLS in nginx/caddy in front.
+The delta-sync client can be pointed at a private CA on its own, see
+[Hub certificate for delta-sync](#hub-certificate-for-delta-sync).
 
 ### One key, full access
 
@@ -168,6 +171,35 @@ the key *this* server demands from its own callers; setting it on a client would
 authentication for that client's own `/mcp` endpoint and break its local Claude Desktop /
 Claude Code connection. The peer key names the hub's key without touching the client's own
 auth (`consolidation/scheduler.py`, `_resolve_sync_peers`).
+
+### Hub certificate for delta-sync
+
+By default the sync client verifies the hub's certificate the same way the hybrid client does.
+A hub on a private network (Tailscale, a VPS reached by IP) often serves a certificate from a
+private or `mkcert` CA, and then the capability probe fails with
+`CERTIFICATE_VERIFY_FAILED` and the peer shows as `unavailable`. Two client-side variables
+cover that case for the delta-sync peer only:
+
+```bash
+# trust the CA that issued the hub's certificate (PEM bundle)
+export MCP_SYNC_PEER_SSL_CA_FILE=/etc/ssl/private/mcp-hub-ca.pem
+# or, on a trusted private network only:
+# export MCP_SYNC_PEER_VERIFY_SSL=false
+```
+
+- `MCP_SYNC_PEER_SSL_CA_FILE` replaces the default trust for this peer (it is not added to
+  it), and it wins over `MCP_SYNC_PEER_VERIFY_SSL` when both are set. A file that can't be
+  loaded is logged with the variable name and the peer is skipped; the Delta sync panel
+  shows it as `error` with that message.
+- `MCP_SYNC_PEER_VERIFY_SSL=false` turns certificate verification off, so anyone on the path
+  to the hub can read and alter the sync traffic, the peer API key included. Use it only on a
+  network you trust; a warning is logged once per peer. Unset, or a value it doesn't
+  recognise, keeps verification on.
+- These are separate from `MCP_PEER_VERIFY_SSL` / `MCP_PEER_SSL_CA_FILE`, which apply only
+  to mDNS peer discovery, and they do not change the hybrid HTTP secondary.
+- The process-wide alternative is `SSL_CERT_FILE` pointing at a bundle that includes the
+  hub's CA: httpx honours it for every client in the process that keeps the default
+  verification, not just this peer.
 
 `MCP_SYNC_SCHEDULE` unset or `disabled` means no job; it is opt-in on purpose
 (`web/app.py`, `_OPTIN_SCHEDULE_ENV_VARS`). The hub sets no `MCP_SYNC_*` peer variables: it
@@ -327,7 +359,8 @@ start the clients.
 - [ ] Clients: `hybrid` + `MCP_HYBRID_SECONDARY_BACKEND=http` + URL + key; no `CLOUDFLARE_*`.
 - [ ] Dual-process clients: `MCP_HYBRID_SYNC_OWNER` set to one of `http` / `mcp`.
 - [ ] Delta-sync, if wanted: `MCP_SYNC_EVENTLOG=on` on hub and clients, `MCP_SYNC_*` peer
-      variables on clients only, `MCP_SYNC_PEER_API_KEY` ≠ the client's own `MCP_API_KEY`.
+      variables on clients only, `MCP_SYNC_PEER_API_KEY` ≠ the client's own `MCP_API_KEY`;
+      a hub with a private-CA certificate needs `MCP_SYNC_PEER_SSL_CA_FILE` on the clients.
 - [ ] Model change: re-embed the hub (`regenerate_embeddings.py` for same dimension), then
       re-embed or rebuild **every client's local database** before restarting it.
 - [ ] Hub started with `memory launch` or `run_http_server.py`, never `memory server --http`
