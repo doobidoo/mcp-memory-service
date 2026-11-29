@@ -89,6 +89,7 @@ def _entity_types(rows):
             if 'entity_type' in metadata:
                 types.add(metadata['entity_type'])
         except (json.JSONDecodeError, TypeError):
+            # Skip malformed metadata so one damaged link cannot break the entity profile.
             pass
     return list(types)
 
