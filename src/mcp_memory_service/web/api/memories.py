@@ -655,9 +655,13 @@ def _owns_chunk_row(
 def _split_of(base_row: Optional[Memory], content_hash: str) -> str:
     """The hash a memory keeps across split edits, so its chunks stay recognisable."""
     if base_row is not None:
-        marker = (base_row.metadata or {}).get(SPLIT_OF_KEY)
-        if marker:
-            return marker
+        metadata = base_row.metadata or {}
+        # Every chunk of the family carries the marker, but only the one holding the
+        # list owns the group. An oversized edit that starts from a later chunk opens
+        # its own group instead of reusing rows that belong to another chunk and
+        # overwriting their metadata (#2143).
+        if metadata.get(SPLIT_CHUNKS_KEY) and metadata.get(SPLIT_OF_KEY):
+            return metadata[SPLIT_OF_KEY]
     return content_hash
 
 

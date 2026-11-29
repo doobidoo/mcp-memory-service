@@ -1540,3 +1540,55 @@ def test_split_chunk_metadata_does_not_inherit_the_chunk_list():
     assert first[SPLIT_CHUNKS_KEY] == ledger
     assert SPLIT_CHUNKS_KEY not in second
     assert second["kept"] == "yes"
+
+@pytest.mark.integration
+def test_editing_a_later_chunk_does_not_take_over_the_family(
+    test_app, initialized_storage, monkeypatch
+):
+    """An oversized edit that starts from a later chunk opens its own group (#2143)."""
+    from mcp_memory_service.storage.mixins.metadata import MetadataMixin
+    from mcp_memory_service.utils.hashing import generate_content_hash
+    from mcp_memory_service.web.api.memories import SPLIT_CHUNKS_KEY
+
+    monkeypatch.delattr(MetadataMixin, "update_memory_versioned")
+    target = test_app.post("/api/memories", json={"content": "target original"})
+    target_hash = target.json()["content_hash"]
+    monkeypatch.setattr(
+        type(initialized_storage), "max_content_length", property(lambda _self: 10)
+    )
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: ["target original", "middle", "tail"],
+    )
+    first = test_app.put(
+        f"/api/memories/{target_hash}",
+        json={"content": "target original\n\nmiddle\n\ntail"},
+    )
+    assert first.status_code == 200, first.text
+
+    def listed():
+        return test_app.get("/api/memories").json()["memories"]
+
+    owner = next(
+        m for m in listed()
+        if (m.get("metadata") or {}).get("chunk_index") == 0
+        and SPLIT_CHUNKS_KEY in (m.get("metadata") or {})
+    )
+    owner_hash = owner["content_hash"]
+    ledger_before = list(owner["metadata"][SPLIT_CHUNKS_KEY])
+    tags_before = list(owner.get("tags") or [])
+
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: ["target original", "replaced"],
+    )
+    middle_hash = generate_content_hash("middle")
+    second = test_app.put(
+        f"/api/memories/{middle_hash}",
+        json={"content": "target original\n\nreplaced"},
+    )
+    assert second.status_code == 200, second.text
+
+    owner_after = next(m for m in listed() if m["content_hash"] == owner_hash)
+    assert list(owner_after["metadata"][SPLIT_CHUNKS_KEY]) == ledger_before
+    assert list(owner_after.get("tags") or []) == tags_before
