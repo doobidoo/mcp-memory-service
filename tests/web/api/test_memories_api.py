@@ -1486,19 +1486,20 @@ def test_update_memory_split_edit_replaces_the_previous_edit_chunks(
             assert "split_chunk_hashes" not in memory["metadata"]
 
 @pytest.mark.integration
-async def test_owns_current_generation_only_for_the_ledger_on_the_row(initialized_storage):
-    """Only the edit whose list is still on the row may clean up (#2143).
+async def test_only_the_last_edit_owns_the_cleanup(initialized_storage):
+    """Only the edit whose token is on the row may clean up (#2143).
 
-    Two edits of the same memory can start from the same list; the one that wrote
-    last owns the generation, and the other must not delete chunks that list still
-    names.
+    An older edit that keeps A and B while C waits for deletion saves the same list
+    as a newer edit that keeps all three, so the list cannot tell them apart. The
+    token can.
     """
     from mcp_memory_service.models.memory import Memory
     from mcp_memory_service.utils.hashing import generate_content_hash
     from mcp_memory_service.web.api.memories import (
         SPLIT_CHUNKS_KEY,
+        SPLIT_EDIT_KEY,
         SPLIT_OF_KEY,
-        _owns_current_generation,
+        _owns_current_edit,
     )
 
     first = generate_content_hash("chunk one")
@@ -1509,16 +1510,62 @@ async def test_owns_current_generation_only_for_the_ledger_on_the_row(initialize
             content_hash=first,
             tags=[],
             memory_type="observation",
-            metadata={SPLIT_OF_KEY: "generation", SPLIT_CHUNKS_KEY: [first, second]},
+            metadata={
+                SPLIT_OF_KEY: "generation",
+                SPLIT_CHUNKS_KEY: [first, second],
+                SPLIT_EDIT_KEY: "newer",
+            },
         )
     )
     assert stored, message
 
-    assert await _owns_current_generation(initialized_storage, None, [first, second]) is True
-    # A different list, or a shorter one, belongs to another edit of this memory.
-    assert await _owns_current_generation(initialized_storage, None, [second, first]) is False
-    assert await _owns_current_generation(initialized_storage, None, [first]) is False
-    assert await _owns_current_generation(initialized_storage, None, []) is False
+    assert await _owns_current_edit(initialized_storage, None, first, "newer") is True
+    # The older edit wrote the same list, but its token is not the one on the row.
+    assert await _owns_current_edit(initialized_storage, None, first, "older") is False
+    assert await _owns_current_edit(initialized_storage, None, second, "newer") is False
+
+
+@pytest.mark.integration
+async def test_an_older_edit_does_not_delete_a_chunk_the_newer_one_kept(initialized_storage):
+    """Copilot's case: both edits end with the same list, only the token differs."""
+    from mcp_memory_service.models.memory import Memory
+    from mcp_memory_service.utils.hashing import generate_content_hash
+    from mcp_memory_service.web.api.memories import (
+        SPLIT_CHUNKS_KEY,
+        SPLIT_EDIT_KEY,
+        SPLIT_OF_KEY,
+        _delete_previous_split_chunks,
+    )
+
+    family = "family"
+    hashes = [generate_content_hash(name) for name in ("A", "B", "C")]
+    for index, (name, chunk_hash) in enumerate(zip(("A", "B", "C"), hashes)):
+        metadata = {SPLIT_OF_KEY: family, "chunk_index": index, "total_chunks": 3}
+        if index == 0:
+            metadata[SPLIT_CHUNKS_KEY] = list(hashes)
+            metadata[SPLIT_EDIT_KEY] = "newer"
+        stored, message = await initialized_storage.store(
+            Memory(
+                content=name,
+                content_hash=chunk_hash,
+                tags=[],
+                memory_type="observation",
+                metadata=metadata,
+            )
+        )
+        assert stored, message
+
+    # The older edit keeps A and B and wants C gone, but the newer edit kept C. Both
+    # end with the same list, so the list cannot be what tells them apart.
+    older_ledger, older_pending = hashes[:2], [hashes[2]]
+    assert older_ledger + older_pending == list(hashes)
+
+    ok, message = await _delete_previous_split_chunks(
+        initialized_storage, None, None, older_ledger, older_pending, family, "older"
+    )
+    assert ok, message
+    assert await initialized_storage.get_by_hash(hashes[2], store=None) is not None
+
 
 def test_split_chunk_metadata_does_not_inherit_the_chunk_list():
     """A later chunk must not copy chunk 0's list out of the replacement (#2143)."""
@@ -1534,8 +1581,12 @@ def test_split_chunk_metadata_does_not_inherit_the_chunk_list():
         metadata={SPLIT_CHUNKS_KEY: ["chunk-0", "chunk-1"], "kept": "yes"},
     )
     ledger = ["chunk-0", "chunk-1"]
-    first = _split_chunk_metadata(replacement, 0, 2, "chunk-0", "generation", ledger)
-    second = _split_chunk_metadata(replacement, 1, 2, "chunk-1", "generation", ledger)
+    first = _split_chunk_metadata(
+        replacement, 0, 2, "chunk-0", "generation", ledger, "token"
+    )
+    second = _split_chunk_metadata(
+        replacement, 1, 2, "chunk-1", "generation", ledger, "token"
+    )
 
     assert first[SPLIT_CHUNKS_KEY] == ledger
     assert SPLIT_CHUNKS_KEY not in second
