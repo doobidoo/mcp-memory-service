@@ -408,6 +408,26 @@ test('a replacement that stored only part of its chunks is retried on the next e
     assert.strictEqual((await store(900, SESSION_ID, null, grown)).skipped, true);
 });
 
+test('a first summary that stored only part of its chunks is retried on the next end', async () => {
+    // Over 100 characters, the smallest content limit a server can be set to.
+    server.chunkSize = CHUNK;
+    const summary = blocks('intro-1', 'body-1', 'body-1b', 'body-1c', 'more-1', 'footer-1');
+    server.failChunk = (piece) => piece === blocks('body-1');
+
+    const first = await store(500, SESSION_ID, null, summary);
+
+    assert.strictEqual(first.success, true);
+    assert.strictEqual(server.memories.length, 5);
+    assert.ok(server.memories.every((m) => m.metadata.summary_incomplete === true), 'partial first write is marked');
+
+    // Same transcript on the next end: retried, not skipped.
+    server.failChunk = null;
+    const retried = await store(500, SESSION_ID, null, summary);
+    assert.strictEqual(retried.replaced, true);
+    assert.ok(covers(server.memories, summary), summaryOf(server.memories));
+    assert.strictEqual((await store(500, SESSION_ID, null, summary)).skipped, true);
+});
+
 test('a replacement keeps the stored summary\'s custom metadata, not its chunk fields', async () => {
     server.chunkSize = CHUNK;
     await store(500, SESSION_ID, null, blocks('intro-1', 'body-1', 'footer-1'));
@@ -667,7 +687,8 @@ test('onSessionEnd: second end is skipped without a quality evaluation, a grown 
         fs.rmSync(workdir, { recursive: true, force: true });
     }
 
-    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'lookup', 'update']);
+    // The first store is followed by a lookup that checks it was stored whole.
+    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup', 'lookup', 'lookup', 'update']);
     assert.strictEqual(server.memories.length, 1);
     assert.strictEqual(server.memories[0].metadata.session_id, SESSION_ID);
     assert.deepStrictEqual(quality.hashes, ['hash-1', 'hash-2']);

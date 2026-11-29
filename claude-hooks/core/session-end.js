@@ -309,6 +309,9 @@ const DEFAULT_SESSION_END_BUDGET_MS = 1500;
 // lookup is skipped.
 const STORE_RESERVE_MS = 500;
 const MIN_LOOKUP_MS = 100;
+// The smallest content limit a server can be configured with (min_value of
+// every *_MAX_CONTENT_LENGTH in config/storage.py); shorter content is never split.
+const MIN_SERVER_CONTENT_LIMIT = 100;
 // Floor for the update's timeout, so a nearly spent budget still sends it.
 const MIN_REQUEST_MS = 100;
 // Replacing a split summary takes a store, a second lookup and one delete per
@@ -539,6 +542,43 @@ function planReplacement(content, newRows, previous) {
 }
 
 /**
+ * Mark rows of a summary that did not cover its content summary_incomplete,
+ * so the next end retries instead of skipping on them (a metadata-only PUT,
+ * which the server merges in place). Returns how many could not be marked.
+ */
+async function markIncomplete(client, rows, deadline) {
+    const opts = deadline ? { timeoutMs: Math.max(MIN_REQUEST_MS, deadline - Date.now()) } : {};
+    const marks = await Promise.all(rows.map(async (memory) => {
+        try {
+            return await client.updateMemory(memory.content_hash, { metadata: { summary_incomplete: true } }, opts);
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    }));
+    return marks.filter((result) => !result.success).length;
+}
+
+/**
+ * After a plain store, check that the rows stored for this summary cover it.
+ * A chunking backend can store only some chunks and still answer success;
+ * those rows are marked so they do not become the baseline for a skip. Best
+ * effort: without time left or a working lookup the store stands as it is.
+ */
+async function checkFirstWrite(client, sessionId, fields, deadline) {
+    if (fields.content.length <= MIN_SERVER_CONTENT_LIMIT) return;
+    const timeoutMs = deadline ? Math.min(SESSION_LOOKUP_TIMEOUT_MS, deadline - Date.now()) : SESSION_LOOKUP_TIMEOUT_MS;
+    if (timeoutMs < MIN_LOOKUP_MS) return;
+    const check = await findSessionSummaries(client, sessionId, timeoutMs);
+    if (!check.success) return;
+    const rows = check.memories.filter((memory) => memory?.metadata?.session_id === sessionId
+        && memory.metadata.generated_at === fields.metadata.generated_at);
+    if (rows.length === 0 || planReplacement(fields.content, rows, []).complete) return;
+    const unmarked = await markIncomplete(client, rows, deadline);
+    console.warn(`[Memory Hook] Session summary stored only in part (a chunk was not stored); marked for a retry on the next end`
+        + (unmarked > 0 ? `, but ${unmarked} row(s) could not be marked` : ''));
+}
+
+/**
  * Replace the session's stored summary: store the new one, look the session
  * up again to see what was actually stored, then delete the old rows that the
  * new summary does not need (see planReplacement). Used when the stored
@@ -585,16 +625,7 @@ async function replaceSessionSummary(client, sessionId, fields, decision, deadli
     );
     const plan = planReplacement(fields.content, newRows, decision.previous);
     if (!plan.complete) {
-        // Mark the partial rows so the next end retries instead of skipping
-        // on them (a metadata-only PUT, which the server merges in place).
-        const marks = await Promise.all(newRows.map(async (memory) => {
-            try {
-                return await client.updateMemory(memory.content_hash, { metadata: { summary_incomplete: true } }, deadline ? { timeoutMs: remaining() } : {});
-            } catch (error) {
-                return { success: false, error: error.message };
-            }
-        }));
-        const unmarked = marks.filter((result) => !result.success).length;
+        const unmarked = await markIncomplete(client, newRows, deadline);
         return {
             success: false,
             notUpdated: true,
@@ -729,11 +760,15 @@ async function storeSessionMemory(endpoint, apiKey, content, projectContext, ana
             // The MCP client has no tag lookup, so there is nothing to compare with.
             console.log('[Memory Hook] Connected over MCP, which has no tag lookup: storing a new session summary');
         }
-        return await client.storeMemory(content, {
+        const stored = await client.storeMemory(content, {
             tags: fields.tags,
             memoryType: fields.memoryType,
             metadata: fields.metadata,
         });
+        if (stored.success && normalizedSessionId && client.activeProtocol === 'http') {
+            await checkFirstWrite(client, normalizedSessionId, fields, deadline);
+        }
+        return stored;
     } finally {
         await client.disconnect();
     }
