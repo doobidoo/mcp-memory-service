@@ -300,3 +300,89 @@ def test_a_stale_pending_forward_stops_silencing_its_hash():
     assert forwarder_module.forwarded_echoes(_Primary(), _Secondary(), {"h": 1005.0}, "delete") == {"h"}
     later = {"h": 1000.0 + window + 1}  # an outside delete long after the forward died
     assert forwarder_module.forwarded_echoes(_Primary(), _Secondary(), later, "delete") == set()
+
+
+def _clock_ahead_by(seconds):
+    class _Clock(_LaggedClock):
+        @staticmethod
+        def time():
+            return _time.time() + seconds
+
+    return _Clock()
+
+
+@pytest.mark.asyncio
+async def test_delete_echo_is_recognised_when_a_retry_lands_after_the_pending_window(
+    hub, spoke, d1, monkeypatch  # noqa: F811
+):
+    # The secondary is down for longer than PENDING_ECHO_WINDOW. The retry that finally
+    # reaches D1 stamps the tombstone outside the FIRST attempt's window, and the hub
+    # dies before recording it: the pull must still read that stamp as its own echo.
+    memory = _memory("The secondary was down for over an hour before it took the delete.")
+    await _spoke_writes_reach_hub(spoke, hub, memory)
+    await forward_to_secondary(hub)
+    ok, msg = await spoke.delete(memory.content_hash)
+    assert ok, msg
+    _hub_applies_spoke_log(spoke, hub)
+    ok, msg = await spoke.store(_memory(memory.content), skip_semantic_dedup=True)
+    assert ok, msg
+
+    async def _down(content_hash):
+        raise ConnectionError("secondary unreachable")
+
+    delete = hub.secondary.delete
+    monkeypatch.setattr(hub.secondary, "delete", _down)
+    assert (await forward_to_secondary(hub)).events_failed == 1  # first attempt, window opened
+    monkeypatch.setattr(hub.secondary, "delete", delete)
+    assert d1.row(memory.content_hash)["deleted_at"] is None
+
+    def _crash(self, event):
+        raise RuntimeError("hub died after the secondary acknowledged")
+
+    record = forwarder_module.SecondaryForwarder._record
+    monkeypatch.setattr(forwarder_module.SecondaryForwarder, "_record", _crash)
+    late = _clock_ahead_by(forwarder_module.PENDING_ECHO_WINDOW + 60)
+    for module in (cloudflare_module, forwarder_module):
+        monkeypatch.setattr(module, "time", late)
+    with pytest.raises(RuntimeError):
+        await forward_to_secondary(hub)
+    for module in (cloudflare_module, forwarder_module):
+        monkeypatch.setattr(module, "time", _time)
+    monkeypatch.setattr(forwarder_module.SecondaryForwarder, "_record", record)
+    assert d1.row(memory.content_hash)["deleted_at"] is not None  # the retry reached D1
+    _hub_applies_spoke_log(spoke, hub)  # the re-create arrives; pull runs before the next retry
+
+    await _pull(hub)
+
+    state = await hub.primary.get_sync_state_for_hash(memory.content_hash)
+    assert state is not None and state[1] is None  # the late retry's delete did not come back
+
+
+def test_a_pending_forward_is_bounded_by_its_latest_attempt():
+    import sqlite3
+
+    db = sqlite3.connect(":memory:")
+    db.execute(
+        "CREATE TABLE secondary_forwarded (secondary_id TEXT, agent_id TEXT, event_id TEXT, "
+        "content_hash TEXT, op TEXT, forwarded_at REAL, started_at REAL, acked INTEGER)"
+    )
+
+    class _Primary:
+        conn = db
+
+    class _Secondary:
+        pass
+
+    sid = forwarder_module.secondary_id_for(_Secondary())
+    window = forwarder_module.PENDING_ECHO_WINDOW
+    retry = 1000.0 + 3 * window  # first attempt at 1000, latest attempt three windows later
+    db.execute(
+        "INSERT INTO secondary_forwarded VALUES (?, 'a', 'e', 'h', 'delete', ?, 1000.0, 0)", (sid, retry)
+    )
+
+    def echoes(stamp):
+        return forwarder_module.forwarded_echoes(_Primary(), _Secondary(), {"h": stamp}, "delete")
+
+    assert echoes(1005.0) == {"h"}  # the first attempt may have stamped D1
+    assert echoes(retry + 5) == {"h"}  # so may the latest one
+    assert echoes(retry + window + 1) == set()  # and then the forward stops owning the hash

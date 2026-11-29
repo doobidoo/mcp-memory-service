@@ -51,9 +51,10 @@ def _row_store(conn, content_hash: str) -> str | None:
 
 _ECHO_OPS = {"delete": ("delete",), "edit": ("create", "update", "update_metadata")}
 _ECHO_CHUNK = 500  # hashes per lookup, under SQLite's bound-parameter limit
-# How long an unacknowledged forward can still own a D1 stamp. It covers a hub that died
-# between the secondary's ack and its own record and retries on the next sync cycle;
-# after that a pending row stops silencing changes to its hash.
+# How long an unacknowledged forward can still own a D1 stamp, counted from its latest
+# attempt. It covers a hub that died between the secondary's ack and its own record and
+# retries on the next sync cycle; after that a pending row stops silencing changes to
+# its hash.
 PENDING_ECHO_WINDOW = 3600.0
 
 
@@ -67,7 +68,9 @@ def forwarded_echoes(primary: Any, secondary: Any, stamps: dict[str, float], kin
     ``started_at`` before the secondary is called, ``forwarded_at`` after it
     acknowledged. A stamp inside that window was written by the forward. A forward
     still pending (``acked = 0``: in flight, or the hub died between the secondary's
-    ack and its own record) owns stamps up to ``PENDING_ECHO_WINDOW`` after it started.
+    ack and its own record) owns stamps from its first attempt up to
+    ``PENDING_ECHO_WINDOW`` after its LATEST attempt, so a retry that reaches D1 after
+    a long outage is covered as well.
 
     ``kind`` is ``"delete"`` (tombstones) or ``"edit"`` (rows newer than the hub's).
     Returns an empty set when the hub predates the forward table (no forwarder ran);
@@ -91,7 +94,8 @@ def forwarded_echoes(primary: Any, secondary: Any, stamps: dict[str, float], kin
             ).fetchall()
             for content_hash, started_at, forwarded_at, acked in rows:
                 stamp = stamps[content_hash]
-                end = started_at + PENDING_ECHO_WINDOW if not acked else forwarded_at
+                # Pending: ``forwarded_at`` is the latest attempt (see ``_begin``).
+                end = forwarded_at + PENDING_ECHO_WINDOW if not acked else forwarded_at
                 if started_at <= stamp <= end:
                     echoes.add(content_hash)
     except sqlite3.OperationalError as exc:
@@ -210,7 +214,9 @@ class SecondaryForwarder:
         The pull's echo guard needs the window D1 may stamp in. Writing it first means a
         pull that runs mid-forward, or after a crash between the secondary's ack and
         ``_record``, still sees the forward. A retry keeps the earliest ``started_at``,
-        since a crashed attempt may already have stamped D1.
+        since a crashed attempt may already have stamped D1, and moves ``forwarded_at``
+        to this attempt: while the row is pending, ``forwarded_at`` is the time of the
+        latest attempt, and the guard covers ``PENDING_ECHO_WINDOW`` after it.
         """
         s = _sqlite(self.hybrid)
         now = time.time()
@@ -224,6 +230,7 @@ class SecondaryForwarder:
                 ON CONFLICT (secondary_id, agent_id, event_id) DO UPDATE SET
                     started_at = MIN(COALESCE(started_at, excluded.started_at),
                                      excluded.started_at),
+                    forwarded_at = excluded.forwarded_at,
                     acked = 0
                 """,
                 (self.secondary_id, event.get("agent_id") or "unknown", event["event_id"],
