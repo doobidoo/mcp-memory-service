@@ -635,6 +635,7 @@ def _owns_chunk_row(
     content_hash: str,
     replacement_hash: str,
     previous_ledger: Set[str] = frozenset(),
+    split_of: Optional[str] = None,
 ) -> bool:
     """Whether a split edit of content_hash may update the row at chunk_hash in place.
 
@@ -646,8 +647,13 @@ def _owns_chunk_row(
         return False
     return (
         chunk_hash == content_hash
-        # Named by the previous edit of this memory, so this edit is replacing it.
-        or chunk_hash in previous_ledger
+        # Named by the previous edit of this memory AND still carrying its marker:
+        # a chunk edited on its own keeps its hash but belongs to another group, and
+        # the older list still names it.
+        or (
+            chunk_hash in previous_ledger
+            and (existing.metadata or {}).get(SPLIT_OF_KEY) == split_of
+        )
         # A salted hash is derived from the edited memory's own hash and the
         # chunk position, so only an earlier split edit of this memory can have
         # written the row, whatever full text that edit carried.
@@ -725,6 +731,7 @@ async def _plan_split_chunks(
     content_hash: str,
     replacement_hash: str,
     previous_ledger: Set[str],
+    split_of: str,
 ) -> List[Tuple[str, str, Optional[Memory]]]:
     """Pick the row each chunk is written under and whether that row is reused."""
     planned: List[Tuple[str, str, Optional[Memory]]] = []
@@ -737,7 +744,7 @@ async def _plan_split_chunks(
         existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
         can_reuse = chunk_hash not in claimed and _owns_chunk_row(
             existing, chunk_hash, plain_chunk_hash,
-            content_hash, replacement_hash, previous_ledger,
+            content_hash, replacement_hash, previous_ledger, split_of,
         )
         if (
             existing is not None
@@ -748,7 +755,7 @@ async def _plan_split_chunks(
             existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
             can_reuse = chunk_hash not in claimed and _owns_chunk_row(
                 existing, chunk_hash, plain_chunk_hash,
-                content_hash, replacement_hash, previous_ledger,
+                content_hash, replacement_hash, previous_ledger, split_of,
             )
         claimed.add(chunk_hash)
         if existing is not None and existing.content == chunk and can_reuse:
@@ -774,9 +781,7 @@ def _split_chunk_metadata(
     # up rows it does not own. The list belongs to chunk 0 of this edit only.
     inherited = dict(replacement.metadata or {})
     inherited.pop(SPLIT_CHUNKS_KEY, None)
-    # update_memory_metadata() merges, so omitting the list on a reused owner would
-    # leave the old one behind. An empty list records that this row owns no group.
-    extra = {SPLIT_OF_KEY: split_of, SPLIT_CHUNKS_KEY: []}
+    extra = {SPLIT_OF_KEY: split_of}
     if index == 0:
         extra[SPLIT_CHUNKS_KEY] = ledger
         extra[SPLIT_EDIT_KEY] = edit_token
@@ -857,17 +862,33 @@ async def _delete_previous_split_chunks(
     split_of: str,
     edit_token: str,
 ) -> Tuple[bool, str]:
-    """Delete the chunks of the previous edit this one did not keep.
+    """Replace the previous edit's rows by this one, once this one is written.
 
-    Another edit of the same memory can start from the same list and write after this
-    one. Its list is the authority then, and removing a chunk it kept would leave the
-    saved list pointing at a row that is gone, so the generation is read back first.
+    Nothing is dropped from the row the caller edited until the whole edit went
+    through: a retry after a failure has to find the list it left there.
     """
-    if not stale_hashes:
-        return True, ""
     if not await _owns_current_edit(storage, lookup_store, ledger[0], edit_token):
         return True, ""
+    if stale_hashes:
+        dropped, drop_message = await _drop_stale_chunks(
+            storage, store, lookup_store, stale_hashes, split_of
+        )
+        if not dropped:
+            return False, drop_message
+        trimmed, trim_message = await _trim_owner_list(storage, store, lookup_store, ledger)
+        if not trimmed:
+            return False, trim_message
+    return await _clear_superseded_lists(storage, store, lookup_store, ledger)
 
+
+async def _drop_stale_chunks(
+    storage: MemoryStorage,
+    store: str,
+    lookup_store: Optional[str],
+    stale_hashes: List[str],
+    split_of: str,
+) -> Tuple[bool, str]:
+    """Delete the chunks of the previous edit this one did not keep."""
     for stale_hash in stale_hashes:
         stale = await storage.get_by_hash(stale_hash, store=lookup_store)
         if stale is None or (stale.metadata or {}).get(SPLIT_OF_KEY) != split_of:
@@ -880,11 +901,18 @@ async def _delete_previous_split_chunks(
                 f"Stored replacement chunks, but failed to delete chunk "
                 f"{stale_hash} of the previous edit: {delete_message}"
             )
+    return True, ""
 
-    # Those rows are gone, so the list stops naming them: it keeps describing what the
-    # store holds instead of growing by one entry per edit.
+
+async def _trim_owner_list(
+    storage: MemoryStorage,
+    store: str,
+    lookup_store: Optional[str],
+    ledger: List[str],
+) -> Tuple[bool, str]:
+    """Make the list describe what the store holds instead of growing by one entry."""
     owner = await storage.get_by_hash(ledger[0], store=lookup_store)
-    if owner is None or (owner.metadata or {}).get(SPLIT_EDIT_KEY) != edit_token:
+    if owner is None:
         return True, ""
     trimmed = dict(owner.metadata or {})
     trimmed[SPLIT_CHUNKS_KEY] = list(ledger)
@@ -899,6 +927,38 @@ async def _delete_previous_split_chunks(
             f"Deleted the previous chunks, but failed to trim the chunk list: "
             f"{trimmed_message}"
         )
+    return True, ""
+
+
+async def _clear_superseded_lists(
+    storage: MemoryStorage,
+    store: str,
+    lookup_store: Optional[str],
+    ledger: List[str],
+) -> Tuple[bool, str]:
+    """Drop the list from a reused owner that became a later chunk of this edit.
+
+    update_memory_metadata() merges, so leaving the key out kept the old list and that
+    row still looked like the owner to the next edit. Only done once the edit went
+    through: before that, the list is what a retry reads.
+    """
+    for chunk_hash in ledger[1:]:
+        row = await storage.get_by_hash(chunk_hash, store=lookup_store)
+        if row is None or not (row.metadata or {}).get(SPLIT_CHUNKS_KEY):
+            continue
+        cleared = dict(row.metadata or {})
+        cleared[SPLIT_CHUNKS_KEY] = []
+        cleared_ok, cleared_message = await storage.update_memory_metadata(
+            chunk_hash,
+            {"metadata": cleared},
+            preserve_timestamps=True,
+            store=resolve_store(store),
+        )
+        if not cleared_ok:
+            return False, (
+                f"Stored the chunks, but failed to clear the old chunk list of "
+                f"{chunk_hash}: {cleared_message}"
+            )
     return True, ""
 
 
@@ -948,7 +1008,7 @@ async def _split_replacement(
     )
     planned = await _plan_split_chunks(
         storage, lookup_store, chunks,
-        content_hash, replacement.content_hash, previous_split_hashes,
+        content_hash, replacement.content_hash, previous_split_hashes, split_of,
     )
     ledger = [chunk_hash for _chunk, chunk_hash, _existing in planned]
     stale_hashes = sorted(previous_split_hashes - set(ledger) - {content_hash})

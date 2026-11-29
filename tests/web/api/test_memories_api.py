@@ -1533,6 +1533,114 @@ def test_the_original_row_stops_owning_the_list_when_it_moves_back(
 
 
 @pytest.mark.integration
+def test_a_chunk_edited_on_its_own_survives_a_later_edit_of_the_owner(
+    test_app, initialized_storage, monkeypatch
+):
+    """Membership in the old list is not enough: the marker has to match too (#2143)."""
+    from mcp_memory_service.storage.mixins.metadata import MetadataMixin
+    from mcp_memory_service.utils.hashing import generate_content_hash
+
+    target = test_app.post("/api/memories", json={"content": "alpha original"})
+    a_hash = target.json()["content_hash"]
+    monkeypatch.delattr(MetadataMixin, "update_memory_versioned")
+    monkeypatch.setattr(
+        type(initialized_storage), "max_content_length", property(lambda _self: 10)
+    )
+
+    def split_into(*contents):
+        monkeypatch.setattr(
+            "mcp_memory_service.web.api.memories.split_content",
+            lambda *_args, **_kwargs: list(contents),
+        )
+
+    def row(content_hash):
+        listed = test_app.get("/api/memories").json()["memories"]
+        return next(m for m in listed if m["content_hash"] == content_hash)
+
+    split_into("alpha original", "bravo original", "charlie original")
+    first = test_app.put(
+        f"/api/memories/{a_hash}",
+        json={"content": "alpha original\nbravo original\ncharlie original"},
+    )
+    assert first.status_code == 200, first.text
+
+    b_hash = generate_content_hash("bravo original")
+    split_into("bravo original", "delta original")
+    own = test_app.put(
+        f"/api/memories/{b_hash}",
+        json={"content": "bravo original\ndelta original"},
+    )
+    assert own.status_code == 200, own.text
+    b_own_token = row(b_hash)["metadata"]["split_edit"]
+
+    # A's list still names B, but B belongs to a group of its own now.
+    split_into("alpha original", "bravo original", "echo original")
+    second = test_app.put(
+        f"/api/memories/{a_hash}",
+        json={"content": "alpha original\nbravo original\necho original"},
+    )
+    assert second.status_code == 200, second.text
+
+    assert row(b_hash)["metadata"]["split_edit"] == b_own_token
+
+
+@pytest.mark.integration
+async def test_a_failed_edit_touches_no_row():
+    """Nothing is dropped until the edit went through, so a retry finds what it left."""
+    from mcp_memory_service.models.memory import Memory
+    from mcp_memory_service.web.api.memories import (
+        SPLIT_CHUNKS_KEY,
+        SPLIT_EDIT_KEY,
+        SPLIT_OF_KEY,
+        _delete_previous_split_chunks,
+    )
+
+    rows = {
+        "a": Memory(
+            content="a",
+            content_hash="a",
+            metadata={
+                SPLIT_OF_KEY: "family",
+                SPLIT_CHUNKS_KEY: ["a", "b", "c"],
+                SPLIT_EDIT_KEY: "token",
+            },
+        ),
+        "b": Memory(
+            content="b",
+            content_hash="b",
+            metadata={SPLIT_OF_KEY: "family", "chunk_index": 1},
+        ),
+        "c": Memory(
+            content="c", content_hash="c", metadata={SPLIT_OF_KEY: "family"}
+        ),
+    }
+
+    class FailingStorage:
+        def __init__(self):
+            self.touched = []
+
+        async def get_by_hash(self, content_hash, store=None):
+            return rows.get(content_hash)
+
+        async def delete(self, content_hash, store=None):
+            return False, "disk full"
+
+        async def update_memory_metadata(
+            self, content_hash, fields, preserve_timestamps=False, store=None
+        ):
+            self.touched.append(content_hash)
+            return True, ""
+
+    storage = FailingStorage()
+    ok, message = await _delete_previous_split_chunks(
+        storage, "default", None, ["a", "b"], ["c"], "family", "token"
+    )
+    assert not ok
+    assert "disk full" in message
+    assert storage.touched == []
+
+
+@pytest.mark.integration
 async def test_only_the_last_edit_owns_the_cleanup(initialized_storage):
     """Only the edit whose token is on the row may clean up (#2143).
 
@@ -1636,7 +1744,7 @@ def test_split_chunk_metadata_does_not_inherit_the_chunk_list():
     )
 
     assert first[SPLIT_CHUNKS_KEY] == ledger
-    assert second[SPLIT_CHUNKS_KEY] == []
+    assert SPLIT_CHUNKS_KEY not in second
     assert second["kept"] == "yes"
 
 @pytest.mark.integration
