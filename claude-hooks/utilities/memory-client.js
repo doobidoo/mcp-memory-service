@@ -259,15 +259,17 @@ class MemoryClient {
     /**
      * Store a memory using the active protocol.
      * @param {string} content - Memory content
-     * @param {object} opts - { tags, memoryType, metadata }
-     * @returns {Promise<{success: boolean, contentHash?: string, error?: string}>}
+     * @param {object} opts - { tags, memoryType, metadata, timeoutMs (HTTP only, default 5000) }
+     * @returns {Promise<{success: boolean, contentHash?: string, error?: string, rejected?: boolean}>}
+     *   Over HTTP, rejected tells a refusal by the server (true) from an
+     *   unknown outcome such as a timeout (false).
      */
     async storeMemory(content, opts = {}) {
-        const { tags = [], memoryType = null, metadata = {} } = opts;
+        const { tags = [], memoryType = null, metadata = {}, timeoutMs } = opts;
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
             return this.storeMemoryMCP(content, { tags, memoryType, metadata });
         } else if (this.activeProtocol === 'http') {
-            return this.storeMemoryHTTP(content, { tags, memoryType, metadata });
+            return this.storeMemoryHTTP(content, { tags, memoryType, metadata, timeoutMs });
         } else {
             throw new Error('No active connection available');
         }
@@ -277,7 +279,7 @@ class MemoryClient {
      * Store memory via HTTP REST API.
      * @private
      */
-    storeMemoryHTTP(content, { tags, memoryType, metadata }) {
+    storeMemoryHTTP(content, { tags, memoryType, metadata, timeoutMs }) {
         return new Promise((resolve) => {
             const url = new URL('/api/memories', this.httpConfig.endpoint);
             const isHttps = url.protocol === 'https:';
@@ -299,7 +301,7 @@ class MemoryClient {
                     'X-API-Key': this.httpConfig.apiKey,
                     'Connection': 'close',
                 },
-                timeout: 5000,
+                timeout: timeoutMs || 5000,
                 agent: false,  // Disable keepAlive — one-shot CLI, avoids ECONNRESET from reused sockets
             };
             this._applySelfSignedCertsOption(options, isHttps);
@@ -312,26 +314,28 @@ class MemoryClient {
                     if (res.statusCode >= 200 && res.statusCode < 300) {
                         try {
                             const parsed = JSON.parse(data);
+                            const success = parsed.success !== false;
                             resolve({
-                                success: parsed.success !== false,
+                                success,
                                 contentHash: parsed.content_hash || parsed.contentHash,
+                                ...(success ? {} : { rejected: true, error: parsed.message || 'Store rejected' }),
                             });
                         } catch (err) {
-                            resolve({ success: false, error: `Parse error: ${err.message}` });
+                            resolve({ success: false, rejected: false, error: `Parse error: ${err.message}` });
                         }
                     } else {
-                        resolve({ success: false, error: `HTTP ${res.statusCode}: ${data}` });
+                        resolve({ success: false, rejected: true, error: `HTTP ${res.statusCode}: ${data}` });
                     }
                 });
             });
 
             req.on('error', (error) => {
-                resolve({ success: false, error: error.message });
+                resolve({ success: false, rejected: false, error: error.message });
             });
 
             req.on('timeout', () => {
                 req.destroy();
-                resolve({ success: false, error: 'Request timeout' });
+                resolve({ success: false, rejected: false, error: 'Request timeout' });
             });
 
             req.write(payload);
@@ -357,6 +361,185 @@ class MemoryClient {
         } catch (err) {
             return { success: false, error: err.message };
         }
+    }
+
+    /**
+     * Send one JSON request to the HTTP API and report the outcome without
+     * throwing. Unlike _performApiPost, a failure is distinguishable from an
+     * empty result, which callers that fall back on failure need.
+     * timeoutMs bounds the whole request, not just socket inactivity.
+     * @private
+     * @returns {Promise<{ok: boolean, status?: number, body?: any, error?: string}>}
+     */
+    _requestJson(method, apiPath, payload, timeoutMs) {
+        return new Promise((resolve) => {
+            let url;
+            try {
+                url = new URL(apiPath, this.httpConfig.endpoint);
+            } catch (error) {
+                resolve({ ok: false, error: `Invalid endpoint URL: ${this.httpConfig.endpoint}` });
+                return;
+            }
+            const isHttps = url.protocol === 'https:';
+            const body = payload === undefined ? null : JSON.stringify(payload);
+            const headers = {
+                'Accept': 'application/json',
+                'Connection': 'close',
+            };
+            if (this.httpConfig.apiKey) headers['X-API-Key'] = this.httpConfig.apiKey;
+            if (body !== null) {
+                headers['Content-Type'] = 'application/json';
+                headers['Content-Length'] = Buffer.byteLength(body);
+            }
+            const options = {
+                hostname: url.hostname,
+                port: url.port ? Number(url.port) : (isHttps ? 443 : 80),
+                path: url.pathname + url.search,
+                method,
+                headers,
+                agent: false,  // Disable keepAlive — one-shot CLI, avoids ECONNRESET from reused sockets
+            };
+            this._applySelfSignedCertsOption(options, isHttps);
+
+            let settled = false;
+            let timer = null;
+            const finish = (result) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(result);
+            };
+
+            const requestModule = isHttps ? https : http;
+            let req;
+            try {
+                req = requestModule.request(options, (res) => {
+                    let data = '';
+                    res.setEncoding('utf8');
+                    res.on('data', (chunk) => (data += chunk));
+                    res.on('error', (error) => finish({ ok: false, error: error.message }));
+                    res.on('end', () => {
+                        if (res.statusCode < 200 || res.statusCode >= 300) {
+                            const detail = data.trim().slice(0, 200);
+                            finish({ ok: false, status: res.statusCode, error: `HTTP ${res.statusCode}${detail ? `: ${detail}` : ''}` });
+                            return;
+                        }
+                        try {
+                            finish({ ok: true, status: res.statusCode, body: JSON.parse(data) });
+                        } catch (err) {
+                            finish({ ok: false, status: res.statusCode, error: `Parse error: ${err.message}` });
+                        }
+                    });
+                });
+            } catch (error) {
+                // request() throws synchronously on an invalid header value,
+                // e.g. an API key containing a line break.
+                finish({ ok: false, error: error.message });
+                return;
+            }
+
+            req.on('error', (error) => finish({ ok: false, error: error.message }));
+            const limitMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5000;
+            timer = setTimeout(() => {
+                finish({ ok: false, error: 'Request timeout' });
+                req.destroy();
+            }, limitMs);
+
+            if (body !== null) req.write(body);
+            req.end();
+        });
+    }
+
+    /**
+     * Find memories carrying tags, newest first (POST /api/search/by-tag).
+     * HTTP only: the MCP client has no tag lookup, so over MCP this reports
+     * failure and the caller falls back.
+     * @param {string[]} tags
+     * @param {object} opts - { matchAll = true, limit = 10, timeoutMs = 3000 }
+     * @returns {Promise<{success: boolean, memories: object[], error?: string}>}
+     */
+    async findMemoriesByTags(tags, { matchAll = true, limit = 10, timeoutMs = 3000 } = {}) {
+        if (this.activeProtocol !== 'http') {
+            return { success: false, memories: [], error: `tag lookup not supported over ${this.activeProtocol || 'no connection'}` };
+        }
+        const result = await this._requestJson('POST', '/api/search/by-tag', {
+            tags,
+            match_all: matchAll,
+            limit,
+        }, timeoutMs);
+        if (!result.ok) {
+            return { success: false, memories: [], error: result.error };
+        }
+        const results = Array.isArray(result.body?.results) ? result.body.results : [];
+        return {
+            success: true,
+            memories: results.map((r) => r && r.memory).filter(Boolean),
+        };
+    }
+
+    /**
+     * Update a memory (PUT /api/memories/{hash}). Changed content is stored by
+     * the server as the memory's next version where the backend keeps version
+     * history (otherwise as a replacement), re-embedded, and returned under a
+     * new hash. The tag list is replaced by `tags`; `metadata` keys are merged
+     * into the stored metadata.
+     * HTTP only, like findMemoriesByTags.
+     * @param {string} contentHash
+     * @param {object} fields - { content, tags, memoryType, metadata }
+     * @param {object} opts - { timeoutMs = 5000 }
+     * @returns {Promise<{success: boolean, contentHash?: string, error?: string, rejected?: boolean}>}
+     *   rejected is true when the server answered and refused the update (an
+     *   HTTP error status or success: false), false when the outcome is unknown
+     *   (timeout, network error, unreadable 2xx response).
+     */
+    async updateMemory(contentHash, { content, tags, memoryType, metadata } = {}, { timeoutMs = 5000 } = {}) {
+        if (this.activeProtocol !== 'http') {
+            return { success: false, rejected: true, error: `update not supported over ${this.activeProtocol || 'no connection'}` };
+        }
+        const payload = {};
+        if (content !== undefined) payload.content = content;
+        if (tags !== undefined) payload.tags = tags;
+        if (memoryType !== undefined) payload.memory_type = memoryType;
+        if (metadata !== undefined) payload.metadata = metadata;
+        const result = await this._requestJson(
+            'PUT',
+            `/api/memories/${encodeURIComponent(contentHash)}`,
+            payload,
+            timeoutMs,
+        );
+        if (!result.ok) {
+            const answered = typeof result.status === 'number' && (result.status < 200 || result.status >= 300);
+            return { success: false, rejected: answered, error: result.error };
+        }
+        if (result.body?.success !== true) {
+            return { success: false, rejected: true, error: result.body?.message || 'Update rejected' };
+        }
+        return { success: true, contentHash: result.body.content_hash || contentHash };
+    }
+
+    /**
+     * Delete a memory (DELETE /api/memories/{hash}). A hash the server no
+     * longer has (404) counts as deleted. HTTP only, like findMemoriesByTags.
+     * @param {string} contentHash
+     * @param {object} opts - { timeoutMs = 3000 }
+     * @returns {Promise<{success: boolean, error?: string}>}
+     */
+    async deleteMemory(contentHash, { timeoutMs = 3000 } = {}) {
+        if (this.activeProtocol !== 'http') {
+            return { success: false, error: `delete not supported over ${this.activeProtocol || 'no connection'}` };
+        }
+        const result = await this._requestJson(
+            'DELETE',
+            `/api/memories/${encodeURIComponent(contentHash)}`,
+            undefined,
+            timeoutMs,
+        );
+        if (result.status === 404) return { success: true };
+        if (!result.ok) return { success: false, error: result.error };
+        if (result.body?.success === false) {
+            return { success: false, error: result.body?.message || 'Delete rejected' };
+        }
+        return { success: true };
     }
 
     /**
