@@ -634,24 +634,25 @@ def _owns_chunk_row(
     plain_chunk_hash: str,
     content_hash: str,
     replacement_hash: str,
-    split_of: Optional[str] = None,
+    previous_ledger: Set[str] = frozenset(),
 ) -> bool:
-    """Whether a split edit of content_hash may update the row at chunk_hash in place."""
+    """Whether a split edit of content_hash may update the row at chunk_hash in place.
+
+    The rows the previous edit of this memory wrote are the only ones it may touch
+    besides its own. A marker alone is not enough: a chunk of a family can be edited
+    on its own, and that independent memory still carries the marker.
+    """
     if existing is None:
         return False
     return (
         chunk_hash == content_hash
+        # Named by the previous edit of this memory, so this edit is replacing it.
+        or chunk_hash in previous_ledger
         # A salted hash is derived from the edited memory's own hash and the
         # chunk position, so only an earlier split edit of this memory can have
         # written the row, whatever full text that edit carried.
         or chunk_hash != plain_chunk_hash
         or (existing.metadata or {}).get("original_hash") == replacement_hash
-        # Chunks of an earlier split edit of this memory carry this marker, so
-        # the next edit recognises them even under their plain hash (#2143).
-        or (
-            split_of is not None
-            and (existing.metadata or {}).get(SPLIT_OF_KEY) == split_of
-        )
     )
 
 
@@ -661,10 +662,12 @@ def _split_of(base_row: Optional[Memory], content_hash: str) -> str:
         metadata = base_row.metadata or {}
         # Every chunk of the family carries the marker, but only the one holding the
         # list owns the group. An oversized edit that starts from a later chunk opens
-        # its own group instead of reusing rows that belong to another chunk and
-        # overwriting their metadata (#2143).
-        if metadata.get(SPLIT_CHUNKS_KEY) and metadata.get(SPLIT_OF_KEY):
-            return metadata[SPLIT_OF_KEY]
+        # its own group under an identity of its own: reusing the family's would let
+        # it recognise and overwrite rows that belong to another chunk (#2143).
+        if metadata.get(SPLIT_OF_KEY):
+            if metadata.get(SPLIT_CHUNKS_KEY):
+                return metadata[SPLIT_OF_KEY]
+            return uuid.uuid4().hex
     return content_hash
 
 
@@ -721,7 +724,7 @@ async def _plan_split_chunks(
     chunks: List[str],
     content_hash: str,
     replacement_hash: str,
-    split_of: str,
+    previous_ledger: Set[str],
 ) -> List[Tuple[str, str, Optional[Memory]]]:
     """Pick the row each chunk is written under and whether that row is reused."""
     planned: List[Tuple[str, str, Optional[Memory]]] = []
@@ -734,7 +737,7 @@ async def _plan_split_chunks(
         existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
         can_reuse = chunk_hash not in claimed and _owns_chunk_row(
             existing, chunk_hash, plain_chunk_hash,
-            content_hash, replacement_hash, split_of,
+            content_hash, replacement_hash, previous_ledger,
         )
         if (
             existing is not None
@@ -745,7 +748,7 @@ async def _plan_split_chunks(
             existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
             can_reuse = chunk_hash not in claimed and _owns_chunk_row(
                 existing, chunk_hash, plain_chunk_hash,
-                content_hash, replacement_hash, split_of,
+                content_hash, replacement_hash, previous_ledger,
             )
         claimed.add(chunk_hash)
         if existing is not None and existing.content == chunk and can_reuse:
@@ -771,7 +774,9 @@ def _split_chunk_metadata(
     # up rows it does not own. The list belongs to chunk 0 of this edit only.
     inherited = dict(replacement.metadata or {})
     inherited.pop(SPLIT_CHUNKS_KEY, None)
-    extra = {SPLIT_OF_KEY: split_of}
+    # update_memory_metadata() merges, so omitting the list on a reused owner would
+    # leave the old one behind. An empty list records that this row owns no group.
+    extra = {SPLIT_OF_KEY: split_of, SPLIT_CHUNKS_KEY: []}
     if index == 0:
         extra[SPLIT_CHUNKS_KEY] = ledger
         extra[SPLIT_EDIT_KEY] = edit_token
@@ -943,7 +948,7 @@ async def _split_replacement(
     )
     planned = await _plan_split_chunks(
         storage, lookup_store, chunks,
-        content_hash, replacement.content_hash, split_of,
+        content_hash, replacement.content_hash, previous_split_hashes,
     )
     ledger = [chunk_hash for _chunk, chunk_hash, _existing in planned]
     stale_hashes = sorted(previous_split_hashes - set(ledger) - {content_hash})

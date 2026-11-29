@@ -1483,7 +1483,54 @@ def test_update_memory_split_edit_replaces_the_previous_edit_chunks(
         if memory["metadata"]["chunk_index"] == 0:
             assert memory["metadata"]["split_chunk_hashes"]
         else:
-            assert "split_chunk_hashes" not in memory["metadata"]
+            assert not memory["metadata"].get("split_chunk_hashes")
+
+@pytest.mark.integration
+def test_the_original_row_stops_owning_the_list_when_it_moves_back(
+    test_app, initialized_storage, monkeypatch
+):
+    """A reused owner that becomes a later chunk must lose the list (#2143).
+
+    update_memory_metadata() merges, so leaving the key out would keep the old one
+    and that row would still look like the owner to the next edit.
+    """
+    from mcp_memory_service.storage.mixins.metadata import MetadataMixin
+
+    target = test_app.post("/api/memories", json={"content": "target original"})
+    target_hash = target.json()["content_hash"]
+    monkeypatch.delattr(MetadataMixin, "update_memory_versioned")
+    monkeypatch.setattr(
+        type(initialized_storage), "max_content_length", property(lambda _self: 10)
+    )
+
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: ["target original", "middle", "tail"],
+    )
+    first = test_app.put(
+        f"/api/memories/{target_hash}",
+        json={"content": "target original\nmiddle\ntail"},
+    )
+    assert first.status_code == 200, first.text
+
+    owner = test_app.get(f"/api/memories/{target_hash}").json()
+    assert owner["metadata"]["split_chunk_hashes"]
+
+    # Same memory, now starting from the middle: the original row moves to index 1.
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: ["middle", "target original", "tail"],
+    )
+    second = test_app.put(
+        f"/api/memories/{target_hash}",
+        json={"content": "middle\ntarget original\ntail"},
+    )
+    assert second.status_code == 200, second.text
+
+    moved = test_app.get(f"/api/memories/{target_hash}").json()
+    assert moved["metadata"]["chunk_index"] == 1
+    assert not moved["metadata"].get("split_chunk_hashes")
+
 
 @pytest.mark.integration
 async def test_only_the_last_edit_owns_the_cleanup(initialized_storage):
@@ -1589,7 +1636,7 @@ def test_split_chunk_metadata_does_not_inherit_the_chunk_list():
     )
 
     assert first[SPLIT_CHUNKS_KEY] == ledger
-    assert SPLIT_CHUNKS_KEY not in second
+    assert second[SPLIT_CHUNKS_KEY] == []
     assert second["kept"] == "yes"
 
 @pytest.mark.integration
