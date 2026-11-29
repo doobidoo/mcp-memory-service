@@ -819,6 +819,59 @@ async def _write_split_chunks(
     return True, "", stored_chunks, original_reused
 
 
+async def _delete_previous_split_chunks(
+    storage: MemoryStorage,
+    store: str,
+    lookup_store: Optional[str],
+    ledger: List[str],
+    stale_hashes: List[str],
+    split_of: str,
+) -> Tuple[bool, str]:
+    """Delete the chunks of the previous edit this one did not keep.
+
+    Another edit of the same memory can start from the same list and write after this
+    one. Its list is the authority then, and removing a chunk it kept would leave the
+    saved list pointing at a row that is gone, so the generation is read back first.
+    """
+    if not stale_hashes:
+        return True, ""
+    if not await _owns_current_generation(storage, lookup_store, ledger + stale_hashes):
+        return True, ""
+
+    for stale_hash in stale_hashes:
+        stale = await storage.get_by_hash(stale_hash, store=lookup_store)
+        if stale is None or (stale.metadata or {}).get(SPLIT_OF_KEY) != split_of:
+            continue
+        deleted, delete_message = await storage.delete(
+            stale_hash, store=resolve_store(store)
+        )
+        if not deleted:
+            return False, (
+                f"Stored replacement chunks, but failed to delete chunk "
+                f"{stale_hash} of the previous edit: {delete_message}"
+            )
+
+    # Those rows are gone, so the list stops naming them: it keeps describing what the
+    # store holds instead of growing by one entry per edit.
+    owner = await storage.get_by_hash(ledger[0], store=lookup_store)
+    if owner is None:
+        return True, ""
+    trimmed = dict(owner.metadata or {})
+    trimmed[SPLIT_CHUNKS_KEY] = list(ledger)
+    trimmed_ok, trimmed_message = await storage.update_memory_metadata(
+        ledger[0],
+        {"metadata": trimmed},
+        preserve_timestamps=True,
+        store=resolve_store(store),
+    )
+    if not trimmed_ok:
+        return False, (
+            f"Deleted the previous chunks, but failed to trim the chunk list: "
+            f"{trimmed_message}"
+        )
+    return True, ""
+
+
 async def _store_unversioned_split_replacement(
     storage: MemoryStorage,
     memory_service: MemoryService,
@@ -859,44 +912,11 @@ async def _store_unversioned_split_replacement(
 
     # Written first, deleted after: a failure here leaves the memory larger than
     # expected, never empty.
-    #
-    # Another edit of the same memory can start from this same list and write after
-    # this one. Its ledger is the authority then, and removing a chunk it kept would
-    # leave the saved list pointing at a row that is gone. So the generation is read
-    # back first: only the edit whose ledger is still on the row cleans up.
-    if stale_hashes and await _owns_current_generation(
-        storage, lookup_store, ledger + stale_hashes
-    ):
-        for stale_hash in stale_hashes:
-            stale = await storage.get_by_hash(stale_hash, store=lookup_store)
-            if stale is None or (stale.metadata or {}).get(SPLIT_OF_KEY) != split_of:
-                continue
-            deleted, delete_message = await storage.delete(
-                stale_hash, store=resolve_store(store)
-            )
-            if not deleted:
-                return False, (
-                    f"Stored replacement chunks, but failed to delete chunk "
-                    f"{stale_hash} of the previous edit: {delete_message}"
-                ), None, False
-
-        # Those rows are gone, so the list stops naming them: it keeps describing what
-        # the store holds instead of growing by one entry per edit.
-        owner = await storage.get_by_hash(ledger[0], store=lookup_store)
-        if owner is not None:
-            trimmed = dict(owner.metadata or {})
-            trimmed[SPLIT_CHUNKS_KEY] = list(ledger)
-            trimmed_ok, trimmed_message = await storage.update_memory_metadata(
-                ledger[0],
-                {"metadata": trimmed},
-                preserve_timestamps=True,
-                store=resolve_store(store),
-            )
-            if not trimmed_ok:
-                return False, (
-                    f"Deleted the previous chunks, but failed to trim the chunk "
-                    f"list: {trimmed_message}"
-                ), None, False
+    cleaned, cleanup_message = await _delete_previous_split_chunks(
+        storage, store, lookup_store, ledger, stale_hashes, split_of
+    )
+    if not cleaned:
+        return False, cleanup_message, None, False
 
     if not original_reused:
         delete_success, delete_message = await storage.delete(
