@@ -41,6 +41,18 @@ async def graph(storage):
 
 
 class TestEntityAliases:
+    @pytest.mark.parametrize("targets, expected", [
+        ({"a": "b", "b": "c", "c": "b"}, "b"),
+        ({"c": "b", "b": "c", "a": "b"}, "b"),
+        ({"a": "B", "b": "C", "c": "B"}, "b"),
+        ({"a": "b", "b": "b"}, "b"),
+    ])
+    def test_synced_cycle_ignores_incoming_chain_and_row_order(self, targets, expected):
+        for alias, target in targets.items():
+            assert ontology.resolve_alias_target(alias, target, targets, break_cycles=True) == expected
+            with pytest.raises(ValueError, match="Circular"):
+                ontology.resolve_alias_target(alias, target, targets)
+
     async def test_long_chain_resolves_to_terminal_name(self, storage):
         names = list("abcdefghij")
         for alias, target in zip(names, names[1:]):

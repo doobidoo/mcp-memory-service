@@ -255,7 +255,10 @@ await storage.remove_entity_alias("pg")
 - `find_memories_by_entity`, `get_entity_profile`, `list_entities`,
   `memory_search(entity=...)` and `memory_detail` unify both canonical links
   and older memories stored under registered alias names.
-- Self-aliases and circular alias chains are rejected.
+- Local writes reject self-aliases and circular alias chains. If independent
+  nodes create a cycle through sync, all nodes resolve it to the lexicographically
+  smallest lowercase alias key in that cycle. Incoming chains resolve to the
+  same name, without rewriting synced rows or depending on event arrival order.
 
 ### MCP tool (`memory_ontology`)
 

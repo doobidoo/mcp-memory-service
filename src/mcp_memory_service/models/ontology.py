@@ -915,30 +915,33 @@ def entity_alias_targets(entries: dict) -> Dict[str, str]:
     return targets
 
 
-def resolve_alias_target(alias: str, target: str, targets: Dict[str, str]) -> str:
-    """Follow a complete chain, rejecting cycles including self-aliases."""
-    seen = {alias.lower()}
+def resolve_alias_target(
+    alias: str, target: str, targets: Dict[str, str], *, break_cycles: bool = False
+) -> str:
+    """Reject local cycles; resolve synced cycles to their smallest lowercase key."""
+    path = [alias.lower()]
+    seen = {path[0]: 0}
     while target.lower() not in seen:
         key = target.lower()
         if key not in targets:
             return target
-        seen.add(key)
+        seen[key] = len(path)
+        path.append(key)
         target = targets[key]
+    if break_cycles:
+        return min(path[seen[target.lower()]:])
     raise ValueError(f"Circular entity alias: '{alias}'")
 
 
 def get_entity_aliases() -> Dict[str, str]:
-    """Return alias -> terminal name, excluding malformed or cyclic chains."""
+    """Return alias -> terminal name, deterministically collapsing synced cycles."""
     global _ENTITY_ALIASES_CACHE
     _refresh_overlay()
     if _ENTITY_ALIASES_CACHE is None:
         targets = entity_alias_targets(_OVERLAY_ENTITY_ALIASES)
         resolved = {}
         for alias, target in targets.items():
-            try:
-                resolved[alias] = resolve_alias_target(alias, target, targets)
-            except ValueError:
-                continue
+            resolved[alias] = resolve_alias_target(alias, target, targets, break_cycles=True)
         _ENTITY_ALIASES_CACHE = resolved
     return dict(_ENTITY_ALIASES_CACHE)
 

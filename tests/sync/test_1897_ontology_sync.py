@@ -153,6 +153,22 @@ async def test_push_and_pull_carry_the_overlay_to_a_capable_peer(stores):
     assert _rows(a)[("relationship", "cites")][2] is True
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_independent_alias_cycles_converge_after_sync(stores, reverse):
+    a, b = stores
+    await a.add_entity_alias("a", "b")
+    await b.add_entity_alias("b", "a")
+    first, second = (b, a) if reverse else (a, b)
+    await push_to_peer(first, Peer(second), peer_id="second")
+    await push_to_peer(second, Peer(first), peer_id="first")
+    assert _rows(a) == _rows(b)
+    for store in stores:
+        ontology.set_overlay_source(store._ontology_overlay)
+        assert ontology.resolve_entity_alias("a") == "a"
+        assert ontology.resolve_entity_alias("b") == "a"
+        assert ontology.get_aliases_for_entity("a") == ["a", "b"]
+
+
 async def test_an_old_peer_gets_memories_and_no_ontology_events(stores):
     a, b = stores
     await a.add_memory_type("legal")
