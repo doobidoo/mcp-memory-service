@@ -459,7 +459,7 @@ test('a gap that never fills stops being retried after three attempts', async ()
     assert.ok(newest.length > 0 && newest.every((m) => m.metadata.summary_incomplete === 1));
 });
 
-test('the first-write check counts the session\'s older rows and marks only this write', async () => {
+test('the first-write check counts the session\'s older rows: a duplicate of one is no gap', async () => {
     server.chunkSize = CHUNK;
     await store(500, SESSION_ID, null, blocks('intro', 'body-1', 'body-1b', 'body-1c', 'more-1', 'footer-1'));
     // The first lookup fails, so the hook stores as before; the check then sees
@@ -470,15 +470,36 @@ test('the first-write check counts the session\'s older rows and marks only this
     const covered = await store(900, SESSION_ID, null, blocks('intro', 'body-2', 'body-2b', 'body-2c', 'more-2', 'footer-2'));
     assert.strictEqual(covered.success, true);
     assert.ok(server.memories.every((m) => !m.metadata.summary_incomplete), 'covered by the older row: no false alarm');
+});
 
-    lookups = 0;
+test('an incomplete first write with older rows present marks only its own rows', async () => {
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro', 'body-1', 'body-1b', 'body-1c', 'more-1', 'footer-1'));
+    const olderBefore = server.memories.map((m) => ({ hash: m.content_hash, metadata: structuredClone(m.metadata) }));
+    let lookups = 0;
+    server.lookup = () => (lookups++ === 0 ? { success: false, memories: [], error: 'Request timeout' } : null);
     server.failChunk = (piece) => piece === blocks('body-3');
     nextMillisecond();
+
     await store(1300, SESSION_ID, null, blocks('intro', 'body-3', 'body-3b', 'body-3c', 'more-3', 'footer-3'));
-    for (const memory of server.memories) {
-        const thisWrite = memory.metadata.session_analysis.session_length === 1300;
-        assert.strictEqual(Boolean(memory.metadata.summary_incomplete), thisWrite, memory.content);
+
+    const thisWrite = server.memories.filter((m) => m.metadata.session_analysis.session_length === 1300);
+    assert.strictEqual(thisWrite.length, 4, summaryOf(thisWrite));  // intro was a duplicate, body-3 failed
+    assert.ok(thisWrite.every((m) => m.metadata.summary_incomplete === 1), 'this write is marked');
+    assert.strictEqual(olderBefore.length, 6);
+    for (const older of olderBefore) {
+        const now = server.memories.find((m) => m.content_hash === older.hash);
+        assert.deepStrictEqual(now.metadata, older.metadata, 'older rows are untouched');
     }
+});
+
+test('the first-write check leaves the quality-evaluation reserve to its marks too', async () => {
+    server.chunkSize = CHUNK;
+    server.failChunk = (piece) => piece === blocks('body');
+    await store(500, SESSION_ID, Date.now() + 1300, blocks('intro', 'body', 'body-b', 'body-c', 'more', 'footer'));
+    const marks = server.calls.filter((c) => c.op === 'update');
+    assert.ok(marks.length > 0, ops(server).join(', '));
+    for (const mark of marks) assert.ok(mark.opts.timeoutMs <= 800, `mark timeout ${mark.opts.timeoutMs}`);
 });
 
 test('the first-write check is skipped for short content, without time left, or when its lookup fails', async () => {

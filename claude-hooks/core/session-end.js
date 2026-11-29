@@ -599,7 +599,11 @@ async function checkFirstWrite(client, sessionId, fields, deadline) {
     // of them is not a gap.
     const others = sessionRows.filter((memory) => !isThisWrite(memory));
     if (rows.length === 0 || planReplacement(fields.content, rows, others).complete) return;
-    const unmarked = await markIncomplete(client, rows, others, fields.metadata.session_analysis.session_length, deadline);
+    // The marks keep STORE_RESERVE_MS back as well.
+    const unmarked = await markIncomplete(
+        client, rows, others, fields.metadata.session_analysis.session_length,
+        deadline ? deadline - STORE_RESERVE_MS : null
+    );
     console.warn(`[Memory Hook] Session summary stored only in part (a chunk was not stored); marked for a retry on the next end`
         + (unmarked > 0 ? `, but ${unmarked} row(s) could not be marked` : ''));
 }
