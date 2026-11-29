@@ -312,6 +312,11 @@ const MIN_LOOKUP_MS = 100;
 // The smallest content limit a server can be configured with (min_value of
 // every *_MAX_CONTENT_LENGTH in config/storage.py); shorter content is never split.
 const MIN_SERVER_CONTENT_LIMIT = 100;
+// A summary that stays incomplete after this many attempts on one transcript
+// length (a chunk refused on every store, e.g. an exact duplicate of another
+// memory's text) becomes a baseline for skipping again, so ends without
+// transcript growth stop adding rows. Growth starts the count again.
+const MAX_INCOMPLETE_ATTEMPTS = 3;
 // Floor for the update's timeout, so a nearly spent budget still sends it.
 const MIN_REQUEST_MS = 100;
 // Replacing a split summary takes a store, a second lookup and one delete per
@@ -418,9 +423,13 @@ function decideSessionWrite(existing, sessionId, sessionLength) {
     if (matches.length === 0) return { action: 'store' };
 
     const storedLength = (memory) => Number(memory.metadata?.session_analysis?.session_length) || 0;
-    // Rows of a replacement that did not cover its summary are never the
-    // baseline, so the next end retries it instead of skipping.
-    const incomplete = (memory) => memory.metadata?.summary_incomplete === true;
+    // Rows of a summary that was not stored whole are not the baseline, so
+    // the next end retries it instead of skipping, until it has been tried
+    // MAX_INCOMPLETE_ATTEMPTS times.
+    const incomplete = (memory) => {
+        const attempts = incompleteAttempts(memory);
+        return attempts > 0 && attempts < MAX_INCOMPLETE_ATTEMPTS;
+    };
     const complete = matches.filter((memory) => !incomplete(memory));
     const candidates = complete.length > 0 ? complete : matches;
     // Strict '>' keeps the newest of equally long summaries.
@@ -541,16 +550,27 @@ function planReplacement(content, newRows, previous) {
     return { complete, kept, doomed };
 }
 
+/** How many attempts a row's summary_incomplete marker records (0 if none). */
+function incompleteAttempts(memory) {
+    const marker = memory?.metadata?.summary_incomplete;
+    return marker === true ? 1 : Number(marker) || 0;
+}
+
 /**
  * Mark rows of a summary that did not cover its content summary_incomplete,
  * so the next end retries instead of skipping on them (a metadata-only PUT,
  * which the server merges in place). Returns how many could not be marked.
  */
-async function markIncomplete(client, rows, deadline) {
+async function markIncomplete(client, rows, previous, sessionLength, deadline) {
+    // summary_incomplete counts the attempts at this transcript length.
+    const priorAttempts = Math.max(0, ...previous
+        .filter((memory) => Number(memory.metadata?.session_analysis?.session_length) === Number(sessionLength))
+        .map(incompleteAttempts));
+    const metadata = { summary_incomplete: priorAttempts + 1 };
     const opts = deadline ? { timeoutMs: Math.max(MIN_REQUEST_MS, deadline - Date.now()) } : {};
     const marks = await Promise.all(rows.map(async (memory) => {
         try {
-            return await client.updateMemory(memory.content_hash, { metadata: { summary_incomplete: true } }, opts);
+            return await client.updateMemory(memory.content_hash, { metadata }, opts);
         } catch (error) {
             return { success: false, error: error.message };
         }
@@ -566,14 +586,20 @@ async function markIncomplete(client, rows, deadline) {
  */
 async function checkFirstWrite(client, sessionId, fields, deadline) {
     if (fields.content.length <= MIN_SERVER_CONTENT_LIMIT) return;
-    const timeoutMs = deadline ? Math.min(SESSION_LOOKUP_TIMEOUT_MS, deadline - Date.now()) : SESSION_LOOKUP_TIMEOUT_MS;
+    // Like the first lookup, this keeps STORE_RESERVE_MS back, here for the
+    // quality evaluation onSessionEnd starts after the store.
+    const timeoutMs = lookupTimeoutMs(deadline);
     if (timeoutMs < MIN_LOOKUP_MS) return;
     const check = await findSessionSummaries(client, sessionId, timeoutMs);
     if (!check.success) return;
-    const rows = check.memories.filter((memory) => memory?.metadata?.session_id === sessionId
-        && memory.metadata.generated_at === fields.metadata.generated_at);
-    if (rows.length === 0 || planReplacement(fields.content, rows, []).complete) return;
-    const unmarked = await markIncomplete(client, rows, deadline);
+    const sessionRows = check.memories.filter((memory) => memory?.metadata?.session_id === sessionId);
+    const isThisWrite = (memory) => memory.metadata.generated_at === fields.metadata.generated_at;
+    const rows = sessionRows.filter(isThisWrite);
+    // Older rows of the session count: a chunk refused as a duplicate of one
+    // of them is not a gap.
+    const others = sessionRows.filter((memory) => !isThisWrite(memory));
+    if (rows.length === 0 || planReplacement(fields.content, rows, others).complete) return;
+    const unmarked = await markIncomplete(client, rows, others, fields.metadata.session_analysis.session_length, deadline);
     console.warn(`[Memory Hook] Session summary stored only in part (a chunk was not stored); marked for a retry on the next end`
         + (unmarked > 0 ? `, but ${unmarked} row(s) could not be marked` : ''));
 }
@@ -625,7 +651,9 @@ async function replaceSessionSummary(client, sessionId, fields, decision, deadli
     );
     const plan = planReplacement(fields.content, newRows, decision.previous);
     if (!plan.complete) {
-        const unmarked = await markIncomplete(client, newRows, deadline);
+        const unmarked = await markIncomplete(
+            client, newRows, decision.previous, fields.metadata.session_analysis.session_length, deadline
+        );
         return {
             success: false,
             notUpdated: true,

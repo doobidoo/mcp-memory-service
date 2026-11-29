@@ -126,7 +126,10 @@ function installFakeServer() {
     };
     MemoryClient.prototype.findMemoriesByTags = async function (tags, opts) {
         state.calls.push({ op: 'lookup', tags, opts });
-        if (state.lookup) return state.lookup();
+        if (state.lookup) {
+            const answer = state.lookup();
+            if (answer) return answer;  // null: answer normally
+        }
         if (state.lookupAfterStore && state.storedThisRun) return state.lookupAfterStore();
         const memories = state.memories.filter((m) => tags.every((t) => m.tags.includes(t)));
         return { success: true, memories };
@@ -175,6 +178,8 @@ function store(sessionLength, sessionId = SESSION_ID, deadline = null, content =
 const CHUNK = 20;
 const blocks = (...names) => names.map((name) => name.padEnd(CHUNK, '.')).join('');
 const summaryOf = (memories) => memories.map((m) => m.content).join('|');
+// generated_at has millisecond resolution; two stores in one millisecond would share it.
+const nextMillisecond = () => { const now = Date.now(); while (Date.now() === now) { /* spin */ } };
 
 /** Whether the rows stored for the session together contain every part of `content`. */
 function covers(memories, content) {
@@ -393,7 +398,7 @@ test('a replacement that stored only part of its chunks is retried on the next e
 
     assert.strictEqual(partial.notUpdated, true);
     assert.ok(!ops(server).includes('delete'), ops(server).join(', '));
-    const flagged = server.memories.filter((m) => m.metadata.summary_incomplete === true);
+    const flagged = server.memories.filter((m) => m.metadata.summary_incomplete === 1);
     assert.deepStrictEqual(flagged.map((m) => m.content).sort(), [blocks('footer-2'), blocks('intro-2')].sort());
     assert.ok(covers(server.memories, old), 'the old summary is still whole');
 
@@ -418,7 +423,7 @@ test('a first summary that stored only part of its chunks is retried on the next
 
     assert.strictEqual(first.success, true);
     assert.strictEqual(server.memories.length, 5);
-    assert.ok(server.memories.every((m) => m.metadata.summary_incomplete === true), 'partial first write is marked');
+    assert.ok(server.memories.every((m) => m.metadata.summary_incomplete === 1), 'partial first write is marked');
 
     // Same transcript on the next end: retried, not skipped.
     server.failChunk = null;
@@ -426,6 +431,86 @@ test('a first summary that stored only part of its chunks is retried on the next
     assert.strictEqual(retried.replaced, true);
     assert.ok(covers(server.memories, summary), summaryOf(server.memories));
     assert.strictEqual((await store(500, SESSION_ID, null, summary)).skipped, true);
+});
+
+test('a gap that never fills stops being retried after three attempts', async () => {
+    // A chunk refused on every store (an exact duplicate of another memory's
+    // text, say) must not make every end add rows.
+    server.chunkSize = CHUNK;
+    server.failChunk = (piece) => piece === blocks('stuck');
+    const summary = (n) => blocks('intro', 'stuck', 'body-a', 'body-b', 'body-c', `footer-${n}`);
+    const attempts = () => server.memories.map((m) => m.metadata.summary_incomplete || 0);
+
+    await store(500, SESSION_ID, null, summary(1));
+    assert.deepStrictEqual([...new Set(attempts())], [1]);
+    assert.strictEqual((await store(500, SESSION_ID, null, summary(2))).notUpdated, true);
+    assert.strictEqual((await store(500, SESSION_ID, null, summary(3))).notUpdated, true);
+    assert.strictEqual(Math.max(...attempts()), 3);
+    const rows = server.memories.length;
+
+    const fourth = await store(500, SESSION_ID, null, summary(4));
+    assert.strictEqual(fourth.skipped, true);
+    assert.strictEqual(server.memories.length, rows);
+
+    // A grown transcript starts counting again.
+    const grown = await store(900, SESSION_ID, null, summary(5));
+    assert.strictEqual(grown.notUpdated, true);
+    const newest = server.memories.filter((m) => m.metadata.session_analysis.session_length === 900);
+    assert.ok(newest.length > 0 && newest.every((m) => m.metadata.summary_incomplete === 1));
+});
+
+test('the first-write check counts the session\'s older rows and marks only this write', async () => {
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, null, blocks('intro', 'body-1', 'body-1b', 'body-1c', 'more-1', 'footer-1'));
+    // The first lookup fails, so the hook stores as before; the check then sees
+    // the older rows too. 'intro' is refused as a duplicate of the older row.
+    let lookups = 0;
+    server.lookup = () => (lookups++ === 0 ? { success: false, memories: [], error: 'Request timeout' } : null);
+    nextMillisecond();
+    const covered = await store(900, SESSION_ID, null, blocks('intro', 'body-2', 'body-2b', 'body-2c', 'more-2', 'footer-2'));
+    assert.strictEqual(covered.success, true);
+    assert.ok(server.memories.every((m) => !m.metadata.summary_incomplete), 'covered by the older row: no false alarm');
+
+    lookups = 0;
+    server.failChunk = (piece) => piece === blocks('body-3');
+    nextMillisecond();
+    await store(1300, SESSION_ID, null, blocks('intro', 'body-3', 'body-3b', 'body-3c', 'more-3', 'footer-3'));
+    for (const memory of server.memories) {
+        const thisWrite = memory.metadata.session_analysis.session_length === 1300;
+        assert.strictEqual(Boolean(memory.metadata.summary_incomplete), thisWrite, memory.content);
+    }
+});
+
+test('the first-write check is skipped for short content, without time left, or when its lookup fails', async () => {
+    server.chunkSize = CHUNK;
+    server.failChunk = (piece) => piece === blocks('body');
+    // Distinct text per case: the fake, like the server, refuses duplicate chunks.
+    const long = (label) => blocks(`intro-${label}`, 'body', `body-b-${label}`, `body-c-${label}`, `more-${label}`, `footer-${label}`);
+
+    // 100 characters or fewer: no server splits it, so there is nothing to check.
+    await store(500, 'short-session', null, blocks('intro', 'body', 'footer'));
+    assert.deepStrictEqual(ops(server), ['lookup', 'store']);
+
+    // Budget nearly spent: neither lookup runs.
+    server.calls.length = 0;
+    await store(500, 'late-session', Date.now() + 550, long('late'));
+    assert.deepStrictEqual(ops(server), ['store']);
+
+    // The check's lookup fails: the store stands unmarked.
+    server.calls.length = 0;
+    server.lookupAfterStore = () => ({ success: false, memories: [], error: 'Request timeout' });
+    const result = await store(500, 'failing-session', null, long('failing'));
+    assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(ops(server), ['lookup', 'store', 'lookup']);
+    assert.ok(server.memories.every((m) => !m.metadata.summary_incomplete));
+});
+
+test('the first-write check leaves budget for the quality evaluation that follows', async () => {
+    server.chunkSize = CHUNK;
+    await store(500, SESSION_ID, Date.now() + 1300, blocks('intro', 'body', 'body-b', 'body-c', 'more', 'footer'));
+    const check = server.calls.filter((c) => c.op === 'lookup')[1];
+    assert.ok(check, ops(server).join(', '));
+    assert.ok(check.opts.timeoutMs <= 800, `check lookup timeout ${check.opts.timeoutMs}`);
 });
 
 test('a replacement keeps the stored summary\'s custom metadata, not its chunk fields', async () => {
