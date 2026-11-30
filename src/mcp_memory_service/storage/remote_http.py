@@ -145,6 +145,26 @@ def _httpx_verify(verify: bool | str | ssl.SSLContext) -> bool | ssl.SSLContext:
     return verify
 
 
+def _validate_auth(auth_style: str, basic_user: Optional[str], basic_pass: Optional[str]) -> None:
+    """Refuse an unknown auth_style, half a basic-auth pair, or basic auth with bearer."""
+    if auth_style not in ('bearer', 'x-api-key'):
+        raise ValueError(f"auth_style must be 'bearer' or 'x-api-key', got {auth_style!r}")
+    if (basic_user is not None) != (basic_pass is not None):
+        raise ValueError("Both basic_user and basic_pass are required")
+    # Basic auth with bearer ALWAYS fails, regardless of api_key (P1.2)
+    if basic_user is not None and auth_style == 'bearer':
+        raise ValueError("Bearer auth and Basic auth cannot be used together (Authorization header conflict)")
+
+
+def _auth_headers(api_key: Optional[str], auth_style: str) -> Dict[str, str]:
+    """The API-key header for ``auth_style``; none without a key."""
+    if not api_key:
+        return {}
+    if auth_style == 'x-api-key':
+        return {'X-API-Key': api_key}
+    return {'Authorization': f'Bearer {api_key}'}
+
+
 class RemoteHTTPStorage(MemoryStorage):
     """Remote HTTP storage backend using REST API calls.
 
@@ -191,19 +211,8 @@ class RemoteHTTPStorage(MemoryStorage):
                 SSLContext here because httpx 0.28 deprecates ``verify=<str>``;
                 a path that can't be loaded raises OSError / ssl.SSLError.
         """
-        # Validate auth_style
-        if auth_style not in ('bearer', 'x-api-key'):
-            raise ValueError(f"auth_style must be 'bearer' or 'x-api-key', got {auth_style!r}")
-        
-        # Validate basic auth completeness
-        has_basic = basic_user is not None and basic_pass is not None
-        if (basic_user is not None) != (basic_pass is not None):
-            raise ValueError("Both basic_user and basic_pass are required")
-        
-        # Validate basic auth combination with bearer - ALWAYS fail regardless of api_key (P1.2)
-        if has_basic and auth_style == 'bearer':
-            raise ValueError("Bearer auth and Basic auth cannot be used together (Authorization header conflict)")
-        
+        _validate_auth(auth_style, basic_user, basic_pass)
+
         # Normalize base URL (remove trailing slash)
         self.base_url = base_url.rstrip('/')
         self.api_key = api_key
@@ -222,21 +231,11 @@ class RemoteHTTPStorage(MemoryStorage):
         self._capabilities_error: Optional[Exception] = None
         self._unscoped_peer_logged = False
 
-        # Set up HTTP client with headers
-        headers = {}
-        if api_key:
-            if auth_style == 'x-api-key':
-                headers['X-API-Key'] = api_key
-            else:  # bearer
-                headers['Authorization'] = f'Bearer {api_key}'
-        
-        # Set up basic auth if provided
-        auth = None
-        if basic_user is not None and basic_pass is not None:
-            auth = httpx.BasicAuth(basic_user, basic_pass)
+        # Basic auth when both parts are set (_validate_auth refused one without the other).
+        auth = httpx.BasicAuth(basic_user, basic_pass) if basic_user is not None else None
 
         self.client = httpx.AsyncClient(
-            headers=headers,
+            headers=_auth_headers(api_key, auth_style),
             auth=auth,
             timeout=httpx.Timeout(timeout),
             verify=_httpx_verify(verify),
