@@ -863,8 +863,12 @@ class TestHandleGetRawEmbedding:
         # embedding: ...", "Error getting raw embedding: ...") also contains the
         # word "embedding", so a keyword check would pass on a failure.
         text = result[0].text
-        assert text.startswith("Embedding generated successfully"), f"get_raw_embedding returned an error: {text}"
-        dimension_line = next(line for line in text.splitlines() if line.startswith("Dimension: "))
+        assert text.startswith("Embedding generated successfully"), (
+            f"get_raw_embedding returned an error: {text}"
+        )
+        dimension_line = next(
+            line for line in text.splitlines() if line.startswith("Dimension: ")
+        )
         assert int(dimension_line.split(": ", 1)[1]) > 0
         assert "Vector: [" in text
 
