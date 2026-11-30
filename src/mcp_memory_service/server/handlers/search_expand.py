@@ -10,11 +10,15 @@ memory the caller may not see.
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 from ...models.ontology import is_symmetric_relationship
 from ...utils.agent_context import get_current_agent_read_filter
 from ...utils.time_parser import parse_as_of
+
+if TYPE_CHECKING:
+    from ...models.memory import Memory
+    from ...storage.base import MemoryStorage
 
 MAX_RELATED_PER_HIT = 5
 # ponytail: fixed cap on neighbours looked up per hit, so a hub whose edges are
@@ -33,7 +37,7 @@ _SKIPPED_RELATIONSHIPS = ("shares_entity",)
 class _Scope:
     """What the calling search was allowed to see."""
 
-    storage: Any
+    storage: "MemoryStorage"
     graph: Any
     store: Optional[str]
     agent_id: Optional[str]
@@ -49,7 +53,9 @@ def parse_expand_hops(arguments: dict) -> int:
     return value
 
 
-async def _build_scope(storage, arguments: dict) -> Tuple[Optional[_Scope], Optional[str]]:
+async def _build_scope(
+    storage: "MemoryStorage", arguments: dict
+) -> Tuple[Optional[_Scope], Optional[str]]:
     from .graph import get_graph_storage  # inline import
 
     graph = await get_graph_storage()
@@ -75,7 +81,7 @@ async def _build_scope(storage, arguments: dict) -> Tuple[Optional[_Scope], Opti
     ), None
 
 
-def _agent_may_read(agent_id: Optional[str], memory) -> bool:
+def _agent_may_read(agent_id: Optional[str], memory: "Memory") -> bool:
     if agent_id is None:
         return True
     return memory.agent_id == agent_id or f"agent:{agent_id}" in (memory.tags or [])
@@ -145,6 +151,9 @@ async def _related_for(scope: _Scope, hit_hash: str, hops: int) -> List[dict]:
     frontier = [hit_hash]
     budget = MAX_CANDIDATES_PER_HIT
     for hop in range(1, hops + 1):
+        # Nothing left to fill or to spend: do not read the next hop's edges.
+        if len(related) >= MAX_RELATED_PER_HIT or budget <= 0:
+            return related
         edges = await scope.graph.get_incident_edges(
             frontier, as_of=scope.as_of, exclude_types=_SKIPPED_RELATIONSHIPS
         )
@@ -178,11 +187,18 @@ def _excerpt(content: str) -> str:
     return text if len(text) <= EXCERPT_CHARS else text[:EXCERPT_CHARS].rstrip() + "..."
 
 
-async def attach_related(storage, arguments: dict, memories: List[dict]) -> Optional[str]:
+async def attach_related(
+    storage: "MemoryStorage", arguments: dict, memories: List[dict], may_truncate: bool = False
+) -> Optional[str]:
     """Add a ``related`` list to each hit when expand_hops asks for it.
 
     Returns a user-facing error string, or None. With expand_hops absent or 0
     the memories are left untouched.
+
+    ``may_truncate``: the response is cut to max_response_chars afterwards and
+    may drop any hit. Then every entry carries its own excerpt and none is
+    marked as also in the results, because the hit or the earlier entry it
+    would point to may not be shown.
     """
     try:
         hops = parse_expand_hops(arguments)
@@ -194,7 +210,7 @@ async def attach_related(storage, arguments: dict, memories: List[dict]) -> Opti
     if error:
         return error
 
-    hit_hashes = {m.get("content_hash") for m in memories}
+    hit_hashes = set() if may_truncate else {m.get("content_hash") for m in memories}
     excerpted = set(hit_hashes)
     for memory in memories:
         if not memory.get("content_hash"):
@@ -204,7 +220,7 @@ async def attach_related(storage, arguments: dict, memories: List[dict]) -> Opti
             content = entry.pop("content")
             entry["in_results"] = entry["hash"] in hit_hashes
             # One excerpt per neighbour per response; a hit already shows its content.
-            if entry["hash"] not in excerpted:
+            if may_truncate or entry["hash"] not in excerpted:
                 entry["excerpt"] = _excerpt(content)
                 excerpted.add(entry["hash"])
         memory["related"] = entries

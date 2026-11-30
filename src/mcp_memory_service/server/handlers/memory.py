@@ -1825,7 +1825,9 @@ async def _finish_memory_search(
     # Graph expansion (#2162): opt-in, after every narrowing stage and only
     # when raw results are returned. A summary replaces the memories, so it
     # has nothing to hang neighbours on.
-    related_error = await attach_related(storage, arguments, memories)
+    related_error = await attach_related(
+        storage, arguments, memories, may_truncate=max_response_chars > 0
+    )
     if related_error:
         return [types.TextContent(type="text", text=related_error)]
 

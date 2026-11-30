@@ -264,3 +264,42 @@ async def test_neighbour_waiting_for_its_embedding_is_left_out(env):
     text = await _search(server, content_hash="hash_a", expand_hops=1)
     assert "hash_pending" not in text and "Related" not in text
 
+
+
+@pytest.mark.asyncio
+async def test_full_first_hop_does_not_read_the_second_hop(env):
+    storage, graph, server = env
+    await _put(storage, "hash_hub", "hub body")
+    for index in range(5):
+        await _put(storage, f"hash_n{index}", f"neighbour {index}")
+        await _link(graph, "hash_hub", f"hash_n{index}")
+    reads = []
+    original = graph.get_incident_edges
+
+    async def counted(hashes, **kwargs):
+        reads.append(list(hashes))
+        return await original(hashes, **kwargs)
+
+    with patch.object(graph, "get_incident_edges", counted):
+        text = await _search(server, content_hash="hash_hub", expand_hops=2)
+    assert "Related (5):" in text
+    assert reads == [["hash_hub"]]
+
+
+@pytest.mark.asyncio
+async def test_under_max_response_chars_every_entry_keeps_its_excerpt(env):
+    """Truncation may drop any hit, so no entry may lean on another one being shown."""
+    storage, graph, server = env
+    await _put(storage, "hash_one", "dingoword first unique-body-one")
+    await _put(storage, "hash_two", "dingoword second unique-body-two")
+    await _put(storage, "hash_shared", "shared neighbour unique-body-shared")
+    await _link(graph, "hash_one", "hash_two", rel="follows")
+    await _link(graph, "hash_one", "hash_shared", rel="causes")
+    await _link(graph, "hash_two", "hash_shared", rel="causes")
+
+    text = await _search(
+        server, query="dingoword", mode="exact", expand_hops=1, max_response_chars=5000
+    )
+    assert "[also in results]" not in text
+    assert "hash_two: dingoword second unique-body-two" in text
+    assert text.count("hash_shared: shared neighbour unique-body-shared") == 2

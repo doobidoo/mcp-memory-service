@@ -534,7 +534,7 @@ class GraphStorage:
                     f"AND COALESCE(relationship_type, 'related') NOT IN ({excluded_marks}) "
                     "AND NOT EXISTS (SELECT 1 FROM memories p "
                     "WHERE p.content_hash IN (memory_graph.source_hash, memory_graph.target_hash) "
-                    "AND p.embedding_pending = 1)",
+                    "AND p.embedding_pending = 1 AND p.deleted_at IS NULL)",
                     batch + batch + excluded,
                 )
                 rows = cursor.fetchall()
@@ -547,7 +547,7 @@ class GraphStorage:
         return list(edges.values())
 
     @staticmethod
-    def _incident_edge(row, as_of: Optional[float]) -> Optional[Dict[str, Any]]:
+    def _incident_edge(row: sqlite3.Row, as_of: Optional[float]) -> Optional[Dict[str, Any]]:
         if as_of is not None:
             try:
                 meta = json.loads(row["metadata"]) if row["metadata"] else {}
