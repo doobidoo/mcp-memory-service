@@ -492,6 +492,79 @@ class GraphStorage:
             logger.error(f"Failed to find connected memories: {_sanitize_log_value(e)}")
             return []
 
+    async def get_incident_edges(
+        self,
+        memory_hashes: List[str],
+        as_of: Optional[float] = None,
+        exclude_types: Tuple[str, ...] = (),
+    ) -> List[Dict[str, Any]]:
+        """Memory-to-memory edges touching any of the given memories, with their type.
+
+        find_connected returns hashes and distances only; a caller that has to
+        say how two memories are related needs the edge itself (#2162).
+        ``has_entity`` rows are left out, their target is an entity name and
+        not a memory. ``as_of`` follows find_connected: an edge that carries
+        valid_from/valid_until in its metadata counts only when valid then.
+        ``exclude_types`` drops further relationship types in SQL, so a hub's
+        auto-linked edges are never fetched.
+
+        An edge with an endpoint still waiting for its embedding is left out,
+        the rule every search surface applies to embedding_pending rows. The
+        memories table is in the same file (see _store_predicate).
+
+        Unlike the traversal methods this lets sqlite3.Error propagate. An
+        empty list would read as "no relationships".
+        """
+        hashes = list(dict.fromkeys(memory_hashes))
+        excluded = ["has_entity", *exclude_types]
+        excluded_marks = ",".join("?" * len(excluded))
+        edges: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        conn = await self._get_connection()
+        # 400 per batch: each hash is bound twice, SQLite allows 999 parameters.
+        for start in range(0, len(hashes), 400):
+            batch = hashes[start:start + 400]
+            # Safety: the IN lists are "?" repeated, never caller text.
+            placeholders = ",".join("?" * len(batch))
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "SELECT source_hash, target_hash, relationship_type, similarity, metadata "
+                    "FROM memory_graph "
+                    f"WHERE (source_hash IN ({placeholders}) OR target_hash IN ({placeholders})) "
+                    f"AND COALESCE(relationship_type, 'related') NOT IN ({excluded_marks}) "
+                    "AND NOT EXISTS (SELECT 1 FROM memories p "
+                    "WHERE p.content_hash IN (memory_graph.source_hash, memory_graph.target_hash) "
+                    "AND p.embedding_pending = 1)",
+                    batch + batch + excluded,
+                )
+                rows = cursor.fetchall()
+            finally:
+                cursor.close()
+            for row in rows:
+                edge = self._incident_edge(row, as_of)
+                if edge:
+                    edges[(edge["source"], edge["target"], edge["relationship_type"])] = edge
+        return list(edges.values())
+
+    @staticmethod
+    def _incident_edge(row, as_of: Optional[float]) -> Optional[Dict[str, Any]]:
+        if as_of is not None:
+            try:
+                meta = json.loads(row["metadata"]) if row["metadata"] else {}
+            except (json.JSONDecodeError, TypeError):
+                meta = {}
+            valid_from, valid_until = meta.get("valid_from"), meta.get("valid_until")
+            if (valid_from is not None and valid_from > as_of) or (
+                valid_until is not None and valid_until < as_of
+            ):
+                return None
+        return {
+            "source": row["source_hash"],
+            "target": row["target_hash"],
+            "relationship_type": row["relationship_type"] or "related",
+            "similarity": row["similarity"],
+        }
+
     async def get_temporal_edges(
         self,
         memory_hash: str,

@@ -40,6 +40,7 @@ from ...utils.agent_context import get_current_agent_read_filter
 
 # Import response limiter for truncation support
 from ..utils.response_limiter import format_truncated_response, truncate_memories
+from .search_expand import attach_related, format_related
 
 logger = logging.getLogger(__name__)
 
@@ -1308,6 +1309,7 @@ _HASH_LOOKUP_SUPPORTED_ARGUMENTS = frozenset({
     "limit",
     "max_response_chars",
     "include_beliefs",
+    "expand_hops",
 })
 
 
@@ -1638,7 +1640,7 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
         f"   Hash: {content_hash}\n"
         f"   Created: {created_at}{tags_display}{match_info}\n"
         f"{status_info}".rstrip("\n")
-    )
+    ) + format_related(memory)
 
 
 async def _format_truncated_memory_search(
@@ -1650,7 +1652,9 @@ async def _format_truncated_memory_search(
 
     memory_dicts = [
         {
-            "content": memory.get("content", ""),
+            # Neighbours from expand_hops ride in the content so the limiter
+            # counts them and drops them with their memory (#2162).
+            "content": memory.get("content", "") + format_related(memory),
             "content_hash": memory.get("content_hash", ""),
             "created_at": memory.get("created_at_iso")
             or str(memory.get("created_at", "")),
@@ -1817,6 +1821,13 @@ async def _finish_memory_search(
     )
     if summary_response is not None:
         return [summary_response]
+
+    # Graph expansion (#2162): opt-in, after every narrowing stage and only
+    # when raw results are returned. A summary replaces the memories, so it
+    # has nothing to hang neighbours on.
+    related_error = await attach_related(storage, arguments, memories)
+    if related_error:
+        return [types.TextContent(type="text", text=related_error)]
 
     if max_response_chars > 0 and memories:
         return [await _format_truncated_memory_search(
