@@ -189,8 +189,8 @@ export MCP_SYNC_PEER_SSL_CA_FILE=/etc/ssl/private/mcp-hub-ca.pem
 
 - `MCP_SYNC_PEER_SSL_CA_FILE` replaces the default trust for this peer (it is not added to
   it), and it wins over `MCP_SYNC_PEER_VERIFY_SSL` when both are set. A file that can't be
-  loaded is logged with the variable name and the peer is skipped; the Delta sync panel
-  shows it as `error` with that message.
+  loaded skips the peer. The server log has the path and the error; the Delta sync panel
+  shows the peer as `error` with a fixed message that names the variable, not the path.
 - `MCP_SYNC_PEER_VERIFY_SSL=false` turns certificate verification off, so anyone on the path
   to the hub can read and alter the sync traffic, the peer API key included. Use it only on a
   network you trust; a warning is logged once per peer. Unset, or a value it doesn't

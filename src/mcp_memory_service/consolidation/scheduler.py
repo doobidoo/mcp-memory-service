@@ -113,6 +113,9 @@ def _classify_sync_failure(
 # An ontology backlog exchange that failed (#1897): memories synced, the overlay may still differ.
 _ONTOLOGY_INCOMPLETE = "Ontology sync with this peer is incomplete; it is retried next cycle."
 
+# A delta-sync CA file that failed to load (#2153). Fixed text: the status is read-scoped API output.
+_SYNC_CA_FILE_STATUS = "MCP_SYNC_PEER_SSL_CA_FILE could not be loaded; see the server log."
+
 
 def _cycle_outcome(ontology: Optional[dict]) -> dict:
     """``synced``, or ``incomplete`` when the ontology backlog exchange failed."""
@@ -572,13 +575,15 @@ class ConsolidationScheduler:
 
     def _sync_peer_tls_usable(self, peer_id: str, verify: bool | ssl.SSLContext,
                               tls_error: str | None) -> bool:
-        """False (logged, and shown as the peer's status) when the CA file failed to load.
+        """False when the CA file failed to load: the detail is logged, the status is fixed.
 
         Also logs, once per peer, that MCP_SYNC_PEER_VERIFY_SSL=false turned verification off.
         """
         if tls_error:
             self.logger.error("%s; skipping peer %s", tls_error, _sanitize_log_value(peer_id))
-            self._set_sync_peer_status(peer_id, "error", tls_error)
+            # The status is served by GET /api/sync/status to read-key holders, so it gets
+            # a fixed message: the path and the OS/OpenSSL error text stay in the log.
+            self._set_sync_peer_status(peer_id, "error", _SYNC_CA_FILE_STATUS)
             return False
         if verify is False and peer_id not in self._sync_tls_off_warned:
             self._sync_tls_off_warned.add(peer_id)

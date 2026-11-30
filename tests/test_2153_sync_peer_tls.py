@@ -168,10 +168,14 @@ def test_unloadable_ca_file_skips_peer_and_names_the_variable(sync_env, client_k
     with caplog.at_level(logging.ERROR, logger="mcp_memory_service.consolidation.scheduler"):
         assert sch._resolve_sync_peers() == []
     assert client_kwargs == [], "no client may be built for a peer whose CA file failed"
-    assert any("MCP_SYNC_PEER_SSL_CA_FILE" in r.getMessage() for r in caplog.records)
+    assert any("MCP_SYNC_PEER_SSL_CA_FILE" in r.getMessage() and "missing.pem" in r.getMessage()
+               for r in caplog.records), "the log keeps the path and the error for the operator"
     status = {p["peer_id"]: p for p in sch.get_sync_peer_status()}
     assert status["hub"]["status"] == "error"
     assert "MCP_SYNC_PEER_SSL_CA_FILE" in status["hub"]["message"]
+    # GET /api/sync/status serves this to read-key holders: no path, no OS error text.
+    assert str(tmp_path) not in status["hub"]["message"]
+    assert "Errno" not in status["hub"]["message"]
 
 
 def test_remote_http_storage_accepts_a_ca_path(client_kwargs, tmp_path):
