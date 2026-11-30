@@ -859,9 +859,14 @@ class TestHandleGetRawEmbedding:
         assert isinstance(result[0], types.TextContent)
 
         # Should contain embedding info (dimension, vector preview)
+        # Match the success message itself: an error result ("Failed to generate
+        # embedding: ...", "Error getting raw embedding: ...") also contains the
+        # word "embedding", so a keyword check would pass on a failure.
         text = result[0].text
-        assert not text.lower().startswith("error"), f"get_raw_embedding returned an error: {text}"
-        assert "embedding" in text.lower() or "dimension" in text.lower() or "vector" in text.lower()
+        assert text.startswith("Embedding generated successfully"), f"get_raw_embedding returned an error: {text}"
+        dimension_line = next(line for line in text.splitlines() if line.startswith("Dimension: "))
+        assert int(dimension_line.split(": ", 1)[1]) > 0
+        assert "Vector: [" in text
 
     @pytest.mark.asyncio
     async def test_get_raw_embedding_missing_content(self):
