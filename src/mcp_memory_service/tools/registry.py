@@ -364,6 +364,13 @@ Examples:
                     "type": "string",
                     "description": "Filter by linked entity name. Returns only memories linked to this entity via entity extraction. Requires a populated entity graph: run memory_quality {\"action\": \"maintain\", \"dry_run\": false} first (the dry_run default of true stores nothing). Unavailable on the Cloudflare backend.",
                 },
+                "expand_hops": {
+                    "type": "integer",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 2,
+                    "description": "Return typed graph neighbours with each result (0 = off, 1 or 2 hops). Each neighbour carries the relationship type, its direction, the hop distance and a short excerpt; at most 5 per result, typed edges before generic 'related' ones, then the stronger edge first. Neighbours obey the same store, agent_id, include_superseded and as_of rules as the search. Auto-linked shares_entity edges are not followed. Ignored when a summary is returned. Needs the SQLite graph (sqlite_vec or hybrid).",
+                },
                 "fallback": {
                     "type": "boolean",
                     "default": False,
