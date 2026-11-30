@@ -145,7 +145,7 @@ def _httpx_verify(verify: bool | str | ssl.SSLContext) -> bool | ssl.SSLContext:
     return verify
 
 
-def _validate_auth(auth_style: str, basic_user: Optional[str], basic_pass: Optional[str]) -> None:
+def _validate_auth(auth_style: str, basic_user: str | None, basic_pass: str | None) -> None:
     """Refuse an unknown auth_style, half a basic-auth pair, or basic auth with bearer."""
     if auth_style not in ('bearer', 'x-api-key'):
         raise ValueError(f"auth_style must be 'bearer' or 'x-api-key', got {auth_style!r}")
@@ -156,7 +156,7 @@ def _validate_auth(auth_style: str, basic_user: Optional[str], basic_pass: Optio
         raise ValueError("Bearer auth and Basic auth cannot be used together (Authorization header conflict)")
 
 
-def _auth_headers(api_key: Optional[str], auth_style: str) -> Dict[str, str]:
+def _auth_headers(api_key: str | None, auth_style: str) -> dict[str, str]:
     """The API-key header for ``auth_style``; none without a key."""
     if not api_key:
         return {}
