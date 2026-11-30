@@ -1434,3 +1434,367 @@ def test_update_memory_content_with_milvus_forwards_the_store(
     assert response.json()["content_hash"] == updated.content_hash
     assert storage._get_for_write.await_args.args == (original.content_hash, "default")
     assert storage.update_memory_metadata.await_args.kwargs["store"] == "default"
+
+
+@pytest.mark.integration
+def test_update_memory_split_edit_replaces_the_previous_edit_chunks(
+    test_app, initialized_storage, monkeypatch
+):
+    """A second oversized edit leaves only its own chunks in the store (#2143)."""
+    from mcp_memory_service.storage.mixins.metadata import MetadataMixin
+    from mcp_memory_service.utils.hashing import generate_content_hash
+
+    monkeypatch.delattr(MetadataMixin, "update_memory_versioned")
+    target = test_app.post("/api/memories", json={"content": "target original"})
+    target_hash = target.json()["content_hash"]
+    monkeypatch.setattr(
+        type(initialized_storage), "max_content_length", property(lambda _self: 10)
+    )
+    chunks = ["target original", "middle", "tail"]
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: list(chunks),
+    )
+
+    first = test_app.put(
+        f"/api/memories/{target_hash}", json={"content": "\n\n".join(chunks)}
+    )
+    assert first.status_code == 200, first.text
+    old_tail_hash = generate_content_hash("tail")
+    assert test_app.get(f"/api/memories/{old_tail_hash}").status_code == 200
+
+    chunks[2] = "changed tail"
+    second = test_app.put(
+        f"/api/memories/{target_hash}", json={"content": "\n\n".join(chunks)}
+    )
+
+    assert second.status_code == 200, second.text
+    assert second.json()["success"] is True
+    listed = test_app.get("/api/memories").json()["memories"]
+    new_full_hash = generate_content_hash("\n\n".join(chunks))
+    assert sorted(
+        (memory["content"], memory["metadata"]["chunk_index"]) for memory in listed
+    ) == [("changed tail", 2), ("middle", 1), ("target original", 0)]
+    assert {memory["metadata"]["original_hash"] for memory in listed} == {new_full_hash}
+    assert test_app.get(f"/api/memories/{old_tail_hash}").status_code == 404
+    # Only chunk 0 carries the list: a later chunk that copied it would send its own
+    # edit after the whole family (#2143).
+    for memory in listed:
+        if memory["metadata"]["chunk_index"] == 0:
+            assert memory["metadata"]["split_chunk_hashes"]
+        else:
+            assert not memory["metadata"].get("split_chunk_hashes")
+
+@pytest.mark.integration
+def test_the_original_row_stops_owning_the_list_when_it_moves_back(
+    test_app, initialized_storage, monkeypatch
+):
+    """A reused owner that becomes a later chunk must lose the list (#2143).
+
+    update_memory_metadata() merges, so leaving the key out would keep the old one
+    and that row would still look like the owner to the next edit.
+    """
+    from mcp_memory_service.storage.mixins.metadata import MetadataMixin
+
+    target = test_app.post("/api/memories", json={"content": "target original"})
+    target_hash = target.json()["content_hash"]
+    monkeypatch.delattr(MetadataMixin, "update_memory_versioned")
+    monkeypatch.setattr(
+        type(initialized_storage), "max_content_length", property(lambda _self: 10)
+    )
+
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: ["target original", "middle", "tail"],
+    )
+    first = test_app.put(
+        f"/api/memories/{target_hash}",
+        json={"content": "target original\nmiddle\ntail"},
+    )
+    assert first.status_code == 200, first.text
+
+    owner = test_app.get(f"/api/memories/{target_hash}").json()
+    assert owner["metadata"]["split_chunk_hashes"]
+
+    # Same memory, now starting from the middle: the original row moves to index 1.
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: ["middle", "target original", "tail"],
+    )
+    second = test_app.put(
+        f"/api/memories/{target_hash}",
+        json={"content": "middle\ntarget original\ntail"},
+    )
+    assert second.status_code == 200, second.text
+
+    moved = test_app.get(f"/api/memories/{target_hash}").json()
+    assert moved["metadata"]["chunk_index"] == 1
+    assert not moved["metadata"].get("split_chunk_hashes")
+
+
+@pytest.mark.integration
+def test_a_chunk_edited_on_its_own_survives_a_later_edit_of_the_owner(
+    test_app, initialized_storage, monkeypatch
+):
+    """Membership in the old list is not enough: the marker has to match too (#2143)."""
+    from mcp_memory_service.storage.mixins.metadata import MetadataMixin
+    from mcp_memory_service.utils.hashing import generate_content_hash
+
+    target = test_app.post("/api/memories", json={"content": "alpha original"})
+    a_hash = target.json()["content_hash"]
+    monkeypatch.delattr(MetadataMixin, "update_memory_versioned")
+    monkeypatch.setattr(
+        type(initialized_storage), "max_content_length", property(lambda _self: 10)
+    )
+
+    def split_into(*contents):
+        monkeypatch.setattr(
+            "mcp_memory_service.web.api.memories.split_content",
+            lambda *_args, **_kwargs: list(contents),
+        )
+
+    def row(content_hash):
+        listed = test_app.get("/api/memories").json()["memories"]
+        return next(m for m in listed if m["content_hash"] == content_hash)
+
+    split_into("alpha original", "bravo original", "charlie original")
+    first = test_app.put(
+        f"/api/memories/{a_hash}",
+        json={"content": "alpha original\nbravo original\ncharlie original"},
+    )
+    assert first.status_code == 200, first.text
+
+    b_hash = generate_content_hash("bravo original")
+    split_into("bravo original", "delta original")
+    own = test_app.put(
+        f"/api/memories/{b_hash}",
+        json={"content": "bravo original\ndelta original"},
+    )
+    assert own.status_code == 200, own.text
+    b_own_token = row(b_hash)["metadata"]["split_edit"]
+
+    # A's list still names B, but B belongs to a group of its own now.
+    split_into("alpha original", "bravo original", "echo original")
+    second = test_app.put(
+        f"/api/memories/{a_hash}",
+        json={"content": "alpha original\nbravo original\necho original"},
+    )
+    assert second.status_code == 200, second.text
+
+    assert row(b_hash)["metadata"]["split_edit"] == b_own_token
+
+
+@pytest.mark.integration
+async def test_a_failed_edit_touches_no_row():
+    """Nothing is dropped until the edit went through, so a retry finds what it left."""
+    from mcp_memory_service.models.memory import Memory
+    from mcp_memory_service.web.api.memories import (
+        SPLIT_CHUNKS_KEY,
+        SPLIT_EDIT_KEY,
+        SPLIT_OF_KEY,
+        _delete_previous_split_chunks,
+    )
+
+    rows = {
+        "a": Memory(
+            content="a",
+            content_hash="a",
+            metadata={
+                SPLIT_OF_KEY: "family",
+                SPLIT_CHUNKS_KEY: ["a", "b", "c"],
+                SPLIT_EDIT_KEY: "token",
+            },
+        ),
+        "b": Memory(
+            content="b",
+            content_hash="b",
+            metadata={SPLIT_OF_KEY: "family", "chunk_index": 1},
+        ),
+        "c": Memory(
+            content="c", content_hash="c", metadata={SPLIT_OF_KEY: "family"}
+        ),
+    }
+
+    class FailingStorage:
+        def __init__(self):
+            self.touched = []
+
+        async def get_by_hash(self, content_hash, store=None):
+            return rows.get(content_hash)
+
+        async def delete(self, content_hash, store=None):
+            return False, "disk full"
+
+        async def update_memory_metadata(
+            self, content_hash, fields, preserve_timestamps=False, store=None
+        ):
+            self.touched.append(content_hash)
+            return True, ""
+
+    storage = FailingStorage()
+    ok, message = await _delete_previous_split_chunks(
+        storage, "default", None, ["a", "b"], ["c"], "family", "token"
+    )
+    assert not ok
+    assert "disk full" in message
+    assert storage.touched == []
+
+
+@pytest.mark.integration
+async def test_only_the_last_edit_owns_the_cleanup(initialized_storage):
+    """Only the edit whose token is on the row may clean up (#2143).
+
+    An older edit that keeps A and B while C waits for deletion saves the same list
+    as a newer edit that keeps all three, so the list cannot tell them apart. The
+    token can.
+    """
+    from mcp_memory_service.models.memory import Memory
+    from mcp_memory_service.utils.hashing import generate_content_hash
+    from mcp_memory_service.web.api.memories import (
+        SPLIT_CHUNKS_KEY,
+        SPLIT_EDIT_KEY,
+        SPLIT_OF_KEY,
+        _owns_current_edit,
+    )
+
+    first = generate_content_hash("chunk one")
+    second = generate_content_hash("chunk two")
+    stored, message = await initialized_storage.store(
+        Memory(
+            content="chunk one",
+            content_hash=first,
+            tags=[],
+            memory_type="observation",
+            metadata={
+                SPLIT_OF_KEY: "generation",
+                SPLIT_CHUNKS_KEY: [first, second],
+                SPLIT_EDIT_KEY: "newer",
+            },
+        )
+    )
+    assert stored, message
+
+    assert await _owns_current_edit(initialized_storage, None, first, "newer") is True
+    # The older edit wrote the same list, but its token is not the one on the row.
+    assert await _owns_current_edit(initialized_storage, None, first, "older") is False
+    assert await _owns_current_edit(initialized_storage, None, second, "newer") is False
+
+
+@pytest.mark.integration
+async def test_an_older_edit_does_not_delete_a_chunk_the_newer_one_kept(initialized_storage):
+    """Copilot's case: both edits end with the same list, only the token differs."""
+    from mcp_memory_service.models.memory import Memory
+    from mcp_memory_service.utils.hashing import generate_content_hash
+    from mcp_memory_service.web.api.memories import (
+        SPLIT_CHUNKS_KEY,
+        SPLIT_EDIT_KEY,
+        SPLIT_OF_KEY,
+        _delete_previous_split_chunks,
+    )
+
+    family = "family"
+    hashes = [generate_content_hash(name) for name in ("A", "B", "C")]
+    for index, (name, chunk_hash) in enumerate(zip(("A", "B", "C"), hashes)):
+        metadata = {SPLIT_OF_KEY: family, "chunk_index": index, "total_chunks": 3}
+        if index == 0:
+            metadata[SPLIT_CHUNKS_KEY] = list(hashes)
+            metadata[SPLIT_EDIT_KEY] = "newer"
+        stored, message = await initialized_storage.store(
+            Memory(
+                content=name,
+                content_hash=chunk_hash,
+                tags=[],
+                memory_type="observation",
+                metadata=metadata,
+            )
+        )
+        assert stored, message
+
+    # The older edit keeps A and B and wants C gone, but the newer edit kept C. Both
+    # end with the same list, so the list cannot be what tells them apart.
+    older_ledger, older_pending = hashes[:2], [hashes[2]]
+    assert older_ledger + older_pending == list(hashes)
+
+    ok, message = await _delete_previous_split_chunks(
+        initialized_storage, None, None, older_ledger, older_pending, family, "older"
+    )
+    assert ok, message
+    assert await initialized_storage.get_by_hash(hashes[2], store=None) is not None
+
+
+def test_split_chunk_metadata_does_not_inherit_the_chunk_list():
+    """A later chunk must not copy chunk 0's list out of the replacement (#2143)."""
+    from mcp_memory_service.models.memory import Memory
+    from mcp_memory_service.web.api.memories import (
+        SPLIT_CHUNKS_KEY,
+        _split_chunk_metadata,
+    )
+
+    replacement = Memory(
+        content="edited",
+        content_hash="full-hash",
+        metadata={SPLIT_CHUNKS_KEY: ["chunk-0", "chunk-1"], "kept": "yes"},
+    )
+    ledger = ["chunk-0", "chunk-1"]
+    first = _split_chunk_metadata(
+        replacement, 0, 2, "chunk-0", "generation", ledger, "token"
+    )
+    second = _split_chunk_metadata(
+        replacement, 1, 2, "chunk-1", "generation", ledger, "token"
+    )
+
+    assert first[SPLIT_CHUNKS_KEY] == ledger
+    assert SPLIT_CHUNKS_KEY not in second
+    assert second["kept"] == "yes"
+
+@pytest.mark.integration
+def test_editing_a_later_chunk_does_not_take_over_the_family(
+    test_app, initialized_storage, monkeypatch
+):
+    """An oversized edit that starts from a later chunk opens its own group (#2143)."""
+    from mcp_memory_service.storage.mixins.metadata import MetadataMixin
+    from mcp_memory_service.utils.hashing import generate_content_hash
+    from mcp_memory_service.web.api.memories import SPLIT_CHUNKS_KEY
+
+    monkeypatch.delattr(MetadataMixin, "update_memory_versioned")
+    target = test_app.post("/api/memories", json={"content": "target original"})
+    target_hash = target.json()["content_hash"]
+    monkeypatch.setattr(
+        type(initialized_storage), "max_content_length", property(lambda _self: 10)
+    )
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: ["target original", "middle", "tail"],
+    )
+    first = test_app.put(
+        f"/api/memories/{target_hash}",
+        json={"content": "target original\n\nmiddle\n\ntail"},
+    )
+    assert first.status_code == 200, first.text
+
+    def listed():
+        return test_app.get("/api/memories").json()["memories"]
+
+    owner = next(
+        m for m in listed()
+        if (m.get("metadata") or {}).get("chunk_index") == 0
+        and SPLIT_CHUNKS_KEY in (m.get("metadata") or {})
+    )
+    owner_hash = owner["content_hash"]
+    ledger_before = list(owner["metadata"][SPLIT_CHUNKS_KEY])
+    tags_before = list(owner.get("tags") or [])
+
+    monkeypatch.setattr(
+        "mcp_memory_service.web.api.memories.split_content",
+        lambda *_args, **_kwargs: ["target original", "replaced"],
+    )
+    middle_hash = generate_content_hash("middle")
+    second = test_app.put(
+        f"/api/memories/{middle_hash}",
+        json={"content": "target original\n\nreplaced"},
+    )
+    assert second.status_code == 200, second.text
+
+    owner_after = next(m for m in listed() if m["content_hash"] == owner_hash)
+    assert list(owner_after["metadata"][SPLIT_CHUNKS_KEY]) == ledger_before
+    assert list(owner_after.get("tags") or []) == tags_before
