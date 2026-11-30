@@ -544,8 +544,7 @@ class TestHandleRecallMemory:
             text = result[0].text.lower()
             assert "memory" in text or "found" in text or "error" in text or "required" in text
         except ModuleNotFoundError as e:
-            # Known issue: time_utils import path is incorrect
-            pytest.skip(f"Skipping due to known import issue: {e}")
+            pytest.fail(f"handler import path is broken: {e}")
 
     @pytest.mark.asyncio
     async def test_recall_missing_query(self):
@@ -567,8 +566,7 @@ class TestHandleRecallMemory:
             text = result[0].text.lower()
             assert "error" in text and ("query" in text or "required" in text)
         except ModuleNotFoundError as e:
-            # Known issue: time_utils import path is incorrect
-            pytest.skip(f"Skipping due to known import issue: {e}")
+            pytest.fail(f"handler import path is broken: {e}")
 
 
 class TestHandleRecallByTimeframe:
@@ -862,6 +860,7 @@ class TestHandleGetRawEmbedding:
 
         # Should contain embedding info (dimension, vector preview)
         text = result[0].text
+        assert not text.lower().startswith("error"), f"get_raw_embedding returned an error: {text}"
         assert "embedding" in text.lower() or "dimension" in text.lower() or "vector" in text.lower()
 
     @pytest.mark.asyncio
