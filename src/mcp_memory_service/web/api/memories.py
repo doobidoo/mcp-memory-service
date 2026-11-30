@@ -724,6 +724,68 @@ async def _owns_current_edit(
     return (owner.metadata or {}).get(SPLIT_EDIT_KEY) == edit_token
 
 
+def _reusable_row(
+    existing: Optional[Memory],
+    chunk: str,
+    chunk_hash: str,
+    plain_chunk_hash: str,
+    content_hash: str,
+    replacement_hash: str,
+    previous_ledger: Set[str],
+    split_of: str,
+) -> Optional[Memory]:
+    """The row under ``chunk_hash`` when this edit may overwrite it in place."""
+    if existing is None or existing.content != chunk:
+        return None
+    if not _owns_chunk_row(
+        existing, chunk_hash, plain_chunk_hash,
+        content_hash, replacement_hash, previous_ledger, split_of,
+    ):
+        return None
+    return existing
+
+
+async def _plan_chunk(
+    storage: MemoryStorage,
+    lookup_store: Optional[str],
+    chunk: str,
+    index: int,
+    content_hash: str,
+    replacement_hash: str,
+    previous_ledger: Set[str],
+    split_of: str,
+    claimed: Set[str],
+) -> Tuple[str, Optional[Memory]]:
+    """The hash one chunk is written under, and the row reused there if any."""
+    plain_chunk_hash = generate_content_hash(chunk)
+    chunk_hash = plain_chunk_hash
+    if plain_chunk_hash in claimed:
+        chunk_hash = _salt_chunk_hash(chunk, content_hash, index)
+    existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
+    reusable = _reusable_row(
+        existing, chunk, chunk_hash, plain_chunk_hash,
+        content_hash, replacement_hash, previous_ledger, split_of,
+    )
+    if reusable is not None:
+        claimed.add(chunk_hash)
+        return chunk_hash, reusable
+    if existing is None or chunk_hash != plain_chunk_hash:
+        # No row at all: the plain hash is free. Otherwise an earlier chunk of
+        # this edit already took it.
+        claimed.add(chunk_hash)
+        return chunk_hash, None
+    # A row sits there holding other content, or belonging to an older edit:
+    # this chunk gets a row of its own.
+    chunk_hash = _salt_chunk_hash(chunk, content_hash, index)
+    existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
+    reusable = _reusable_row(
+        existing, chunk, chunk_hash, plain_chunk_hash,
+        content_hash, replacement_hash, previous_ledger, split_of,
+    )
+    claimed.add(chunk_hash)
+    return chunk_hash, reusable
+
+
 async def _plan_split_chunks(
     storage: MemoryStorage,
     lookup_store: Optional[str],
@@ -737,31 +799,11 @@ async def _plan_split_chunks(
     planned: List[Tuple[str, str, Optional[Memory]]] = []
     claimed: Set[str] = set()
     for index, chunk in enumerate(chunks):
-        plain_chunk_hash = generate_content_hash(chunk)
-        chunk_hash = plain_chunk_hash
-        if chunk_hash in claimed:
-            chunk_hash = _salt_chunk_hash(chunk, content_hash, index)
-        existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
-        can_reuse = chunk_hash not in claimed and _owns_chunk_row(
-            existing, chunk_hash, plain_chunk_hash,
-            content_hash, replacement_hash, previous_ledger, split_of,
+        chunk_hash, reusable = await _plan_chunk(
+            storage, lookup_store, chunk, index,
+            content_hash, replacement_hash, previous_ledger, split_of, claimed,
         )
-        if (
-            existing is not None
-            and not (existing.content == chunk and can_reuse)
-            and chunk_hash == plain_chunk_hash
-        ):
-            chunk_hash = _salt_chunk_hash(chunk, content_hash, index)
-            existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
-            can_reuse = chunk_hash not in claimed and _owns_chunk_row(
-                existing, chunk_hash, plain_chunk_hash,
-                content_hash, replacement_hash, previous_ledger, split_of,
-            )
-        claimed.add(chunk_hash)
-        if existing is not None and existing.content == chunk and can_reuse:
-            planned.append((chunk, chunk_hash, existing))
-        else:
-            planned.append((chunk, chunk_hash, None))
+        planned.append((chunk, chunk_hash, reusable))
     return planned
 
 
@@ -791,6 +833,80 @@ def _split_chunk_metadata(
     )
 
 
+def _reused_row_needs_update(
+    existing: Memory,
+    replacement: Memory,
+    chunk_metadata: Dict[str, Any],
+) -> bool:
+    """Whether a reused row still carries the fields of an earlier edit."""
+    return (
+        set(existing.tags or []) != set(replacement.tags)
+        or existing.memory_type != replacement.memory_type
+        or (existing.metadata or {}) != chunk_metadata
+    )
+
+
+async def _rewrite_reused_chunk(
+    storage: MemoryStorage,
+    existing: Memory,
+    chunk_hash: str,
+    chunk_metadata: Dict[str, Any],
+    replacement: Memory,
+    store: str,
+    lookup_store: Optional[str],
+) -> Tuple[bool, str, Optional[Memory]]:
+    """Bring a reused row up to date with the edited memory and give it back.
+
+    Only the original row or a chunk of this memory's split edits may be updated
+    in place; an independent memory keeps its own fields.
+    """
+    if not _reused_row_needs_update(existing, replacement, chunk_metadata):
+        return True, "", existing
+    fields_ok, fields_message = await storage.update_memory_metadata(
+        chunk_hash,
+        {
+            "tags": replacement.tags,
+            "memory_type": replacement.memory_type,
+            "metadata": chunk_metadata,
+        },
+        preserve_timestamps=True,
+        store=resolve_store(store),
+    )
+    if not fields_ok:
+        return (
+            False,
+            f"Failed to apply edited fields to reused chunk: {fields_message}",
+            None,
+        )
+    return True, "", await storage.get_by_hash(chunk_hash, store=lookup_store)
+
+
+async def _store_split_chunk(
+    storage: MemoryStorage,
+    chunk: str,
+    chunk_hash: str,
+    chunk_metadata: Dict[str, Any],
+    replacement: Memory,
+    store: str,
+) -> Tuple[bool, str, Optional[Memory]]:
+    """Store one new chunk of a split edit."""
+    chunk_memory = Memory(
+        content=chunk,
+        content_hash=chunk_hash,
+        tags=replacement.tags,
+        memory_type=replacement.memory_type,
+        metadata=chunk_metadata,
+    )
+    success, message = await storage.store(
+        chunk_memory,
+        skip_semantic_dedup=True,
+        store=resolve_store(store),
+    )
+    if not success:
+        return False, message, None
+    return True, "", chunk_memory
+
+
 async def _write_split_chunks(
     storage: MemoryStorage,
     planned: List[Tuple[str, str, Optional[Memory]]],
@@ -810,46 +926,18 @@ async def _write_split_chunks(
             replacement, index, len(planned), chunk_hash, split_of, ledger, edit_token
         )
         if existing is not None:
-            # Only the original row or a chunk of this memory's split edits may
-            # be updated in place; an independent memory keeps its own fields.
+            ok, message, row = await _rewrite_reused_chunk(
+                storage, existing, chunk_hash, chunk_metadata,
+                replacement, store, lookup_store,
+            )
             original_reused = original_reused or chunk_hash == content_hash
-            if (
-                set(existing.tags or []) != set(replacement.tags)
-                or existing.memory_type != replacement.memory_type
-                or (existing.metadata or {}) != chunk_metadata
-            ):
-                fields_ok, fields_message = await storage.update_memory_metadata(
-                    chunk_hash,
-                    {
-                        "tags": replacement.tags,
-                        "memory_type": replacement.memory_type,
-                        "metadata": chunk_metadata,
-                    },
-                    preserve_timestamps=True,
-                    store=resolve_store(store),
-                )
-                if not fields_ok:
-                    return False, (
-                        f"Failed to apply edited fields to reused chunk: {fields_message}"
-                    ), [], False
-                existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
-            stored_chunks.append(existing)
-            continue
-        chunk_memory = Memory(
-            content=chunk,
-            content_hash=chunk_hash,
-            tags=replacement.tags,
-            memory_type=replacement.memory_type,
-            metadata=chunk_metadata,
-        )
-        success, message = await storage.store(
-            chunk_memory,
-            skip_semantic_dedup=True,
-            store=resolve_store(store),
-        )
-        if not success:
+        else:
+            ok, message, row = await _store_split_chunk(
+                storage, chunk, chunk_hash, chunk_metadata, replacement, store,
+            )
+        if not ok:
             return False, message, [], False
-        stored_chunks.append(chunk_memory)
+        stored_chunks.append(row)
     return True, "", stored_chunks, original_reused
 
 
