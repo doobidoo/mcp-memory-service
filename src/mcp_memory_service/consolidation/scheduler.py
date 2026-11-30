@@ -17,6 +17,7 @@
 import asyncio
 import logging
 import os
+import ssl
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -112,6 +113,9 @@ def _classify_sync_failure(
 # An ontology backlog exchange that failed (#1897): memories synced, the overlay may still differ.
 _ONTOLOGY_INCOMPLETE = "Ontology sync with this peer is incomplete; it is retried next cycle."
 
+# A delta-sync CA file that failed to load (#2153). Fixed text: the status is read-scoped API output.
+_SYNC_CA_FILE_STATUS = "MCP_SYNC_PEER_SSL_CA_FILE could not be loaded; see the server log."
+
 
 def _cycle_outcome(ontology: Optional[dict]) -> dict:
     """``synced``, or ``incomplete`` when the ontology backlog exchange failed."""
@@ -162,6 +166,9 @@ class ConsolidationScheduler:
         self._sync_peer_status: Dict[str, Dict[str, Any]] = {}
         self._sync_peer_operation_versions: dict[str, int] = {}
         self._sync_peer_probe_versions: dict[str, int] = {}
+        # Peers already warned that MCP_SYNC_PEER_VERIFY_SSL=false; the peers are
+        # resolved again on every cycle, so the warning is logged once per peer.
+        self._sync_tls_off_warned: set[str] = set()
         
         # Initialize scheduler if APScheduler is available
         if APSCHEDULER_AVAILABLE and enabled:
@@ -539,6 +546,22 @@ class ConsolidationScheduler:
         if not raw:
             return []
         from ..storage.remote_http import RemoteHTTPStorage
+        auth = self._sync_peer_auth()
+        base_url = os.getenv("MCP_SYNC_PEER_URL", "").strip()
+        verify, tls_error = self._sync_peer_tls_verify()
+        peers = []
+        for peer_id in (p.strip() for p in raw.split(",") if p.strip()):
+            if not base_url:
+                self.logger.error("MCP_SYNC_PEERS set but MCP_SYNC_PEER_URL missing; skipping %s", peer_id)
+                continue
+            if not self._sync_peer_tls_usable(peer_id, verify, tls_error):
+                continue
+            peers.append((peer_id, RemoteHTTPStorage(base_url=base_url, verify=verify, **auth)))
+        return peers
+
+    @staticmethod
+    def _sync_peer_auth() -> dict[str, Any]:
+        """Credentials and auth style for delta-sync peers, from the MCP_SYNC_* variables."""
         # Dedicated var for the PEER's API key — NOT MCP_API_KEY. MCP_API_KEY on this
         # process ALSO turns on auth enforcement for THIS server's own /mcp endpoint
         # (middleware: `if not API_KEY: allow`), which would break every local MCP client.
@@ -546,19 +569,56 @@ class ConsolidationScheduler:
         api_key = os.getenv("MCP_SYNC_PEER_API_KEY") or None
         basic_user = os.getenv("MCP_SYNC_BASIC_USER") or None
         basic_pass = os.getenv("MCP_SYNC_BASIC_PASS") or None
-        base_url = os.getenv("MCP_SYNC_PEER_URL", "").strip()
-        peers = []
-        for peer_id in (p.strip() for p in raw.split(",") if p.strip()):
-            if not base_url:
-                self.logger.error("MCP_SYNC_PEERS set but MCP_SYNC_PEER_URL missing; skipping %s", peer_id)
-                continue
-            auth_style = "x-api-key" if (api_key and basic_user) else ("bearer" if api_key else "x-api-key")
-            peer = RemoteHTTPStorage(
-                base_url=base_url, api_key=api_key, auth_style=auth_style,
-                basic_user=basic_user, basic_pass=basic_pass,
+        auth_style = "x-api-key" if (api_key and basic_user) else ("bearer" if api_key else "x-api-key")
+        return {"api_key": api_key, "auth_style": auth_style,
+                "basic_user": basic_user, "basic_pass": basic_pass}
+
+    def _sync_peer_tls_usable(self, peer_id: str, verify: bool | ssl.SSLContext,
+                              tls_error: str | None) -> bool:
+        """False when the CA file failed to load: the detail is logged, the status is fixed.
+
+        Also logs, once per peer, that MCP_SYNC_PEER_VERIFY_SSL=false turned verification off.
+        """
+        if tls_error:
+            self.logger.error("%s; skipping peer %s", tls_error, _sanitize_log_value(peer_id))
+            # The status is served by GET /api/sync/status to read-key holders, so it gets
+            # a fixed message: the path and the OS/OpenSSL error text stay in the log.
+            self._set_sync_peer_status(peer_id, "error", _SYNC_CA_FILE_STATUS)
+            return False
+        if verify is False and peer_id not in self._sync_tls_off_warned:
+            self._sync_tls_off_warned.add(peer_id)
+            self.logger.warning(
+                "MCP_SYNC_PEER_VERIFY_SSL=false: TLS certificate verification is OFF for "
+                "delta-sync peer %s. Use this only on a trusted private network; "
+                "prefer MCP_SYNC_PEER_SSL_CA_FILE.",
+                _sanitize_log_value(peer_id),
             )
-            peers.append((peer_id, peer))
-        return peers
+        return True
+
+    @staticmethod
+    def _sync_peer_tls_verify() -> tuple[bool | ssl.SSLContext, str | None]:
+        """Resolve TLS verification for delta-sync peers (#2153).
+
+        Returns ``(verify, error)``. MCP_SYNC_PEER_SSL_CA_FILE wins over
+        MCP_SYNC_PEER_VERIFY_SSL when both are set, the same precedence as peer
+        discovery (``discovery/client.py``, ``_create_ssl_connector``). The
+        default stays verify=True, and a value MCP_SYNC_PEER_VERIFY_SSL does not
+        recognise keeps the default. A CA file that can't be loaded comes back
+        as an error naming the variable, so the peer is skipped at resolution
+        instead of failing later as a connect error.
+        """
+        from ..config.base import safe_get_bool_env
+
+        ca_file = os.getenv("MCP_SYNC_PEER_SSL_CA_FILE", "").strip()
+        if ca_file:
+            try:
+                return ssl.create_default_context(cafile=ca_file), None
+            except (OSError, ssl.SSLError) as exc:
+                return True, (
+                    f"MCP_SYNC_PEER_SSL_CA_FILE={_sanitize_log_value(ca_file)} could not be "
+                    f"loaded ({_sanitize_log_value(type(exc).__name__)}: {_sanitize_log_value(exc)})"
+                )
+        return safe_get_bool_env("MCP_SYNC_PEER_VERIFY_SSL", True), None
 
     async def _run_sync_cycle(self):
         """Run one delta-sync cycle: for each peer, pull then push. Phase 4d, ADR-0028.

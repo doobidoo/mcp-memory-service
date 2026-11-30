@@ -18,6 +18,7 @@ Provides HTTP-based storage using REST API calls to remote MCP Memory Service in
 """
 
 import logging
+import ssl
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import httpx
@@ -137,6 +138,33 @@ def _store_params(store: Optional[str]) -> Dict[str, Any]:
     return {"params": {"store": store}}
 
 
+def _httpx_verify(verify: bool | str | ssl.SSLContext) -> bool | ssl.SSLContext:
+    """Turn a CA bundle path into an SSLContext; httpx 0.28 deprecates ``verify=<str>``."""
+    if isinstance(verify, str):
+        return ssl.create_default_context(cafile=verify)
+    return verify
+
+
+def _validate_auth(auth_style: str, basic_user: str | None, basic_pass: str | None) -> None:
+    """Refuse an unknown auth_style, half a basic-auth pair, or basic auth with bearer."""
+    if auth_style not in ('bearer', 'x-api-key'):
+        raise ValueError(f"auth_style must be 'bearer' or 'x-api-key', got {auth_style!r}")
+    if (basic_user is not None) != (basic_pass is not None):
+        raise ValueError("Both basic_user and basic_pass are required")
+    # Basic auth with bearer ALWAYS fails, regardless of api_key (P1.2)
+    if basic_user is not None and auth_style == 'bearer':
+        raise ValueError("Bearer auth and Basic auth cannot be used together (Authorization header conflict)")
+
+
+def _auth_headers(api_key: str | None, auth_style: str) -> dict[str, str]:
+    """The API-key header for ``auth_style``; none without a key."""
+    if not api_key:
+        return {}
+    if auth_style == 'x-api-key':
+        return {'X-API-Key': api_key}
+    return {'Authorization': f'Bearer {api_key}'}
+
+
 class RemoteHTTPStorage(MemoryStorage):
     """Remote HTTP storage backend using REST API calls.
 
@@ -163,7 +191,8 @@ class RemoteHTTPStorage(MemoryStorage):
 
     def __init__(self, base_url: str, api_key: Optional[str] = None, timeout: float = 30.0,
                  auth_style: str = 'bearer', basic_user: Optional[str] = None, basic_pass: Optional[str] = None,
-                 expected_embedding_model: Optional[str] = None):
+                 expected_embedding_model: Optional[str] = None,
+                 verify: bool | str | ssl.SSLContext = True):
         """
         Initialize Remote HTTP storage backend.
 
@@ -175,20 +204,15 @@ class RemoteHTTPStorage(MemoryStorage):
             basic_user: Optional basic auth username
             basic_pass: Optional basic auth password
             expected_embedding_model: Optional expected embedding model name for validation
+            verify: TLS verification for the peer. True (default) uses httpx's
+                default trust (certifi, or SSL_CERT_FILE / SSL_CERT_DIR when set),
+                False disables verification, a str is a CA bundle path, and an
+                ssl.SSLContext is used as given. A path is turned into an
+                SSLContext here because httpx 0.28 deprecates ``verify=<str>``;
+                a path that can't be loaded raises OSError / ssl.SSLError.
         """
-        # Validate auth_style
-        if auth_style not in ('bearer', 'x-api-key'):
-            raise ValueError(f"auth_style must be 'bearer' or 'x-api-key', got {auth_style!r}")
-        
-        # Validate basic auth completeness
-        has_basic = basic_user is not None and basic_pass is not None
-        if (basic_user is not None) != (basic_pass is not None):
-            raise ValueError("Both basic_user and basic_pass are required")
-        
-        # Validate basic auth combination with bearer - ALWAYS fail regardless of api_key (P1.2)
-        if has_basic and auth_style == 'bearer':
-            raise ValueError("Bearer auth and Basic auth cannot be used together (Authorization header conflict)")
-        
+        _validate_auth(auth_style, basic_user, basic_pass)
+
         # Normalize base URL (remove trailing slash)
         self.base_url = base_url.rstrip('/')
         self.api_key = api_key
@@ -207,23 +231,14 @@ class RemoteHTTPStorage(MemoryStorage):
         self._capabilities_error: Optional[Exception] = None
         self._unscoped_peer_logged = False
 
-        # Set up HTTP client with headers
-        headers = {}
-        if api_key:
-            if auth_style == 'x-api-key':
-                headers['X-API-Key'] = api_key
-            else:  # bearer
-                headers['Authorization'] = f'Bearer {api_key}'
-        
-        # Set up basic auth if provided
-        auth = None
-        if basic_user is not None and basic_pass is not None:
-            auth = httpx.BasicAuth(basic_user, basic_pass)
+        # Basic auth when both parts are set (_validate_auth refused one without the other).
+        auth = httpx.BasicAuth(basic_user, basic_pass) if basic_user is not None else None
 
         self.client = httpx.AsyncClient(
-            headers=headers,
+            headers=_auth_headers(api_key, auth_style),
             auth=auth,
-            timeout=httpx.Timeout(timeout)
+            timeout=httpx.Timeout(timeout),
+            verify=_httpx_verify(verify),
         )
 
     async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
