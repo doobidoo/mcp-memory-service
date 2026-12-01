@@ -1192,6 +1192,23 @@ class MilvusMemoryStorage(MemoryStorage):
     # Conflict = cosine similarity > 0.95 AND Levenshtein divergence > 0.20
     _CONFLICT_SIMILARITY_THRESHOLD = 0.95
     _CONFLICT_DIVERGENCE_THRESHOLD = 0.20
+    # Live nearest neighbours compared per new memory, as sqlite_vec's LIMIT 5.
+    _CONFLICT_CANDIDATES = 5
+
+    @staticmethod
+    def _hit_is_live(hit: Dict[str, Any]) -> bool:
+        """Whether a search hit is neither superseded nor soft-deleted.
+
+        Same rule as ``_is_recallable_memory``, read from the hit's serialized
+        metadata, which the ANN filter cannot reach (#2169).
+        """
+        entity = hit.get("entity") or {}
+        raw = entity.get("metadata", "")
+        metadata = raw if isinstance(raw, dict) else _safe_json_loads(raw, "milvus_conflict_hit")
+        return (
+            metadata.get("superseded_by") in (None, "")
+            and metadata.get("deleted_at") is None
+        )
 
     # Cached graph storage instance for conflict operations. Avoids creating
     # a new MilvusClient + gRPC connection on every store() call.
@@ -1245,42 +1262,75 @@ class MilvusMemoryStorage(MemoryStorage):
         new_content: str,
         embedding: List[float],
         exclude_hash: Optional[str] = None,
+        store: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Detect conflicting active memories for a newly stored memory.
 
         Mirrors sqlite_vec's _detect_conflicts logic:
         Conflict = cosine similarity > 0.95 AND text divergence > 0.20.
         Returns list of conflict info dicts.
+
+        ``store`` confines the search to one partition, as sqlite_vec does, so a
+        conflict is never raised across stores. The graph edge for a cross-store
+        pair is refused anyway (#2119/#2122), which would otherwise leave a
+        ``conflict:unresolved`` tag with no partner and no way to clear it.
         """
         from difflib import SequenceMatcher
 
         if not self._ensure_initialized():
             return []
 
-        # Find top-5 nearest memories (excluding self)
+        # Find the top-5 live nearest memories (excluding self), confined to the
+        # store. sqlite_vec drops superseded and deleted rows in SQL before its
+        # LIMIT 5. Here both markers live in the serialized metadata column,
+        # which the ANN filter cannot read, so stale hits are dropped after the
+        # search and the window grows until five live candidates are found, as
+        # _search_live_hits does for recall (#2169). Hits come back most similar
+        # first, so once one falls below the threshold no later one can pass.
         try:
+            refused, confine = self._store_scope(store)
+            if refused:
+                return []
             filters = [f'id != "{new_hash}"']
             if exclude_hash is not None:
                 filters.append(f'id != "{exclude_hash}"')
-            results = await self._call_client(
-                "search",
-                collection_name=self.collection_name,
-                data=[embedding],
-                anns_field="vector",
-                filter=" and ".join(filters),
-                limit=5,
-                output_fields=["id", "content"],
-                search_params={"metric_type": "COSINE"},
-            )
+            store_clause = self._store_filter(confine)
+            if store_clause is not None:
+                filters.append(store_clause)
+            filter_expr = " and ".join(filters)
+
+            wanted = self._CONFLICT_CANDIDATES
+            fetch_n = wanted
+            live_hits: List[Dict[str, Any]] = []
+            while True:
+                results = await self._call_client(
+                    "search",
+                    collection_name=self.collection_name,
+                    data=[embedding],
+                    anns_field="vector",
+                    filter=filter_expr,
+                    limit=fetch_n,
+                    output_fields=["id", "content", "metadata"],
+                    search_params={"metric_type": "COSINE"},
+                )
+                hits = results[0] if results else []
+                live_hits = [hit for hit in hits if self._hit_is_live(hit)]
+                if len(live_hits) >= wanted or len(hits) < fetch_n:
+                    break
+                if float(hits[-1].get("distance", 0.0)) < self._CONFLICT_SIMILARITY_THRESHOLD:
+                    break
+                if fetch_n >= _MILVUS_MAX_LIMIT:
+                    break
+                fetch_n = min(fetch_n * 2, _MILVUS_MAX_LIMIT)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Conflict detection search failed: %s", _sanitize_log_value(exc))
             return []
 
-        if not results or not results[0]:
+        if not live_hits:
             return []
 
         conflicts = []
-        for hit in results[0]:
+        for hit in live_hits[:wanted]:
             # Milvus COSINE metric returns similarity directly as distance
             similarity = float(hit.get("distance", 0.0))
             if similarity < self._CONFLICT_SIMILARITY_THRESHOLD:
@@ -1333,18 +1383,6 @@ class MilvusMemoryStorage(MemoryStorage):
         except Exception:  # noqa: BLE001
             new_mem = None
 
-        # Tag new_hash once if needed
-        if new_mem and "conflict:unresolved" not in new_mem.tags:
-            try:
-                new_tags = list(new_mem.tags) + ["conflict:unresolved"]
-                await self.update_memory_metadata(
-                    content_hash=new_hash,
-                    updates={"tags": new_tags},
-                    preserve_timestamps=True,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Failed to tag conflict on %s: %s", new_hash[:8], _sanitize_log_value(exc))
-
         # Batch-fetch all existing_hash memories to avoid N+1 queries
         existing_hashes = [c["existing_hash"] for c in conflicts]
         mem_map: Dict[str, Any] = {}
@@ -1363,6 +1401,7 @@ class MilvusMemoryStorage(MemoryStorage):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Batch fetch for conflict tagging failed: %s", _sanitize_log_value(exc))
 
+        recorded = 0
         for c in conflicts:
             existing_hash = c["existing_hash"]
             metadata = {
@@ -1372,7 +1411,7 @@ class MilvusMemoryStorage(MemoryStorage):
 
             # Store bidirectional contradicts edge
             try:
-                await graph.store_association(
+                written = await graph.store_association(
                     source_hash=new_hash,
                     target_hash=existing_hash,
                     similarity=c["similarity"],
@@ -1388,6 +1427,17 @@ class MilvusMemoryStorage(MemoryStorage):
                 )
                 continue
 
+            # A refused edge writes nothing (store_association returns False,
+            # e.g. a cross-store pair, #2119). A tag without an edge is never
+            # listed by get_conflicts, so nothing could clear it (#2168).
+            if not written:
+                logger.warning(
+                    "Conflict edge %s↔%s was not written; not tagging the pair",
+                    new_hash[:8], existing_hash[:8],
+                )
+                continue
+            recorded += 1
+
             # Tag existing memory with conflict:unresolved
             existing_mem = mem_map.get(existing_hash)
             if existing_mem and "conflict:unresolved" not in existing_mem.tags:
@@ -1401,8 +1451,20 @@ class MilvusMemoryStorage(MemoryStorage):
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Failed to tag conflict on %s: %s", existing_hash[:8], _sanitize_log_value(exc))
 
+        # Tag new_hash once, and only when at least one edge was written.
+        if recorded and new_mem and "conflict:unresolved" not in new_mem.tags:
+            try:
+                new_tags = list(new_mem.tags) + ["conflict:unresolved"]
+                await self.update_memory_metadata(
+                    content_hash=new_hash,
+                    updates={"tags": new_tags},
+                    preserve_timestamps=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to tag conflict on %s: %s", new_hash[:8], _sanitize_log_value(exc))
+
         logger.info(
-            "Recorded %d conflict(s) for %s", len(conflicts), new_hash[:8]
+            "Recorded %d of %d conflict(s) for %s", recorded, len(conflicts), new_hash[:8]
         )
 
     async def get_conflicts(self) -> List[Dict[str, Any]]:
@@ -1477,6 +1539,12 @@ class MilvusMemoryStorage(MemoryStorage):
             mem_a = mem_map.get(src)
             mem_b = mem_map.get(tgt)
             if not mem_a or not mem_b:
+                continue
+            # A superseded or soft-deleted side is no longer a current fact, as
+            # sqlite_vec's query requires of both sides. Listing the pair would
+            # invite a resolve that rewrites the loser's superseded_by and so
+            # breaks its version chain (#2169).
+            if not (self._is_recallable_memory(mem_a) and self._is_recallable_memory(mem_b)):
                 continue
             if (
                 "conflict:unresolved" not in mem_a.tags
@@ -2060,6 +2128,7 @@ class MilvusMemoryStorage(MemoryStorage):
                     memory.content,
                     embedding,
                     supersede_hash or _versioned_conflict_exclusion.get(),
+                    store=store,
                 )
                 if conflict_infos:
                     await self._record_conflicts(memory.content_hash, conflict_infos)
