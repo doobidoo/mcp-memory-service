@@ -34,11 +34,23 @@ def _get_embedding_model(storage):
     else:
         raise AttributeError(f"Storage backend {type(storage).__name__} has no embedding model attribute")
 
+def _encode_one(model, content: str) -> List[float]:
+    """
+    Encode one text and return its vector as a plain list of floats.
+
+    Pass a one-item list rather than the bare string: SentenceTransformer and
+    ONNX accept both, but the hash-embedding fallback iterates its input, so a
+    bare string would be embedded character by character. The fallback also
+    returns plain lists, which have no ``.tolist()``.
+    """
+    vector = model.encode([content])[0]
+    return vector.tolist() if hasattr(vector, "tolist") else list(vector)
+
 def get_raw_embedding(storage, content: str) -> Dict[str, Any]:
     """Get raw embedding vector for content."""
     try:
         model = _get_embedding_model(storage)
-        embedding = model.encode(content).tolist()
+        embedding = _encode_one(model, content)
         return {
             "status": "success",
             "embedding": embedding,
@@ -54,7 +66,7 @@ def check_embedding_model(storage) -> Dict[str, Any]:
     """Check if embedding model is loaded and working."""
     try:
         model = _get_embedding_model(storage)
-        test_embedding = model.encode("test").tolist()
+        test_embedding = _encode_one(model, "test")
         
         # Try to get model name, handling different model types
         model_name = "unknown"
