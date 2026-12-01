@@ -20,8 +20,10 @@ import asyncio
 import heapq
 import logging
 import socket
+import uuid
+import weakref
 from collections import Counter
-from typing import List, Optional, Dict, Any, Literal, Tuple
+from typing import List, Optional, Dict, Any, Literal, Set, Tuple
 
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
@@ -54,6 +56,12 @@ from ..oauth.middleware import (
     get_current_user,
     AuthenticationResult,
 )
+
+# Markers a split edit writes on the chunks it stores (#2143): the hash the
+# memory keeps across edits, and the chunks of its last edit.
+SPLIT_OF_KEY = "split_of"
+SPLIT_CHUNKS_KEY = "split_chunk_hashes"
+SPLIT_EDIT_KEY = "split_edit"
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -626,18 +634,420 @@ def _owns_chunk_row(
     plain_chunk_hash: str,
     content_hash: str,
     replacement_hash: str,
+    previous_ledger: Set[str] = frozenset(),
+    split_of: Optional[str] = None,
 ) -> bool:
-    """Whether a split edit of content_hash may update the row at chunk_hash in place."""
+    """Whether a split edit of content_hash may update the row at chunk_hash in place.
+
+    The rows the previous edit of this memory wrote are the only ones it may touch
+    besides its own. A marker alone is not enough: a chunk of a family can be edited
+    on its own, and that independent memory still carries the marker.
+    """
     if existing is None:
         return False
     return (
         chunk_hash == content_hash
+        # Named by the previous edit of this memory AND still carrying its marker:
+        # a chunk edited on its own keeps its hash but belongs to another group, and
+        # the older list still names it.
+        or (
+            chunk_hash in previous_ledger
+            and (existing.metadata or {}).get(SPLIT_OF_KEY) == split_of
+        )
         # A salted hash is derived from the edited memory's own hash and the
         # chunk position, so only an earlier split edit of this memory can have
         # written the row, whatever full text that edit carried.
         or chunk_hash != plain_chunk_hash
         or (existing.metadata or {}).get("original_hash") == replacement_hash
     )
+
+
+def _split_of(base_row: Optional[Memory], content_hash: str) -> str:
+    """The hash a memory keeps across split edits, so its chunks stay recognisable."""
+    if base_row is not None:
+        metadata = base_row.metadata or {}
+        # Every chunk of the family carries the marker, but only the one holding the
+        # list owns the group. An oversized edit that starts from a later chunk opens
+        # its own group under an identity of its own: reusing the family's would let
+        # it recognise and overwrite rows that belong to another chunk (#2143).
+        if metadata.get(SPLIT_OF_KEY):
+            if metadata.get(SPLIT_CHUNKS_KEY):
+                return metadata[SPLIT_OF_KEY]
+            return uuid.uuid4().hex
+    return content_hash
+
+
+def _split_chunk_hashes(row: Optional[Memory]) -> Set[str]:
+    """Hashes of the chunks the last split edit of this memory wrote."""
+    values = (row.metadata or {}).get(SPLIT_CHUNKS_KEY) if row is not None else None
+    return {value for value in values or [] if isinstance(value, str)}
+
+
+def _salt_chunk_hash(chunk: str, content_hash: str, index: int) -> str:
+    """Hash for a chunk that cannot keep its plain hash in this split edit."""
+    return generate_content_hash(f"{chunk}\0{content_hash}\0{index}")
+
+
+_SPLIT_EDIT_LOCKS: "weakref.WeakKeyDictionary[Any, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _split_edit_lock() -> asyncio.Lock:
+    """One lock for split edits, so two of them never interleave.
+
+    Per event loop: a lock remembers the loop it was first awaited on and refuses
+    another one, which would break a second server instance or a test run.
+    """
+    loop = asyncio.get_running_loop()
+    lock = _SPLIT_EDIT_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SPLIT_EDIT_LOCKS[loop] = lock
+    return lock
+
+
+async def _owns_current_edit(
+    storage: MemoryStorage,
+    lookup_store: Optional[str],
+    owner_hash: str,
+    edit_token: str,
+) -> bool:
+    """Whether this edit is still the last one to have written the list.
+
+    Comparing the lists is not enough. An older edit that keeps A and B while C
+    waits for deletion saves the same [A, B, C] as a newer edit that keeps all
+    three, and would then delete a chunk the newer edit has just kept. Each edit
+    writes its own token on the owner row, so only the last writer matches.
+    """
+    owner = await storage.get_by_hash(owner_hash, store=lookup_store)
+    if owner is None:
+        return False
+    return (owner.metadata or {}).get(SPLIT_EDIT_KEY) == edit_token
+
+
+def _reusable_row(
+    existing: Optional[Memory],
+    chunk: str,
+    chunk_hash: str,
+    plain_chunk_hash: str,
+    content_hash: str,
+    replacement_hash: str,
+    previous_ledger: Set[str],
+    split_of: str,
+) -> Optional[Memory]:
+    """The row under ``chunk_hash`` when this edit may overwrite it in place."""
+    if existing is None or existing.content != chunk:
+        return None
+    if not _owns_chunk_row(
+        existing, chunk_hash, plain_chunk_hash,
+        content_hash, replacement_hash, previous_ledger, split_of,
+    ):
+        return None
+    return existing
+
+
+async def _plan_chunk(
+    storage: MemoryStorage,
+    lookup_store: Optional[str],
+    chunk: str,
+    index: int,
+    content_hash: str,
+    replacement_hash: str,
+    previous_ledger: Set[str],
+    split_of: str,
+    claimed: Set[str],
+) -> Tuple[str, Optional[Memory]]:
+    """The hash one chunk is written under, and the row reused there if any."""
+    plain_chunk_hash = generate_content_hash(chunk)
+    chunk_hash = plain_chunk_hash
+    if plain_chunk_hash in claimed:
+        chunk_hash = _salt_chunk_hash(chunk, content_hash, index)
+    existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
+    reusable = _reusable_row(
+        existing, chunk, chunk_hash, plain_chunk_hash,
+        content_hash, replacement_hash, previous_ledger, split_of,
+    )
+    if reusable is not None:
+        claimed.add(chunk_hash)
+        return chunk_hash, reusable
+    if existing is None or chunk_hash != plain_chunk_hash:
+        # No row at all: the plain hash is free. Otherwise an earlier chunk of
+        # this edit already took it.
+        claimed.add(chunk_hash)
+        return chunk_hash, None
+    # A row sits there holding other content, or belonging to an older edit:
+    # this chunk gets a row of its own.
+    chunk_hash = _salt_chunk_hash(chunk, content_hash, index)
+    existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
+    reusable = _reusable_row(
+        existing, chunk, chunk_hash, plain_chunk_hash,
+        content_hash, replacement_hash, previous_ledger, split_of,
+    )
+    claimed.add(chunk_hash)
+    return chunk_hash, reusable
+
+
+async def _plan_split_chunks(
+    storage: MemoryStorage,
+    lookup_store: Optional[str],
+    chunks: List[str],
+    content_hash: str,
+    replacement_hash: str,
+    previous_ledger: Set[str],
+    split_of: str,
+) -> List[Tuple[str, str, Optional[Memory]]]:
+    """Pick the row each chunk is written under and whether that row is reused."""
+    planned: List[Tuple[str, str, Optional[Memory]]] = []
+    claimed: Set[str] = set()
+    for index, chunk in enumerate(chunks):
+        chunk_hash, reusable = await _plan_chunk(
+            storage, lookup_store, chunk, index,
+            content_hash, replacement_hash, previous_ledger, split_of, claimed,
+        )
+        planned.append((chunk, chunk_hash, reusable))
+    return planned
+
+
+def _split_chunk_metadata(
+    replacement: Memory,
+    index: int,
+    total: int,
+    chunk_hash: str,
+    split_of: str,
+    ledger: List[str],
+    edit_token: str,
+) -> Dict[str, Any]:
+    """Metadata of one chunk of a split edit, with the markers a later edit needs."""
+    # _chunk_metadata() copies whatever the replacement carries, and on a second
+    # edit that is a later chunk whose metadata still holds chunk 0's list. Left in,
+    # every chunk would name the whole family, and an edit of one of them would clean
+    # up rows it does not own. The list belongs to chunk 0 of this edit only.
+    inherited = dict(replacement.metadata or {})
+    inherited.pop(SPLIT_CHUNKS_KEY, None)
+    extra = {SPLIT_OF_KEY: split_of}
+    if index == 0:
+        extra[SPLIT_CHUNKS_KEY] = ledger
+        extra[SPLIT_EDIT_KEY] = edit_token
+    return _chunk_metadata(
+        inherited, index, total,
+        replacement.content_hash, chunk_hash, extra,
+    )
+
+
+def _reused_row_needs_update(
+    existing: Memory,
+    replacement: Memory,
+    chunk_metadata: Dict[str, Any],
+) -> bool:
+    """Whether a reused row still carries the fields of an earlier edit."""
+    return (
+        set(existing.tags or []) != set(replacement.tags)
+        or existing.memory_type != replacement.memory_type
+        or (existing.metadata or {}) != chunk_metadata
+    )
+
+
+async def _rewrite_reused_chunk(
+    storage: MemoryStorage,
+    existing: Memory,
+    chunk_hash: str,
+    chunk_metadata: Dict[str, Any],
+    replacement: Memory,
+    store: str,
+    lookup_store: Optional[str],
+) -> Tuple[bool, str, Optional[Memory]]:
+    """Bring a reused row up to date with the edited memory and give it back.
+
+    Only the original row or a chunk of this memory's split edits may be updated
+    in place; an independent memory keeps its own fields.
+    """
+    if not _reused_row_needs_update(existing, replacement, chunk_metadata):
+        return True, "", existing
+    fields_ok, fields_message = await storage.update_memory_metadata(
+        chunk_hash,
+        {
+            "tags": replacement.tags,
+            "memory_type": replacement.memory_type,
+            "metadata": chunk_metadata,
+        },
+        preserve_timestamps=True,
+        store=resolve_store(store),
+    )
+    if not fields_ok:
+        return (
+            False,
+            f"Failed to apply edited fields to reused chunk: {fields_message}",
+            None,
+        )
+    return True, "", await storage.get_by_hash(chunk_hash, store=lookup_store)
+
+
+async def _store_split_chunk(
+    storage: MemoryStorage,
+    chunk: str,
+    chunk_hash: str,
+    chunk_metadata: Dict[str, Any],
+    replacement: Memory,
+    store: str,
+) -> Tuple[bool, str, Optional[Memory]]:
+    """Store one new chunk of a split edit."""
+    chunk_memory = Memory(
+        content=chunk,
+        content_hash=chunk_hash,
+        tags=replacement.tags,
+        memory_type=replacement.memory_type,
+        metadata=chunk_metadata,
+    )
+    success, message = await storage.store(
+        chunk_memory,
+        skip_semantic_dedup=True,
+        store=resolve_store(store),
+    )
+    if not success:
+        return False, message, None
+    return True, "", chunk_memory
+
+
+async def _write_split_chunks(
+    storage: MemoryStorage,
+    planned: List[Tuple[str, str, Optional[Memory]]],
+    replacement: Memory,
+    content_hash: str,
+    store: str,
+    lookup_store: Optional[str],
+    split_of: str,
+    ledger: List[str],
+    edit_token: str,
+) -> Tuple[bool, str, List[Memory], bool]:
+    """Write the planned chunks, updating the reused rows in place."""
+    stored_chunks: List[Memory] = []
+    original_reused = False
+    for index, (chunk, chunk_hash, existing) in enumerate(planned):
+        chunk_metadata = _split_chunk_metadata(
+            replacement, index, len(planned), chunk_hash, split_of, ledger, edit_token
+        )
+        if existing is not None:
+            ok, message, row = await _rewrite_reused_chunk(
+                storage, existing, chunk_hash, chunk_metadata,
+                replacement, store, lookup_store,
+            )
+            original_reused = original_reused or chunk_hash == content_hash
+        else:
+            ok, message, row = await _store_split_chunk(
+                storage, chunk, chunk_hash, chunk_metadata, replacement, store,
+            )
+        if not ok:
+            return False, message, [], False
+        stored_chunks.append(row)
+    return True, "", stored_chunks, original_reused
+
+
+async def _delete_previous_split_chunks(
+    storage: MemoryStorage,
+    store: str,
+    lookup_store: Optional[str],
+    ledger: List[str],
+    stale_hashes: List[str],
+    split_of: str,
+    edit_token: str,
+) -> Tuple[bool, str]:
+    """Replace the previous edit's rows by this one, once this one is written.
+
+    Nothing is dropped from the row the caller edited until the whole edit went
+    through: a retry after a failure has to find the list it left there.
+    """
+    if not await _owns_current_edit(storage, lookup_store, ledger[0], edit_token):
+        return True, ""
+    if stale_hashes:
+        dropped, drop_message = await _drop_stale_chunks(
+            storage, store, lookup_store, stale_hashes, split_of
+        )
+        if not dropped:
+            return False, drop_message
+        trimmed, trim_message = await _trim_owner_list(storage, store, lookup_store, ledger)
+        if not trimmed:
+            return False, trim_message
+    return await _clear_superseded_lists(storage, store, lookup_store, ledger)
+
+
+async def _drop_stale_chunks(
+    storage: MemoryStorage,
+    store: str,
+    lookup_store: Optional[str],
+    stale_hashes: List[str],
+    split_of: str,
+) -> Tuple[bool, str]:
+    """Delete the chunks of the previous edit this one did not keep."""
+    for stale_hash in stale_hashes:
+        stale = await storage.get_by_hash(stale_hash, store=lookup_store)
+        if stale is None or (stale.metadata or {}).get(SPLIT_OF_KEY) != split_of:
+            continue
+        deleted, delete_message = await storage.delete(
+            stale_hash, store=resolve_store(store)
+        )
+        if not deleted:
+            return False, (
+                f"Stored replacement chunks, but failed to delete chunk "
+                f"{stale_hash} of the previous edit: {delete_message}"
+            )
+    return True, ""
+
+
+async def _trim_owner_list(
+    storage: MemoryStorage,
+    store: str,
+    lookup_store: Optional[str],
+    ledger: List[str],
+) -> Tuple[bool, str]:
+    """Make the list describe what the store holds instead of growing by one entry."""
+    owner = await storage.get_by_hash(ledger[0], store=lookup_store)
+    if owner is None:
+        return True, ""
+    trimmed = dict(owner.metadata or {})
+    trimmed[SPLIT_CHUNKS_KEY] = list(ledger)
+    trimmed_ok, trimmed_message = await storage.update_memory_metadata(
+        ledger[0],
+        {"metadata": trimmed},
+        preserve_timestamps=True,
+        store=resolve_store(store),
+    )
+    if not trimmed_ok:
+        return False, (
+            f"Deleted the previous chunks, but failed to trim the chunk list: "
+            f"{trimmed_message}"
+        )
+    return True, ""
+
+
+async def _clear_superseded_lists(
+    storage: MemoryStorage,
+    store: str,
+    lookup_store: Optional[str],
+    ledger: List[str],
+) -> Tuple[bool, str]:
+    """Drop the list from a reused owner that became a later chunk of this edit.
+
+    update_memory_metadata() merges, so leaving the key out kept the old list and that
+    row still looked like the owner to the next edit. Only done once the edit went
+    through: before that, the list is what a retry reads.
+    """
+    for chunk_hash in ledger[1:]:
+        row = await storage.get_by_hash(chunk_hash, store=lookup_store)
+        if row is None or not (row.metadata or {}).get(SPLIT_CHUNKS_KEY):
+            continue
+        cleared = dict(row.metadata or {})
+        cleared[SPLIT_CHUNKS_KEY] = []
+        cleared_ok, cleared_message = await storage.update_memory_metadata(
+            chunk_hash,
+            {"metadata": cleared},
+            preserve_timestamps=True,
+            store=resolve_store(store),
+        )
+        if not cleared_ok:
+            return False, (
+                f"Stored the chunks, but failed to clear the old chunk list of "
+                f"{chunk_hash}: {cleared_message}"
+            )
+    return True, ""
 
 
 async def _store_unversioned_split_replacement(
@@ -650,84 +1060,63 @@ async def _store_unversioned_split_replacement(
 ) -> Tuple[bool, str, Optional[str], bool]:
     """Split an oversized replacement the same way store_memory() does."""
     lookup_store = resolve_store(store)
+    # Two edits of the same memory must not interleave: the delete that follows a
+    # write would remove rows the other edit has just kept, and the trim would
+    # overwrite its list. One lock is enough, split edits are rare and short.
+    async with _split_edit_lock():
+        base_row = await storage.get_by_hash(content_hash, store=lookup_store)
+        return await _split_replacement(
+            storage, memory_service, content_hash, store, lookup_store,
+            replacement, max_length, base_row,
+        )
+
+
+async def _split_replacement(
+    storage: MemoryStorage,
+    memory_service: MemoryService,
+    content_hash: str,
+    store: str,
+    lookup_store: Optional[str],
+    replacement: Memory,
+    max_length: int,
+    base_row: Optional[Memory],
+) -> Tuple[bool, str, Optional[str], bool]:
+    """Write the chunks of a split edit, then clean up the previous ones."""
+    # A split edit marks the chunks it writes and records them on the row the
+    # memory keeps, so the next edit replaces that generation instead of
+    # leaving it in the store (#2143). Only this path writes those keys.
+    split_of = _split_of(base_row, content_hash)
+    edit_token = uuid.uuid4().hex
+    previous_split_hashes = _split_chunk_hashes(base_row)
     chunks = split_content(
         replacement.content,
         max_length=max_length,
         preserve_boundaries=CONTENT_PRESERVE_BOUNDARIES,
         overlap=CONTENT_SPLIT_OVERLAP,
     )
-    stored_chunks = []
-    claimed_chunk_hashes = set()
-    original_reused = False
-    for index, chunk in enumerate(chunks):
-        plain_chunk_hash = generate_content_hash(chunk)
-        chunk_hash = plain_chunk_hash
-        if chunk_hash in claimed_chunk_hashes:
-            chunk_hash = generate_content_hash(f"{chunk}\0{content_hash}\0{index}")
-        existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
-        can_reuse = chunk_hash not in claimed_chunk_hashes and _owns_chunk_row(
-            existing, chunk_hash, plain_chunk_hash, content_hash, replacement.content_hash
-        )
-        if (
-            existing is not None
-            and not (existing.content == chunk and can_reuse)
-            and chunk_hash == plain_chunk_hash
-        ):
-            chunk_hash = generate_content_hash(f"{chunk}\0{content_hash}\0{index}")
-            existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
-            can_reuse = chunk_hash not in claimed_chunk_hashes and _owns_chunk_row(
-                existing, chunk_hash, plain_chunk_hash, content_hash, replacement.content_hash
-            )
-        if existing is not None and existing.content == chunk and can_reuse:
-            # Only the original row or a chunk from this replacement may be
-            # updated in place; an independent memory keeps its own fields.
-            original_reused = original_reused or chunk_hash == content_hash
-            chunk_metadata = _chunk_metadata(
-                replacement.metadata, index, len(chunks),
-                replacement.content_hash, chunk_hash,
-            )
-            if (
-                set(existing.tags or []) != set(replacement.tags)
-                or existing.memory_type != replacement.memory_type
-                or (existing.metadata or {}) != chunk_metadata
-            ):
-                fields_ok, fields_message = await storage.update_memory_metadata(
-                    chunk_hash,
-                    {
-                        "tags": replacement.tags,
-                        "memory_type": replacement.memory_type,
-                        "metadata": chunk_metadata,
-                    },
-                    preserve_timestamps=True,
-                    store=resolve_store(store),
-                )
-                if not fields_ok:
-                    return False, (
-                        f"Failed to apply edited fields to reused chunk: {fields_message}"
-                    ), None, False
-                existing = await storage.get_by_hash(chunk_hash, store=lookup_store)
-            claimed_chunk_hashes.add(chunk_hash)
-            stored_chunks.append(existing)
-            continue
-        chunk_memory = Memory(
-            content=chunk,
-            content_hash=chunk_hash,
-            tags=replacement.tags,
-            memory_type=replacement.memory_type,
-            metadata=_chunk_metadata(
-                replacement.metadata, index, len(chunks),
-                replacement.content_hash, chunk_hash,
-            ),
-        )
-        success, message = await storage.store(
-            chunk_memory,
-            skip_semantic_dedup=True,
-            store=resolve_store(store),
-        )
-        if not success:
-            return False, message, None, False
-        claimed_chunk_hashes.add(chunk_hash)
-        stored_chunks.append(chunk_memory)
+    planned = await _plan_split_chunks(
+        storage, lookup_store, chunks,
+        content_hash, replacement.content_hash, previous_split_hashes, split_of,
+    )
+    ledger = [chunk_hash for _chunk, chunk_hash, _existing in planned]
+    stale_hashes = sorted(previous_split_hashes - set(ledger) - {content_hash})
+    # The rows waiting to be deleted stay named on chunk 0 until they are gone. A
+    # delete that fails leaves them in the store, and a retry that reads only the new
+    # list would never look at them again and report success.
+    written, message, stored_chunks, original_reused = await _write_split_chunks(
+        storage, planned, replacement, content_hash,
+        store, lookup_store, split_of, ledger + stale_hashes, edit_token,
+    )
+    if not written:
+        return False, message, None, False
+
+    # Written first, deleted after: a failure here leaves the memory larger than
+    # expected, never empty.
+    cleaned, cleanup_message = await _delete_previous_split_chunks(
+        storage, store, lookup_store, ledger, stale_hashes, split_of, edit_token
+    )
+    if not cleaned:
+        return False, cleanup_message, None, False
 
     if not original_reused:
         delete_success, delete_message = await storage.delete(
