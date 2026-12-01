@@ -14,7 +14,7 @@
   "overrides": {
     "brace-expansion": "^5.0.12",
     "glob": "^14.0.7",
-    "minimatch": "^11.0.1",
+    "minimatch": "^11.0.8",
     "serialize-javascript": "^7.0.3"
   },
   "keywords": ["mcp", "bridge", "testing"],
