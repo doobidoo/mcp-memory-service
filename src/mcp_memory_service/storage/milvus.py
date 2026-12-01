@@ -1192,6 +1192,23 @@ class MilvusMemoryStorage(MemoryStorage):
     # Conflict = cosine similarity > 0.95 AND Levenshtein divergence > 0.20
     _CONFLICT_SIMILARITY_THRESHOLD = 0.95
     _CONFLICT_DIVERGENCE_THRESHOLD = 0.20
+    # Live nearest neighbours compared per new memory, as sqlite_vec's LIMIT 5.
+    _CONFLICT_CANDIDATES = 5
+
+    @staticmethod
+    def _hit_is_live(hit: Dict[str, Any]) -> bool:
+        """Whether a search hit is neither superseded nor soft-deleted.
+
+        Same rule as ``_is_recallable_memory``, read from the hit's serialized
+        metadata, which the ANN filter cannot reach (#2169).
+        """
+        entity = hit.get("entity") or {}
+        raw = entity.get("metadata", "")
+        metadata = raw if isinstance(raw, dict) else _safe_json_loads(raw, "milvus_conflict_hit")
+        return (
+            metadata.get("superseded_by") in (None, "")
+            and metadata.get("deleted_at") is None
+        )
 
     # Cached graph storage instance for conflict operations. Avoids creating
     # a new MilvusClient + gRPC connection on every store() call.
@@ -1263,7 +1280,13 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             return []
 
-        # Find top-5 nearest memories (excluding self), confined to the store.
+        # Find the top-5 live nearest memories (excluding self), confined to the
+        # store. sqlite_vec drops superseded and deleted rows in SQL before its
+        # LIMIT 5. Here both markers live in the serialized metadata column,
+        # which the ANN filter cannot read, so stale hits are dropped after the
+        # search and the window grows until five live candidates are found, as
+        # _search_live_hits does for recall (#2169). Hits come back most similar
+        # first, so once one falls below the threshold no later one can pass.
         try:
             refused, confine = self._store_scope(store)
             if refused:
@@ -1274,25 +1297,40 @@ class MilvusMemoryStorage(MemoryStorage):
             store_clause = self._store_filter(confine)
             if store_clause is not None:
                 filters.append(store_clause)
-            results = await self._call_client(
-                "search",
-                collection_name=self.collection_name,
-                data=[embedding],
-                anns_field="vector",
-                filter=" and ".join(filters),
-                limit=5,
-                output_fields=["id", "content"],
-                search_params={"metric_type": "COSINE"},
-            )
+            filter_expr = " and ".join(filters)
+
+            wanted = self._CONFLICT_CANDIDATES
+            fetch_n = wanted
+            live_hits: List[Dict[str, Any]] = []
+            while True:
+                results = await self._call_client(
+                    "search",
+                    collection_name=self.collection_name,
+                    data=[embedding],
+                    anns_field="vector",
+                    filter=filter_expr,
+                    limit=fetch_n,
+                    output_fields=["id", "content", "metadata"],
+                    search_params={"metric_type": "COSINE"},
+                )
+                hits = results[0] if results else []
+                live_hits = [hit for hit in hits if self._hit_is_live(hit)]
+                if len(live_hits) >= wanted or len(hits) < fetch_n:
+                    break
+                if float(hits[-1].get("distance", 0.0)) < self._CONFLICT_SIMILARITY_THRESHOLD:
+                    break
+                if fetch_n >= _MILVUS_MAX_LIMIT:
+                    break
+                fetch_n = min(fetch_n * 2, _MILVUS_MAX_LIMIT)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Conflict detection search failed: %s", _sanitize_log_value(exc))
             return []
 
-        if not results or not results[0]:
+        if not live_hits:
             return []
 
         conflicts = []
-        for hit in results[0]:
+        for hit in live_hits[:wanted]:
             # Milvus COSINE metric returns similarity directly as distance
             similarity = float(hit.get("distance", 0.0))
             if similarity < self._CONFLICT_SIMILARITY_THRESHOLD:
@@ -1501,6 +1539,12 @@ class MilvusMemoryStorage(MemoryStorage):
             mem_a = mem_map.get(src)
             mem_b = mem_map.get(tgt)
             if not mem_a or not mem_b:
+                continue
+            # A superseded or soft-deleted side is no longer a current fact, as
+            # sqlite_vec's query requires of both sides. Listing the pair would
+            # invite a resolve that rewrites the loser's superseded_by and so
+            # breaks its version chain (#2169).
+            if not (self._is_recallable_memory(mem_a) and self._is_recallable_memory(mem_b)):
                 continue
             if (
                 "conflict:unresolved" not in mem_a.tags
