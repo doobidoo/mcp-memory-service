@@ -1361,10 +1361,6 @@ For a read-only profile, read memory://agent/{agent_id}/bootstrap instead.""",
                     "minItems": 1,
                     "description": "Agent identifiers",
                 },
-                "project_id": {
-                    "type": "string",
-                    "description": "Optional project scope",
-                },
                 "task_summary": {
                     "type": "string",
                     "description": "Optional task context",

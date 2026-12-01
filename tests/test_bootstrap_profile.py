@@ -132,16 +132,47 @@ class TestBootstrapProfile:
         assert len(text) > 50  # Not empty
 
     @pytest.mark.asyncio
-    async def test_bootstrap_profile_with_project_filter(self):
-        """Profile can be scoped to a specific project."""
+    async def test_bootstrap_profile_still_accepts_legacy_project_id(self):
+        """Callers that still send project_id keep working (#2163).
+
+        The argument was never read, so it is no longer advertised in the
+        schema. Older clients that pass it must still get a normal profile
+        instead of an error.
+        """
         server = MemoryServer()
         result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro"],
             "project_id": "mir",
         })
-        # Should not error
         assert isinstance(result, list)
         assert len(result) > 0
+        assert "profile" in result[0].text.lower()
+
+    def test_bootstrap_profile_schema_only_declares_arguments_the_handler_reads(self):
+        """Every schema property must be read by the handler (#2163).
+
+        memory_bootstrap_profile used to advertise project_id ("Optional
+        project scope") although handle_get_bootstrap_profile never looked at
+        it, so callers believed they were getting a project-scoped profile.
+        """
+        import inspect
+        import re
+
+        from mcp_memory_service.server_impl import MemoryServer as ServerImpl
+        from mcp_memory_service.tools.registry import TOOL_REGISTRY
+
+        tool = next(t for t in TOOL_REGISTRY if t.name == "memory_bootstrap_profile")
+        declared = set(tool.input_schema["properties"])
+
+        source = inspect.getsource(ServerImpl.handle_get_bootstrap_profile)
+        read = set(re.findall(r"""arguments(?:\.get\(|\[)\s*["'](\w+)["']""", source))
+
+        unread = declared - read
+        assert not unread, (
+            f"memory_bootstrap_profile declares {sorted(unread)} but "
+            "handle_get_bootstrap_profile never reads them"
+        )
+        assert tool.input_schema["required"] == ["agent_ids"]
 
     @pytest.mark.asyncio
     async def test_bootstrap_profile_has_version_and_metadata(self):
