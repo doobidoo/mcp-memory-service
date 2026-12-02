@@ -190,6 +190,7 @@ class MemoryDashboard {
         await this.loadVersion();
         await this.loadMemoryTypes();
         await this.loadDashboardData();
+        this.restoreViewFromUrl();
         await this.openMemoryFromUrl();
 
         // Initialize sync status monitoring for hybrid mode
@@ -1448,7 +1449,7 @@ class MemoryDashboard {
             }
 
             // Populate all memoryType selects (document upload + add memory modal)
-            document.querySelectorAll('select.memory-type-select, select#memoryType').forEach(select => {
+            document.querySelectorAll('select.memory-type-select, select#uploadMemoryType, select#memoryType').forEach(select => {
                 const currentValue = select.value;
                 const opts = types.map(t => {
                     const opt = document.createElement('option');
@@ -1667,7 +1668,7 @@ class MemoryDashboard {
         // Configuration controls - cache for performance
         this.chunkSizeInput = document.getElementById('chunkSize');
         this.chunkOverlapInput = document.getElementById('chunkOverlap');
-        this.memoryTypeInput = document.getElementById('memoryType');
+        this.memoryTypeInput = document.getElementById('uploadMemoryType');
         const chunkSizeValue = document.getElementById('chunkSizeValue');
         const chunkOverlapValue = document.getElementById('chunkOverlapValue');
 
@@ -3107,7 +3108,7 @@ class MemoryDashboard {
     /**
      * Switch between different views
      */
-    switchView(viewName) {
+    switchView(viewName, { updateUrl = true } = {}) {
         // Update navigation active state (if navigation exists)
         document.querySelectorAll('.nav-item').forEach(item => {
             item.classList.remove('active');
@@ -3127,6 +3128,9 @@ class MemoryDashboard {
         if (targetView) {
             targetView.classList.add('active');
             this.currentView = viewName;
+            if (updateUrl) {
+                this.setViewUrl(viewName);
+            }
 
             // Opening the Manage tab always starts on its first sub-tab (#1973)
             if (viewName === 'manage') {
@@ -3135,6 +3139,41 @@ class MemoryDashboard {
 
             // Load view-specific data
             this.loadViewData(viewName);
+        }
+    }
+
+    /**
+     * Section named by the URL hash (#search, #browse, ...), or null when the
+     * hash is empty or does not name a section (#2166).
+     */
+    getViewFromUrl() {
+        const view = window.location.hash.slice(1);
+        // Section ids are plain words; anything else is not ours (and must not
+        // reach the selector below).
+        if (!/^[A-Za-z]+$/.test(view)) return null;
+        const navItem = document.querySelector(`.nav-item[data-view="${view}"]`);
+        return navItem && document.getElementById(`${view}View`) ? view : null;
+    }
+
+    /**
+     * Record the active section in the address so refresh, Back/Forward and
+     * pasted links reopen it. The dashboard is the default, so it has no hash.
+     */
+    setViewUrl(viewName) {
+        const hash = viewName === 'dashboard' ? '' : `#${viewName}`;
+        if (window.location.hash === hash) return;
+        const url = new URL(window.location.href);
+        url.hash = hash;
+        history.pushState({ view: viewName }, '', url.toString());
+    }
+
+    /**
+     * Open the section named in the address, if any (page load and sign-in).
+     */
+    restoreViewFromUrl() {
+        const view = this.getViewFromUrl();
+        if (view && view !== this.currentView) {
+            this.switchView(view, { updateUrl: false });
         }
     }
 
@@ -3603,11 +3642,15 @@ class MemoryDashboard {
     }
 
     /**
-     * Back/Forward support for memory deep links.
+     * Back/Forward support for memory deep links and the active section.
      */
     setupMemoryDeepLinks() {
         window.addEventListener('popstate', () => {
             if (!this.authState.initComplete) return;
+            const view = this.getViewFromUrl() || 'dashboard';
+            if (view !== this.currentView) {
+                this.switchView(view, { updateUrl: false });
+            }
             const modal = document.getElementById('memoryModal');
             if (this.getMemoryIdFromUrl()) {
                 this.openMemoryFromUrl();
@@ -3643,7 +3686,11 @@ class MemoryDashboard {
         const id = memory.content_hash;
         const current = this.getMemoryIdFromUrl();
         if (current !== id) {
-            const url = this.getMemoryUrl(id, this.openMemoryStore);
+            // Keep the section hash (#2166): Back/Forward onto this entry must not
+            // switch sections. Shared links (shareMemory) still drop it.
+            const memoryUrl = new URL(this.getMemoryUrl(id, this.openMemoryStore));
+            memoryUrl.hash = window.location.hash;
+            const url = memoryUrl.toString();
             if (current) {
                 // Another memory is already in the address: swap it in place, so history
                 // never holds two memory entries in a row (closing would reopen the first).
@@ -4716,6 +4763,7 @@ class MemoryDashboard {
             // Load dashboard data
             await this.loadVersion();
             await this.loadDashboardData();
+            this.restoreViewFromUrl();
             await this.openMemoryFromUrl();
             this.checkSyncStatus();
             this.startSyncStatusMonitoring();

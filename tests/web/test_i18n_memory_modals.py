@@ -233,7 +233,7 @@ els.activeFiltersList.addEventListener = () => {};
 globalThis.document = { getElementById: id => els[id] || null };
 globalThis.setTimeout = () => {};
 const pushed = [];
-globalThis.window = { location: { href: 'http://localhost:8000/' } };
+globalThis.window = { location: { href: 'http://localhost:8000/', hash: '' } };
 globalThis.history = { pushState: (state, _title, url) => pushed.push([state, url]) };
 class App {
 __METHODS__
