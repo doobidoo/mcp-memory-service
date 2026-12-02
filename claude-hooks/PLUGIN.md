@@ -18,8 +18,13 @@ on the marketplace entry.
 
 ## Configuration
 
-The plugin reads `~/.claude/hooks/config.json`. If that file does not
-exist, copy `config.template.json` from this directory:
+The config file is optional: without `~/.claude/hooks/config.json` the plugin
+uses the `config.json` bundled with it, which points at
+`http://127.0.0.1:8000`.
+
+If your server requires an API key, runs elsewhere, or you want to tune the
+hooks, create your own copy. It takes precedence over the bundled one and
+survives plugin upgrades:
 
 ```
 mkdir -p ~/.claude/hooks
@@ -27,7 +32,7 @@ cp ~/.claude/plugins/marketplaces/doobidoo/mcp-memory-service/claude-hooks/confi
    ~/.claude/hooks/config.json
 ```
 
-Then edit `~/.claude/hooks/config.json` — at minimum set
+Then edit `~/.claude/hooks/config.json` and set
 `memoryService.http.endpoint` and `memoryService.http.apiKey`.
 
 ## Server lifecycle
@@ -86,10 +91,11 @@ This removes hooks and MCP server registration. It does not delete
 |---------|-------|-----|
 | Hooks run twice | Both installer and plugin active | Remove installer hook entries from `~/.claude/settings.json` |
 | `ensure-server.js` warns "could not spawn" | `mcp-memory-service` not pip-installed, no `memory` on PATH, no Python available | `pip install mcp-memory-service`, or set `MCP_MEMORY_PYTHON` to a Python with the package installed |
+| `ensure-server.js` warns "server process exited" | A Python was found, but it does not have `mcp-memory-service` installed, or the server failed on startup | Check `~/.mcp-memory-service/http.log`; `pip install mcp-memory-service`, or set `MCP_MEMORY_PYTHON` |
 | Writes silently fail | API key missing | Set `memoryService.http.apiKey` in `~/.claude/hooks/config.json` |
 | Server starts but never becomes healthy | Port collision | Check `~/.mcp-memory-service/http.log`, change port in `.env` |
 
 ## Status
 
-v1.0.0 is **experimental**. Please file issues at
+The plugin is **experimental**. Please file issues at
 https://github.com/doobidoo/mcp-memory-service/issues with the `plugin` label.
