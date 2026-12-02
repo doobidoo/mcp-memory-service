@@ -73,6 +73,37 @@ function resolveLogPath() {
     }
 }
 
+/**
+ * Start one candidate command detached, logging to logFd.
+ *
+ * spawn() does not throw when the executable is missing: it returns a child
+ * without a pid and reports ENOENT through an 'error' event. Without a
+ * listener that event is an uncaught exception, which ended this hook with
+ * exit 1 on every machine that has no 'memory' on PATH.
+ *
+ * @returns {import('child_process').ChildProcess|null} null if it did not start
+ */
+function trySpawn(command, args, logFd) {
+    let child;
+    try {
+        child = spawn(command, args, {
+            detached: true,
+            stdio: ['ignore', logFd, logFd],
+            env: process.env,
+        });
+    } catch (err) {
+        log(`spawn with ${command} ${args.join(' ')} failed: ${err.message}`);
+        return null;
+    }
+    child.on('error', () => {}); // reported through the missing pid below
+    if (!child.pid) {
+        log(`${command} is not available`);
+        return null;
+    }
+    child.unref();
+    return child;
+}
+
 function spawnServer() {
     const logPath = resolveLogPath();
     let logFd;
@@ -80,25 +111,10 @@ function spawnServer() {
         logFd = fs.openSync(logPath, 'a');
     } catch (err) {
         log(`could not open log file at ${logPath}: ${err.message}`);
-        return false;
+        return null;
     }
 
     try {
-        // Strategy 1: memory CLI entry point (installed by pip install mcp-memory-service)
-        try {
-            const child = spawn('memory', ['server', '--http'], {
-                detached: true,
-                stdio: ['ignore', logFd, logFd],
-                env: process.env,
-            });
-            child.unref();
-            log(`spawned HTTP server via 'memory server --http' (log: ${logPath})`);
-            return true;
-        } catch (err) {
-            log(`'memory' CLI unavailable: ${err.message}`);
-        }
-
-        // Strategy 2 & 3: python-based fallbacks
         const pythonCandidates = [
             process.env.MCP_MEMORY_PYTHON,
             path.join(__dirname, '..', '..', '.venv', 'bin', 'python'),
@@ -111,32 +127,29 @@ function spawnServer() {
             [path.join(__dirname, '..', '..', 'scripts', 'server', 'run_http_server.py')],
         ];
 
-        for (const python of pythonCandidates) {
-            for (const args of pythonInvocations) {
-                try {
-                    const child = spawn(python, args, {
-                        detached: true,
-                        stdio: ['ignore', logFd, logFd],
-                        env: process.env,
-                    });
-                    child.unref();
-                    log(`spawned HTTP server via ${python} ${args.join(' ')} (log: ${logPath})`);
-                    return true;
-                } catch (err) {
-                    log(`spawn with ${python} ${args.join(' ')} failed: ${err.message}`);
-                }
+        const candidates = [
+            // memory CLI entry point (installed by pip install mcp-memory-service)
+            ['memory', ['server', '--http']],
+            ...pythonCandidates.flatMap((python) => pythonInvocations.map((args) => [python, args])),
+        ];
+
+        for (const [command, args] of candidates) {
+            const child = trySpawn(command, args, logFd);
+            if (child) {
+                log(`spawned HTTP server via ${command} ${args.join(' ')} (log: ${logPath})`);
+                return child;
             }
         }
 
         log('could not spawn HTTP server — install mcp-memory-service or set MCP_MEMORY_PYTHON');
-        return false;
+        return null;
     } finally {
         if (typeof logFd === 'number') { try { fs.closeSync(logFd); } catch (_) {} }
     }
 }
 
-async function pollUntilHealthy(endpoint, deadlineMs) {
-    while (Date.now() < deadlineMs) {
+async function pollUntilHealthy(endpoint, deadlineMs, hasExited = () => false) {
+    while (Date.now() < deadlineMs && !hasExited()) {
         if (await checkHealth(endpoint)) return true;
         await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
     }
@@ -153,14 +166,21 @@ async function main() {
         return;
     }
 
-    if (!spawnServer()) return;
+    const child = spawnServer();
+    if (!child) return;
+
+    // A Python without the package starts and exits at once. Stop waiting then.
+    let exitCode;
+    child.on('exit', (code) => { exitCode = code ?? 1; });
 
     const deadline = Date.now() + POLL_TIMEOUT_MS;
-    const ok = await pollUntilHealthy(endpoint, deadline);
-    if (!ok) {
-        log(`server did not become healthy within ${POLL_TIMEOUT_MS}ms`);
-    } else {
+    const ok = await pollUntilHealthy(endpoint, deadline, () => exitCode !== undefined);
+    if (ok) {
         log('server is healthy');
+    } else if (exitCode !== undefined) {
+        log(`server process exited with code ${exitCode} before becoming healthy — is mcp-memory-service installed? See the log above.`);
+    } else {
+        log(`server did not become healthy within ${POLL_TIMEOUT_MS}ms`);
     }
 }
 
