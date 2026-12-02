@@ -580,6 +580,10 @@ async def get_tag_usage_analytics(
     """
     try:
         memories = await storage.get_all_memories(store=resolve_store(store))
+        days = {"week": 7, "month": 30}.get(period)
+        if days is not None:
+            cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+            memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
         tag_counter = Counter(tag for memory in memories for tag in (memory.tags or []) if tag)
         tag_data = [{"tag": tag, "count": count} for tag, count in tag_counter.items()]
         total_memories = len(memories)
