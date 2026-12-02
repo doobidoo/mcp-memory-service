@@ -2513,10 +2513,12 @@ body.dark-mode .form-group label {
     border: 2px solid currentColor;
     border-radius: 50%;
     border-top-color: transparent;
-    animation: spin 1s linear infinite;
+    animation: spin-centered 1s linear infinite;
 }
 
-@keyframes spin {
+/* Not named `spin`. A second `@keyframes spin` used to override the
+   rotation-only animation and slide every other spinner off center (#2167). */
+@keyframes spin-centered {
     to {
         transform: translate(-50%, -50%) rotate(360deg);
     }
