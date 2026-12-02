@@ -89,6 +89,16 @@ export MCP_EXTERNAL_EMBEDDING_MODEL=text-embedding-3-small
 export MCP_EXTERNAL_EMBEDDING_API_KEY=sk-xxx
 ```
 
+### AssetFeed
+
+AssetFeed's embeddings endpoint uses the OpenAI request format and accepts up to 64 inputs per request. The adapter sends the full URL as given, so include `/embeddings`, and it sends 32 texts per request. It does not send `dimensions`, so vectors keep the default size of 1024. Get a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) and see the [embeddings page](https://assetfeed.com/models/embeddings) for details.
+
+```bash
+export MCP_EXTERNAL_EMBEDDING_URL=https://api.assetfeed.com/api/v1/models/embeddings
+export MCP_EXTERNAL_EMBEDDING_MODEL=assetfeed/assetfeed-embed-v1
+export MCP_EXTERNAL_EMBEDDING_API_KEY="YOUR_ASSETFEED_API_KEY"
+```
+
 ## Embedding Dimension Compatibility
 
 ⚠️ **Important**: The embedding dimension must match your database schema.
@@ -100,6 +110,7 @@ export MCP_EXTERNAL_EMBEDDING_API_KEY=sk-xxx
 | text-embedding-3-large | 3072 |
 | all-MiniLM-L6-v2 | 384 |
 | all-mpnet-base-v2 | 768 |
+| assetfeed/assetfeed-embed-v1 | 1024 |
 
 If you're migrating from a local model to an external API (or vice versa), ensure the dimensions match or you'll need to re-embed your memories.
 
