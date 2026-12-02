@@ -1,10 +1,9 @@
 {
   "mcpServers": {
     "memory": {
-      "command": "python",
-      "args": ["-m", "mcp_memory_service.server"],
+      "command": "uvx",
+      "args": ["--from", "mcp-memory-service[sqlite]", "memory", "server"],
       "env": {
-        "MCP_MEMORY_STORAGE_BACKEND": "hybrid",
         "MCP_HYBRID_SYNC_OWNER": "http"
       }
     }
