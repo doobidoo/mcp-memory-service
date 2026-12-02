@@ -192,6 +192,9 @@ global.fetch = async url => {
   return { ok: lang in catalogs, json: async () => catalogs[lang] };
 };
 global.localStorage = { setItem() {} };
+// switchView() records the section in the address (#2166).
+global.window = { location: { href: 'http://localhost:8000/', hash: '' } };
+global.history = { pushState(_state, _title, url) { window.location.hash = new URL(url).hash; } };
 const app = {
   loaded: [],
   apiLoads: 0,
@@ -264,7 +267,7 @@ def results():
         pytest.skip("node is not installed")
     js = APP_JS.read_text(encoding="utf-8")
     names = [
-        "initializeManageTabs", "switchManageTab", "switchView", "loadViewData", "loadManageData",
+        "initializeManageTabs", "switchManageTab", "switchView", "setViewUrl", "loadViewData", "loadManageData",
         "setLanguage", "loadTranslations", "applyTranslations", "rerenderActiveView", "t", "replacePlaceholders",
     ]
     methods = [_method(js, n) for n in names]
