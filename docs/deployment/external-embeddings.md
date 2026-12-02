@@ -91,7 +91,7 @@ export MCP_EXTERNAL_EMBEDDING_API_KEY=sk-xxx
 
 ### AssetFeed
 
-AssetFeed's embeddings endpoint uses the OpenAI request format and accepts up to 64 inputs per request. Get a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) and see the [embeddings page](https://assetfeed.com/models/embeddings) for details.
+AssetFeed's embeddings endpoint uses the OpenAI request format and accepts up to 64 inputs per request. The adapter sends the full URL as given, so include `/embeddings`, and it sends 32 texts per request. It does not send `dimensions`, so vectors keep the default size of 1024. Get a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) and see the [embeddings page](https://assetfeed.com/models/embeddings) for details.
 
 ```bash
 export MCP_EXTERNAL_EMBEDDING_URL=https://api.assetfeed.com/api/v1/models/embeddings
