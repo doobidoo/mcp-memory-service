@@ -7,15 +7,17 @@
 
 const assert = require('assert');
 const http = require('http');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'ensure-server.js');
 
-function runScript(env = {}) {
+function runScript(env = {}, { script = SCRIPT, cleanEnv = false } = {}) {
     return new Promise((resolve) => {
-        const proc = spawn('node', [SCRIPT], {
-            env: { ...process.env, ...env },
+        const proc = spawn(process.execPath, [script], {
+            env: cleanEnv ? env : { ...process.env, ...env },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stdout = '';
@@ -85,10 +87,64 @@ async function testUnreachableServerExitsZeroWithWarning() {
     );
 }
 
+/**
+ * Run a copy of the script from a temp dir with a controlled PATH and HOME.
+ *
+ * The copy matters: from the checkout, the '../../.venv/bin/python' candidate
+ * resolves to the developer's real venv and the spawn path would start a real
+ * server. From a temp dir that candidate does not exist.
+ *
+ * @param {Object<string, string>} stubs - executable name -> shell script body
+ */
+async function runIsolated(stubs = {}) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ensure-server-'));
+    try {
+        const scriptDir = path.join(root, 'claude-hooks', 'scripts');
+        const binDir = path.join(root, 'bin');
+        const home = path.join(root, 'home');
+        for (const dir of [scriptDir, binDir, home]) fs.mkdirSync(dir, { recursive: true });
+        const script = path.join(scriptDir, 'ensure-server.js');
+        fs.copyFileSync(SCRIPT, script);
+        for (const [name, body] of Object.entries(stubs)) {
+            fs.writeFileSync(path.join(binDir, name), body, { mode: 0o755 });
+        }
+        const started = Date.now();
+        const result = await runScript(
+            { HOME: home, USERPROFILE: home, PATH: binDir, MCP_MEMORY_ENDPOINT: 'http://127.0.0.1:1' },
+            { script, cleanEnv: true },
+        );
+        return { ...result, elapsedMs: Date.now() - started };
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+}
+
+// A machine with neither the 'memory' CLI nor Python: spawn() reports ENOENT
+// through an 'error' event, not a throw. Unhandled, it killed the hook with
+// exit 1 and the fallbacks behind it never ran.
+async function testNothingInstalledExitsZeroWithHint() {
+    const { code, stderr } = await runIsolated();
+    assert.strictEqual(code, 0, `must never block session start. stderr: ${stderr}`);
+    assert.ok(/could not spawn/.test(stderr), `expected install hint, got: ${stderr}`);
+}
+
+// Python is there, the package is not: the child starts and exits at once.
+// The hook must say so instead of polling a dead process for ten seconds.
+async function testServerExitingEarlyStopsPolling() {
+    const { code, stderr, elapsedMs } = await runIsolated({ python3: '#!/bin/sh\nexit 1\n' });
+    assert.strictEqual(code, 0, `must never block session start. stderr: ${stderr}`);
+    assert.ok(/exited/.test(stderr), `expected early-exit warning, got: ${stderr}`);
+    assert.ok(elapsedMs < 5000, `should stop polling once the child is gone, took ${elapsedMs}ms`);
+}
+
 async function run() {
     const results = [];
     results.push(await runTest('testHealthyServerExitsZero', testHealthyServerExitsZero));
     results.push(await runTest('testUnreachableServerExitsZeroWithWarning', testUnreachableServerExitsZeroWithWarning));
+    results.push(await runTest('testNothingInstalledExitsZeroWithHint', testNothingInstalledExitsZeroWithHint));
+    if (process.platform !== 'win32') { // the stub is a shell script
+        results.push(await runTest('testServerExitingEarlyStopsPolling', testServerExitingEarlyStopsPolling));
+    }
     const passed = results.filter(Boolean).length;
     console.log(`${passed}/${results.length} tests passed`);
     if (passed !== results.length) process.exit(1);
