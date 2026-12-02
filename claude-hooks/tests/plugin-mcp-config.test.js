@@ -29,7 +29,7 @@ const server = manifest.mcpServers.memory;
 test('the launch command does not depend on a bare python on PATH', () => {
     assert.ok(server, 'the plugin must register a "memory" MCP server');
     assert.ok(
-        !/^python\d*(\.exe)?$/.test(path.basename(server.command)),
+        !/^python[\d.]*(\.exe)?$/.test(path.basename(server.command)),
         `command is "${server.command}"; macOS has no "python", and the first Python on PATH need not have the package`,
     );
 });
