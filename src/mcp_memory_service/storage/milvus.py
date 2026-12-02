@@ -1545,23 +1545,36 @@ class MilvusMemoryStorage(MemoryStorage):
         kept. What remains is the read-upsert gap every Milvus metadata write
         has; there is no transaction to close it.
         """
-        memory = (await self._fetch_memories([content_hash])).get(content_hash)
-        if memory is None or not self._is_recallable_memory(memory):
+        if not await self._conflict_tag_is_stale(content_hash):
             return False
-        if "conflict:unresolved" not in memory.tags:
-            return False
-        partners = await self._fetch_memories(
-            await self._contradicts_partners(content_hash)
-        )
-        if any(self._is_recallable_memory(p) for p in partners.values()):
-            return False
+        return await self._upsert_without_conflict_tag(content_hash)
 
+    def _carries_live_conflict_tag(self, memory: Optional[Memory]) -> bool:
+        """A current (not superseded, not deleted) memory tagged conflict:unresolved."""
+        return (
+            memory is not None
+            and self._is_recallable_memory(memory)
+            and "conflict:unresolved" in memory.tags
+        )
+
+    async def _has_current_partner(self, content_hash: str) -> bool:
+        """Whether any contradicts partner of ``content_hash`` is current. Raises on a failed read."""
+        partners = await self._fetch_memories(await self._contradicts_partners(content_hash))
+        return any(self._is_recallable_memory(p) for p in partners.values())
+
+    async def _conflict_tag_is_stale(self, content_hash: str) -> bool:
+        """The memory is current, tagged, and has no current partner left."""
+        memory = (await self._fetch_memories([content_hash])).get(content_hash)
+        if not self._carries_live_conflict_tag(memory):
+            return False
+        return not await self._has_current_partner(content_hash)
+
+    async def _upsert_without_conflict_tag(self, content_hash: str) -> bool:
+        """Read the latest row and write it back without conflict:unresolved."""
         existing, row_store = await self._get_for_write(
             content_hash, None, include_embedding=True
         )
-        if existing is None or not self._is_recallable_memory(existing):
-            return False
-        if "conflict:unresolved" not in existing.tags:
+        if not self._carries_live_conflict_tag(existing):
             return False
         updates = {"tags": [t for t in existing.tags if t != "conflict:unresolved"]}
         merged, err = self._merge_updates(existing, updates)
@@ -1585,14 +1598,23 @@ class MilvusMemoryStorage(MemoryStorage):
         """
         candidates: List[str] = list(also)
         for content_hash in replaced:
-            try:
-                candidates.extend(await self._contradicts_partners(content_hash))
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Conflict partners of %s unreadable; tags left for reconcile: %s",
-                    _sanitize_log_value(content_hash[:8]), _sanitize_log_value(exc),
-                )
+            candidates.extend(await self._conflict_partners_or_none(content_hash))
         return await self._clear_stale_conflict_tags(candidates)
+
+    async def _conflict_partners_or_none(self, content_hash: str) -> List[str]:
+        """``_contradicts_partners``, or [] with a warning when the graph is unreadable.
+
+        For cleanup callers: an unreadable graph clears nothing and leaves the
+        tags to reconcile_conflict_tags().
+        """
+        try:
+            return await self._contradicts_partners(content_hash)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Conflict partners of %s unreadable; tags left for reconcile: %s",
+                _sanitize_log_value(content_hash[:8]), _sanitize_log_value(exc),
+            )
+            return []
 
     async def reconcile_conflict_tags(self, dry_run: bool = True) -> Dict[str, Any]:
         """Clear conflict:unresolved from current memories with no current partner.
@@ -1605,41 +1627,9 @@ class MilvusMemoryStorage(MemoryStorage):
         """
         if not self._ensure_initialized():
             return {"supported": False}
-        tag_filter, _ = self._tag_like_clauses(["conflict:unresolved"], joiner="or")
-        rows = await self._drain_rows(tag_filter, list(self._OUTPUT_FIELDS))
-        tagged = [
-            memory
-            for memory in (self._entity_to_memory(row) for row in rows)
-            if memory
-            and self._is_recallable_memory(memory)
-            and "conflict:unresolved" in memory.tags
-        ]
-
-        partners: Dict[str, set] = {}
-        if tagged:
-            graph = await self._get_graph_storage()
-            edges = await graph._drain_edges(
-                'relationship_type == "contradicts"', ["source_hash", "target_hash"],
-            )
-            for edge in edges:
-                src, tgt = edge.get("source_hash"), edge.get("target_hash")
-                if src and tgt and src != tgt:
-                    partners.setdefault(src, set()).add(tgt)
-                    partners.setdefault(tgt, set()).add(src)
-
-        wanted: set = set()
-        for memory in tagged:
-            wanted |= partners.get(memory.content_hash, set())
-        live = {
-            content_hash
-            for content_hash, memory in (await self._fetch_memories(list(wanted))).items()
-            if self._is_recallable_memory(memory)
-        }
-        stale = [
-            memory.content_hash
-            for memory in tagged
-            if not (partners.get(memory.content_hash, set()) & live)
-        ]
+        tagged = await self._tagged_current_memories()
+        partners = await self._contradicts_map() if tagged else {}
+        stale = await self._stale_conflict_hashes(tagged, partners)
         # Each row is checked again and written from its latest tags, so a row
         # edited or newly conflicting since the scan is not overwritten.
         cleared = 0 if dry_run else await self._clear_stale_conflict_tags(stale)
@@ -1650,6 +1640,39 @@ class MilvusMemoryStorage(MemoryStorage):
             "cleared": cleared,
             "hashes": [content_hash[:12] for content_hash in stale[:20]],
         }
+
+    async def _tagged_current_memories(self) -> List[Memory]:
+        """Every current memory tagged conflict:unresolved, read with QueryIterator."""
+        tag_filter, _ = self._tag_like_clauses(["conflict:unresolved"], joiner="or")
+        rows = await self._drain_rows(tag_filter, list(self._OUTPUT_FIELDS))
+        memories = (self._entity_to_memory(row) for row in rows)
+        return [memory for memory in memories if self._carries_live_conflict_tag(memory)]
+
+    async def _contradicts_map(self) -> Dict[str, set]:
+        """Partners of every memory, from all contradicts edges in either direction."""
+        graph = await self._get_graph_storage()
+        edges = await graph._drain_edges(
+            'relationship_type == "contradicts"', ["source_hash", "target_hash"],
+        )
+        partners: Dict[str, set] = {}
+        for edge in edges:
+            src, tgt = edge.get("source_hash"), edge.get("target_hash")
+            if src and tgt and src != tgt:
+                partners.setdefault(src, set()).add(tgt)
+                partners.setdefault(tgt, set()).add(src)
+        return partners
+
+    async def _stale_conflict_hashes(
+        self, tagged: List[Memory], partners: Dict[str, set]
+    ) -> List[str]:
+        """Hashes among ``tagged`` with no current partner in ``partners``."""
+        wanted = set().union(*(partners.get(m.content_hash, set()) for m in tagged))
+        fetched = await self._fetch_memories(list(wanted))
+        live = {h for h, m in fetched.items() if self._is_recallable_memory(m)}
+        return [
+            m.content_hash for m in tagged
+            if not (partners.get(m.content_hash, set()) & live)
+        ]
 
     async def get_conflicts(self) -> List[Dict[str, Any]]:
         """Return unresolved conflict pairs from the graph collection.
@@ -2788,17 +2811,9 @@ class MilvusMemoryStorage(MemoryStorage):
             except Exception:  # noqa: BLE001
                 pass  # non-fatal
         # Read the conflict partners before the edges go (#2169, as #1840).
-        try:
-            conflict_partners = await self._contradicts_partners(content_hash)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Conflict partners of %s unreadable; tags left for reconcile: %s",
-                _sanitize_log_value(content_hash[:8]), _sanitize_log_value(exc),
-            )
-            conflict_partners = []
+        conflict_partners = await self._conflict_partners_or_none(content_hash)
         await self._delete_graph_edges([content_hash])
-        if conflict_partners:
-            await self._clear_stale_conflict_tags(conflict_partners)
+        await self._clear_stale_conflict_tags(conflict_partners)
         return True, f"Successfully deleted memory {content_hash}"
 
     async def delete_memory(self, content_hash: str) -> bool:
