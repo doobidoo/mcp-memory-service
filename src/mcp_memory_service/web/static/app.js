@@ -1448,7 +1448,7 @@ class MemoryDashboard {
             }
 
             // Populate all memoryType selects (document upload + add memory modal)
-            document.querySelectorAll('select.memory-type-select, select#memoryType').forEach(select => {
+            document.querySelectorAll('select.memory-type-select, select#uploadMemoryType, select#memoryType').forEach(select => {
                 const currentValue = select.value;
                 const opts = types.map(t => {
                     const opt = document.createElement('option');
@@ -1667,7 +1667,7 @@ class MemoryDashboard {
         // Configuration controls - cache for performance
         this.chunkSizeInput = document.getElementById('chunkSize');
         this.chunkOverlapInput = document.getElementById('chunkOverlap');
-        this.memoryTypeInput = document.getElementById('memoryType');
+        this.memoryTypeInput = document.getElementById('uploadMemoryType');
         const chunkSizeValue = document.getElementById('chunkSizeValue');
         const chunkOverlapValue = document.getElementById('chunkOverlapValue');
 
