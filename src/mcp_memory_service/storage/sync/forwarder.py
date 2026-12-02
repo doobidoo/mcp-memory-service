@@ -85,24 +85,30 @@ def forwarded_echoes(primary: Any, secondary: Any, stamps: dict[str, float], kin
     echoes: set[str] = set()
     try:
         for i in range(0, len(hashes), _ECHO_CHUNK):
-            chunk = hashes[i:i + _ECHO_CHUNK]
-            rows = conn.execute(
-                "SELECT content_hash, started_at, forwarded_at, acked FROM secondary_forwarded "
-                f"WHERE secondary_id = ? AND op IN ({','.join('?' * len(ops))}) "
-                f"AND content_hash IN ({','.join('?' * len(chunk))}) AND started_at IS NOT NULL",
-                (sid, *ops, *chunk),
-            ).fetchall()
-            for content_hash, started_at, forwarded_at, acked in rows:
-                stamp = stamps[content_hash]
-                # Pending: ``forwarded_at`` is the latest attempt (see ``_begin``).
-                end = forwarded_at + PENDING_ECHO_WINDOW if not acked else forwarded_at
-                if started_at <= stamp <= end:
-                    echoes.add(content_hash)
+            echoes |= _echoes_in_chunk(conn, sid, ops, hashes[i:i + _ECHO_CHUNK], stamps)
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc) or "no such column" in str(exc):
             return set()  # migrations 023/024 not applied: no forwarder ever ran here
         raise
     return echoes
+
+
+def _echoes_in_chunk(conn, sid: str, ops: tuple[str, ...], chunk: list[str],
+                     stamps: dict[str, float]) -> set[str]:
+    """Hashes of one lookup chunk whose D1 stamp falls inside their forward window."""
+    rows = conn.execute(
+        "SELECT content_hash, started_at, forwarded_at, acked FROM secondary_forwarded "
+        f"WHERE secondary_id = ? AND op IN ({','.join('?' * len(ops))}) "
+        f"AND content_hash IN ({','.join('?' * len(chunk))}) AND started_at IS NOT NULL",
+        (sid, *ops, *chunk),
+    ).fetchall()
+    return {h for h, started_at, forwarded_at, acked in rows
+            if started_at <= stamps[h] <= _window_end(forwarded_at, acked)}
+
+
+def _window_end(forwarded_at: float, acked: int) -> float:
+    """Pending: ``forwarded_at`` is the latest attempt (see ``_begin``), padded by the window."""
+    return forwarded_at if acked else forwarded_at + PENDING_ECHO_WINDOW
 
 
 class SecondaryForwarder:
