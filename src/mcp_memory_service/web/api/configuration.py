@@ -117,6 +117,8 @@ PARAM_DESCRIPTIONS = {
     "MCP_SYNC_PEER_API_KEY": "API key required by the remote sync peer; separate from this server's MCP_API_KEY",
     "MCP_SYNC_BASIC_USER": "Basic-auth username for the remote sync peer",
     "MCP_SYNC_BASIC_PASS": "Basic-auth password for the remote sync peer",
+    "MCP_SYNC_PEER_VERIFY_SSL": "Verify the sync peer's TLS certificate (default: true); false only on a trusted private network",
+    "MCP_SYNC_PEER_SSL_CA_FILE": "CA bundle (PEM) used to verify the sync peer, such as a private or mkcert CA; takes precedence over MCP_SYNC_PEER_VERIFY_SSL",
     "MCP_SYNC_PUSH_ALLOWED_AGENTS": "Optional comma-separated allow-list of MCP_AGENT_ID values permitted to push events; unset accepts any agent",
 
     # Milvus Backend
@@ -317,6 +319,8 @@ ENV_CATEGORIES = {
             ("MCP_SYNC_PEER_API_KEY", "string", None, True),
             ("MCP_SYNC_BASIC_USER", "string", None, True),
             ("MCP_SYNC_BASIC_PASS", "string", None, True),
+            ("MCP_SYNC_PEER_VERIFY_SSL", "string", None, False),
+            ("MCP_SYNC_PEER_SSL_CA_FILE", "string", None, False),
             ("MCP_SYNC_PUSH_ALLOWED_AGENTS", "string", None, False),
         ]
     },

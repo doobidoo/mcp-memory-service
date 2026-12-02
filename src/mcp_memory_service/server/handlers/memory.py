@@ -40,6 +40,7 @@ from ...utils.agent_context import get_current_agent_read_filter
 
 # Import response limiter for truncation support
 from ..utils.response_limiter import format_truncated_response, truncate_memories
+from .search_expand import attach_related, format_related
 
 logger = logging.getLogger(__name__)
 
@@ -1308,6 +1309,7 @@ _HASH_LOOKUP_SUPPORTED_ARGUMENTS = frozenset({
     "limit",
     "max_response_chars",
     "include_beliefs",
+    "expand_hops",
 })
 
 
@@ -1638,7 +1640,7 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
         f"   Hash: {content_hash}\n"
         f"   Created: {created_at}{tags_display}{match_info}\n"
         f"{status_info}".rstrip("\n")
-    )
+    ) + format_related(memory)
 
 
 async def _format_truncated_memory_search(
@@ -1650,7 +1652,9 @@ async def _format_truncated_memory_search(
 
     memory_dicts = [
         {
-            "content": memory.get("content", ""),
+            # Neighbours from expand_hops ride in the content so the limiter
+            # counts them and drops them with their memory (#2162).
+            "content": memory.get("content", "") + format_related(memory),
             "content_hash": memory.get("content_hash", ""),
             "created_at": memory.get("created_at_iso")
             or str(memory.get("created_at", "")),
@@ -1817,6 +1821,15 @@ async def _finish_memory_search(
     )
     if summary_response is not None:
         return [summary_response]
+
+    # Graph expansion (#2162): opt-in, after every narrowing stage and only
+    # when raw results are returned. A summary replaces the memories, so it
+    # has nothing to hang neighbours on.
+    related_error = await attach_related(
+        storage, arguments, memories, may_truncate=max_response_chars > 0
+    )
+    if related_error:
+        return [types.TextContent(type="text", text=related_error)]
 
     if max_response_chars > 0 and memories:
         return [await _format_truncated_memory_search(
@@ -1999,7 +2012,7 @@ async def handle_debug_retrieve(server, arguments: dict) -> List[types.TextConte
         # Initialize storage lazily when needed
         storage = await server._ensure_storage_initialized()
 
-        from ..utils.debug import debug_retrieve_memory
+        from ...utils.debug import debug_retrieve_memory
         results = await debug_retrieve_memory(
             storage,
             query,
@@ -2052,7 +2065,7 @@ async def handle_exact_match_retrieve(server, arguments: dict) -> List[types.Tex
         # Initialize storage lazily when needed
         storage = await server._ensure_storage_initialized()
 
-        from ..utils.debug import exact_match_retrieve
+        from ...utils.debug import exact_match_retrieve
         memories = await exact_match_retrieve(storage, content)
 
         if not memories:
@@ -2088,7 +2101,7 @@ async def handle_get_raw_embedding(server, arguments: dict) -> List[types.TextCo
         # Initialize storage lazily when needed
         storage = await server._ensure_storage_initialized()
 
-        from ..utils.debug import get_raw_embedding
+        from ...utils.debug import get_raw_embedding
         result = await asyncio.to_thread(get_raw_embedding, storage, content)
 
         if result["status"] == "success":
@@ -2127,7 +2140,7 @@ async def handle_recall_memory(server, arguments: dict) -> List[types.TextConten
     - "last Monday"
     - "from January to March"
     """
-    from ..utils.time_parser import extract_time_expression, parse_time_expression
+    from ...utils.time_parser import extract_time_expression, parse_time_expression
 
     query = arguments.get("query", "")
     n_results = arguments.get("n_results", 5)

@@ -16,6 +16,7 @@ from fnmatch import fnmatchcase
 from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
 from ..compat import _sanitize_log_value
+from ..models.ontology import resolve_entity_alias
 
 logger = logging.getLogger(__name__)
 
@@ -91,10 +92,11 @@ class EntityExtractor:
         seen: set = set()
 
         def _add(name: str, etype: str, source: str):
-            key = name.lower()
+            canonical = resolve_entity_alias(name)
+            key = canonical.lower()
             if key not in seen:
                 seen.add(key)
-                entities.append(Entity(name=name, entity_type=etype, source=source))
+                entities.append(Entity(name=canonical, entity_type=etype, source=source))
 
         # Content-based extraction (high precision only)
         for m in _MENTION_RE.finditer(content):

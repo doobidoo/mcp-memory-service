@@ -481,6 +481,7 @@ class RelationshipInferenceEngine:
             List of (relationship_type, confidence_score) candidates
         """
         candidates = []
+        target_parent = self._resolve_parent_type(target_type) if target_type else None
 
         # Check for resolution/fix patterns
         resolution_patterns = self.PATTERNS["resolution"]
@@ -488,8 +489,8 @@ class RelationshipInferenceEngine:
             1 for pattern in resolution_patterns if re.search(pattern, source_lower)
         )
         if resolution_count > 0:
-            # If source contains resolution keywords and target is an error
-            if target_type and "error" in target_type:
+            # If source contains resolution keywords and target resolves to error
+            if target_parent == "error":
                 confidence = min(0.9, 0.5 + (resolution_count * 0.1))
                 candidates.append(("fixes", confidence))
 
@@ -499,8 +500,8 @@ class RelationshipInferenceEngine:
             1 for pattern in causation_patterns if re.search(pattern, source_lower)
         )
         if causation_count > 0:
-            # If source contains causation keywords
-            if target_type and "error" in target_type:
+            # If source contains causation keywords and target resolves to error
+            if target_parent == "error":
                 confidence = min(0.8, 0.5 + (causation_count * 0.1))
                 candidates.append(("causes", confidence))
 
@@ -510,8 +511,8 @@ class RelationshipInferenceEngine:
             1 for pattern in support_patterns if re.search(pattern, source_lower)
         )
         if support_count > 0:
-            # If source contains support keywords
-            if target_type and "decision" in target_type:
+            # If source contains support keywords and target resolves to decision
+            if target_parent == "decision":
                 confidence = min(0.75, 0.4 + (support_count * 0.1))
                 candidates.append(("supports", confidence))
 
@@ -534,25 +535,22 @@ class RelationshipInferenceEngine:
 
         # Calculate time difference
         time_diff = abs(source_timestamp - target_timestamp)
+        source_parent = self._resolve_parent_type(source_type) if source_type else None
+        target_parent = self._resolve_parent_type(target_type) if target_type else None
 
         # If created within 1 hour and same parent type
-        if time_diff < 3600:
-            source_parent = self._resolve_parent_type(source_type) if source_type else None
-            target_parent = self._resolve_parent_type(target_type) if target_type else None
+        if time_diff < 3600 and source_parent == target_parent:
+            confidence = 0.4
+            candidates.append(("follows", confidence))
 
-            if source_parent == target_parent:
-                confidence = 0.4
-                candidates.append(("follows", confidence))
-
-        # If source created after target and describes fixing
+        # If source created after target and resolves to learning → error
         if (
             source_timestamp > target_timestamp
-            and source_type
-            and "learning" in source_type
+            and source_parent == "learning"
+            and target_parent == "error"
         ):
-            if target_type and "error" in target_type:
-                confidence = 0.6
-                candidates.append(("fixes", confidence))
+            confidence = 0.6
+            candidates.append(("fixes", confidence))
 
         return candidates
 

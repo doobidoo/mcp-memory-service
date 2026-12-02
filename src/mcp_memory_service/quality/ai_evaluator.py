@@ -20,6 +20,13 @@ logger = logging.getLogger(__name__)
 # depending on a provider-specific tokenizer.
 OPENAI_COMPAT_CONTENT_PREVIEW_CHARS = 2000
 
+# Groq calls in flight at once, per evaluator. The bridge is synchronous and
+# used to run on the event loop; it now runs on a worker thread, and this bound
+# keeps one evaluator's store batch (MCP_QUALITY_BATCH_SIZE, default 32) from
+# bursting into Groq's rate limit. Separate evaluators (the async scorer, and
+# each /evaluate request's QualityScorer) each have their own.
+GROQ_MAX_CONCURRENT_CALLS = 1
+
 _SCORE_NUMBER_PATTERN = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 
 
@@ -75,6 +82,27 @@ def _parse_score_response(response_text: str) -> float:
     return score
 
 
+def _ranker_lacks_its_query(ranker: ONNXRankerModel, query: str) -> bool:
+    """True when ``ranker`` scores query relevance and there is no query to score.
+
+    A cross-encoder (ms-marco-MiniLM-L-6-v2, the default local model) rates how
+    well a document answers a query, so without one it has nothing to score:
+    score_quality returns 0.0, and the CPU batch path substitutes " " and
+    returns a near-zero relevance. Callers that evaluate a memory on its own
+    pass "" (the /evaluate endpoint without a body since #797, store-time async
+    scoring), so with the model loaded such memories scored at or near 0.0
+    (#2155). Treating the model as unavailable for that call lets the next
+    configured tier (Groq under 'auto'), otherwise implicit signals, score it.
+    A classifier (nvidia-quality-classifier-deberta) ignores the query and is
+    unaffected.
+    """
+    # Anything not declared a cross-encoder keeps the old path; getattr covers
+    # test doubles that define no model_config at all.
+    model_type = getattr(ranker, 'model_config', {}).get('type')
+    is_cross_encoder = model_type == 'cross-encoder'
+    return is_cross_encoder and not (query and query.strip())
+
+
 class QualityEvaluator:
     """
     Multi-tier AI quality evaluator with fallback chain.
@@ -96,6 +124,7 @@ class QualityEvaluator:
         self._onnx_models: dict = {}  # For fallback mode (multiple models)
         self._implicit_evaluator = ImplicitSignalsEvaluator()
         self._groq_bridge = None
+        self._groq_semaphore = asyncio.Semaphore(GROQ_MAX_CONCURRENT_CALLS)
         self._httpx_client: Optional[httpx.AsyncClient] = None
         self._initialized = False
         self._init_lock = asyncio.Lock()
@@ -266,6 +295,12 @@ class QualityEvaluator:
                 except Exception as e:
                     logger.error("Fallback scoring failed: %s, falling back to single model", _sanitize_log_value(str(e)))
                     score = None
+            elif self._onnx_ranker and _ranker_lacks_its_query(self._onnx_ranker, query):
+                logger.debug(
+                    "Local model %s needs a query and none was given; skipping it",
+                    _sanitize_log_value(self.config.local_model)
+                )
+                score = None
             # Single model mode (existing code)
             elif self._onnx_ranker:
                 try:
@@ -349,8 +384,9 @@ class QualityEvaluator:
                     return self._score_with_fallback_batch(query, memories)
                 except Exception as e:
                     logger.error("Batch fallback scoring failed: %s", _sanitize_log_value(str(e)))
-            # Single model mode
-            elif self._onnx_ranker:
+            # Single model mode. Without a query a cross-encoder cannot score;
+            # the sequential path below skips it per memory.
+            elif self._onnx_ranker and not _ranker_lacks_its_query(self._onnx_ranker, query):
                 try:
                     pairs = [(query, m.content) for m in memories]
                     scores = self._onnx_ranker.score_quality_batch(pairs)
@@ -535,13 +571,17 @@ class QualityEvaluator:
 
         last_error = None
         for model in models:
-            result = self._groq_bridge.call_model(
-                prompt=prompt,
-                model=model,
-                max_tokens=50,
-                temperature=0,
-                system_message="You are a quality scorer. Respond only with a number between 0.0 and 1.0."
-            )
+            # call_model is synchronous (the sync groq client): run it on a
+            # worker thread so the event loop keeps serving other requests.
+            async with self._groq_semaphore:
+                result = await asyncio.to_thread(
+                    self._groq_bridge.call_model,
+                    prompt=prompt,
+                    model=model,
+                    max_tokens=50,
+                    temperature=0,
+                    system_message="You are a quality scorer. Respond only with a number between 0.0 and 1.0."
+                )
 
             if result["status"] != "success":
                 error_msg = result.get("error", "Unknown error")

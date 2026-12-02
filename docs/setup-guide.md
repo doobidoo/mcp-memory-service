@@ -38,8 +38,11 @@ Each path builds on the previous one where noted. OpenCode users can start with 
 ### 1. Install
 
 ```bash
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 ```
+
+The `[sqlite]` extra installs the dependencies for local ONNX embeddings.
+Without it, a fresh install falls back to hash embeddings.
 
 ### 2. Configure your AI client
 
@@ -96,7 +99,7 @@ The commands below use a Bash-compatible shell (macOS, Linux, or WSL).
 ### 1. Install
 
 ```bash
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 ```
 
 ### 2. Start the HTTP API
@@ -358,7 +361,7 @@ python scripts/validation/validate_configuration_complete.py
 | Symptom | Fix |
 |---------|-----|
 | Memory tools don't appear in Claude | Restart the client after config change |
-| `command not found: memory` | Run `pip install mcp-memory-service` again, check your PATH |
+| `command not found: memory` | Run `pip install "mcp-memory-service[sqlite]"` again, check your PATH |
 | Dashboard not loading | Check `memory info` (server should be running, default port 8000) |
 | "database is locked" errors | Add `journal_mode=WAL` to `MCP_MEMORY_SQLITE_PRAGMAS` in `.env` |
 | Cloudflare 401 on startup | Set `MCP_HYBRID_SYNC_OWNER=http` — MCP server then skips Cloudflare entirely |

@@ -60,6 +60,11 @@ class TypePatternRequest(BaseModel):
     confidence: StrictFloat = Field(..., description="In (0, 1]; a JSON number, not a bool or string")
 
 
+class EntityAliasRequest(BaseModel):
+    alias: StrictStr
+    canonical: StrictStr
+
+
 def _writable(storage: MemoryStorage) -> MemoryStorage:
     """The overlay lives in the sqlite_vec database; other backends have no write methods."""
     if not hasattr(storage, "add_memory_type"):
@@ -120,6 +125,7 @@ async def get_ontology(
             **ontology.get_retention_overlay(),
             **CONSOLIDATION_CONFIG["retention_periods"],
         },
+        "entity_aliases": ontology.get_entity_aliases(),
         "stored": _stored_rows(storage),
         "writable": hasattr(storage, "add_memory_type"),
     }
@@ -219,3 +225,26 @@ async def clear_type_pattern(
     s = _writable(storage)
     await _write(lambda: s.clear_type_pattern(source, target), "No stored type pattern for that pair")
     return {"removed": f"{source} → {target}"}
+
+
+@router.put("/ontology/entity-aliases")
+async def add_entity_alias(
+    request: EntityAliasRequest,
+    storage: MemoryStorage = Depends(get_storage),
+    _auth: AuthenticationResult = Depends(require_write_access),
+) -> Dict[str, Any]:
+    s = _writable(storage)
+    result = await _write(lambda: s.add_entity_alias(request.alias, request.canonical), "")
+    logger.info("Ontology: added entity alias %s", _sanitize_log_value(result["alias"]))
+    return result
+
+
+@router.delete("/ontology/entity-aliases/{alias}")
+async def remove_entity_alias(
+    alias: str,
+    storage: MemoryStorage = Depends(get_storage),
+    _auth: AuthenticationResult = Depends(require_write_access),
+) -> Dict[str, Any]:
+    s = _writable(storage)
+    await _write(lambda: s.remove_entity_alias(alias), "No stored entity alias with that name")
+    return {"removed": alias}
