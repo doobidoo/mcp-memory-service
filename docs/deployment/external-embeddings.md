@@ -96,7 +96,7 @@ AssetFeed's embeddings endpoint uses the OpenAI request format and accepts up to
 ```bash
 export MCP_EXTERNAL_EMBEDDING_URL=https://api.assetfeed.com/api/v1/models/embeddings
 export MCP_EXTERNAL_EMBEDDING_MODEL=assetfeed/assetfeed-embed-v1
-export MCP_EXTERNAL_EMBEDDING_API_KEY=<your AssetFeed API key>
+export MCP_EXTERNAL_EMBEDDING_API_KEY="YOUR_ASSETFEED_API_KEY"
 ```
 
 ## Embedding Dimension Compatibility
