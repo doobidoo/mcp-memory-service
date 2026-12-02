@@ -1522,49 +1522,58 @@ class MilvusMemoryStorage(MemoryStorage):
         _record_conflicts does. Best effort: a failed read clears nothing and a
         failed write is logged; reconcile_conflict_tags() picks either up.
         """
-        try:
-            candidates = await self._fetch_memories(hashes)
-            stale: List[Tuple[str, List[str]]] = []
-            for content_hash, memory in candidates.items():
-                if not self._is_recallable_memory(memory):
-                    continue
-                if "conflict:unresolved" not in memory.tags:
-                    continue
-                partners = await self._fetch_memories(
-                    await self._contradicts_partners(content_hash)
-                )
-                if any(self._is_recallable_memory(p) for p in partners.values()):
-                    continue
-                stale.append(
-                    (content_hash, [t for t in memory.tags if t != "conflict:unresolved"])
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Conflict tag cleanup skipped: %s", _sanitize_log_value(exc))
-            return 0
-        return await self._write_cleared_conflict_tags(stale)
-
-    async def _write_cleared_conflict_tags(
-        self, stale: List[Tuple[str, List[str]]]
-    ) -> int:
-        """Write the tag lists computed without conflict:unresolved."""
         cleared = 0
-        for content_hash, tags in stale:
+        for content_hash in dict.fromkeys(h for h in hashes if h):
             try:
-                ok, msg = await self.update_memory_metadata(
-                    content_hash=content_hash,
-                    updates={"tags": tags},
-                    preserve_timestamps=True,
-                )
+                if await self._drop_conflict_tag(content_hash):
+                    cleared += 1
             except Exception as exc:  # noqa: BLE001
-                ok, msg = False, str(exc)
-            if ok:
-                cleared += 1
-            else:
                 logger.warning(
                     "Failed to clear conflict tag on %s: %s",
-                    _sanitize_log_value(content_hash[:8]), _sanitize_log_value(msg),
+                    _sanitize_log_value(content_hash[:8]), _sanitize_log_value(exc),
                 )
         return cleared
+
+    async def _drop_conflict_tag(self, content_hash: str) -> bool:
+        """Remove conflict:unresolved from one memory if it is still stale.
+
+        Every check is made again here, right before the write, so a decision
+        taken earlier (a reconcile scan, a partner list read before a delete)
+        cannot clear a tag that became valid in between. The tag list written
+        back is the row's latest one minus the conflict tag, read in the same
+        step as the upsert, so a tag edit made while the caller was scanning is
+        kept. What remains is the read-upsert gap every Milvus metadata write
+        has; there is no transaction to close it.
+        """
+        memory = (await self._fetch_memories([content_hash])).get(content_hash)
+        if memory is None or not self._is_recallable_memory(memory):
+            return False
+        if "conflict:unresolved" not in memory.tags:
+            return False
+        partners = await self._fetch_memories(
+            await self._contradicts_partners(content_hash)
+        )
+        if any(self._is_recallable_memory(p) for p in partners.values()):
+            return False
+
+        existing, row_store = await self._get_for_write(
+            content_hash, None, include_embedding=True
+        )
+        if existing is None or not self._is_recallable_memory(existing):
+            return False
+        if "conflict:unresolved" not in existing.tags:
+            return False
+        updates = {"tags": [t for t in existing.tags if t != "conflict:unresolved"]}
+        merged, err = self._merge_updates(existing, updates)
+        if merged is None:
+            raise ValueError(err)
+        embedding = existing.embedding or self._generate_embedding(existing.content)
+        timestamps = self._compute_update_timestamps(
+            existing, updates, preserve_timestamps=True
+        )
+        entity = self._build_update_entity(existing, merged, timestamps, embedding, row_store)
+        await self._call_client("upsert", collection_name=self.collection_name, data=[entity])
+        return True
 
     async def _clear_partner_conflict_tags(
         self, replaced: List[str], also: Tuple[str, ...] = ()
@@ -1627,17 +1636,19 @@ class MilvusMemoryStorage(MemoryStorage):
             if self._is_recallable_memory(memory)
         }
         stale = [
-            (memory.content_hash, [t for t in memory.tags if t != "conflict:unresolved"])
+            memory.content_hash
             for memory in tagged
             if not (partners.get(memory.content_hash, set()) & live)
         ]
-        cleared = 0 if dry_run else await self._write_cleared_conflict_tags(stale)
+        # Each row is checked again and written from its latest tags, so a row
+        # edited or newly conflicting since the scan is not overwritten.
+        cleared = 0 if dry_run else await self._clear_stale_conflict_tags(stale)
         return {
             "supported": True,
             "dry_run": dry_run,
             "found": len(stale),
             "cleared": cleared,
-            "hashes": [content_hash[:12] for content_hash, _ in stale[:20]],
+            "hashes": [content_hash[:12] for content_hash in stale[:20]],
         }
 
     async def get_conflicts(self) -> List[Dict[str, Any]]:

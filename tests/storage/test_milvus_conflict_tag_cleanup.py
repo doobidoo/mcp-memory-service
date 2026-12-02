@@ -276,3 +276,99 @@ async def test_reconcile_clears_what_inline_cleanup_does_not_reach(storage):
 
     report = await storage.reconcile_conflict_tags(dry_run=False)
     assert report["found"] == 0
+
+
+# -- concurrent tag edits (Greptile review on #2175) ---------------------------------
+
+
+async def _tags(storage, content_hash: str) -> list:
+    rows = await storage._call_client(
+        "get",
+        collection_name=storage.collection_name,
+        ids=[content_hash],
+        output_fields=["tags"],
+    )
+    return [t for t in (rows[0].get("tags") or "").split(",") if t]
+
+
+async def _edit_during_graph_reads(storage, monkeypatch, content_hash: str) -> list:
+    """Add a new tag ``edited-<n>`` to ``content_hash`` on every contradicts-edge scan.
+
+    Cleanup reads the graph between deciding a tag is stale and writing it,
+    so one of these edits lands exactly in that window, wherever it is.
+    Returns the list of tags added, filled in as the scans run.
+    """
+    graph = await storage._get_graph_storage()
+    original = graph._drain_edges
+    added: list = []
+
+    async def _drain_and_edit(*args, **kwargs):
+        tag = f"edited-{len(added)}"
+        ok, msg = await storage.update_memory_metadata(
+            content_hash, {"tags": await _tags(storage, content_hash) + [tag]},
+            preserve_timestamps=True,
+        )
+        assert ok, msg
+        added.append(tag)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(graph, "_drain_edges", _drain_and_edit)
+    return added
+
+
+@pytest.mark.asyncio
+async def test_reconcile_keeps_a_tag_edit_made_during_the_scan(storage, monkeypatch):
+    a = await _store(storage, "db|The main database cluster runs PostgreSQL 14 on bare metal")
+    await _store(storage, "db|Production storage is MySQL 8 hosted in the cloud region", tags=["t", "gone"])
+    count, _ = await storage.delete_by_tag("gone")
+    assert count == 1
+    edits = await _edit_during_graph_reads(storage, monkeypatch, a)
+
+    report = await storage.reconcile_conflict_tags(dry_run=False)
+
+    assert report["cleared"] == 1
+    tags = await _tags(storage, a)
+    assert _TAG not in tags
+    assert edits and set(edits) <= set(tags)
+
+
+@pytest.mark.asyncio
+async def test_delete_cleanup_keeps_a_tag_edit_made_during_the_scan(storage, monkeypatch):
+    a = await _store(storage, "db|The main database cluster runs PostgreSQL 14 on bare metal")
+    b = await _store(storage, "db|Production storage is MySQL 8 hosted in the cloud region")
+    edits = await _edit_during_graph_reads(storage, monkeypatch, a)
+
+    ok, msg = await storage.delete(b)
+    assert ok, msg
+
+    tags = await _tags(storage, a)
+    assert _TAG not in tags
+    assert len(edits) >= 2  # one before the partner read, one inside the cleanup
+    assert set(edits) <= set(tags)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_skips_a_row_that_gained_a_partner_since_the_scan(storage, monkeypatch):
+    """The stale verdict is checked again before the write."""
+    a = await _store(storage, "db|The main database cluster runs PostgreSQL 14 on bare metal")
+    await _store(storage, "db|Production storage is MySQL 8 hosted in the cloud region", tags=["t", "gone"])
+    count, _ = await storage.delete_by_tag("gone")
+    assert count == 1
+
+    graph = await storage._get_graph_storage()
+    original = graph._drain_edges
+    added = []
+
+    async def _drain_then_conflict(*args, **kwargs):
+        rows = await original(*args, **kwargs)
+        if not added:
+            # A new contradicting memory arrives after the edge scan.
+            added.append(await _store(storage, "db|Storage moved to CockroachDB across three regions"))
+        return rows
+
+    monkeypatch.setattr(graph, "_drain_edges", _drain_then_conflict)
+    report = await storage.reconcile_conflict_tags(dry_run=False)
+
+    assert report["found"] == 1
+    assert report["cleared"] == 0
+    assert await _is_tagged(storage, a)
