@@ -95,8 +95,9 @@ async function testUnreachableServerExitsZeroWithWarning() {
  * server. From a temp dir that candidate does not exist.
  *
  * @param {Object<string, string>} stubs - executable name -> shell script body
+ * @param {Object<string, string>} env - extra environment for the script
  */
-async function runIsolated(stubs = {}) {
+async function runIsolated(stubs = {}, env = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ensure-server-'));
     try {
         const scriptDir = path.join(root, 'claude-hooks', 'scripts');
@@ -110,7 +111,7 @@ async function runIsolated(stubs = {}) {
         }
         const started = Date.now();
         const result = await runScript(
-            { HOME: home, USERPROFILE: home, PATH: binDir, MCP_MEMORY_ENDPOINT: 'http://127.0.0.1:1' },
+            { HOME: home, USERPROFILE: home, PATH: binDir, MCP_MEMORY_ENDPOINT: 'http://127.0.0.1:1', ...env },
             { script, cleanEnv: true },
         );
         return { ...result, elapsedMs: Date.now() - started };
@@ -137,13 +138,45 @@ async function testServerExitingEarlyStopsPolling() {
     assert.ok(elapsedMs < 5000, `should stop polling once the child is gone, took ${elapsedMs}ms`);
 }
 
+function getFreePort() {
+    return new Promise((resolve) => {
+        const probe = http.createServer();
+        probe.listen(0, '127.0.0.1', () => {
+            const { port } = probe.address();
+            probe.close(() => resolve(port));
+        });
+    });
+}
+
+// The path that matters most: a 'memory' command exists, the hook starts it and
+// waits until /api/health answers. The stub serves health for three seconds and
+// then exits on its own, so nothing outlives the test.
+async function testSpawnedServerBecomesHealthy() {
+    const port = await getFreePort();
+    const server = [
+        "require('http').createServer((req, res) => {",
+        "    res.writeHead(req.url === '/api/health' ? 200 : 404);",
+        "    res.end();",
+        "}).listen(Number(process.env.STUB_PORT), '127.0.0.1');",
+        "setTimeout(() => process.exit(0), 3000);",
+    ].join(' ');
+    const { code, stderr } = await runIsolated(
+        { memory: `#!/bin/sh\nexec "${process.execPath}" -e "${server}"\n` },
+        { MCP_MEMORY_ENDPOINT: `http://127.0.0.1:${port}`, STUB_PORT: String(port) },
+    );
+    assert.strictEqual(code, 0, `expected exit 0. stderr: ${stderr}`);
+    assert.ok(/spawned HTTP server via memory/.test(stderr), `expected spawn log, got: ${stderr}`);
+    assert.ok(/server is healthy/.test(stderr), `expected healthy log, got: ${stderr}`);
+}
+
 async function run() {
     const results = [];
     results.push(await runTest('testHealthyServerExitsZero', testHealthyServerExitsZero));
     results.push(await runTest('testUnreachableServerExitsZeroWithWarning', testUnreachableServerExitsZeroWithWarning));
     results.push(await runTest('testNothingInstalledExitsZeroWithHint', testNothingInstalledExitsZeroWithHint));
-    if (process.platform !== 'win32') { // the stub is a shell script
+    if (process.platform !== 'win32') { // the stubs are shell scripts
         results.push(await runTest('testServerExitingEarlyStopsPolling', testServerExitingEarlyStopsPolling));
+        results.push(await runTest('testSpawnedServerBecomesHealthy', testSpawnedServerBecomesHealthy));
     }
     const passed = results.filter(Boolean).length;
     console.log(`${passed}/${results.length} tests passed`);

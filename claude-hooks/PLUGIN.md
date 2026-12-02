@@ -18,12 +18,13 @@ on the marketplace entry.
 
 ## Configuration
 
-No configuration is needed for a local server: without
-`~/.claude/hooks/config.json` the plugin uses the `config.json` bundled with
-it, which points at `http://127.0.0.1:8000`.
+The config file is optional: without `~/.claude/hooks/config.json` the plugin
+uses the `config.json` bundled with it, which points at
+`http://127.0.0.1:8000`.
 
-To change the endpoint, set an API key or tune the hooks, create your own
-copy. It takes precedence over the bundled one and survives plugin upgrades:
+If your server requires an API key, runs elsewhere, or you want to tune the
+hooks, create your own copy. It takes precedence over the bundled one and
+survives plugin upgrades:
 
 ```
 mkdir -p ~/.claude/hooks
