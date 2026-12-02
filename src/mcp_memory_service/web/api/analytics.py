@@ -865,14 +865,15 @@ async def get_activity_heatmap(
         # Create heatmap data
         heatmap_data = []
         total_days = 0
-        max_count = 0
+        # Levels are relative to the busiest day of the whole window, so the
+        # maximum has to be known before the first day is graded.
+        max_count = max(date_counts.values(), default=0)
 
         current_date = start_date
         while current_date <= end_date:
             count = date_counts.get(current_date, 0)
             if count > 0:
                 total_days += 1
-            max_count = max(max_count, count)
 
             # Calculate activity level (0-4)
             if count == 0:
