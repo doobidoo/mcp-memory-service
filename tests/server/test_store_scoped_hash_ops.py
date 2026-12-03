@@ -63,3 +63,14 @@ async def test_update_not_found_when_hash_absent_from_claimed_store():
             {"content_hash": "abc", "updates": {"tags": ["t"]}, "store": "projectA"},
         )
     assert storage.updated is False
+
+
+@pytest.mark.asyncio
+async def test_inplace_update_coerces_unknown_memory_type():
+    """The in-place path applies the ontology to a type, as a store does (GHSA-6wcg-fr6r-q2m5)."""
+    storage = _Storage(scoped=True, found=True)
+    await handle_update_memory_metadata(
+        _Server(storage),
+        {"content_hash": "abc", "updates": {"memory_type": "<img src=x onerror=alert(1)>", "tags": "a, b"}},
+    )
+    assert storage.update_kwargs["updates"] == {"memory_type": "observation", "tags": ["a", "b"]}

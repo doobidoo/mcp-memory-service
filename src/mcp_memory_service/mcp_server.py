@@ -311,15 +311,27 @@ async def mcp_server_lifespan(server: FastMCP) -> AsyncIterator[MCPServerContext
         # Cleanup only happens on process shutdown (handled by FastMCP framework).
         logger.info("✅ MCP Server Call #%s complete - Cached instances preserved", _CACHE_STATS['total_calls'])
 
+def _create_mcp(host: str, port: int) -> "FastMCP":
+    """Build the server with Host/Origin validation for its bind address.
+
+    Passed explicitly: the SDK enables the check by itself only for 127.0.0.1,
+    localhost and ::1, not for the other loopback addresses main() accepts
+    (GHSA-w5c8-7f4v-22fv).
+    """
+    from .utils.startup_orchestrator import _loopback_transport_security  # inline import: mirrors _assert_loopback_bind
+    return FastMCP(
+        name="MCP Memory Service",
+        host=host,
+        port=port,
+        lifespan=mcp_server_lifespan,
+        stateless_http=True,  # Enable stateless HTTP for Claude Code compatibility
+        transport_security=_loopback_transport_security(host),
+    )
+
+
 # Create FastMCP server instance
 try:
-    mcp = FastMCP(
-        name="MCP Memory Service",
-        host=HTTP_HOST,
-        port=HTTP_PORT,
-        lifespan=mcp_server_lifespan,
-        stateless_http=True  # Enable stateless HTTP for Claude Code compatibility
-    )
+    mcp = _create_mcp(HTTP_HOST, HTTP_PORT)
 except TypeError:
     # FastMCP not available - create dummy instance
     mcp = _DummyFastMCP()  # type: ignore
