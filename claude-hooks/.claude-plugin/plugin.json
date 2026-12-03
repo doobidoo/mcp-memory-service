@@ -6,6 +6,10 @@
     "name": "doobidoo"
   },
   "homepage": "https://github.com/doobidoo/mcp-memory-service",
+  "license": "Apache-2.0",
+  "network": {
+    "hosts": ["127.0.0.1", "pypi.org", "files.pythonhosted.org", "chroma-onnx-models.s3.amazonaws.com"]
+  },
   "mcpServers": "./.mcp.json",
   "hooks": "./.claude-plugin/hooks.json"
 }

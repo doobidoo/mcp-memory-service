@@ -130,13 +130,25 @@ Then the version files, always bumped together, in one commit:
    empty `## [Unreleased]` heading above it. The entries move under the version; the
    heading stays, because the next PR adds its entry there.
 4. `uv lock` to update the dependency lock file
+5. `claude-hooks/.mcp.json` — the `mcp-memory-service[sqlite]==X.Y.Z` pin in the uvx
+   arguments. The Claude plugin directory refuses an unpinned launcher, so the plugin
+   names the exact release it starts.
+6. `claude-hooks/.claude-plugin/plugin.json` — bump `version`. Step 5 is a change
+   under `claude-hooks/`, so since the pin exists every service release is also a
+   plugin release.
 
 `README.md` is no longer on this list. It carried a "Latest Release" section and an
 inline v11 changelog that had to be hand-edited on every release; both were removed when
 the README was cut down, and it now links CHANGELOG.md instead. Do not reintroduce a
 version string there.
 
-Of those four, **only `_version.py` and `pyproject.toml` are covered by a CI gate.**
+Of the first four, **only `_version.py` and `pyproject.toml` are covered by a CI gate.**
+The pin has its own (`scripts/ci/check_plugin_mcp_pin.sh`, in the `plugin-version-check`
+job), and the plugin bump is the gate listed below.
+
+Between the merge of the release PR and the PyPI upload, the pin on `main` names a
+version that is not published yet, and a plugin installed in that window cannot start
+its MCP server. Tag and publish right after the merge.
 
 `CLAUDE.md` used to carry a "Current Version" line and was the one that actually got
 forgotten: v11.8.2 shipped without it, nothing failed, and main announced the previous
@@ -149,7 +161,8 @@ Conditional, and each one is enforced by a CI gate:
   PATCH (`version-drift-check`, `scripts/ci/check_versions.sh`)
 - `claude-hooks/.claude-plugin/plugin.json` — required when anything under
   `claude-hooks/` changed since the last commit that moved the manifest version
-  (`plugin-version-check`, `scripts/ci/check_plugin_version.sh`)
+  (`plugin-version-check`, `scripts/ci/check_plugin_version.sh`). With the pin in
+  step 5 that is every release.
 
 Do **not** hand-bump `pyproject-lite.toml`: the publish workflow force-syncs it from
 `_version.py`, and a manual value there is what left the lite distribution stuck on an

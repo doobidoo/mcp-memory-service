@@ -13,6 +13,11 @@
  *     unless four CLOUDFLARE_* variables are set. A plugin cannot assume a
  *     Cloudflare account, so the backend is the user's choice, not the
  *     manifest's.
+ *
+ * The third check is a rule of the Claude plugin directory: a launcher such as
+ * uvx has to name an exact package version, or the submission is refused
+ * ("Unpinned uvx launcher"). That the pinned version is the current release is
+ * checked outside the plugin folder, by scripts/ci/check_plugin_mcp_pin.sh.
  */
 'use strict';
 
@@ -31,6 +36,15 @@ test('the launch command does not depend on a bare python on PATH', () => {
     assert.ok(
         !/^python[\d.]*(\.exe)?$/.test(path.basename(server.command)),
         `command is "${server.command}"; macOS has no "python", and the first Python on PATH need not have the package`,
+    );
+});
+
+test('the launcher pins the package to an exact version', () => {
+    const spec = server.args[server.args.indexOf('--from') + 1];
+    assert.match(
+        String(spec),
+        /^mcp-memory-service(\[[a-z,]+\])?==\d+\.\d+\.\d+$/,
+        `"${spec}" is not pinned; the plugin directory refuses a launcher without ==X.Y.Z`,
     );
 });
 

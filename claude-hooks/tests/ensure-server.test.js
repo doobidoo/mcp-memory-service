@@ -90,14 +90,14 @@ async function testUnreachableServerExitsZeroWithWarning() {
 /**
  * Run a copy of the script from a temp dir with a controlled PATH and HOME.
  *
- * The copy matters: from the checkout, the '../../.venv/bin/python' candidate
- * resolves to the developer's real venv and the spawn path would start a real
- * server. From a temp dir that candidate does not exist.
+ * The copy keeps the test away from the checkout it runs in, and lets a test
+ * place files next to the plugin folder (see testNothingOutsideThePluginIsRun).
  *
  * @param {Object<string, string>} stubs - executable name -> shell script body
  * @param {Object<string, string>} env - extra environment for the script
+ * @param {Object<string, string>} files - path relative to the temp root -> executable body
  */
-async function runIsolated(stubs = {}, env = {}) {
+async function runIsolated(stubs = {}, env = {}, files = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ensure-server-'));
     try {
         const scriptDir = path.join(root, 'claude-hooks', 'scripts');
@@ -108,6 +108,10 @@ async function runIsolated(stubs = {}, env = {}) {
         fs.copyFileSync(SCRIPT, script);
         for (const [name, body] of Object.entries(stubs)) {
             fs.writeFileSync(path.join(binDir, name), body, { mode: 0o755 });
+        }
+        for (const [rel, body] of Object.entries(files)) {
+            fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+            fs.writeFileSync(path.join(root, rel), body, { mode: 0o755 });
         }
         const started = Date.now();
         const result = await runScript(
@@ -136,6 +140,16 @@ async function testServerExitingEarlyStopsPolling() {
     assert.strictEqual(code, 0, `must never block session start. stderr: ${stderr}`);
     assert.ok(/exited/.test(stderr), `expected early-exit warning, got: ${stderr}`);
     assert.ok(elapsedMs < 5000, `should stop polling once the child is gone, took ${elapsedMs}ms`);
+}
+
+// An installed plugin is only its own folder. The hook used to try a Python in
+// a .venv and a server script in scripts/server, both two levels above its own
+// folder, where they exist only in a repository checkout.
+async function testNothingOutsideThePluginIsRun() {
+    const { code, stderr } = await runIsolated({}, {}, { '.venv/bin/python': '#!/bin/sh\nexit 1\n' });
+    assert.strictEqual(code, 0, `must never block session start. stderr: ${stderr}`);
+    assert.ok(!/spawned HTTP server/.test(stderr), `ran a file outside the plugin folder: ${stderr}`);
+    assert.ok(/could not spawn/.test(stderr), `expected install hint, got: ${stderr}`);
 }
 
 function getFreePort() {
@@ -177,6 +191,7 @@ async function run() {
     if (process.platform !== 'win32') { // the stubs are shell scripts
         results.push(await runTest('testServerExitingEarlyStopsPolling', testServerExitingEarlyStopsPolling));
         results.push(await runTest('testSpawnedServerBecomesHealthy', testSpawnedServerBecomesHealthy));
+        results.push(await runTest('testNothingOutsideThePluginIsRun', testNothingOutsideThePluginIsRun));
     }
     const passed = results.filter(Boolean).length;
     console.log(`${passed}/${results.length} tests passed`);
