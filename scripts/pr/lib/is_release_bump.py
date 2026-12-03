@@ -9,7 +9,9 @@ A change counts as a release bump when:
 - The only Python file changed is src/mcp_memory_service/_version.py
 - All other changed files are in the release workflow set: pyproject.toml,
   uv.lock, CHANGELOG.md, README.md, site/index.html,
-  claude-hooks/.claude-plugin/plugin.json, or a changelog.d/*.md fragment
+  claude-hooks/.claude-plugin/plugin.json, claude-hooks/.mcp.json (it pins the
+  MCP server to the release, see scripts/ci/check_plugin_mcp_pin.sh), or a
+  changelog.d/*.md fragment
   (collect_changelog.py merges them into CHANGELOG.md and deletes them, so a
   release necessarily deletes every fragment accumulated since the last one)
 
@@ -40,7 +42,8 @@ RELEASE_FILES = {
     "CHANGELOG.md",
     "README.md",
     "site/index.html",
-    "claude-hooks/.claude-plugin/plugin.json"
+    "claude-hooks/.claude-plugin/plugin.json",
+    "claude-hooks/.mcp.json",
 }
 
 VERSION_FILE = "src/mcp_memory_service/_version.py"

@@ -115,22 +115,15 @@ function spawnServer() {
     }
 
     try {
-        const pythonCandidates = [
-            process.env.MCP_MEMORY_PYTHON,
-            path.join(__dirname, '..', '..', '.venv', 'bin', 'python'),
-            'python3',
-            'python',
-        ].filter(Boolean);
-
-        const pythonInvocations = [
-            ['-m', 'mcp_memory_service.cli.main', 'server', '--http'],
-            [path.join(__dirname, '..', '..', 'scripts', 'server', 'run_http_server.py')],
-        ];
+        // Only commands the user has installed. An installed plugin is its own
+        // folder and nothing else, so no candidate may point outside it: a
+        // developer who wants the checkout's venv sets MCP_MEMORY_PYTHON.
+        const pythonCandidates = [process.env.MCP_MEMORY_PYTHON, 'python3', 'python'].filter(Boolean);
 
         const candidates = [
             // memory CLI entry point (installed by pip install mcp-memory-service)
             ['memory', ['server', '--http']],
-            ...pythonCandidates.flatMap((python) => pythonInvocations.map((args) => [python, args])),
+            ...pythonCandidates.map((python) => [python, ['-m', 'mcp_memory_service.cli.main', 'server', '--http']]),
         ];
 
         for (const [command, args] of candidates) {
