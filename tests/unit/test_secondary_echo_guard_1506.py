@@ -14,7 +14,9 @@ The forward is delayed by moving the hub's clock (D1 stamps and ``forwarded_at``
 not by sleeping.
 """
 
+import pathlib
 import shutil
+import sqlite3
 import tempfile
 import time as _time
 
@@ -55,6 +57,15 @@ async def hub(cloudflare_storage, d1):  # noqa: F811
     yield hub
     await hub.primary.close()
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+@pytest_asyncio.fixture
+async def other_hub(cloudflare_storage, tmp_path):  # noqa: F811
+    peer = _build_hub(tmp_path, cloudflare_storage)
+    await peer.primary.initialize()
+    peer.sync_service.drift_check_enabled = True
+    yield peer
+    await peer.primary.close()
 
 
 class _LaggedClock:
@@ -157,6 +168,100 @@ class _LaterClock(_LaggedClock):
 
 
 @pytest.mark.asyncio
+async def test_drift_push_before_forward_does_not_echo_on_pull(
+    hub, other_hub, spoke, d1, cloudflare_storage, monkeypatch  # noqa: F811
+):
+    memory = _memory("A spoke retagged this before the hub's periodic drift check.")
+    await _spoke_writes_reach_hub(spoke, hub, memory)
+    await forward_to_secondary(hub)
+    _hub_applies_spoke_log(spoke, other_hub)
+    edited_at = int(_time.time() + FORWARD_LAG / 2)
+    tags = ["spoke", "edited-before-forward"]
+    ok, msg = await spoke.update_memory_metadata(
+        memory.content_hash,
+        {
+            "tags": tags,
+            "updated_at": edited_at,
+            "updated_at_iso": _time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", _time.gmtime(edited_at)
+            ),
+        },
+        preserve_timestamps=False,
+    )
+    assert ok, msg
+    _hub_applies_spoke_log(spoke, hub)
+    seq = _hub_seq(hub)
+
+    # Drift writes the edit to D1 before the scheduled forward opens its window.
+    stats = await _pull(hub)
+    assert stats["synced"] == 1
+    operation = hub.sync_service.operation_queue.get_nowait()
+    with monkeypatch.context() as patch:
+        patch.setattr(cloudflare_module, "time", _LaggedClock())
+        patch.setattr(hybrid_module, "time", _LaggedClock())
+        await hub.sync_service._process_single_operation(operation)
+    remote = await cloudflare_storage.get_by_hash(memory.content_hash)
+    assert set(remote.tags) == set(tags)
+    await _forward_late(hub, monkeypatch)
+
+    # The other hub scanned after the edit was made but before D1 received it.
+    other_hub.sync_service.last_drift_check_time = edited_at + 1
+    peer_stats = await other_hub.sync_service._detect_and_sync_drift()
+    assert peer_stats["synced"] == 1
+    peer_memory = await other_hub.primary.get_by_hash(memory.content_hash)
+    assert set(peer_memory.tags) == set(tags)
+
+    stats = await _pull(hub)
+
+    assert stats["checked"] >= 1
+    assert _hub_seq(hub) == seq
+    assert remote.updated_at > edited_at + 1
+
+
+@pytest.mark.asyncio
+async def test_failed_drift_write_does_not_hide_a_later_peer_edit(
+    hub, spoke, d1, cloudflare_storage, monkeypatch  # noqa: F811
+):
+    memory = _memory("The hub loses its connection before sending a metadata update.")
+    await _spoke_writes_reach_hub(spoke, hub, memory)
+    await forward_to_secondary(hub)
+    edited_at = int(_time.time() + FORWARD_LAG / 2)
+    ok, msg = await spoke.update_memory_metadata(
+        memory.content_hash,
+        {"tags": ["local-edit"], "updated_at": edited_at},
+        preserve_timestamps=False,
+    )
+    assert ok, msg
+    _hub_applies_spoke_log(spoke, hub)
+    stats = await _pull(hub)
+    assert stats["synced"] == 1
+
+    async def unavailable(*args, **kwargs):
+        raise OSError("D1 unreachable")
+
+    operation = hub.sync_service.operation_queue.get_nowait()
+    with monkeypatch.context() as patch:
+        patch.setattr(cloudflare_storage, "_retry_request", unavailable)
+        patch.setattr(forwarder_module, "time", _LaggedClock())
+        patch.setattr(hybrid_module, "time", _LaggedClock())
+        with pytest.raises(Exception, match="D1 unreachable"):
+            await hub.sync_service._process_single_operation(operation)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloudflare_module, "time", _LaterClock())
+        ok, msg = await cloudflare_storage.update_memory_metadata(
+            memory.content_hash, {"tags": ["peer-edit"]}
+        )
+    assert ok, msg
+
+    stats = await _pull(hub)
+
+    assert stats["synced"] == 1
+    local = await hub.primary.get_by_hash(memory.content_hash)
+    assert local.tags == ["peer-edit"]
+
+
+@pytest.mark.asyncio
 async def test_outside_edit_on_the_secondary_after_a_forward_still_applies(
     hub, spoke, d1, cloudflare_storage, monkeypatch  # noqa: F811
 ):
@@ -226,8 +331,6 @@ async def test_delete_echo_is_recognised_after_a_crash_before_the_hub_recorded_i
 
 
 def test_a_busy_database_does_not_switch_the_guard_off(cloudflare_storage):  # noqa: F811
-    import sqlite3
-
     class _Busy:
         def execute(self, *args):
             raise sqlite3.OperationalError("database is locked")
@@ -240,9 +343,6 @@ def test_a_busy_database_does_not_switch_the_guard_off(cloudflare_storage):  # n
 
 
 def test_migration_024_gives_part_1_rows_a_window():
-    import pathlib
-    import sqlite3
-
     migrations = pathlib.Path(forwarder_module.__file__).parents[1] / "migrations"
     db = sqlite3.connect(":memory:")
     db.executescript((migrations / "023_add_secondary_forwarded.sql").read_text(encoding="utf-8"))
@@ -279,8 +379,6 @@ async def test_a_failure_to_open_the_window_counts_as_a_failed_forward(
 
 
 def test_a_stale_pending_forward_stops_silencing_its_hash():
-    import sqlite3
-
     db = sqlite3.connect(":memory:")
     db.execute(
         "CREATE TABLE secondary_forwarded (secondary_id TEXT, agent_id TEXT, event_id TEXT, "
@@ -359,8 +457,6 @@ async def test_delete_echo_is_recognised_when_a_retry_lands_after_the_pending_wi
 
 
 def test_a_pending_forward_is_bounded_by_its_latest_attempt():
-    import sqlite3
-
     db = sqlite3.connect(":memory:")
     db.execute(
         "CREATE TABLE secondary_forwarded (secondary_id TEXT, agent_id TEXT, event_id TEXT, "

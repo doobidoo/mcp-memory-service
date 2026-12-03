@@ -33,10 +33,11 @@ import weakref
 from typing import List, Dict, Any, Sequence, Set, Tuple, Optional
 from collections import deque
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from .base import MemoryStorage, recreate_kwargs
 from .sqlite_vec import SqliteVecMemoryStorage
+from .sync.forwarder import record_drift_edit
 from ..models.memory import Memory, MemoryQueryResult
 from ..compat import _sanitize_log_value
 
@@ -147,6 +148,7 @@ class SyncOperation:
     # secondary files it there too. None (an operation built without one) keeps the
     # previous call, which lands in the secondary's default store.
     store: Optional[str] = None
+    track_drift_edit: bool = False
 
     def __post_init__(self):
         if self.timestamp is None:
@@ -1307,10 +1309,24 @@ class BackgroundSyncService:
                 else:
                     normalized_updates = operation.updates
 
+                preserve_timestamps = operation.preserve_timestamps
+                if operation.track_drift_edit:
+                    # Give D1 a fresh arrival timestamp and record that exact value
+                    # before sending it, even if the acknowledgement is lost.
+                    stamp = time.time()
+                    record_drift_edit(
+                        self.primary, self.secondary, operation.content_hash, stamp
+                    )
+                    normalized_updates = {
+                        **normalized_updates,
+                        'updated_at': stamp,
+                        'updated_at_iso': datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                    }
+                    preserve_timestamps = False
                 success, message = await self.secondary.update_memory_metadata(
                     operation.content_hash,
                     normalized_updates,
-                    preserve_timestamps=operation.preserve_timestamps
+                    preserve_timestamps=preserve_timestamps,
                 )
                 if not success:
                     raise Exception(f"Update operation failed: {message}")
@@ -1543,7 +1559,7 @@ class BackgroundSyncService:
                                 logger.info("[DRY RUN] Would sync metadata from Cloudflare → local: %s", _sanitize_log_value(cf_memory.content_hash[:8]))
                                 stats['synced'] += 1
                         else:
-                            # Local is newer - update Cloudflare
+                            # Track the D1 write without hiding its arrival from peers.
                             if not dry_run:
                                 operation = SyncOperation(
                                     operation='update',
@@ -1552,7 +1568,8 @@ class BackgroundSyncService:
                                         'tags': local_memory.tags,
                                         'memory_type': local_memory.memory_type,
                                         'metadata': local_memory.metadata,
-                                    }
+                                    },
+                                    track_drift_edit=True,
                                 )
                                 await self.enqueue_operation(operation)
                                 stats['synced'] += 1

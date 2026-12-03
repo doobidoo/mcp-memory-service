@@ -25,6 +25,7 @@ import logging
 import sqlite3
 import time
 from typing import Any
+from uuid import uuid4
 
 from ..mixins.base import _sanitize_log_value
 from .apply import _sqlite, _sync_lock
@@ -49,7 +50,11 @@ def _row_store(conn, content_hash: str) -> str | None:
     return row[0] if row else None
 
 
-_ECHO_OPS = {"delete": ("delete",), "edit": ("create", "update", "update_metadata")}
+_DRIFT_EDIT = "drift_update"
+_ECHO_OPS = {
+    "delete": ("delete",),
+    "edit": ("create", "update", "update_metadata", _DRIFT_EDIT),
+}
 _ECHO_CHUNK = 500  # hashes per lookup, under SQLite's bound-parameter limit
 # How long an unacknowledged forward can still own a D1 stamp, counted from its latest
 # attempt. It covers a hub that died between the secondary's ack and its own record and
@@ -64,7 +69,7 @@ def forwarded_echoes(primary: Any, secondary: Any, stamps: dict[str, float], kin
     The pull sees a memory row or a tombstone, not an event, so it cannot tell a spoke
     edit the hub forwarded from an edit an outside machine made on D1. D1 stamps the
     forwarded write (``updated_at`` on a tag change, ``deleted_at`` on a delete) with
-    the hub's clock, inside the window ``SecondaryForwarder`` records around the call:
+    the hub's clock, inside the window recorded around the call:
     ``started_at`` before the secondary is called, ``forwarded_at`` after it
     acknowledged. A stamp inside that window was written by the forward. A forward
     still pending (``acked = 0``: in flight, or the hub died between the secondary's
@@ -97,18 +102,70 @@ def _echoes_in_chunk(conn, sid: str, ops: tuple[str, ...], chunk: list[str],
                      stamps: dict[str, float]) -> set[str]:
     """Hashes of one lookup chunk whose D1 stamp falls inside their forward window."""
     rows = conn.execute(
-        "SELECT content_hash, started_at, forwarded_at, acked FROM secondary_forwarded "
+        "SELECT content_hash, op, started_at, forwarded_at, acked FROM secondary_forwarded "
         f"WHERE secondary_id = ? AND op IN ({','.join('?' * len(ops))}) "
         f"AND content_hash IN ({','.join('?' * len(chunk))}) AND started_at IS NOT NULL",
         (sid, *ops, *chunk),
     ).fetchall()
-    return {h for h, started_at, forwarded_at, acked in rows
-            if started_at <= stamps[h] <= _window_end(forwarded_at, acked)}
+    # Drift writes match only the timestamp they sent, even without an ack.
+    return {
+        h for h, op, started_at, forwarded_at, acked in rows
+        if started_at <= stamps[h] <= (
+            started_at if op == _DRIFT_EDIT else _window_end(forwarded_at, acked)
+        )
+    }
 
 
 def _window_end(forwarded_at: float, acked: int) -> float:
     """Pending: ``forwarded_at`` is the latest attempt (see ``_begin``), padded by the window."""
     return forwarded_at if acked else forwarded_at + PENDING_ECHO_WINDOW
+
+
+def _record_write_window(
+    primary: Any,
+    secondary_id: str,
+    event: dict[str, Any],
+    *,
+    acked: bool,
+    stamp: float | None = None,
+) -> None:
+    """Retain the first attempt and use the latest attempt or acknowledgement as the end."""
+    now = time.time() if stamp is None else stamp
+    with _sync_lock(primary):
+        primary.conn.execute(
+            """
+            INSERT INTO secondary_forwarded
+                (secondary_id, agent_id, event_id, content_hash, op, forwarded_at,
+                 started_at, acked)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (secondary_id, agent_id, event_id) DO UPDATE SET
+                started_at = CASE WHEN excluded.acked THEN started_at
+                    ELSE MIN(COALESCE(started_at, excluded.started_at), excluded.started_at)
+                END,
+                forwarded_at = excluded.forwarded_at,
+                acked = excluded.acked
+            """,
+            (
+                secondary_id, event.get("agent_id") or "unknown", event["event_id"],
+                event["content_hash"], event["op"], now, now, acked,
+            ),
+        )
+        primary.conn.commit()
+
+
+def record_drift_edit(
+    primary: Any, secondary: Any, content_hash: str, stamp: float
+) -> None:
+    """Record the exact D1 timestamp before sending a drift edit."""
+    event = {
+        "agent_id": "hybrid-drift",
+        "event_id": uuid4().hex,
+        "content_hash": content_hash,
+        "op": _DRIFT_EDIT,
+    }
+    _record_write_window(
+        primary, secondary_id_for(secondary), event, acked=False, stamp=stamp
+    )
 
 
 class SecondaryForwarder:
@@ -224,44 +281,11 @@ class SecondaryForwarder:
         to this attempt: while the row is pending, ``forwarded_at`` is the time of the
         latest attempt, and the guard covers ``PENDING_ECHO_WINDOW`` after it.
         """
-        s = _sqlite(self.hybrid)
-        now = time.time()
-        with _sync_lock(self.hybrid):
-            s.conn.execute(
-                """
-                INSERT INTO secondary_forwarded
-                    (secondary_id, agent_id, event_id, content_hash, op, forwarded_at,
-                     started_at, acked)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0)
-                ON CONFLICT (secondary_id, agent_id, event_id) DO UPDATE SET
-                    started_at = MIN(COALESCE(started_at, excluded.started_at),
-                                     excluded.started_at),
-                    forwarded_at = excluded.forwarded_at,
-                    acked = 0
-                """,
-                (self.secondary_id, event.get("agent_id") or "unknown", event["event_id"],
-                 event["content_hash"], event["op"], now, now),
-            )
-            s.conn.commit()
+        _record_write_window(_sqlite(self.hybrid), self.secondary_id, event, acked=False)
 
     def _record(self, event: dict[str, Any]) -> None:
         """Remember which event put which (hash, op) on the secondary, and close its window."""
-        s = _sqlite(self.hybrid)
-        now = time.time()
-        with _sync_lock(self.hybrid):
-            s.conn.execute(
-                """
-                INSERT INTO secondary_forwarded
-                    (secondary_id, agent_id, event_id, content_hash, op, forwarded_at,
-                     started_at, acked)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-                ON CONFLICT (secondary_id, agent_id, event_id) DO UPDATE SET
-                    forwarded_at = excluded.forwarded_at, acked = 1
-                """,
-                (self.secondary_id, event.get("agent_id") or "unknown", event["event_id"],
-                 event["content_hash"], event["op"], now, now),
-            )
-            s.conn.commit()
+        _record_write_window(_sqlite(self.hybrid), self.secondary_id, event, acked=True)
 
 
 async def forward_to_secondary(hybrid: Any, limit: int = 100) -> PushResult | None:
