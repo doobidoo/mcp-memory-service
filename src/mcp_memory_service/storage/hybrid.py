@@ -34,9 +34,11 @@ from typing import List, Dict, Any, Sequence, Set, Tuple, Optional
 from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime
+from uuid import uuid4
 
 from .base import MemoryStorage, recreate_kwargs
 from .sqlite_vec import SqliteVecMemoryStorage
+from .sync.forwarder import drift_edit_window
 from ..models.memory import Memory, MemoryQueryResult
 from ..compat import _sanitize_log_value
 
@@ -147,6 +149,8 @@ class SyncOperation:
     # secondary files it there too. None (an operation built without one) keeps the
     # previous call, which lands in the secondary's default store.
     store: Optional[str] = None
+    # Keep the same echo window identity if a queued drift write is retried.
+    drift_write_id: Optional[str] = None
 
     def __post_init__(self):
         if self.timestamp is None:
@@ -1307,13 +1311,17 @@ class BackgroundSyncService:
                 else:
                     normalized_updates = operation.updates
 
-                success, message = await self.secondary.update_memory_metadata(
-                    operation.content_hash,
-                    normalized_updates,
-                    preserve_timestamps=operation.preserve_timestamps
-                )
-                if not success:
-                    raise Exception(f"Update operation failed: {message}")
+                with drift_edit_window(
+                    self.primary, self.secondary, operation.content_hash,
+                    operation.drift_write_id,
+                ):
+                    success, message = await self.secondary.update_memory_metadata(
+                        operation.content_hash,
+                        normalized_updates,
+                        preserve_timestamps=operation.preserve_timestamps,
+                    )
+                    if not success:
+                        raise Exception(f"Update operation failed: {message}")
 
             elif operation.operation == 'delete_by_timeframe':
                 if not getattr(self.secondary, 'supports_delete_operations', False):
@@ -1543,8 +1551,7 @@ class BackgroundSyncService:
                                 logger.info("[DRY RUN] Would sync metadata from Cloudflare → local: %s", _sanitize_log_value(cf_memory.content_hash[:8]))
                                 stats['synced'] += 1
                         else:
-                            # Copy the winning version's timestamp so this drift
-                            # write cannot come back as a newer Cloudflare edit.
+                            # Track the D1 write without hiding its arrival from peers.
                             if not dry_run:
                                 operation = SyncOperation(
                                     operation='update',
@@ -1553,10 +1560,8 @@ class BackgroundSyncService:
                                         'tags': local_memory.tags,
                                         'memory_type': local_memory.memory_type,
                                         'metadata': local_memory.metadata,
-                                        'updated_at': local_updated_at,
-                                        'updated_at_iso': local_memory.updated_at_iso,
                                     },
-                                    preserve_timestamps=False,
+                                    drift_write_id=uuid4().hex,
                                 )
                                 await self.enqueue_operation(operation)
                                 stats['synced'] += 1

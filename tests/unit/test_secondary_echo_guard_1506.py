@@ -59,6 +59,15 @@ async def hub(cloudflare_storage, d1):  # noqa: F811
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+@pytest_asyncio.fixture
+async def other_hub(cloudflare_storage, tmp_path):  # noqa: F811
+    peer = _build_hub(tmp_path, cloudflare_storage)
+    await peer.primary.initialize()
+    peer.sync_service.drift_check_enabled = True
+    yield peer
+    await peer.primary.close()
+
+
 class _LaggedClock:
     """Stands in for the ``time`` module inside cloudflare.py: D1 stamps a later time."""
 
@@ -160,11 +169,12 @@ class _LaterClock(_LaggedClock):
 
 @pytest.mark.asyncio
 async def test_drift_push_before_forward_does_not_echo_on_pull(
-    hub, spoke, d1, cloudflare_storage, monkeypatch  # noqa: F811
+    hub, other_hub, spoke, d1, cloudflare_storage, monkeypatch  # noqa: F811
 ):
     memory = _memory("A spoke retagged this before the hub's periodic drift check.")
     await _spoke_writes_reach_hub(spoke, hub, memory)
     await forward_to_secondary(hub)
+    _hub_applies_spoke_log(spoke, other_hub)
     edited_at = int(_time.time() + FORWARD_LAG / 2)
     tags = ["spoke", "edited-before-forward"]
     ok, msg = await spoke.update_memory_metadata(
@@ -188,16 +198,24 @@ async def test_drift_push_before_forward_does_not_echo_on_pull(
     operation = hub.sync_service.operation_queue.get_nowait()
     with monkeypatch.context() as patch:
         patch.setattr(cloudflare_module, "time", _LaggedClock())
+        patch.setattr(forwarder_module, "time", _LaggedClock())
         await hub.sync_service._process_single_operation(operation)
     remote = await cloudflare_storage.get_by_hash(memory.content_hash)
     assert set(remote.tags) == set(tags)
     await _forward_late(hub, monkeypatch)
 
+    # The other hub scanned after the edit was made but before D1 received it.
+    other_hub.sync_service.last_drift_check_time = edited_at + 1
+    peer_stats = await other_hub.sync_service._detect_and_sync_drift()
+    assert peer_stats["synced"] == 1
+    peer_memory = await other_hub.primary.get_by_hash(memory.content_hash)
+    assert set(peer_memory.tags) == set(tags)
+
     stats = await _pull(hub)
 
     assert stats["checked"] >= 1
     assert _hub_seq(hub) == seq
-    assert remote.updated_at == edited_at
+    assert remote.updated_at > edited_at + 1
 
 
 @pytest.mark.asyncio
