@@ -950,17 +950,24 @@ async def get_top_tags_report(
         tag_data.sort(key=lambda x: x["count"], reverse=True)
         tag_data = tag_data[:limit]
 
-        # Calculate co-occurrence (simplified)
-        # In a real implementation, this would analyze memory-tag relationships
+        # Count how often each pair of tags is stored on the same memory.
+        pair_counts: Dict[str, Counter] = {}
+        for memory in memories:
+            memory_tags = {tag for tag in (memory.tags or []) if tag}
+            for tag in memory_tags:
+                pair_counts.setdefault(tag, Counter()).update(memory_tags - {tag})
+
         enhanced_tags = []
         for tag_item in tag_data:
             percentage = (tag_item["count"] / total_memories * 100) if total_memories > 0 else 0
 
-            # Placeholder co-occurrence data
-            # Real implementation would query the storage for tag co-occurrence
+            # strength: share of this tag's memories that also carry the other tag
             co_occurring = [
-                {"tag": "related-tag-1", "count": 5, "strength": 0.8},
-                {"tag": "related-tag-2", "count": 3, "strength": 0.6}
+                {"tag": other, "count": count, "strength": round(count / tag_item["count"], 2)}
+                for other, count in sorted(
+                    pair_counts.get(tag_item["tag"], Counter()).items(),
+                    key=lambda item: (-item[1], item[0]),
+                )[:5]
             ]
 
             enhanced_tags.append(TopTagsReport(
