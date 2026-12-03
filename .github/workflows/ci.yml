@@ -126,6 +126,11 @@ jobs:
     # users. Missed manually in v11.6.0 (issue #170).
     - name: Check Claude Code plugin manifest version
       run: bash scripts/ci/check_plugin_version.sh
+    # claude-hooks/.mcp.json pins the MCP server to an exact version, because the
+    # Claude plugin directory refuses an unpinned uvx launcher. Fails when a
+    # release bumps _version.py and leaves the pin behind.
+    - name: Check plugin MCP server pin matches the service version
+      run: bash scripts/ci/check_plugin_mcp_pin.sh
 
   hooks-config-secrets:
     runs-on: ubuntu-latest
