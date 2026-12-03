@@ -33,12 +33,11 @@ import weakref
 from typing import List, Dict, Any, Sequence, Set, Tuple, Optional
 from collections import deque
 from dataclasses import dataclass
-from datetime import date, datetime
-from uuid import uuid4
+from datetime import date, datetime, timezone
 
 from .base import MemoryStorage, recreate_kwargs
 from .sqlite_vec import SqliteVecMemoryStorage
-from .sync.forwarder import drift_edit_window
+from .sync.forwarder import record_drift_edit
 from ..models.memory import Memory, MemoryQueryResult
 from ..compat import _sanitize_log_value
 
@@ -149,8 +148,7 @@ class SyncOperation:
     # secondary files it there too. None (an operation built without one) keeps the
     # previous call, which lands in the secondary's default store.
     store: Optional[str] = None
-    # Keep the same echo window identity if a queued drift write is retried.
-    drift_write_id: Optional[str] = None
+    track_drift_edit: bool = False
 
     def __post_init__(self):
         if self.timestamp is None:
@@ -1311,17 +1309,27 @@ class BackgroundSyncService:
                 else:
                     normalized_updates = operation.updates
 
-                with drift_edit_window(
-                    self.primary, self.secondary, operation.content_hash,
-                    operation.drift_write_id,
-                ):
-                    success, message = await self.secondary.update_memory_metadata(
-                        operation.content_hash,
-                        normalized_updates,
-                        preserve_timestamps=operation.preserve_timestamps,
+                preserve_timestamps = operation.preserve_timestamps
+                if operation.track_drift_edit:
+                    # Give D1 a fresh arrival timestamp and record that exact value
+                    # before sending it, even if the acknowledgement is lost.
+                    stamp = time.time()
+                    record_drift_edit(
+                        self.primary, self.secondary, operation.content_hash, stamp
                     )
-                    if not success:
-                        raise Exception(f"Update operation failed: {message}")
+                    normalized_updates = {
+                        **normalized_updates,
+                        'updated_at': stamp,
+                        'updated_at_iso': datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                    }
+                    preserve_timestamps = False
+                success, message = await self.secondary.update_memory_metadata(
+                    operation.content_hash,
+                    normalized_updates,
+                    preserve_timestamps=preserve_timestamps,
+                )
+                if not success:
+                    raise Exception(f"Update operation failed: {message}")
 
             elif operation.operation == 'delete_by_timeframe':
                 if not getattr(self.secondary, 'supports_delete_operations', False):
@@ -1561,7 +1569,7 @@ class BackgroundSyncService:
                                         'memory_type': local_memory.memory_type,
                                         'metadata': local_memory.metadata,
                                     },
-                                    drift_write_id=uuid4().hex,
+                                    track_drift_edit=True,
                                 )
                                 await self.enqueue_operation(operation)
                                 stats['synced'] += 1

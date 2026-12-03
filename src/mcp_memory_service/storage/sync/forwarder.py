@@ -24,8 +24,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any
+from uuid import uuid4
 
 from ..mixins.base import _sanitize_log_value
 from .apply import _sqlite, _sync_lock
@@ -50,7 +50,11 @@ def _row_store(conn, content_hash: str) -> str | None:
     return row[0] if row else None
 
 
-_ECHO_OPS = {"delete": ("delete",), "edit": ("create", "update", "update_metadata")}
+_DRIFT_EDIT = "drift_update"
+_ECHO_OPS = {
+    "delete": ("delete",),
+    "edit": ("create", "update", "update_metadata", _DRIFT_EDIT),
+}
 _ECHO_CHUNK = 500  # hashes per lookup, under SQLite's bound-parameter limit
 # How long an unacknowledged forward can still own a D1 stamp, counted from its latest
 # attempt. It covers a hub that died between the secondary's ack and its own record and
@@ -98,13 +102,18 @@ def _echoes_in_chunk(conn, sid: str, ops: tuple[str, ...], chunk: list[str],
                      stamps: dict[str, float]) -> set[str]:
     """Hashes of one lookup chunk whose D1 stamp falls inside their forward window."""
     rows = conn.execute(
-        "SELECT content_hash, started_at, forwarded_at, acked FROM secondary_forwarded "
+        "SELECT content_hash, op, started_at, forwarded_at, acked FROM secondary_forwarded "
         f"WHERE secondary_id = ? AND op IN ({','.join('?' * len(ops))}) "
         f"AND content_hash IN ({','.join('?' * len(chunk))}) AND started_at IS NOT NULL",
         (sid, *ops, *chunk),
     ).fetchall()
-    return {h for h, started_at, forwarded_at, acked in rows
-            if started_at <= stamps[h] <= _window_end(forwarded_at, acked)}
+    # Drift writes match only the timestamp they sent, even without an ack.
+    return {
+        h for h, op, started_at, forwarded_at, acked in rows
+        if started_at <= stamps[h] <= (
+            started_at if op == _DRIFT_EDIT else _window_end(forwarded_at, acked)
+        )
+    }
 
 
 def _window_end(forwarded_at: float, acked: int) -> float:
@@ -113,10 +122,15 @@ def _window_end(forwarded_at: float, acked: int) -> float:
 
 
 def _record_write_window(
-    primary: Any, secondary_id: str, event: dict[str, Any], *, acked: bool
+    primary: Any,
+    secondary_id: str,
+    event: dict[str, Any],
+    *,
+    acked: bool,
+    stamp: float | None = None,
 ) -> None:
     """Retain the first attempt and use the latest attempt or acknowledgement as the end."""
-    now = time.time()
+    now = time.time() if stamp is None else stamp
     with _sync_lock(primary):
         primary.conn.execute(
             """
@@ -139,24 +153,19 @@ def _record_write_window(
         primary.conn.commit()
 
 
-@contextmanager
-def drift_edit_window(
-    primary: Any, secondary: Any, content_hash: str, write_id: str | None
-) -> Iterator[None]:
-    """Track a queued drift write without adding an event to the sync log."""
-    if write_id is None:
-        yield
-        return
-    secondary_id = secondary_id_for(secondary)
+def record_drift_edit(
+    primary: Any, secondary: Any, content_hash: str, stamp: float
+) -> None:
+    """Record the exact D1 timestamp before sending a drift edit."""
     event = {
         "agent_id": "hybrid-drift",
-        "event_id": write_id,
+        "event_id": uuid4().hex,
         "content_hash": content_hash,
-        "op": "update_metadata",
+        "op": _DRIFT_EDIT,
     }
-    _record_write_window(primary, secondary_id, event, acked=False)
-    yield
-    _record_write_window(primary, secondary_id, event, acked=True)
+    _record_write_window(
+        primary, secondary_id_for(secondary), event, acked=False, stamp=stamp
+    )
 
 
 class SecondaryForwarder:

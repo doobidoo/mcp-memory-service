@@ -198,7 +198,7 @@ async def test_drift_push_before_forward_does_not_echo_on_pull(
     operation = hub.sync_service.operation_queue.get_nowait()
     with monkeypatch.context() as patch:
         patch.setattr(cloudflare_module, "time", _LaggedClock())
-        patch.setattr(forwarder_module, "time", _LaggedClock())
+        patch.setattr(hybrid_module, "time", _LaggedClock())
         await hub.sync_service._process_single_operation(operation)
     remote = await cloudflare_storage.get_by_hash(memory.content_hash)
     assert set(remote.tags) == set(tags)
@@ -216,6 +216,49 @@ async def test_drift_push_before_forward_does_not_echo_on_pull(
     assert stats["checked"] >= 1
     assert _hub_seq(hub) == seq
     assert remote.updated_at > edited_at + 1
+
+
+@pytest.mark.asyncio
+async def test_failed_drift_write_does_not_hide_a_later_peer_edit(
+    hub, spoke, d1, cloudflare_storage, monkeypatch  # noqa: F811
+):
+    memory = _memory("The hub loses its connection before sending a metadata update.")
+    await _spoke_writes_reach_hub(spoke, hub, memory)
+    await forward_to_secondary(hub)
+    edited_at = int(_time.time() + FORWARD_LAG / 2)
+    ok, msg = await spoke.update_memory_metadata(
+        memory.content_hash,
+        {"tags": ["local-edit"], "updated_at": edited_at},
+        preserve_timestamps=False,
+    )
+    assert ok, msg
+    _hub_applies_spoke_log(spoke, hub)
+    stats = await _pull(hub)
+    assert stats["synced"] == 1
+
+    async def unavailable(*args, **kwargs):
+        raise OSError("D1 unreachable")
+
+    operation = hub.sync_service.operation_queue.get_nowait()
+    with monkeypatch.context() as patch:
+        patch.setattr(cloudflare_storage, "_retry_request", unavailable)
+        patch.setattr(forwarder_module, "time", _LaggedClock())
+        patch.setattr(hybrid_module, "time", _LaggedClock())
+        with pytest.raises(Exception, match="D1 unreachable"):
+            await hub.sync_service._process_single_operation(operation)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloudflare_module, "time", _LaterClock())
+        ok, msg = await cloudflare_storage.update_memory_metadata(
+            memory.content_hash, {"tags": ["peer-edit"]}
+        )
+    assert ok, msg
+
+    stats = await _pull(hub)
+
+    assert stats["synced"] == 1
+    local = await hub.primary.get_by_hash(memory.content_hash)
+    assert local.tags == ["peer-edit"]
 
 
 @pytest.mark.asyncio
