@@ -14,7 +14,9 @@ The forward is delayed by moving the hub's clock (D1 stamps and ``forwarded_at``
 not by sleeping.
 """
 
+import pathlib
 import shutil
+import sqlite3
 import tempfile
 import time as _time
 
@@ -157,6 +159,48 @@ class _LaterClock(_LaggedClock):
 
 
 @pytest.mark.asyncio
+async def test_drift_push_before_forward_does_not_echo_on_pull(
+    hub, spoke, d1, cloudflare_storage, monkeypatch  # noqa: F811
+):
+    memory = _memory("A spoke retagged this before the hub's periodic drift check.")
+    await _spoke_writes_reach_hub(spoke, hub, memory)
+    await forward_to_secondary(hub)
+    edited_at = int(_time.time() + FORWARD_LAG / 2)
+    tags = ["spoke", "edited-before-forward"]
+    ok, msg = await spoke.update_memory_metadata(
+        memory.content_hash,
+        {
+            "tags": tags,
+            "updated_at": edited_at,
+            "updated_at_iso": _time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", _time.gmtime(edited_at)
+            ),
+        },
+        preserve_timestamps=False,
+    )
+    assert ok, msg
+    _hub_applies_spoke_log(spoke, hub)
+    seq = _hub_seq(hub)
+
+    # Drift writes the edit to D1 before the scheduled forward opens its window.
+    stats = await _pull(hub)
+    assert stats["synced"] == 1
+    operation = hub.sync_service.operation_queue.get_nowait()
+    with monkeypatch.context() as patch:
+        patch.setattr(cloudflare_module, "time", _LaggedClock())
+        await hub.sync_service._process_single_operation(operation)
+    remote = await cloudflare_storage.get_by_hash(memory.content_hash)
+    assert set(remote.tags) == set(tags)
+    await _forward_late(hub, monkeypatch)
+
+    stats = await _pull(hub)
+
+    assert stats["checked"] >= 1
+    assert _hub_seq(hub) == seq
+    assert remote.updated_at == edited_at
+
+
+@pytest.mark.asyncio
 async def test_outside_edit_on_the_secondary_after_a_forward_still_applies(
     hub, spoke, d1, cloudflare_storage, monkeypatch  # noqa: F811
 ):
@@ -226,8 +270,6 @@ async def test_delete_echo_is_recognised_after_a_crash_before_the_hub_recorded_i
 
 
 def test_a_busy_database_does_not_switch_the_guard_off(cloudflare_storage):  # noqa: F811
-    import sqlite3
-
     class _Busy:
         def execute(self, *args):
             raise sqlite3.OperationalError("database is locked")
@@ -240,9 +282,6 @@ def test_a_busy_database_does_not_switch_the_guard_off(cloudflare_storage):  # n
 
 
 def test_migration_024_gives_part_1_rows_a_window():
-    import pathlib
-    import sqlite3
-
     migrations = pathlib.Path(forwarder_module.__file__).parents[1] / "migrations"
     db = sqlite3.connect(":memory:")
     db.executescript((migrations / "023_add_secondary_forwarded.sql").read_text(encoding="utf-8"))
@@ -279,8 +318,6 @@ async def test_a_failure_to_open_the_window_counts_as_a_failed_forward(
 
 
 def test_a_stale_pending_forward_stops_silencing_its_hash():
-    import sqlite3
-
     db = sqlite3.connect(":memory:")
     db.execute(
         "CREATE TABLE secondary_forwarded (secondary_id TEXT, agent_id TEXT, event_id TEXT, "
@@ -359,8 +396,6 @@ async def test_delete_echo_is_recognised_when_a_retry_lands_after_the_pending_wi
 
 
 def test_a_pending_forward_is_bounded_by_its_latest_attempt():
-    import sqlite3
-
     db = sqlite3.connect(":memory:")
     db.execute(
         "CREATE TABLE secondary_forwarded (secondary_id TEXT, agent_id TEXT, event_id TEXT, "

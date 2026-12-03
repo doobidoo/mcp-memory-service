@@ -1,0 +1,1 @@
+- **Prevent duplicate metadata edits after hybrid drift reconciliation (#1506).** When a hub copies a newer SQLite edit to Cloudflare before the scheduled forwarder runs, it now carries the SQLite timestamp. The next pull no longer sees the hub's own write as a newer edit.

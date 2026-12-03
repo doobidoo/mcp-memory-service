@@ -1543,7 +1543,8 @@ class BackgroundSyncService:
                                 logger.info("[DRY RUN] Would sync metadata from Cloudflare → local: %s", _sanitize_log_value(cf_memory.content_hash[:8]))
                                 stats['synced'] += 1
                         else:
-                            # Local is newer - update Cloudflare
+                            # Copy the winning version's timestamp so this drift
+                            # write cannot come back as a newer Cloudflare edit.
                             if not dry_run:
                                 operation = SyncOperation(
                                     operation='update',
@@ -1552,7 +1553,10 @@ class BackgroundSyncService:
                                         'tags': local_memory.tags,
                                         'memory_type': local_memory.memory_type,
                                         'metadata': local_memory.metadata,
-                                    }
+                                        'updated_at': local_updated_at,
+                                        'updated_at_iso': local_memory.updated_at_iso,
+                                    },
+                                    preserve_timestamps=False,
                                 )
                                 await self.enqueue_operation(operation)
                                 stats['synced'] += 1
