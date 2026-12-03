@@ -141,6 +141,38 @@ async def test_forwarded_edit_is_not_applied_again_on_pull(hub, spoke, d1, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("purge_local_tombstone", [False, True])
+async def test_drift_preserves_a_spoke_delete_until_it_reaches_d1(
+    hub, spoke, d1, purge_local_tombstone  # noqa: F811
+):
+    memory = _memory("A spoke deleted this while the secondary still had a live copy.")
+    content_hash = memory.content_hash
+    await _spoke_writes_reach_hub(spoke, hub, memory)
+    await forward_to_secondary(hub)
+    ok, msg = await spoke.delete(content_hash)
+    assert ok, msg
+    _hub_applies_spoke_log(spoke, hub)
+    if purge_local_tombstone:
+        assert await hub.primary.purge_deleted(older_than_days=0) == 1
+    seq = _hub_seq(hub)
+    assert d1.row(content_hash)["deleted_at"] is None
+
+    hub.sync_service.last_drift_check_time = _time.time() - 3600
+    stats = await hub.sync_service._detect_and_sync_drift()
+
+    assert stats["checked"] == 1
+    assert stats["synced"] == 0
+    assert await hub.primary.get_by_hash(content_hash) is None
+    assert _hub_seq(hub) == seq
+
+    result = await forward_to_secondary(hub)
+
+    assert result.events_pushed == 1
+    assert result.events_failed == 0
+    assert d1.row(content_hash)["deleted_at"] is not None
+
+
+@pytest.mark.asyncio
 async def test_forwarded_delete_is_not_applied_again_on_pull(hub, spoke, d1, monkeypatch):  # noqa: F811
     memory = _memory("A spoke deleted this and wrote it again before the hub forwarded the delete.")
     await _spoke_writes_reach_hub(spoke, hub, memory)

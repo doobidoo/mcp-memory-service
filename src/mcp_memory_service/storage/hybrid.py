@@ -1505,11 +1505,20 @@ class BackgroundSyncService:
                     local_memory = await self.primary.get_by_hash(cf_memory.content_hash)
 
                     if not local_memory:
+                        # A spoke delete can reach SQLite before the forwarder
+                        # tombstones the still-live D1 copy.
+                        state = await self.primary.get_sync_state_for_hash(cf_memory.content_hash)
+                        if state is not None:
+                            continue
+
                         # Memory missing locally - sync it
                         stats['drift_detected'] += 1
                         logger.debug("Memory %s missing locally, syncing...", _sanitize_log_value(cf_memory.content_hash[:8]))
                         if not dry_run:
-                            success, _ = await self.primary.store(cf_memory, skip_semantic_dedup=True)
+                            # Respect recorded deletes even after a tombstone purge.
+                            success, _ = await self.primary.store(
+                                cf_memory, skip_semantic_dedup=True, recreate=False
+                            )
                             if success:
                                 stats['synced'] += 1
                         else:
