@@ -250,3 +250,39 @@ class TestBrowserReachability:
     def test_explicit_wildcard_does_not_open_unauthenticated_server(self, so, monkeypatch):
         monkeypatch.setenv("MCP_CORS_ORIGINS", "*")
         assert so._mcp_preflight_headers("https://evil.example") == {}
+
+
+
+class TestFastMCPEntryPointRebinding:
+    """GHSA-w5c8-7f4v-22fv: the SDK checks Host and Origin on its own only when
+    the bind host is literally 127.0.0.1, localhost or ::1. The bind guard lets
+    every 127/8 address through, so `MCP_HTTP_HOST=127.0.0.2` served the
+    unauthenticated tool surface to a DNS-rebinding page."""
+
+    _validate = TestBrowserReachability._validate
+
+    @pytest.fixture
+    def settings(self):
+        mcp_server = pytest.importorskip("mcp_memory_service.mcp_server")
+        return mcp_server._create_mcp("127.0.0.2", 8000).settings.transport_security
+
+    @pytest.mark.asyncio
+    async def test_loopback_alias_rejects_rebinding_host(self, settings):
+        assert await self._validate(settings, "evil.example:8000") == 421
+
+    @pytest.mark.asyncio
+    async def test_loopback_alias_rejects_foreign_origin(self, settings):
+        assert await self._validate(settings, "127.0.0.2:8000", "http://evil.example") == 403
+
+    @pytest.mark.asyncio
+    async def test_loopback_alias_serves_local_clients(self, settings):
+        assert await self._validate(settings, "127.0.0.2:8000") == 200
+        assert await self._validate(settings, "127.0.0.2:8000", "http://127.0.0.2:8000") == 200
+        assert await self._validate(settings, "localhost:8000", "http://localhost:6274") == 200
+
+    def test_module_server_is_built_the_same_way(self):
+        """The served object must come from the checked factory, not a second constructor call."""
+        mcp_server = pytest.importorskip("mcp_memory_service.mcp_server")
+        security = mcp_server.mcp.settings.transport_security
+        assert security.enable_dns_rebinding_protection is True
+        assert f"{mcp_server.HTTP_HOST}:*" in security.allowed_hosts

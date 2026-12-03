@@ -1846,11 +1846,25 @@ async def _finish_memory_search(
     )]
 
 
+def _normalize_update_fields(updates: dict) -> None:
+    """Normalize the caller's tags and memory_type in place.
+
+    The type gets the ontology coercion a store applies. The in-place update
+    used to hand any string to storage as the type (GHSA-6wcg-fr6r-q2m5).
+    Storage itself must not coerce: sync replays types through the same call,
+    and a node that lacks a custom type has to keep it.
+    """
+    from ...models.ontology import coerce_memory_type  # inline import: matches the handlers' lazy service imports
+    from ...services.memory_service import normalize_tags  # inline import: matches the handlers' lazy service imports
+    if "tags" in updates:
+        updates["tags"] = normalize_tags(updates["tags"])
+    if "memory_type" in updates:
+        updates["memory_type"] = coerce_memory_type(updates["memory_type"])
+
+
 async def handle_update_memory_metadata(server, arguments: dict) -> List[types.TextContent]:
     """Handle memory metadata update requests."""
     try:
-        from ...services.memory_service import normalize_tags
-
         content_hash = arguments.get("content_hash")
         updates = arguments.get("updates")
         preserve_timestamps = arguments.get("preserve_timestamps", True)
@@ -1864,9 +1878,7 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
         if not isinstance(updates, dict):
             return [types.TextContent(type="text", text="Error: updates must be a dictionary")]
 
-        # Normalize tags if present in updates
-        if "tags" in updates:
-            updates["tags"] = normalize_tags(updates["tags"])
+        _normalize_update_fields(updates)
 
         # Initialize storage lazily when needed
         storage = await server._ensure_storage_initialized()

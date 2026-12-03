@@ -1798,3 +1798,26 @@ def test_editing_a_later_chunk_does_not_take_over_the_family(
     owner_after = next(m for m in listed() if m["content_hash"] == owner_hash)
     assert list(owner_after["metadata"][SPLIT_CHUNKS_KEY]) == ledger_before
     assert list(owner_after.get("tags") or []) == tags_before
+
+
+def test_metadata_only_update_coerces_unknown_memory_type(test_app):
+    """A type sent without content goes through the ontology like one sent on store.
+
+    The metadata-only branch stored any string as the type, markup included,
+    and the dashboard rendered it (GHSA-6wcg-fr6r-q2m5).
+    """
+    stored = test_app.post(
+        "/api/memories", json={"content": "Type goes through the ontology", "memory_type": "decision"}
+    )
+    content_hash = stored.json()["content_hash"]
+
+    response = test_app.put(
+        f"/api/memories/{content_hash}", json={"memory_type": "<img src=x onerror=alert(1)>"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["memory"]["memory_type"] == "observation"
+    assert test_app.get(f"/api/memories/{content_hash}").json()["memory_type"] == "observation"
+
+    test_app.put(f"/api/memories/{content_hash}", json={"memory_type": "decision"})
+    assert test_app.get(f"/api/memories/{content_hash}").json()["memory_type"] == "decision"

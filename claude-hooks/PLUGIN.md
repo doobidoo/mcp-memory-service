@@ -16,10 +16,43 @@ Claude Code registers the MCP server (`.mcp.json`) and the hook wiring
 (`.claude-plugin/hooks.json`) automatically. Updates come via `git pull`
 on the marketplace entry.
 
+## Requirements
+
+The plugin has two halves, and they are started differently:
+
+| Half | What starts it | What you need |
+|------|----------------|---------------|
+| MCP server (the memory tools) | Claude Code, via `uvx --from "mcp-memory-service[sqlite]" memory server` | [uv](https://docs.astral.sh/uv/) on the PATH Claude Code runs with |
+| HTTP server (used by the hooks) | `scripts/ensure-server.js` on SessionStart | `pip install mcp-memory-service`, see [Server lifecycle](#server-lifecycle) |
+
+`uvx` fetches the package into its own environment, so the MCP half needs no
+Python setup. The two halves are installed separately and share one database:
+keep them on the same version.
+
+The first start downloads the package and the embedding model. Claude Code
+gives an MCP server 30 seconds to start (`MCP_TIMEOUT`, in milliseconds), and
+on a slow connection the first start can take longer than that. If the
+`memory` server shows as failed in the first session, select **Reconnect** in
+`/mcp`; later starts take a second or two.
+
+### Storage backend
+
+The MCP server uses the default local backend (`sqlite_vec`). The plugin no
+longer sets `MCP_MEMORY_STORAGE_BACKEND=hybrid`: that made the server exit at
+startup on every machine without Cloudflare credentials. To use the hybrid
+backend, set `MCP_MEMORY_STORAGE_BACKEND=hybrid` and the `CLOUDFLARE_*`
+variables in the environment Claude Code runs in, or in a `.env` file the
+service finds.
+
 ## Configuration
 
-The plugin reads `~/.claude/hooks/config.json`. If that file does not
-exist, copy `config.template.json` from this directory:
+The config file is optional: without `~/.claude/hooks/config.json` the plugin
+uses the `config.json` bundled with it, which points at
+`http://127.0.0.1:8000`.
+
+If your server requires an API key, runs elsewhere, or you want to tune the
+hooks, create your own copy. It takes precedence over the bundled one and
+survives plugin upgrades:
 
 ```
 mkdir -p ~/.claude/hooks
@@ -27,7 +60,7 @@ cp ~/.claude/plugins/marketplaces/doobidoo/mcp-memory-service/claude-hooks/confi
    ~/.claude/hooks/config.json
 ```
 
-Then edit `~/.claude/hooks/config.json` — at minimum set
+Then edit `~/.claude/hooks/config.json` and set
 `memoryService.http.endpoint` and `memoryService.http.apiKey`.
 
 ## Server lifecycle
@@ -85,11 +118,13 @@ This removes hooks and MCP server registration. It does not delete
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Hooks run twice | Both installer and plugin active | Remove installer hook entries from `~/.claude/settings.json` |
+| The `memory` MCP server fails to start | `uvx` is not on the PATH Claude Code runs with, or the first start ran into the 30-second startup timeout | Install [uv](https://docs.astral.sh/uv/); select **Reconnect** in `/mcp`; raise `MCP_TIMEOUT` if the first start keeps timing out |
 | `ensure-server.js` warns "could not spawn" | `mcp-memory-service` not pip-installed, no `memory` on PATH, no Python available | `pip install mcp-memory-service`, or set `MCP_MEMORY_PYTHON` to a Python with the package installed |
+| `ensure-server.js` warns "server process exited" | A Python was found, but it does not have `mcp-memory-service` installed, or the server failed on startup | Check `~/.mcp-memory-service/http.log`; `pip install mcp-memory-service`, or set `MCP_MEMORY_PYTHON` |
 | Writes silently fail | API key missing | Set `memoryService.http.apiKey` in `~/.claude/hooks/config.json` |
 | Server starts but never becomes healthy | Port collision | Check `~/.mcp-memory-service/http.log`, change port in `.env` |
 
 ## Status
 
-v1.0.0 is **experimental**. Please file issues at
+The plugin is **experimental**. Please file issues at
 https://github.com/doobidoo/mcp-memory-service/issues with the `plugin` label.

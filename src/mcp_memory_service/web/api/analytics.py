@@ -580,6 +580,10 @@ async def get_tag_usage_analytics(
     """
     try:
         memories = await storage.get_all_memories(store=resolve_store(store))
+        days = {"week": 7, "month": 30}.get(period)
+        if days is not None:
+            cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+            memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
         tag_counter = Counter(tag for memory in memories for tag in (memory.tags or []) if tag)
         tag_data = [{"tag": tag, "count": count} for tag, count in tag_counter.items()]
         total_memories = len(memories)
@@ -865,14 +869,15 @@ async def get_activity_heatmap(
         # Create heatmap data
         heatmap_data = []
         total_days = 0
-        max_count = 0
+        # Levels are relative to the busiest day of the whole window, so the
+        # maximum has to be known before the first day is graded.
+        max_count = max(date_counts.values(), default=0)
 
         current_date = start_date
         while current_date <= end_date:
             count = date_counts.get(current_date, 0)
             if count > 0:
                 total_days += 1
-            max_count = max(max_count, count)
 
             # Calculate activity level (0-4)
             if count == 0:

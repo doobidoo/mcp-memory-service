@@ -33,10 +33,11 @@ import weakref
 from typing import List, Dict, Any, Sequence, Set, Tuple, Optional
 from collections import deque
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from .base import MemoryStorage, recreate_kwargs
 from .sqlite_vec import SqliteVecMemoryStorage
+from .sync.forwarder import record_drift_edit
 from ..models.memory import Memory, MemoryQueryResult
 from ..compat import _sanitize_log_value
 
@@ -147,6 +148,7 @@ class SyncOperation:
     # secondary files it there too. None (an operation built without one) keeps the
     # previous call, which lands in the secondary's default store.
     store: Optional[str] = None
+    track_drift_edit: bool = False
 
     def __post_init__(self):
         if self.timestamp is None:
@@ -357,6 +359,21 @@ async def _fetch_secondary_sync_state(secondary) -> Optional[Dict[str, Any]]:
             return None
 
     return {"live_hashes": live_hashes, "tombstones": tombstones}
+
+
+def _without_forwarded_echoes(primary, secondary, tombstones: Dict[str, float]) -> Dict[str, float]:
+    """Drop the tombstones a hybrid hub wrote on its secondary by forwarding a delete (#1506).
+
+    D1 stamps a forwarded delete with the time of the forward, which can be later than a
+    re-create the hub applied since; applying that tombstone would delete the live row.
+    """
+    from .sync.forwarder import forwarded_echoes
+
+    echoes = forwarded_echoes(primary, secondary, tombstones, "delete")
+    if not echoes:
+        return tombstones
+    logger.debug("Skipping %s tombstones the hub forwarded itself", len(echoes))
+    return {h: t for h, t in tombstones.items() if h not in echoes}
 
 
 async def _reconcile_remote_tombstones(
@@ -718,7 +735,9 @@ class BackgroundSyncService:
             remote_tombstones = sync_state['tombstones']
             conflicts: Set[str] = set()
             tombstone_counts = await _reconcile_remote_tombstones(
-                self.primary, remote_tombstones, conflicts
+                self.primary,
+                _without_forwarded_echoes(self.primary, self.secondary, remote_tombstones),
+                conflicts,
             )
             undelivered_restores = _select_undelivered_restores(
                 primary_memories, remote_tombstones, conflicts
@@ -1290,10 +1309,24 @@ class BackgroundSyncService:
                 else:
                     normalized_updates = operation.updates
 
+                preserve_timestamps = operation.preserve_timestamps
+                if operation.track_drift_edit:
+                    # Give D1 a fresh arrival timestamp and record that exact value
+                    # before sending it, even if the acknowledgement is lost.
+                    stamp = time.time()
+                    record_drift_edit(
+                        self.primary, self.secondary, operation.content_hash, stamp
+                    )
+                    normalized_updates = {
+                        **normalized_updates,
+                        'updated_at': stamp,
+                        'updated_at_iso': datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                    }
+                    preserve_timestamps = False
                 success, message = await self.secondary.update_memory_metadata(
                     operation.content_hash,
                     normalized_updates,
-                    preserve_timestamps=operation.preserve_timestamps
+                    preserve_timestamps=preserve_timestamps,
                 )
                 if not success:
                     raise Exception(f"Update operation failed: {message}")
@@ -1403,6 +1436,13 @@ class BackgroundSyncService:
         except Exception as e:
             logger.error("Error during periodic sync: %s", _sanitize_log_value(e))
 
+    def _is_forwarded_edit_echo(self, content_hash: str, cf_updated_at: float) -> bool:
+        from .sync.forwarder import forwarded_echoes
+
+        return bool(forwarded_echoes(
+            self.primary, self.secondary, {content_hash: cf_updated_at}, "edit"
+        ))
+
     async def _detect_and_sync_drift(self, dry_run: bool = False) -> Dict[str, int]:
         """
         Detect and sync memories with divergent metadata between backends.
@@ -1465,11 +1505,20 @@ class BackgroundSyncService:
                     local_memory = await self.primary.get_by_hash(cf_memory.content_hash)
 
                     if not local_memory:
+                        # A spoke delete can reach SQLite before the forwarder
+                        # tombstones the still-live D1 copy.
+                        state = await self.primary.get_sync_state_for_hash(cf_memory.content_hash)
+                        if state is not None:
+                            continue
+
                         # Memory missing locally - sync it
                         stats['drift_detected'] += 1
                         logger.debug("Memory %s missing locally, syncing...", _sanitize_log_value(cf_memory.content_hash[:8]))
                         if not dry_run:
-                            success, _ = await self.primary.store(cf_memory, skip_semantic_dedup=True)
+                            # Respect recorded deletes even after a tombstone purge.
+                            success, _ = await self.primary.store(
+                                cf_memory, skip_semantic_dedup=True, recreate=False
+                            )
                             if success:
                                 stats['synced'] += 1
                         else:
@@ -1482,6 +1531,13 @@ class BackgroundSyncService:
                     local_updated_at = local_memory.updated_at or 0
 
                     # Allow 1 second tolerance for timestamp precision
+                    if cf_updated_at - local_updated_at > 1.0 and self._is_forwarded_edit_echo(
+                        cf_memory.content_hash, cf_updated_at
+                    ):
+                        # D1 stamped the hub's own forwarded edit later than the hub's
+                        # row (#1506): not a remote change, nothing to pull.
+                        continue
+
                     if abs(cf_updated_at - local_updated_at) > 1.0:
                         stats['drift_detected'] += 1
                         logger.debug("Drift detected for %s: Cloudflare=%.2f, Local=%.2f", _sanitize_log_value(cf_memory.content_hash[:8]), cf_updated_at, local_updated_at)
@@ -1512,7 +1568,7 @@ class BackgroundSyncService:
                                 logger.info("[DRY RUN] Would sync metadata from Cloudflare → local: %s", _sanitize_log_value(cf_memory.content_hash[:8]))
                                 stats['synced'] += 1
                         else:
-                            # Local is newer - update Cloudflare
+                            # Track the D1 write without hiding its arrival from peers.
                             if not dry_run:
                                 operation = SyncOperation(
                                     operation='update',
@@ -1521,7 +1577,8 @@ class BackgroundSyncService:
                                         'tags': local_memory.tags,
                                         'memory_type': local_memory.memory_type,
                                         'metadata': local_memory.metadata,
-                                    }
+                                    },
+                                    track_drift_edit=True,
                                 )
                                 await self.enqueue_operation(operation)
                                 stats['synced'] += 1
@@ -1809,7 +1866,10 @@ class HybridMemoryStorage(MemoryStorage):
                     )
                 else:
                     tombstone_counts = await _reconcile_remote_tombstones(
-                        self.primary, sync_state['tombstones']
+                        self.primary,
+                        _without_forwarded_echoes(
+                            self.primary, self.secondary, sync_state['tombstones']
+                        ),
                     )
 
             # Get memory count from both storages to compare

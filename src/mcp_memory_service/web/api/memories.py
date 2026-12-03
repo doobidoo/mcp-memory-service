@@ -1245,7 +1245,8 @@ async def _update_memory_metadata_fields(
     if request.tags is not None:
         updates["tags"] = request.tags
     if request.memory_type is not None:
-        updates["memory_type"] = request.memory_type
+        # Same ontology coercion as on store; this branch used to keep any string (GHSA-6wcg-fr6r-q2m5).
+        updates["memory_type"] = coerce_memory_type(request.memory_type)
     if request.metadata is not None:
         updates["metadata"] = request.metadata
     if not updates:

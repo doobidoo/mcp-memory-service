@@ -1192,6 +1192,23 @@ class MilvusMemoryStorage(MemoryStorage):
     # Conflict = cosine similarity > 0.95 AND Levenshtein divergence > 0.20
     _CONFLICT_SIMILARITY_THRESHOLD = 0.95
     _CONFLICT_DIVERGENCE_THRESHOLD = 0.20
+    # Live nearest neighbours compared per new memory, as sqlite_vec's LIMIT 5.
+    _CONFLICT_CANDIDATES = 5
+
+    @staticmethod
+    def _hit_is_live(hit: Dict[str, Any]) -> bool:
+        """Whether a search hit is neither superseded nor soft-deleted.
+
+        Same rule as ``_is_recallable_memory``, read from the hit's serialized
+        metadata, which the ANN filter cannot reach (#2169).
+        """
+        entity = hit.get("entity") or {}
+        raw = entity.get("metadata", "")
+        metadata = raw if isinstance(raw, dict) else _safe_json_loads(raw, "milvus_conflict_hit")
+        return (
+            metadata.get("superseded_by") in (None, "")
+            and metadata.get("deleted_at") is None
+        )
 
     # Cached graph storage instance for conflict operations. Avoids creating
     # a new MilvusClient + gRPC connection on every store() call.
@@ -1245,42 +1262,75 @@ class MilvusMemoryStorage(MemoryStorage):
         new_content: str,
         embedding: List[float],
         exclude_hash: Optional[str] = None,
+        store: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Detect conflicting active memories for a newly stored memory.
 
         Mirrors sqlite_vec's _detect_conflicts logic:
         Conflict = cosine similarity > 0.95 AND text divergence > 0.20.
         Returns list of conflict info dicts.
+
+        ``store`` confines the search to one partition, as sqlite_vec does, so a
+        conflict is never raised across stores. The graph edge for a cross-store
+        pair is refused anyway (#2119/#2122), which would otherwise leave a
+        ``conflict:unresolved`` tag with no partner and no way to clear it.
         """
         from difflib import SequenceMatcher
 
         if not self._ensure_initialized():
             return []
 
-        # Find top-5 nearest memories (excluding self)
+        # Find the top-5 live nearest memories (excluding self), confined to the
+        # store. sqlite_vec drops superseded and deleted rows in SQL before its
+        # LIMIT 5. Here both markers live in the serialized metadata column,
+        # which the ANN filter cannot read, so stale hits are dropped after the
+        # search and the window grows until five live candidates are found, as
+        # _search_live_hits does for recall (#2169). Hits come back most similar
+        # first, so once one falls below the threshold no later one can pass.
         try:
+            refused, confine = self._store_scope(store)
+            if refused:
+                return []
             filters = [f'id != "{new_hash}"']
             if exclude_hash is not None:
                 filters.append(f'id != "{exclude_hash}"')
-            results = await self._call_client(
-                "search",
-                collection_name=self.collection_name,
-                data=[embedding],
-                anns_field="vector",
-                filter=" and ".join(filters),
-                limit=5,
-                output_fields=["id", "content"],
-                search_params={"metric_type": "COSINE"},
-            )
+            store_clause = self._store_filter(confine)
+            if store_clause is not None:
+                filters.append(store_clause)
+            filter_expr = " and ".join(filters)
+
+            wanted = self._CONFLICT_CANDIDATES
+            fetch_n = wanted
+            live_hits: List[Dict[str, Any]] = []
+            while True:
+                results = await self._call_client(
+                    "search",
+                    collection_name=self.collection_name,
+                    data=[embedding],
+                    anns_field="vector",
+                    filter=filter_expr,
+                    limit=fetch_n,
+                    output_fields=["id", "content", "metadata"],
+                    search_params={"metric_type": "COSINE"},
+                )
+                hits = results[0] if results else []
+                live_hits = [hit for hit in hits if self._hit_is_live(hit)]
+                if len(live_hits) >= wanted or len(hits) < fetch_n:
+                    break
+                if float(hits[-1].get("distance", 0.0)) < self._CONFLICT_SIMILARITY_THRESHOLD:
+                    break
+                if fetch_n >= _MILVUS_MAX_LIMIT:
+                    break
+                fetch_n = min(fetch_n * 2, _MILVUS_MAX_LIMIT)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Conflict detection search failed: %s", _sanitize_log_value(exc))
             return []
 
-        if not results or not results[0]:
+        if not live_hits:
             return []
 
         conflicts = []
-        for hit in results[0]:
+        for hit in live_hits[:wanted]:
             # Milvus COSINE metric returns similarity directly as distance
             similarity = float(hit.get("distance", 0.0))
             if similarity < self._CONFLICT_SIMILARITY_THRESHOLD:
@@ -1333,18 +1383,6 @@ class MilvusMemoryStorage(MemoryStorage):
         except Exception:  # noqa: BLE001
             new_mem = None
 
-        # Tag new_hash once if needed
-        if new_mem and "conflict:unresolved" not in new_mem.tags:
-            try:
-                new_tags = list(new_mem.tags) + ["conflict:unresolved"]
-                await self.update_memory_metadata(
-                    content_hash=new_hash,
-                    updates={"tags": new_tags},
-                    preserve_timestamps=True,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Failed to tag conflict on %s: %s", new_hash[:8], _sanitize_log_value(exc))
-
         # Batch-fetch all existing_hash memories to avoid N+1 queries
         existing_hashes = [c["existing_hash"] for c in conflicts]
         mem_map: Dict[str, Any] = {}
@@ -1363,6 +1401,7 @@ class MilvusMemoryStorage(MemoryStorage):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Batch fetch for conflict tagging failed: %s", _sanitize_log_value(exc))
 
+        recorded = 0
         for c in conflicts:
             existing_hash = c["existing_hash"]
             metadata = {
@@ -1372,7 +1411,7 @@ class MilvusMemoryStorage(MemoryStorage):
 
             # Store bidirectional contradicts edge
             try:
-                await graph.store_association(
+                written = await graph.store_association(
                     source_hash=new_hash,
                     target_hash=existing_hash,
                     similarity=c["similarity"],
@@ -1388,6 +1427,17 @@ class MilvusMemoryStorage(MemoryStorage):
                 )
                 continue
 
+            # A refused edge writes nothing (store_association returns False,
+            # e.g. a cross-store pair, #2119). A tag without an edge is never
+            # listed by get_conflicts, so nothing could clear it (#2168).
+            if not written:
+                logger.warning(
+                    "Conflict edge %s↔%s was not written; not tagging the pair",
+                    new_hash[:8], existing_hash[:8],
+                )
+                continue
+            recorded += 1
+
             # Tag existing memory with conflict:unresolved
             existing_mem = mem_map.get(existing_hash)
             if existing_mem and "conflict:unresolved" not in existing_mem.tags:
@@ -1401,9 +1451,228 @@ class MilvusMemoryStorage(MemoryStorage):
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Failed to tag conflict on %s: %s", existing_hash[:8], _sanitize_log_value(exc))
 
+        # Tag new_hash once, and only when at least one edge was written.
+        if recorded and new_mem and "conflict:unresolved" not in new_mem.tags:
+            try:
+                new_tags = list(new_mem.tags) + ["conflict:unresolved"]
+                await self.update_memory_metadata(
+                    content_hash=new_hash,
+                    updates={"tags": new_tags},
+                    preserve_timestamps=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to tag conflict on %s: %s", new_hash[:8], _sanitize_log_value(exc))
+
         logger.info(
-            "Recorded %d conflict(s) for %s", len(conflicts), new_hash[:8]
+            "Recorded %d of %d conflict(s) for %s", recorded, len(conflicts), new_hash[:8]
         )
+
+    # -- conflict:unresolved cleanup (#1840 on sqlite_vec, #2169 here) --------
+    #
+    # A current memory keeps conflict:unresolved only while one of its
+    # contradicts partners is current too. The tag is cleared right after a
+    # delete or supersede that removed the last current partner, and
+    # reconcile_conflict_tags() catches what that does not reach (bulk
+    # deletes, direct metadata supersedes, tags written before this fix).
+    # Superseded and deleted rows keep their own tags as history. Milvus has
+    # no transactions, so the inline clearing is best effort, after the write.
+
+    async def _contradicts_partners(self, content_hash: str) -> List[str]:
+        """Hashes linked to ``content_hash`` by a contradicts edge, either direction.
+
+        Raises on a failed scan, so a caller never mistakes an unreadable graph
+        for "no partner left" and clears a tag that is still valid.
+        """
+        graph = await self._get_graph_storage()
+        h = escape_expr_value(content_hash)
+        rows = await graph._drain_edges(
+            f'relationship_type == "contradicts" and '
+            f'(source_hash == "{h}" or target_hash == "{h}")',
+            ["source_hash", "target_hash"],
+        )
+        partners: Dict[str, None] = {}
+        for row in rows:
+            for key in ("source_hash", "target_hash"):
+                other = row.get(key)
+                if other and other != content_hash:
+                    partners[other] = None
+        return list(partners)
+
+    async def _fetch_memories(self, hashes: List[str]) -> Dict[str, Memory]:
+        """Read rows by id, tombstoned ones included; callers decide liveness."""
+        found: Dict[str, Memory] = {}
+        ids = list(dict.fromkeys(h for h in hashes if h))
+        for start in range(0, len(ids), 1000):
+            rows = await self._call_client(
+                "get",
+                collection_name=self.collection_name,
+                ids=ids[start:start + 1000],
+                output_fields=list(self._OUTPUT_FIELDS),
+            )
+            for row in rows or []:
+                memory = self._entity_to_memory(row)
+                if memory:
+                    found[memory.content_hash] = memory
+        return found
+
+    async def _clear_stale_conflict_tags(self, hashes: List[str]) -> int:
+        """Drop conflict:unresolved from current ``hashes`` with no current partner.
+
+        Clear-only: it never adds the tag. Leaves updated_at alone, as
+        _record_conflicts does. Best effort: a failed read clears nothing and a
+        failed write is logged; reconcile_conflict_tags() picks either up.
+        """
+        cleared = 0
+        for content_hash in dict.fromkeys(h for h in hashes if h):
+            try:
+                if await self._drop_conflict_tag(content_hash):
+                    cleared += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to clear conflict tag on %s: %s",
+                    _sanitize_log_value(content_hash[:8]), _sanitize_log_value(exc),
+                )
+        return cleared
+
+    async def _drop_conflict_tag(self, content_hash: str) -> bool:
+        """Remove conflict:unresolved from one memory if it is still stale.
+
+        Every check is made again here, right before the write, so a decision
+        taken earlier (a reconcile scan, a partner list read before a delete)
+        cannot clear a tag that became valid in between. The tag list written
+        back is the row's latest one minus the conflict tag, read in the same
+        step as the upsert, so a tag edit made while the caller was scanning is
+        kept. What remains is the read-upsert gap every Milvus metadata write
+        has; there is no transaction to close it.
+        """
+        if not await self._conflict_tag_is_stale(content_hash):
+            return False
+        return await self._upsert_without_conflict_tag(content_hash)
+
+    def _carries_live_conflict_tag(self, memory: Optional[Memory]) -> bool:
+        """A current (not superseded, not deleted) memory tagged conflict:unresolved."""
+        return (
+            memory is not None
+            and self._is_recallable_memory(memory)
+            and "conflict:unresolved" in memory.tags
+        )
+
+    async def _has_current_partner(self, content_hash: str) -> bool:
+        """Whether any contradicts partner of ``content_hash`` is current. Raises on a failed read."""
+        partners = await self._fetch_memories(await self._contradicts_partners(content_hash))
+        return any(self._is_recallable_memory(p) for p in partners.values())
+
+    async def _conflict_tag_is_stale(self, content_hash: str) -> bool:
+        """The memory is current, tagged, and has no current partner left."""
+        memory = (await self._fetch_memories([content_hash])).get(content_hash)
+        if not self._carries_live_conflict_tag(memory):
+            return False
+        return not await self._has_current_partner(content_hash)
+
+    async def _upsert_without_conflict_tag(self, content_hash: str) -> bool:
+        """Read the latest row and write it back without conflict:unresolved."""
+        existing, row_store = await self._get_for_write(
+            content_hash, None, include_embedding=True
+        )
+        if not self._carries_live_conflict_tag(existing):
+            return False
+        updates = {"tags": [t for t in existing.tags if t != "conflict:unresolved"]}
+        merged, err = self._merge_updates(existing, updates)
+        if merged is None:
+            raise ValueError(err)
+        embedding = existing.embedding or self._generate_embedding(existing.content)
+        timestamps = self._compute_update_timestamps(
+            existing, updates, preserve_timestamps=True
+        )
+        entity = self._build_update_entity(existing, merged, timestamps, embedding, row_store)
+        await self._call_client("upsert", collection_name=self.collection_name, data=[entity])
+        return True
+
+    async def _clear_partner_conflict_tags(
+        self, replaced: List[str], also: Tuple[str, ...] = ()
+    ) -> int:
+        """After ``replaced`` stopped being current, clear their partners' stale tags.
+
+        ``also`` names rows to check as well, such as a new version that
+        inherited the tag from the row it replaces.
+        """
+        candidates: List[str] = list(also)
+        for content_hash in replaced:
+            candidates.extend(await self._conflict_partners_or_none(content_hash))
+        return await self._clear_stale_conflict_tags(candidates)
+
+    async def _conflict_partners_or_none(self, content_hash: str) -> List[str]:
+        """``_contradicts_partners``, or [] with a warning when the graph is unreadable.
+
+        For cleanup callers: an unreadable graph clears nothing and leaves the
+        tags to reconcile_conflict_tags().
+        """
+        try:
+            return await self._contradicts_partners(content_hash)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Conflict partners of %s unreadable; tags left for reconcile: %s",
+                _sanitize_log_value(content_hash[:8]), _sanitize_log_value(exc),
+            )
+            return []
+
+    async def reconcile_conflict_tags(self, dry_run: bool = True) -> Dict[str, Any]:
+        """Clear conflict:unresolved from current memories with no current partner.
+
+        Catches what the inline cleanup does not reach: tags written before
+        #2169, bulk deletes, direct metadata supersedes, and partners whose
+        cleanup failed. Reads the tagged rows and every contradicts edge with
+        QueryIterator, so neither stops at the 16384-row query cap (#1785).
+        dry_run=True (default) only reports. Same result shape as sqlite_vec.
+        """
+        if not self._ensure_initialized():
+            return {"supported": False}
+        tagged = await self._tagged_current_memories()
+        partners = await self._contradicts_map() if tagged else {}
+        stale = await self._stale_conflict_hashes(tagged, partners)
+        # Each row is checked again and written from its latest tags, so a row
+        # edited or newly conflicting since the scan is not overwritten.
+        cleared = 0 if dry_run else await self._clear_stale_conflict_tags(stale)
+        return {
+            "supported": True,
+            "dry_run": dry_run,
+            "found": len(stale),
+            "cleared": cleared,
+            "hashes": [content_hash[:12] for content_hash in stale[:20]],
+        }
+
+    async def _tagged_current_memories(self) -> List[Memory]:
+        """Every current memory tagged conflict:unresolved, read with QueryIterator."""
+        tag_filter, _ = self._tag_like_clauses(["conflict:unresolved"], joiner="or")
+        rows = await self._drain_rows(tag_filter, list(self._OUTPUT_FIELDS))
+        memories = (self._entity_to_memory(row) for row in rows)
+        return [memory for memory in memories if self._carries_live_conflict_tag(memory)]
+
+    async def _contradicts_map(self) -> Dict[str, set]:
+        """Partners of every memory, from all contradicts edges in either direction."""
+        graph = await self._get_graph_storage()
+        edges = await graph._drain_edges(
+            'relationship_type == "contradicts"', ["source_hash", "target_hash"],
+        )
+        partners: Dict[str, set] = {}
+        for edge in edges:
+            src, tgt = edge.get("source_hash"), edge.get("target_hash")
+            if src and tgt and src != tgt:
+                partners.setdefault(src, set()).add(tgt)
+                partners.setdefault(tgt, set()).add(src)
+        return partners
+
+    async def _stale_conflict_hashes(
+        self, tagged: List[Memory], partners: Dict[str, set]
+    ) -> List[str]:
+        """Hashes among ``tagged`` with no current partner in ``partners``."""
+        wanted = set().union(*(partners.get(m.content_hash, set()) for m in tagged))
+        fetched = await self._fetch_memories(list(wanted))
+        live = {h for h, m in fetched.items() if self._is_recallable_memory(m)}
+        return [
+            m.content_hash for m in tagged
+            if not (partners.get(m.content_hash, set()) & live)
+        ]
 
     async def get_conflicts(self) -> List[Dict[str, Any]]:
         """Return unresolved conflict pairs from the graph collection.
@@ -1478,6 +1747,12 @@ class MilvusMemoryStorage(MemoryStorage):
             mem_b = mem_map.get(tgt)
             if not mem_a or not mem_b:
                 continue
+            # A superseded or soft-deleted side is no longer a current fact, as
+            # sqlite_vec's query requires of both sides. Listing the pair would
+            # invite a resolve that rewrites the loser's superseded_by and so
+            # breaks its version chain (#2169).
+            if not (self._is_recallable_memory(mem_a) and self._is_recallable_memory(mem_b)):
+                continue
             if (
                 "conflict:unresolved" not in mem_a.tags
                 and "conflict:unresolved" not in mem_b.tags
@@ -1506,7 +1781,10 @@ class MilvusMemoryStorage(MemoryStorage):
 
         - Loser gets metadata 'superseded_by' = winner_hash
         - Winner gets quality_score boosted to max(current, 0.8)
-        - Both have 'conflict:unresolved' tag removed
+        - The loser's 'conflict:unresolved' tag is removed. The winner keeps
+          it while it still contradicts another current memory, and the
+          loser's other partners lose it once they have none left, as on
+          sqlite_vec (#1840, #2169)
         - The contradicts edge is deleted from the graph
         """
         if not self._ensure_initialized():
@@ -1540,11 +1818,10 @@ class MilvusMemoryStorage(MemoryStorage):
         winner_meta["quality_score"] = max(
             winner_meta.get("quality_score", 0.5), 0.8
         )
-        winner_tags = [t for t in winner.tags if t != "conflict:unresolved"]
         try:
             ok, msg = await self.update_memory_metadata(
                 content_hash=winner_hash,
-                updates={"tags": winner_tags, "metadata": winner_meta},
+                updates={"metadata": winner_meta},
                 preserve_timestamps=True,
             )
             if not ok:
@@ -1558,6 +1835,10 @@ class MilvusMemoryStorage(MemoryStorage):
             await graph.delete_association(winner_hash, loser_hash)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to delete conflict edge (non-fatal): %s", _sanitize_log_value(exc))
+
+        # With the edge gone, the winner keeps the tag only for another current
+        # partner; the loser's other partners are checked the same way.
+        await self._clear_partner_conflict_tags([loser_hash], also=(winner_hash,))
 
         logger.info(
             "Conflict resolved: %s wins over %s", winner_hash[:8], loser_hash[:8]
@@ -1933,7 +2214,10 @@ class MilvusMemoryStorage(MemoryStorage):
                 _sanitize_log_value(old_hash[:8]),
                 _sanitize_log_value(link_message),
             )
-        return bool(linked)
+            return False
+        # Same cleanup as a versioned update (#2169, as #1840).
+        await self._clear_partner_conflict_tags([old_hash], also=(new_hash,))
+        return True
 
     async def _semantic_dedup_gate(
         self, memory: Memory, store: str, skip_semantic_dedup: bool
@@ -2060,6 +2344,7 @@ class MilvusMemoryStorage(MemoryStorage):
                     memory.content,
                     embedding,
                     supersede_hash or _versioned_conflict_exclusion.get(),
+                    store=store,
                 )
                 if conflict_infos:
                     await self._record_conflicts(memory.content_hash, conflict_infos)
@@ -2525,7 +2810,10 @@ class MilvusMemoryStorage(MemoryStorage):
                 )
             except Exception:  # noqa: BLE001
                 pass  # non-fatal
+        # Read the conflict partners before the edges go (#2169, as #1840).
+        conflict_partners = await self._conflict_partners_or_none(content_hash)
         await self._delete_graph_edges([content_hash])
+        await self._clear_stale_conflict_tags(conflict_partners)
         return True, f"Successfully deleted memory {content_hash}"
 
     async def delete_memory(self, content_hash: str) -> bool:
@@ -3174,6 +3462,9 @@ class MilvusMemoryStorage(MemoryStorage):
                         message += "; rollback may have left an orphan"
                     return False, message, None
 
+                # The old version no longer keeps its conflicts alive, and the
+                # new one may have inherited the tag with it (#2169, as #1840).
+                await self._clear_partner_conflict_tags([content_hash], also=(new_hash,))
                 logger.info(
                     "Memory evolved: %s → %s",
                     _sanitize_log_value(content_hash[:8]),
@@ -3415,6 +3706,7 @@ class MilvusMemoryStorage(MemoryStorage):
 
         # Build entities with superseded_by in metadata, reusing existing vectors
         entities: List[Dict[str, Any]] = []
+        marked_hashes: List[str] = []
         for loser_hash, existing, winner_hash in valid_losers:
             # Only pass the new field — _merge_updates handles merging internally
             updates: Dict[str, Any] = {"metadata": {"superseded_by": winner_hash}}
@@ -3448,6 +3740,7 @@ class MilvusMemoryStorage(MemoryStorage):
                 store_map.get(loser_hash, "default"),
             )
             entities.append(entity)
+            marked_hashes.append(loser_hash)
 
         if not entities:
             return 0
@@ -3465,6 +3758,8 @@ class MilvusMemoryStorage(MemoryStorage):
 
         marked = len(entities)
         logger.info("mark_superseded_batch: marked %d memories as superseded", marked)
+        # The losers no longer keep their conflicts alive (#2169, as #1840).
+        await self._clear_partner_conflict_tags(marked_hashes)
         return marked
 
     # -- search_memories / retrieve_with_quality_boost / recall_memory --------
