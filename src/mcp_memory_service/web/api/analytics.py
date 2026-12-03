@@ -584,7 +584,9 @@ async def get_tag_usage_analytics(
         if days is not None:
             cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
             memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
-        tag_counter = Counter(tag for memory in memories for tag in (memory.tags or []) if tag)
+        # Count each tag once per memory, so duplicate tags don't skew counts or strengths.
+        memory_tag_sets = [{tag for tag in (memory.tags or []) if tag} for memory in memories]
+        tag_counter = Counter(tag for tags in memory_tag_sets for tag in tags)
         tag_data = [{"tag": tag, "count": count} for tag, count in tag_counter.items()]
         total_memories = len(memories)
 
@@ -939,7 +941,9 @@ async def get_top_tags_report(
             cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
             memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
 
-        tag_counter = Counter(tag for memory in memories for tag in (memory.tags or []) if tag)
+        # Count each tag once per memory, so duplicate tags don't skew counts or strengths.
+        memory_tag_sets = [{tag for tag in (memory.tags or []) if tag} for memory in memories]
+        tag_counter = Counter(tag for tags in memory_tag_sets for tag in tags)
         tag_data = [{"tag": tag, "count": count} for tag, count in tag_counter.items()]
         total_memories = len(memories)
 
@@ -951,11 +955,11 @@ async def get_top_tags_report(
         tag_data = tag_data[:limit]
 
         # Count how often each pair of tags is stored on the same memory.
-        pair_counts: Dict[str, Counter] = {}
-        for memory in memories:
-            memory_tags = {tag for tag in (memory.tags or []) if tag}
-            for tag in memory_tags:
-                pair_counts.setdefault(tag, Counter()).update(memory_tags - {tag})
+        # Only the returned tags get counters; every tag can still be a companion.
+        pair_counts: Dict[str, Counter] = {item["tag"]: Counter() for item in tag_data}
+        for memory_tags in memory_tag_sets:
+            for tag in memory_tags.intersection(pair_counts):
+                pair_counts[tag].update(memory_tags - {tag})
 
         enhanced_tags = []
         for tag_item in tag_data:

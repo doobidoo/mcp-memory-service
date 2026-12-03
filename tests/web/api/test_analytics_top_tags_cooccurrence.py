@@ -48,3 +48,35 @@ async def test_tag_without_companions_has_no_co_occurring_tags(temp_db_path):
         assert response.tags[0].co_occurring_tags == []
     finally:
         await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_tags_count_once_per_memory(temp_db_path):
+    storage = SqliteVecMemoryStorage(f"{temp_db_path}/test.db")
+    await storage.initialize()
+    try:
+        await _store(storage, "duplicate tags", ["python", "python", "testing"])
+        response = await get_top_tags_report(
+            period="all", limit=10, store="default", storage=storage, user=None
+        )
+        python = next(item for item in response.tags if item.tag == "python")
+        assert python.count == 1
+        assert python.co_occurring_tags == [{"tag": "testing", "count": 1, "strength": 1.0}]
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_limit_still_allows_any_tag_as_companion(temp_db_path):
+    storage = SqliteVecMemoryStorage(f"{temp_db_path}/test.db")
+    await storage.initialize()
+    try:
+        await _store(storage, "limit one", ["python", "rare"])
+        await _store(storage, "limit two", ["python"])
+        response = await get_top_tags_report(
+            period="all", limit=1, store="default", storage=storage, user=None
+        )
+        assert [t.tag for t in response.tags] == ["python"]
+        assert response.tags[0].co_occurring_tags == [{"tag": "rare", "count": 1, "strength": 0.5}]
+    finally:
+        await storage.close()
