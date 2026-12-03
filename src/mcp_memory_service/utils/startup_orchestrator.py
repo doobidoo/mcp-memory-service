@@ -118,6 +118,24 @@ def _transport_security_settings():
     )
 
 
+def _loopback_transport_security(host: str):
+    """Host/Origin validation for `mcp-memory-server` on any loopback address.
+
+    The SDK turns its own check on only when the bind host is literally
+    127.0.0.1, localhost or ::1, while _is_loopback_host() accepts all of
+    127/8. Bound to 127.0.0.2 the server checked nothing, and a DNS-rebinding
+    page reached every tool (GHSA-w5c8-7f4v-22fv). That entry point never has
+    auth, so unlike _transport_security_settings() this does not depend on it.
+    """
+    from mcp.server.transport_security import TransportSecuritySettings  # inline import: only the HTTP transports need it
+    name = f"[{host}]" if ":" in host else host
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=_LOOPBACK_HOSTS + [f"{name}:*"],
+        allowed_origins=_LOOPBACK_ORIGINS + [f"http://{name}:*"],
+    )
+
+
 def _origin_matches(origin: str, allowed: list) -> bool:
     """Same rule as the SDK's TransportSecurityMiddleware: exact, or `base:*`."""
     return any(
