@@ -376,6 +376,13 @@ jobs:
         python3 -c "import mcp_memory_service; print(mcp_memory_service.__file__)"
         python3 -m pytest --version
 
+    # Report-only for now. ty-baseline.json holds the findings that existed when
+    # ty was added, so only new ones are reported. Drop continue-on-error once
+    # this has run without false alarms.
+    - name: Type check (ty, report-only)
+      continue-on-error: true
+      run: ty check src
+
     - name: Run tests with coverage
       env:
         MCP_API_KEY: ""

@@ -76,6 +76,7 @@ dev = [
     "pytest-subtests>=0.10.0",
     "black>=26.3.1",
     "ruff>=0.1.0",
+    "ty>=1.1.0",
 ]
 # Machine learning dependencies for semantic search and embeddings
 ml = [
@@ -224,3 +225,9 @@ dev = [
     "pytest-asyncio>=1.4.0",
 ]
 
+
+# ty-baseline.json lists the findings that existed when ty was added; `ty check src`
+# reports only what is not in it. After fixing some, shrink it with
+# `ty check src --update-baseline`. Baselines are a preview feature of ty.
+[tool.ty]
+baseline = "ty-baseline.json"
