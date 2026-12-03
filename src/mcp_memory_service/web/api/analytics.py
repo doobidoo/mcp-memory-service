@@ -585,8 +585,12 @@ async def get_tag_usage_analytics(
             cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
             memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
         # Count each tag once per memory, so duplicate tags don't skew counts or strengths.
-        memory_tag_sets = [{tag for tag in (memory.tags or []) if tag} for memory in memories]
-        tag_counter = Counter(tag for tags in memory_tag_sets for tag in tags)
+        memory_tag_sets = [
+            {tag for tag in (memory.tags or []) if tag} for memory in memories
+        ]
+        tag_counter = Counter(
+            tag for tags in memory_tag_sets for tag in tags
+        )
         tag_data = [{"tag": tag, "count": count} for tag, count in tag_counter.items()]
         total_memories = len(memories)
 
@@ -915,7 +919,9 @@ async def get_activity_heatmap(
 @router.get("/top-tags", response_model=TopTagsResponse, tags=["analytics"])
 async def get_top_tags_report(
     period: str = Query("30d", description="Time period: 7d, 30d, 90d, all"),
-    limit: int = Query(20, description="Maximum number of tags to return"),
+    limit: int = Query(
+        20, ge=1, le=200, description="Maximum number of tags to return"
+    ),
     store: str = Query("default", description="Target store partition (default: 'default'). Use 'all' for every store."),
     storage: MemoryStorage = Depends(get_storage),
     user: AuthenticationResult = Depends(require_store_read)
@@ -956,7 +962,9 @@ async def get_top_tags_report(
 
         # Count how often each pair of tags is stored on the same memory.
         # Only the returned tags get counters; every tag can still be a companion.
-        pair_counts: Dict[str, Counter] = {item["tag"]: Counter() for item in tag_data}
+        pair_counts: Dict[str, Counter] = {
+            item["tag"]: Counter() for item in tag_data
+        }
         for memory_tags in memory_tag_sets:
             for tag in memory_tags.intersection(pair_counts):
                 pair_counts[tag].update(memory_tags - {tag})
@@ -967,7 +975,11 @@ async def get_top_tags_report(
 
             # strength: share of this tag's memories that also carry the other tag
             co_occurring = [
-                {"tag": other, "count": count, "strength": round(count / tag_item["count"], 2)}
+                {
+                    "tag": other,
+                    "count": count,
+                    "strength": round(count / tag_item["count"], 2),
+                }
                 for other, count in sorted(
                     pair_counts.get(tag_item["tag"], Counter()).items(),
                     key=lambda item: (-item[1], item[0]),
