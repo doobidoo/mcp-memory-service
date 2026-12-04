@@ -595,7 +595,7 @@ async def get_tag_usage_analytics(
         total_memories = len(memories)
 
         # Sort by count and limit
-        tag_data.sort(key=lambda x: x["count"], reverse=True)
+        tag_data.sort(key=lambda x: (-x["count"], x["tag"]))
         tag_data = tag_data[:limit]
 
         # Convert to response format using helper
@@ -957,7 +957,7 @@ async def get_top_tags_report(
             return TopTagsResponse(tags=[], period=period)
 
         # Sort and limit
-        tag_data.sort(key=lambda x: x["count"], reverse=True)
+        tag_data.sort(key=lambda x: (-x["count"], x["tag"]))
         tag_data = tag_data[:limit]
 
         # Count how often each pair of tags is stored on the same memory.

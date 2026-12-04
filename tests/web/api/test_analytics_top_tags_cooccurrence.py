@@ -92,3 +92,23 @@ async def test_limit_still_allows_any_tag_as_companion(temp_db_path: str) -> Non
         ]
     finally:
         await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_equal_count_tags_are_cut_alphabetically_at_limit(
+    temp_db_path: str,
+) -> None:
+    storage = SqliteVecMemoryStorage(f"{temp_db_path}/test.db")
+    await storage.initialize()
+    try:
+        await _store(
+            storage,
+            "tie break",
+            ["foxtrot", "echo", "delta", "charlie", "bravo", "alpha"],
+        )
+        response = await get_top_tags_report(
+            period="all", limit=3, store="default", storage=storage, user=None
+        )
+        assert [item.tag for item in response.tags] == ["alpha", "bravo", "charlie"]
+    finally:
+        await storage.close()
