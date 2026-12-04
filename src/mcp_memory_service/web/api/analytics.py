@@ -584,7 +584,8 @@ async def get_tag_usage_analytics(
         if days is not None:
             cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
             memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
-        # Count each tag once per memory, so duplicate tags don't skew counts or strengths.
+        # Count each tag once per memory, so duplicates don't skew counts
+        # or strengths.
         memory_tag_sets = [
             {tag for tag in (memory.tags or []) if tag} for memory in memories
         ]
@@ -947,8 +948,11 @@ async def get_top_tags_report(
             cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
             memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
 
-        # Count each tag once per memory, so duplicate tags don't skew counts or strengths.
-        memory_tag_sets = [{tag for tag in (memory.tags or []) if tag} for memory in memories]
+        # Count each tag once per memory, so duplicates don't skew counts
+        # or strengths.
+        memory_tag_sets = [
+            {tag for tag in (memory.tags or []) if tag} for memory in memories
+        ]
         tag_counter = Counter(tag for tags in memory_tag_sets for tag in tags)
         tag_data = [{"tag": tag, "count": count} for tag, count in tag_counter.items()]
         total_memories = len(memories)
