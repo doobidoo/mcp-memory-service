@@ -17,6 +17,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [13.2.2] - 2026-12-04
+
+### Fixed
+
+- **Preserve spoke deletions during hybrid drift reconciliation (#1506).** A live Cloudflare copy can no longer revive a locally deleted memory while its delete is waiting to be forwarded. The guard also respects delete events whose SQLite tombstone has been purged.
+- **`memory_bootstrap_profile` advertised a `project_id` argument that did nothing (#2163, Iamgs05).**
+  The tool schema offered `project_id` as an "Optional project scope", but
+  `handle_get_bootstrap_profile` never read it, so callers believed they were getting a
+  project-scoped profile when every profile is global. The parameter is gone from the
+  schema; clients that still send it get the same profile as before instead of an error.
+- **The plugin matched two rules that make the Claude plugin directory refuse a submission (#2193).**
+  `claude-hooks/.mcp.json` started `mcp-memory-service[sqlite]` through uvx without a
+  version, and `ensure-server.js` tried a Python and a server script two levels above
+  the plugin folder, which exist only in a repository checkout. The launcher is pinned
+  to the release now (`==13.2.2`), and a CI gate (`scripts/ci/check_plugin_mcp_pin.sh`)
+  fails when a release bumps the version without the pin. The hook starts only
+  installed commands. **Behaviour change:** a development setup that relied on the hook
+  finding the checkout's `.venv` has to set `MCP_MEMORY_PYTHON`. The plugin also
+  declares its license, the hosts it reaches, and ships a listing icon.
+- **The top-tags report returned made-up `co_occurring_tags`.** Every tag listed the same fixed `related-tag-1` and `related-tag-2` entries. They are now computed from the memories in the period: the five tags most often stored alongside each tag, with the count and the share of that tag's memories.
+- **The plugin's hooks fell back to a private setup when nothing was configured (#2197).**
+  Two hooks named hosts on a local network, `session-start.js` used port 8889, and
+  `session-end.js` sent the placeholder `test-key-123` as API key. The fallbacks are
+  `http://127.0.0.1:8000` and no key now. `config.json` and `config.template.json` ship
+  `fallbackEnabled: false`: with it on, an HTTP server that did not answer made the
+  hooks start `uv run memory server -s hybrid` in the project directory.
+  **Behaviour change:** to keep the MCP fallback, set `memoryService.fallbackEnabled: true`
+  in `~/.claude/hooks/config.json`. `claude-hooks/README.md` now opens with the install
+  line and with what the plugin runs, sends and writes. Three search helpers
+  (`memory-retrieval.js`, `topic-change.js`, `dynamic-context-updater.js`) spoke TLS to
+  every endpoint; they now use HTTP for an `http://` one.
+
 ## [13.2.1] - 2026-12-03
 
 ### Fixed
