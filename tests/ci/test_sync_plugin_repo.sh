@@ -12,6 +12,12 @@ trap 'rm -rf "$TMPDIR_LOCAL"' EXIT
 
 # The identity lives in the source repository's own config, as it does for the
 # maintainer: the script has to carry it into its temporary clone.
+# A caller's exported identity would override that config, and a caller's global
+# config would stand in for a missing one, so both are taken out of the picture.
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+export GIT_CONFIG_GLOBAL="$TMPDIR_LOCAL/gitconfig"
+git config --global user.name "Global Identity"
+git config --global user.email "global@example.invalid"
 export TMPDIR="$TMPDIR_LOCAL"
 
 SRC="$TMPDIR_LOCAL/source"
@@ -147,6 +153,10 @@ else
 fi
 
 # --- refusals ----------------------------------------------------------------
+git -C "$SRC" config user.email ""
+expect "an empty user.email in the source is refused, not replaced by the global one" 1 "no git user.email" 1.0.1 --push
+git -C "$SRC" config user.email "source@example.invalid"
+
 echo "// hook v3" > "$SRC/claude-hooks/core/session-start.js"
 release 1.0.2 1.0.2 0.1.1
 expect "changed content under an existing plugin tag is refused" 1 "v0.1.1 already exists" 1.0.2 --push
