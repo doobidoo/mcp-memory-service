@@ -131,8 +131,15 @@ else
   not_ok "the history is linear, nothing was forced" "$(git -C "$MIRROR" log --oneline main)"
 fi
 
-# --- refusals ----------------------------------------------------------------
 HEAD_NOW="$(git -C "$MIRROR" rev-parse main)"
+expect "rerunning an older release after a newer one changes nothing" 0 "In sync" 1.0.0 --push
+if [ "$(git -C "$MIRROR" rev-parse main)" = "$HEAD_NOW" ]; then
+  ok "the older rerun left main on the newer release"
+else
+  not_ok "the older rerun left main on the newer release"
+fi
+
+# --- refusals ----------------------------------------------------------------
 echo "// hook v3" > "$SRC/claude-hooks/core/session-start.js"
 release 1.0.2 1.0.2 0.1.1
 expect "changed content under an existing plugin tag is refused" 1 "v0.1.1 already exists" 1.0.2 --push

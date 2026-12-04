@@ -162,8 +162,10 @@ if [ "$HAS_HISTORY" -eq 1 ] && git -C "$MIRROR" diff --cached --quiet; then
   CHANGED=0
 fi
 
+# Compared with the tag, not with main: a rerun for an older release must still
+# be a no-op after later releases moved main on.
 if git -C "$MIRROR" rev-parse -q --verify "refs/tags/$PLUGIN_TAG" >/dev/null; then
-  if [ "$CHANGED" -eq 1 ]; then
+  if [ "$(git -C "$MIRROR" write-tree)" != "$(git -C "$MIRROR" rev-parse "$PLUGIN_TAG^{tree}")" ]; then
     fail "$PLUGIN_TAG already exists in the mirror with other content. A tag is never moved: bump the plugin version."
   fi
   echo "In sync: the mirror already has plugin $PLUGIN_VERSION from $TAG. Nothing to do."
@@ -191,7 +193,9 @@ git -C "$MIRROR" show --stat --format='%h %s' HEAD | tail -n 6
 
 # --- 5. Push -----------------------------------------------------------------
 if [ "$PUSH" -eq 1 ]; then
-  git -C "$MIRROR" push origin refs/heads/main "refs/tags/$PLUGIN_TAG"
+  # --atomic: a rejected branch update must not leave the tag behind, or the
+  # retry would find the tag and stop.
+  git -C "$MIRROR" push --atomic origin refs/heads/main "refs/tags/$PLUGIN_TAG"
   echo "Pushed main and $PLUGIN_TAG to $REPO"
   rm -rf "$WORK"
 else
