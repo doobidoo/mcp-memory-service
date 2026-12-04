@@ -31,7 +31,7 @@ async function loadConfig() {
             memoryService: {
                 http: {
                     endpoint: 'http://127.0.0.1:8000',
-                    apiKey: 'test-key-123'
+                    apiKey: ''
                 },
                 defaultTags: ['claude-code', 'auto-generated'],
                 enableSessionConsolidation: true
@@ -877,7 +877,7 @@ async function onSessionEnd(context) {
 
         // Get endpoint and apiKey from new config structure
         const endpoint = config.memoryService?.http?.endpoint || config.memoryService?.endpoint || 'http://127.0.0.1:8000';
-        const apiKey = config.memoryService?.http?.apiKey || config.memoryService?.apiKey || 'test-key-123';
+        const apiKey = config.memoryService?.http?.apiKey || config.memoryService?.apiKey || '';
 
         // Store to memory service
         const result = await storeSessionMemory(

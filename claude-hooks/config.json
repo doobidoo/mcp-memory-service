@@ -9,7 +9,7 @@
   "memoryService": {
     "protocol": "auto",
     "preferredProtocol": "http",
-    "fallbackEnabled": true,
+    "fallbackEnabled": false,
     "http": {
       "endpoint": "http://127.0.0.1:8000",
       "apiKey": "auto-detect",

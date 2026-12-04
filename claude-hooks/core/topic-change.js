@@ -9,6 +9,7 @@ const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
 const { applySelfSignedCertsOption } = require('../utilities/tls-options');
 const https = require('https');
+const http = require('http');
 
 // Import utilities
 const { analyzeConversation, detectTopicChanges } = require('../utilities/conversation-analyzer');
@@ -35,8 +36,8 @@ async function loadConfig() {
         console.warn('[Topic Change Hook] Using default configuration:', error.message);
         return {
             memoryService: {
-                endpoint: 'https://10.0.1.30:8443',
-                apiKey: 'test-key-123',
+                endpoint: 'http://127.0.0.1:8000',
+                apiKey: '',
                 maxMemoriesPerSession: 8
             },
             hooks: {
@@ -93,7 +94,7 @@ async function queryMemoryService(endpoint, apiKey, query, options = {}) {
 
         applySelfSignedCertsOption(requestOptions, isHttps, allowSelfSignedCerts);
 
-        const req = https.request(requestOptions, (res) => {
+        const req = (isHttps ? https : http).request(requestOptions, (res) => {
             let data = '';
             
             res.on('data', (chunk) => {
@@ -155,8 +156,13 @@ function parseMemoryResults(result) {
             // Try to extract results array from the response text
             const resultsMatch = text.match(/'results':\s*(\[[\s\S]*?\])/);
             if (resultsMatch) {
-                // Use eval carefully on controlled content
-                const resultsArray = eval(resultsMatch[1]);
+                // The reply is data from the network: convert the Python literal
+                // to JSON and parse it. It was passed to eval() before.
+                const resultsArray = JSON.parse(resultsMatch[1]
+                    .replace(/'/g, '"')
+                    .replace(/True/g, 'true')
+                    .replace(/False/g, 'false')
+                    .replace(/None/g, 'null'));
                 return resultsArray || [];
             }
         }

@@ -2,11 +2,79 @@
 
 Automatic memory awareness and intelligent context injection for Claude Code using the MCP Memory Service.
 
-## Installation (quick start)
+## Install as a Claude Code plugin
 
-**Recommended (experimental):** Install as a Claude Code plugin — see [PLUGIN.md](./PLUGIN.md).
+```
+/plugin install mcp-memory-service --marketplace doobidoo/mcp-memory-service
+```
 
-**Legacy:** The Python installer (`install_hooks.py`) continues to work and is documented in the sections below. Both setups are mutually exclusive.
+On Claude Code older than 2.1.275, add the marketplace first:
+
+```
+/plugin marketplace add doobidoo/mcp-memory-service
+/plugin install mcp-memory-service
+```
+
+The plugin gives Claude Code a local memory: an MCP server with the memory
+tools, hooks that load the memories of the current project when a session
+starts and store what a session produced when it ends, and a
+`remember-session` skill for saving a session on purpose. Requirements, setup
+and troubleshooting are in [PLUGIN.md](./PLUGIN.md).
+
+The Python installer (`install_hooks.py`) is the older way to install the same
+hooks and is documented in the sections below. Use one of the two, not both.
+
+### What the plugin runs on your machine
+
+| When | What runs | What it does |
+|------|-----------|--------------|
+| Claude Code starts the MCP server | `uvx --from "mcp-memory-service[sqlite]==<release>" memory server` | Serves the memory tools over stdio. Memories are stored in a local SQLite database. |
+| SessionStart | `scripts/ensure-server.js` | Asks the HTTP server for `/api/health`. If nothing answers, starts `memory server --http` in the background (needs `pip install mcp-memory-service`). That server keeps running after the session ends and logs to `~/.mcp-memory-service/http.log`. |
+| SessionStart | `core/session-start.js` | Runs `git` in the project directory (branch, recent commits, status, remote URL) to recognise the project, searches the memory service for matching memories and adds them to the session context. The search runs through `python3 -c` with the installed `mcp_memory_service` package when that is available, otherwise over HTTP; see the note on `codeExecution` below. |
+| UserPromptSubmit | `core/mid-conversation.js` | Looks at the prompt for signs that earlier work is relevant and, if so, searches the memory service. |
+| Stop | `core/auto-capture-hook.js` | Reads the session transcript and stores exchanges that look like a decision, an error, or a lesson. |
+| SessionEnd | `core/session-end.js` | Stores a summary of the session: topics, decisions, code changes, next steps. |
+
+The hooks are Node.js scripts, so `node` has to be on the PATH.
+
+### What it sends, and where
+
+- **The memory service you configured, by default `http://127.0.0.1:8000` on
+  your own machine.** Search queries built from the project name, git history
+  and your prompt go there, and so do the stored excerpts and session
+  summaries. If you point `memoryService.http.endpoint` at another machine,
+  that content leaves yours.
+- **One search does not use that endpoint.** With `codeExecution.enabled: true`,
+  the default, the session-start search imports the `mcp_memory_service`
+  package and uses that package's own storage settings. By default that is
+  the local SQLite database, and nothing is sent. If `MCP_MEMORY_STORAGE_BACKEND`
+  is `cloudflare` or `hybrid` in the environment, the search talks to
+  Cloudflare instead. Either way it is not the database a remote endpoint
+  would serve: if your memories live on another machine, set
+  `codeExecution.enabled: false`, and every search goes to the configured
+  service.
+- **pypi.org and files.pythonhosted.org.** `uvx` downloads the pinned package
+  on the first start, and the session-start hook asks pypi.org for the latest
+  version number of `mcp-memory-service` (turn off with
+  `versionCheck.enabled: false`).
+- **chroma-onnx-models.s3.amazonaws.com.** The server downloads its embedding
+  model from there once, on the first start.
+
+Nothing else is contacted. An API key is read from
+`memoryService.http.apiKey` in the hooks config; the `MCP_API_KEY` environment
+variable is read only by the session harvest, which is off by default.
+
+### What it writes
+
+- `~/.mcp-memory-service/`: the HTTP server log.
+- `~/.claude/last-session-context.txt`: what the last session start loaded.
+- `utilities/session-cache.json` inside the plugin folder: counts for the
+  status line.
+- The memory database of the service itself, in its own data directory (on
+  macOS `~/Library/Application Support/mcp-memory/`).
+
+`#skip` in a message skips the memory hooks for that message; see User
+Overrides below.
 
 ---
 

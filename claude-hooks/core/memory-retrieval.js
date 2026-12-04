@@ -8,6 +8,7 @@ const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
 const { applySelfSignedCertsOption } = require('../utilities/tls-options');
 const https = require('https');
+const http = require('http');
 
 // Import utilities
 const { detectProjectContext } = require('../utilities/project-detector');
@@ -26,8 +27,8 @@ async function loadConfig() {
         console.warn('[Memory Retrieval] Using default configuration:', error.message);
         return {
             memoryService: {
-                endpoint: 'https://narrowbox.local:8443',
-                apiKey: 'test-key-123',
+                endpoint: 'http://127.0.0.1:8000',
+                apiKey: '',
                 maxMemoriesPerSession: 5
             }
         };
@@ -68,7 +69,7 @@ async function queryMemoryService(endpoint, apiKey, query, allowSelfSignedCerts 
 
         applySelfSignedCertsOption(options, isHttps, allowSelfSignedCerts, '[Memory Retrieval]');
 
-        const req = https.request(options, (res) => {
+        const req = (isHttps ? https : http).request(options, (res) => {
             let data = '';
             res.on('data', (chunk) => {
                 data += chunk;
@@ -230,6 +231,8 @@ module.exports = {
     description: 'Retrieve relevant memories on user request',
     trigger: 'manual', // This hook is triggered manually
     handler: retrieveMemories,
+    // Exported for testing
+    _internal: { queryMemoryService },
     config: {
         async: true,
         timeout: 10000,
