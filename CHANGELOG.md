@@ -31,7 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   `claude-hooks/.mcp.json` started `mcp-memory-service[sqlite]` through uvx without a
   version, and `ensure-server.js` tried a Python and a server script two levels above
   the plugin folder, which exist only in a repository checkout. The launcher is pinned
-  to the release now (`==13.2.1`), and a CI gate (`scripts/ci/check_plugin_mcp_pin.sh`)
+  to the release now (`==13.2.2`), and a CI gate (`scripts/ci/check_plugin_mcp_pin.sh`)
   fails when a release bumps the version without the pin. The hook starts only
   installed commands. **Behaviour change:** a development setup that relied on the hook
   finding the checkout's `.venv` has to set `MCP_MEMORY_PYTHON`. The plugin also
