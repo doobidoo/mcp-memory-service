@@ -18,7 +18,7 @@ Spawn the `github-release-manager` agent to handle the entire release lifecycle:
    The push is what triggers `release.yml`. A tag created through the release API or the web form is not a push event, so nothing fires — that is how v11.8.1 was tagged and never published.
 6. **Verify the artifacts, not the run**: `bash scripts/release/verify_artifacts.sh X.Y.Z` must exit 0 before the release object exists. It checks both PyPI distributions by version and all four Docker tags plus `latest` by digest. Never accept an HTTP 200, or a green run, as proof: v11.11.0 had two of three jobs green while `latest` still served the previous build.
 7. **Release Creation**: Publish the release object from the tag, with notes and contributor recognition — last, after step 6 is green. A release with notes looks finished, which is what hid v11.8.1 for a day. Re-fetch the published release afterwards and quote the live notes back as evidence.
-8. **Post-Release**: Fast-forward the GitLab mirror (prove the ancestor check first, never tags), clean up branches, close resolved issues.
+8. **Post-Release**: Sync the plugin mirror with `bash scripts/release/sync_plugin_repo.sh X.Y.Z --push` (after step 6 is green, never before). Fast-forward the GitLab mirror (prove the ancestor check first, never tags), clean up branches, close resolved issues.
 
 ## Rules
 
