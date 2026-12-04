@@ -379,7 +379,13 @@ class DynamicContextUpdater {
                 const text = result.content[0].text;
                 const resultsMatch = text.match(/'results':\s*(\[[\s\S]*?\])/);
                 if (resultsMatch) {
-                    return eval(resultsMatch[1]) || [];
+                    // The reply is data from the network: convert the Python literal
+                    // to JSON and parse it. It was passed to eval() before.
+                    return JSON.parse(resultsMatch[1]
+                        .replace(/'/g, '"')
+                        .replace(/True/g, 'true')
+                        .replace(/False/g, 'false')
+                        .replace(/None/g, 'null')) || [];
                 }
             }
             return [];

@@ -46,10 +46,13 @@ The hooks are Node.js scripts, so `node` has to be on the PATH.
   that content leaves yours.
 - **One search does not use that endpoint.** With `codeExecution.enabled: true`,
   the default, the session-start search imports the `mcp_memory_service`
-  package and opens the local database directly. It sends nothing, but it also
-  reads a different database than a remote endpoint would serve. If your
-  memories live on another machine, set `codeExecution.enabled: false`, and
-  every search goes to the configured service.
+  package and uses that package's own storage settings. By default that is
+  the local SQLite database, and nothing is sent. If `MCP_MEMORY_STORAGE_BACKEND`
+  is `cloudflare` or `hybrid` in the environment, the search talks to
+  Cloudflare instead. Either way it is not the database a remote endpoint
+  would serve: if your memories live on another machine, set
+  `codeExecution.enabled: false`, and every search goes to the configured
+  service.
 - **pypi.org and files.pythonhosted.org.** `uvx` downloads the pinned package
   on the first start, and the session-start hook asks pypi.org for the latest
   version number of `mcp-memory-service` (turn off with
