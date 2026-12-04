@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
  * Search helpers must query the current HTTP API through MemoryClient, parse
- * JSON safely (never executing replies), and preserve tags lists and apostrophes.
+ * JSON safely (never executing replies), stay on HTTPS when TLS fails, and
+ * preserve tags lists and apostrophes. MCPClient.queryMemories must also parse
+ * the text response produced by the v11 memory_search handler.
+ *
  * Run: node --test claude-hooks/tests/search-result-parsing.test.js
  */
 'use strict';
 
 const assert = require('assert');
 const http = require('http');
+const https = require('https');
 const { test } = require('node:test');
 
 function startSearchServer(searchHandler) {
@@ -21,12 +25,6 @@ function startSearchServer(searchHandler) {
         req.on('end', () => {
             const parsedBody = data ? JSON.parse(data) : null;
             requests.push({ method: req.method, url: req.url, body: parsedBody });
-
-            if (req.url === '/api/health') {
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ status: 'healthy' }));
-                return;
-            }
 
             if (req.url === '/api/search') {
                 searchHandler(parsedBody, res);
@@ -119,10 +117,9 @@ for (const [file, call] of Object.entries(callers)) {
             res.end(JSON.stringify(samplePayload));
         }, async (endpoint, requests) => {
             const memories = await call(endpoint);
-            assert.strictEqual(requests.length, 2);
-            assert.strictEqual(requests[0].url, '/api/health');
-            assert.strictEqual(requests[1].url, '/api/search');
-            assert.strictEqual(requests[1].body.query, 'q');
+            assert.strictEqual(requests.length, 1);
+            assert.strictEqual(requests[0].url, '/api/search');
+            assert.strictEqual(requests[0].body.query, 'q');
             assert.strictEqual(memories.length, 2);
             assert.strictEqual(memories[0].content, "Architecture decision: it's SQLite-vec first");
             assert.strictEqual(memories[0].content_hash, 'hash-tags-apostrophe');
@@ -148,18 +145,75 @@ for (const file of ['core/topic-change.js', 'utilities/dynamic-context-updater.j
     });
 }
 
-test('utilities/mcp-client.js queryMemories calls memory_search', async () => {
+test('failed HTTPS queries never fall back to unencrypted HTTP', async () => {
+    const origHttpsRequest = https.request;
+    const origHttpRequest = http.request;
+    let httpsCalls = 0;
+    let httpCalls = 0;
+
+    https.request = function (_opts, _cb) {
+        httpsCalls++;
+        return {
+            listeners: {},
+            on(event, handler) { this.listeners[event] = handler; return this; },
+            write() {},
+            end() { setImmediate(() => this.listeners.error && this.listeners.error(new Error('tls failure'))); },
+            destroy() {},
+        };
+    };
+    http.request = function () {
+        httpCalls++;
+        throw new Error('plain HTTP must not be called for https:// endpoints');
+    };
+
+    try {
+        const { queryHttpMemories } = require('../utilities/memory-client');
+        const result = await queryHttpMemories('https://example.invalid', 'secret-api-key', 'q');
+        assert.deepStrictEqual(result, []);
+        assert.strictEqual(httpsCalls, 1);
+        assert.strictEqual(httpCalls, 0);
+    } finally {
+        https.request = origHttpsRequest;
+        http.request = origHttpRequest;
+    }
+});
+
+test('utilities/mcp-client.js queryMemories calls memory_search and parses real handler text', async () => {
     const { MCPClient } = require('../utilities/mcp-client');
     const mcp = new MCPClient(['node', '--version']);
     let captured = null;
+    const handlerText = [
+        "Found 2 memories (mode: semantic) for query: 'sqlite'",
+        '',
+        "1. Architecture decision: it's SQLite-vec first",
+        '   Hash: hash-tags-apostrophe',
+        '   Created: 2023-11-14T22:13:20Z [architecture, storage, decision]',
+        '',
+        '2. Plain note without apostrophe',
+        '   Hash: hash-plain',
+        '   Created: 2023-11-14T22:13:21Z [note] (via exact)',
+    ].join('\n');
+
     mcp.callTool = async (toolName, args) => {
         captured = { toolName, args };
-        return { content: [{ type: 'text', text: JSON.stringify({ results: [samplePayload.results[0].memory] }) }] };
+        return { content: [{ type: 'text', text: handlerText }] };
     };
 
     const memories = await mcp.queryMemories('sqlite', 4);
     assert.strictEqual(captured.toolName, 'memory_search');
     assert.deepStrictEqual(captured.args, { query: 'sqlite', limit: 4 });
-    assert.strictEqual(memories.length, 1);
+    assert.strictEqual(memories.length, 2);
+    assert.strictEqual(memories[0].content, "Architecture decision: it's SQLite-vec first");
     assert.strictEqual(memories[0].content_hash, 'hash-tags-apostrophe');
+    assert.deepStrictEqual(memories[0].tags, ['architecture', 'storage', 'decision']);
+    assert.strictEqual(memories[0].created_at, '2023-11-14T22:13:20Z');
+    assert.strictEqual(memories[1].content_hash, 'hash-plain');
+    assert.deepStrictEqual(memories[1].tags, ['note']);
+    assert.strictEqual(memories[1].created_at, '2023-11-14T22:13:21Z');
+
+    mcp.callTool = async () => ({
+        content: [{ type: 'text', text: "No memories found for query: 'missing'" }],
+    });
+    const empty = await mcp.queryMemories('missing', 4);
+    assert.deepStrictEqual(empty, []);
 });

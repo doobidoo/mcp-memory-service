@@ -786,14 +786,23 @@ async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
         logPrefix = '[Memory Hook]'
     } = options;
 
+    try {
+        // Validate endpoint before sending; queryMemoriesHTTP stays on the configured
+        // scheme and never retries a failed HTTPS request over plain HTTP.
+        new URL('/api/search', endpoint);
+    } catch (error) {
+        console.warn(`${logPrefix} Invalid memory service endpoint:`, error.message);
+        return [];
+    }
+
     const client = new MemoryClient({
         protocol: 'http',
         http: { endpoint, apiKey },
         allowSelfSignedCerts: allowSelfSignedCerts === true,
     });
+    client.activeProtocol = 'http';
 
     try {
-        await client.connect();
         const memories = await client.queryMemories(query, limit);
         if (!Array.isArray(memories)) {
             return [];

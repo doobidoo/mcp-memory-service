@@ -345,32 +345,62 @@ class MCPClient extends EventEmitter {
     }
 
     /**
-     * Parse memory results from text response
+     * Parse memory results from text response (JSON or formatted memory_search text)
      */
     parseMemoryResults(textData) {
-        try {
-            // Handle Python dict format conversion to JSON
-            let cleanText = textData
-                .replace(/'/g, '"')
-                .replace(/True/g, 'true')
-                .replace(/False/g, 'false')
-                .replace(/None/g, 'null');
-
-            const parsed = JSON.parse(cleanText);
-            return parsed.results || parsed.memories || parsed || [];
-        } catch (error) {
-            // Try to extract JSON from text
-            const jsonMatch = textData.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-                try {
-                    const extracted = JSON.parse(jsonMatch[0]);
-                    return extracted.results || extracted.memories || [extracted];
-                } catch {}
-            }
-
-            console.warn('[MCP Client] Could not parse memory results:', error.message);
+        if (!textData || typeof textData !== 'string') {
             return [];
         }
+
+        const trimmed = textData.trim();
+        if (!trimmed || trimmed.startsWith('No memories found')) {
+            return [];
+        }
+
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                if (Array.isArray(parsed)) return parsed;
+                return parsed.results || parsed.memories || [];
+            } catch (_) {
+                // Fall through to text parser
+            }
+        }
+
+        // Parse formatted handle_memory_search output:
+        //   <N>. <content>
+        //      Hash: <content_hash>
+        //      Created: <created_at>[ [tag1, tag2]][ (via ...)]
+        const entryPattern = /(?:^|\r?\n)(\d+)\.\s+([\s\S]*?)\r?\n[ \t]{3}Hash:\s*([^\r\n]+)\r?\n[ \t]{3}Created:\s*([^\r\n]+)/g;
+        const memories = [];
+        let match;
+        while ((match = entryPattern.exec(trimmed)) !== null) {
+            const content = match[2].trimEnd();
+            const contentHash = match[3].trim();
+            let createdLine = match[4].trim().replace(/\s+\(via [^)]+\)$/, '');
+
+            let tags = [];
+            const tagsMatch = createdLine.match(/\s+\[([^\]]*)\]$/);
+            if (tagsMatch) {
+                tags = tagsMatch[1]
+                    .split(',')
+                    .map(t => t.trim())
+                    .filter(Boolean);
+                createdLine = createdLine.slice(0, tagsMatch.index).trim();
+            }
+
+            memories.push({
+                content,
+                content_hash: contentHash,
+                tags,
+                created_at: createdLine,
+            });
+        }
+
+        if (memories.length === 0) {
+            console.warn('[MCP Client] Could not parse memory results');
+        }
+        return memories;
     }
 
     /**
