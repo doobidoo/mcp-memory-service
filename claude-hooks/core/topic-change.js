@@ -9,6 +9,7 @@ const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
 const { applySelfSignedCertsOption } = require('../utilities/tls-options');
 const https = require('https');
+const http = require('http');
 
 // Import utilities
 const { analyzeConversation, detectTopicChanges } = require('../utilities/conversation-analyzer');
@@ -93,7 +94,7 @@ async function queryMemoryService(endpoint, apiKey, query, options = {}) {
 
         applySelfSignedCertsOption(requestOptions, isHttps, allowSelfSignedCerts);
 
-        const req = https.request(requestOptions, (res) => {
+        const req = (isHttps ? https : http).request(requestOptions, (res) => {
             let data = '';
             
             res.on('data', (chunk) => {

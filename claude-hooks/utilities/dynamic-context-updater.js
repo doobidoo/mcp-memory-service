@@ -297,6 +297,7 @@ class DynamicContextUpdater {
      */
     async queryMemoryService(endpoint, apiKey, query, options = {}) {
         const https = require('https');
+        const http = require('http');
         const { applySelfSignedCertsOption } = require('./tls-options');
 
         return new Promise((resolve, reject) => {
@@ -329,7 +330,7 @@ class DynamicContextUpdater {
 
             applySelfSignedCertsOption(requestOptions, isHttps, allowSelfSignedCerts, '[Dynamic Context]');
 
-            const req = https.request(requestOptions, (res) => {
+            const req = (isHttps ? https : http).request(requestOptions, (res) => {
                 let data = '';
                 res.on('data', (chunk) => { data += chunk; });
                 res.on('end', () => {

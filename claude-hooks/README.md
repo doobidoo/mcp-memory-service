@@ -30,7 +30,7 @@ hooks and is documented in the sections below. Use one of the two, not both.
 |------|-----------|--------------|
 | Claude Code starts the MCP server | `uvx --from "mcp-memory-service[sqlite]==<release>" memory server` | Serves the memory tools over stdio. Memories are stored in a local SQLite database. |
 | SessionStart | `scripts/ensure-server.js` | Asks the HTTP server for `/api/health`. If nothing answers, starts `memory server --http` in the background (needs `pip install mcp-memory-service`). That server keeps running after the session ends and logs to `~/.mcp-memory-service/http.log`. |
-| SessionStart | `core/session-start.js` | Runs `git` in the project directory (branch, recent commits, status, remote URL) to recognise the project, searches the memory service for matching memories and adds them to the session context. The search runs through `python3 -c` with the installed `mcp_memory_service` package when that is available, otherwise over HTTP. |
+| SessionStart | `core/session-start.js` | Runs `git` in the project directory (branch, recent commits, status, remote URL) to recognise the project, searches the memory service for matching memories and adds them to the session context. The search runs through `python3 -c` with the installed `mcp_memory_service` package when that is available, otherwise over HTTP; see the note on `codeExecution` below. |
 | UserPromptSubmit | `core/mid-conversation.js` | Looks at the prompt for signs that earlier work is relevant and, if so, searches the memory service. |
 | Stop | `core/auto-capture-hook.js` | Reads the session transcript and stores exchanges that look like a decision, an error, or a lesson. |
 | SessionEnd | `core/session-end.js` | Stores a summary of the session: topics, decisions, code changes, next steps. |
@@ -44,6 +44,12 @@ The hooks are Node.js scripts, so `node` has to be on the PATH.
   and your prompt go there, and so do the stored excerpts and session
   summaries. If you point `memoryService.http.endpoint` at another machine,
   that content leaves yours.
+- **One search does not use that endpoint.** With `codeExecution.enabled: true`,
+  the default, the session-start search imports the `mcp_memory_service`
+  package and opens the local database directly. It sends nothing, but it also
+  reads a different database than a remote endpoint would serve. If your
+  memories live on another machine, set `codeExecution.enabled: false`, and
+  every search goes to the configured service.
 - **pypi.org and files.pythonhosted.org.** `uvx` downloads the pinned package
   on the first start, and the session-start hook asks pypi.org for the latest
   version number of `mcp-memory-service` (turn off with
