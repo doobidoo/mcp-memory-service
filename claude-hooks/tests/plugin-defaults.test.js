@@ -47,12 +47,19 @@ test('hook scripts carry no placeholder API key', () => {
     assert.deepStrictEqual(found, []);
 });
 
-test('the bundled config stays on loopback and starts no second server', () => {
+test('the bundled config stays on loopback', () => {
     const { memoryService } = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
     assert.strictEqual(new URL(memoryService.http.endpoint).hostname, '127.0.0.1');
-    assert.strictEqual(
-        memoryService.fallbackEnabled,
-        false,
-        'with the fallback on, an unreachable HTTP server makes the hooks spawn mcp.serverCommand in the project directory',
-    );
 });
+
+// config.template.json is what PLUGIN.md tells a user to copy.
+for (const name of ['config.json', 'config.template.json']) {
+    test(`${name} starts no second server`, () => {
+        const { memoryService } = JSON.parse(fs.readFileSync(path.join(ROOT, name), 'utf8'));
+        assert.strictEqual(
+            memoryService.fallbackEnabled,
+            false,
+            'with the fallback on, an unreachable HTTP server makes the hooks spawn mcp.serverCommand in the project directory',
+        );
+    });
+}
