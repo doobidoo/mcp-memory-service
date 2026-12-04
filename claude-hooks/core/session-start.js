@@ -45,10 +45,10 @@ async function loadConfig() {
             memoryService: {
                 protocol: 'auto',
                 preferredProtocol: 'http',
-                fallbackEnabled: true,
+                fallbackEnabled: false,
                 http: {
-                    endpoint: 'http://127.0.0.1:8889',
-                    apiKey: 'test-key-123',
+                    endpoint: 'http://127.0.0.1:8000',
+                    apiKey: '',
                     healthCheckTimeout: 3000,
                     useDetailedHealthCheck: false
                 },
@@ -208,7 +208,7 @@ function detectStorageBackendFallback(config) {
     try {
         // Check environment variable first
         const envBackend = process.env.MCP_MEMORY_STORAGE_BACKEND?.toLowerCase();
-        const endpoint = config.memoryService?.http?.endpoint || 'http://127.0.0.1:8889';
+        const endpoint = config.memoryService?.http?.endpoint || 'http://127.0.0.1:8000';
         
         // Parse endpoint to determine if local or remote
         const url = new URL(endpoint);

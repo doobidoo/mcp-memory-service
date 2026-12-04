@@ -35,8 +35,8 @@ async function loadConfig() {
         console.warn('[Topic Change Hook] Using default configuration:', error.message);
         return {
             memoryService: {
-                endpoint: 'https://10.0.1.30:8443',
-                apiKey: 'test-key-123',
+                endpoint: 'http://127.0.0.1:8000',
+                apiKey: '',
                 maxMemoriesPerSession: 8
             },
             hooks: {
