@@ -10,9 +10,8 @@ SCRIPT="$REPO_ROOT/scripts/release/sync_plugin_repo.sh"
 TMPDIR_LOCAL="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_LOCAL"' EXIT
 
-# CI has no git identity, and the script commits and tags.
-export GIT_AUTHOR_NAME="Test" GIT_AUTHOR_EMAIL="test@example.invalid"
-export GIT_COMMITTER_NAME="Test" GIT_COMMITTER_EMAIL="test@example.invalid"
+# The identity lives in the source repository's own config, as it does for the
+# maintainer: the script has to carry it into its temporary clone.
 export TMPDIR="$TMPDIR_LOCAL"
 
 SRC="$TMPDIR_LOCAL/source"
@@ -58,6 +57,8 @@ expect() {
 mirror_has() { git -C "$MIRROR" cat-file -e "main:$1" 2>/dev/null; }
 
 git init -q "$SRC"
+git -C "$SRC" config user.name "Source Identity"
+git -C "$SRC" config user.email "source@example.invalid"
 git init -q --bare "$MIRROR"
 git -C "$MIRROR" symbolic-ref HEAD refs/heads/main
 mkdir -p "$SRC/claude-hooks/.claude-plugin" "$SRC/claude-hooks/scripts" "$SRC/claude-hooks/core" "$SRC/claude-hooks/tests"
@@ -99,6 +100,12 @@ if mirror_has scripts/validate-plugin-schema.js || mirror_has scripts/test-plugi
   not_ok "development-only files and the claude-hooks/ prefix stay out" "$(git -C "$MIRROR" ls-tree -r --name-only main)"
 else
   ok "development-only files and the claude-hooks/ prefix stay out"
+fi
+AUTHOR="$(git -C "$MIRROR" log -1 --format='%an <%ae> / %cn <%ce>' main)"
+if [ "$AUTHOR" = "Source Identity <source@example.invalid> / Source Identity <source@example.invalid>" ]; then
+  ok "the mirror commit carries the identity of the source repository"
+else
+  not_ok "the mirror commit carries the identity of the source repository" "$AUTHOR"
 fi
 if [ "$(git -C "$MIRROR" rev-parse 'v0.1.0^{commit}')" = "$(git -C "$MIRROR" rev-parse main)" ]; then
   ok "the plugin version is tagged on the pushed commit"

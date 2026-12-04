@@ -146,6 +146,15 @@ TOO_BIG="$(find "$EXPORT" -type f -size +"${MAX_FILE_BYTES}"c \
 git -C "$MIRROR" init -q
 git -C "$MIRROR" symbolic-ref HEAD refs/heads/main
 git -C "$MIRROR" remote add origin "$REPO"
+# The clone is new and has no config of its own. Without this the commit is
+# authored with whatever the machine falls back to, which on a Mac without a
+# global identity is <login>@<hostname>.local, published in a public repository.
+for key in user.name user.email; do
+  value="$(git -C "$SOURCE" config "$key" || true)"
+  [ -z "$value" ] || git -C "$MIRROR" config "$key" "$value"
+done
+[ -n "$(git -C "$MIRROR" config user.email || true)" ] \
+  || fail "no git user.email configured in $SOURCE; set it before syncing"
 HAS_HISTORY=0
 if git -C "$MIRROR" ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
   git -C "$MIRROR" fetch -q origin main "refs/tags/*:refs/tags/*"
