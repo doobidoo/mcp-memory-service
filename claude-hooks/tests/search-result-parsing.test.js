@@ -1,12 +1,8 @@
 #!/usr/bin/env node
 /**
- * A search reply is data. It must never be executed.
- * Run: node claude-hooks/tests/search-result-parsing.test.js
- *
- * topic-change.js and dynamic-context-updater.js used to pass the 'results'
- * part of the server's reply to eval(). Whoever answers for the memory
- * endpoint, or sits between the hook and a plain http:// one, could run code
- * with the user's rights.
+ * Search helpers must query the current HTTP API through MemoryClient, parse
+ * JSON safely (never executing replies), and preserve tags lists and apostrophes.
+ * Run: node --test claude-hooks/tests/search-result-parsing.test.js
  */
 'use strict';
 
@@ -14,23 +10,49 @@ const assert = require('assert');
 const http = require('http');
 const { test } = require('node:test');
 
-function serve(text) {
+function startSearchServer(searchHandler) {
+    const requests = [];
     const server = http.createServer((req, res) => {
-        req.resume();
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ text }] } }));
+        let data = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+            data += chunk;
+        });
+        req.on('end', () => {
+            const parsedBody = data ? JSON.parse(data) : null;
+            requests.push({ method: req.method, url: req.url, body: parsedBody });
+
+            if (req.url === '/api/health') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ status: 'healthy' }));
+                return;
+            }
+
+            if (req.url === '/api/search') {
+                searchHandler(parsedBody, res);
+                return;
+            }
+
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ detail: 'not found' }));
+        });
     });
+
     return new Promise((resolve) => {
         server.listen(0, '127.0.0.1', () => {
-            resolve({ server, endpoint: `http://127.0.0.1:${server.address().port}` });
+            resolve({
+                server,
+                requests,
+                endpoint: `http://127.0.0.1:${server.address().port}`,
+            });
         });
     });
 }
 
-async function withServer(text, fn) {
-    const { server, endpoint } = await serve(text);
+async function withSearchServer(searchHandler, fn) {
+    const { server, requests, endpoint } = await startSearchServer(searchHandler);
     try {
-        return await fn(endpoint);
+        return await fn(endpoint, requests);
     } finally {
         server.closeAllConnections();
         await new Promise((resolve) => server.close(resolve));
@@ -38,25 +60,106 @@ async function withServer(text, fn) {
 }
 
 const callers = {
-    'core/topic-change.js': (endpoint) =>
-        require('../core/topic-change')._internal.queryMemoryService(endpoint, '', 'q'),
-    'utilities/dynamic-context-updater.js': (endpoint) => {
+    'core/memory-retrieval.js': (endpoint, options = {}) =>
+        require('../core/memory-retrieval')._internal.queryMemoryService(endpoint, '', {
+            semanticQuery: 'q',
+            limit: options.limit || 5,
+        }),
+    'core/topic-change.js': (endpoint, options = {}) =>
+        require('../core/topic-change')._internal.queryMemoryService(endpoint, '', 'q', options),
+    'utilities/dynamic-context-updater.js': (endpoint, options = {}) => {
         const { DynamicContextUpdater } = require('../utilities/dynamic-context-updater');
-        return new DynamicContextUpdater().queryMemoryService(endpoint, '', 'q');
+        return new DynamicContextUpdater().queryMemoryService(endpoint, '', 'q', options);
     },
+};
+
+const samplePayload = {
+    results: [
+        {
+            memory: {
+                content: "Architecture decision: it's SQLite-vec first",
+                content_hash: 'hash-tags-apostrophe',
+                tags: ['architecture', 'storage', 'decision'],
+                memory_type: 'decision',
+                created_at: 1700000000,
+            },
+            similarity_score: 0.92,
+        },
+        {
+            memory: {
+                content: 'Plain note without apostrophe',
+                content_hash: 'hash-plain',
+                tags: ['note'],
+                memory_type: 'note',
+                created_at: 1700000001,
+            },
+            similarity_score: 0.85,
+        },
+    ],
+    total_found: 2,
+    query: 'q',
+    search_type: 'semantic',
 };
 
 for (const [file, call] of Object.entries(callers)) {
     test(`${file} does not execute a search reply`, async () => {
         delete globalThis.__searchReplyRan;
-        const memories = await withServer("{'results': [globalThis.__searchReplyRan = 1]}", call);
+        const memories = await withSearchServer((_body, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end("{'results': [globalThis.__searchReplyRan = 1]}");
+        }, (endpoint) => call(endpoint));
+
         assert.strictEqual(globalThis.__searchReplyRan, undefined, 'the reply was executed');
         assert.deepStrictEqual(memories, []);
     });
 
-    test(`${file} still reads a Python-style reply`, async () => {
-        const reply = "{'results': [{'content': 'a decision', 'content_hash': 'abc', 'pinned': True, 'note': None}]}";
-        const memories = await withServer(reply, call);
-        assert.deepStrictEqual(memories, [{ content: 'a decision', content_hash: 'abc', pinned: true, note: null }]);
+    test(`${file} parses current HTTP search results with tags and apostrophes`, async () => {
+        await withSearchServer((_body, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(samplePayload));
+        }, async (endpoint, requests) => {
+            const memories = await call(endpoint);
+            assert.strictEqual(requests.length, 2);
+            assert.strictEqual(requests[0].url, '/api/health');
+            assert.strictEqual(requests[1].url, '/api/search');
+            assert.strictEqual(requests[1].body.query, 'q');
+            assert.strictEqual(memories.length, 2);
+            assert.strictEqual(memories[0].content, "Architecture decision: it's SQLite-vec first");
+            assert.strictEqual(memories[0].content_hash, 'hash-tags-apostrophe');
+            assert.deepStrictEqual(memories[0].tags, ['architecture', 'storage', 'decision']);
+            assert.strictEqual(memories[0].similarity_score, 0.92);
+            assert.strictEqual(memories[1].content_hash, 'hash-plain');
+        });
     });
 }
+
+for (const file of ['core/topic-change.js', 'utilities/dynamic-context-updater.js']) {
+    test(`${file} filters out excludeHashes`, async () => {
+        await withSearchServer((_body, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(samplePayload));
+        }, async (endpoint) => {
+            const memories = await callers[file](endpoint, { excludeHashes: ['hash-plain'] });
+            assert.deepStrictEqual(
+                memories.map((m) => m.content_hash),
+                ['hash-tags-apostrophe'],
+            );
+        });
+    });
+}
+
+test('utilities/mcp-client.js queryMemories calls memory_search', async () => {
+    const { MCPClient } = require('../utilities/mcp-client');
+    const mcp = new MCPClient(['node', '--version']);
+    let captured = null;
+    mcp.callTool = async (toolName, args) => {
+        captured = { toolName, args };
+        return { content: [{ type: 'text', text: JSON.stringify({ results: [samplePayload.results[0].memory] }) }] };
+    };
+
+    const memories = await mcp.queryMemories('sqlite', 4);
+    assert.strictEqual(captured.toolName, 'memory_search');
+    assert.deepStrictEqual(captured.args, { query: 'sqlite', limit: 4 });
+    assert.strictEqual(memories.length, 1);
+    assert.strictEqual(memories[0].content_hash, 'hash-tags-apostrophe');
+});

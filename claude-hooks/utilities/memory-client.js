@@ -767,4 +767,46 @@ class MemoryClient {
     }
 }
 
-module.exports = { MemoryClient };
+/**
+ * Run a one-shot semantic search against an HTTP memory service endpoint.
+ * Connects via MemoryClient, filters excluded hashes, and disconnects cleanly;
+ * returns an empty array if the server is unreachable or errors.
+ *
+ * @param {string} endpoint - Base URL of the memory service HTTP endpoint
+ * @param {string} apiKey - API key (empty string when none is configured)
+ * @param {string} query - Semantic search query string
+ * @param {object} [options] - { limit = 5, excludeHashes = [], allowSelfSignedCerts = false, logPrefix = '[Memory Hook]' }
+ * @returns {Promise<object[]>}
+ */
+async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
+    const {
+        limit = 5,
+        excludeHashes = [],
+        allowSelfSignedCerts = false,
+        logPrefix = '[Memory Hook]'
+    } = options;
+
+    const client = new MemoryClient({
+        protocol: 'http',
+        http: { endpoint, apiKey },
+        allowSelfSignedCerts: allowSelfSignedCerts === true,
+    });
+
+    try {
+        await client.connect();
+        const memories = await client.queryMemories(query, limit);
+        if (!Array.isArray(memories)) {
+            return [];
+        }
+        return excludeHashes.length > 0
+            ? memories.filter(memory => !excludeHashes.includes(memory.content_hash))
+            : memories;
+    } catch (error) {
+        console.warn(`${logPrefix} Memory service request failed:`, error.message);
+        return [];
+    } finally {
+        await client.disconnect();
+    }
+}
+
+module.exports = { MemoryClient, queryHttpMemories };

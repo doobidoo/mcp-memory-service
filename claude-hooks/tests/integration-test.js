@@ -577,7 +577,7 @@ async function runTests() {
             id: 1,
             method: 'tools/call',
             params: {
-                name: 'retrieve_memory',
+                name: 'memory_search',
                 arguments: {
                     query: 'test query',
                     tags: ['test'],

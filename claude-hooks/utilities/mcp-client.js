@@ -248,9 +248,9 @@ class MCPClient extends EventEmitter {
      */
     async queryMemories(query, limit = 10) {
         try {
-            const result = await this.callTool('retrieve_memory', {
+            const result = await this.callTool('memory_search', {
                 query: query,
-                n_results: limit
+                limit: limit
             });
 
             return this.parseToolResponse(result.content);

@@ -3,9 +3,9 @@
  * A plain http:// endpoint must get an HTTP request.
  * Run: node claude-hooks/tests/plain-http-endpoint.test.js
  *
- * Three search helpers called https.request whatever the endpoint said. Against
- * the default http://127.0.0.1:8000 that is a TLS handshake sent to a plain
- * HTTP server: the connection fails and the search quietly returns nothing.
+ * The three search helpers delegate to MemoryClient over HTTP (/api/health
+ * then /api/search) so http:// endpoints receive plain HTTP requests instead
+ * of failing a TLS handshake.
  */
 'use strict';
 
@@ -19,7 +19,11 @@ function startServer() {
         seen.push(req.url);
         req.resume();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ text: '{"results": []}' }] } }));
+        if (req.url === '/api/health') {
+            res.end(JSON.stringify({ status: 'healthy' }));
+            return;
+        }
+        res.end(JSON.stringify({ results: [] }));
     });
     return new Promise((resolve) => {
         server.listen(0, '127.0.0.1', () => {
@@ -44,7 +48,7 @@ for (const [file, call] of Object.entries(callers)) {
         const { server, seen, endpoint } = await startServer();
         try {
             await call(endpoint);
-            assert.deepStrictEqual(seen, ['/mcp']);
+            assert.deepStrictEqual(seen, ['/api/health', '/api/search']);
         } finally {
             server.closeAllConnections();
             await new Promise((resolve) => server.close(resolve));
