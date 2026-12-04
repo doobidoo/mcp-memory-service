@@ -10,9 +10,14 @@ SCRIPT="$REPO_ROOT/scripts/release/sync_plugin_repo.sh"
 TMPDIR_LOCAL="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_LOCAL"' EXIT
 
-# CI has no git identity, and the script commits and tags.
-export GIT_AUTHOR_NAME="Test" GIT_AUTHOR_EMAIL="test@example.invalid"
-export GIT_COMMITTER_NAME="Test" GIT_COMMITTER_EMAIL="test@example.invalid"
+# The identity lives in the source repository's own config, as it does for the
+# maintainer: the script has to carry it into its temporary clone.
+# A caller's exported identity would override that config, and a caller's global
+# config would stand in for a missing one, so both are taken out of the picture.
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+export GIT_CONFIG_GLOBAL="$TMPDIR_LOCAL/gitconfig"
+git config --global user.name "Global Identity"
+git config --global user.email "global@example.invalid"
 export TMPDIR="$TMPDIR_LOCAL"
 
 SRC="$TMPDIR_LOCAL/source"
@@ -58,6 +63,8 @@ expect() {
 mirror_has() { git -C "$MIRROR" cat-file -e "main:$1" 2>/dev/null; }
 
 git init -q "$SRC"
+git -C "$SRC" config user.name "Source Identity"
+git -C "$SRC" config user.email "source@example.invalid"
 git init -q --bare "$MIRROR"
 git -C "$MIRROR" symbolic-ref HEAD refs/heads/main
 mkdir -p "$SRC/claude-hooks/.claude-plugin" "$SRC/claude-hooks/scripts" "$SRC/claude-hooks/core" "$SRC/claude-hooks/tests"
@@ -100,6 +107,12 @@ if mirror_has scripts/validate-plugin-schema.js || mirror_has scripts/test-plugi
 else
   ok "development-only files and the claude-hooks/ prefix stay out"
 fi
+AUTHOR="$(git -C "$MIRROR" log -1 --format='%an <%ae> / %cn <%ce>' main)"
+if [ "$AUTHOR" = "Source Identity <source@example.invalid> / Source Identity <source@example.invalid>" ]; then
+  ok "the mirror commit carries the identity of the source repository"
+else
+  not_ok "the mirror commit carries the identity of the source repository" "$AUTHOR"
+fi
 if [ "$(git -C "$MIRROR" rev-parse 'v0.1.0^{commit}')" = "$(git -C "$MIRROR" rev-parse main)" ]; then
   ok "the plugin version is tagged on the pushed commit"
 else
@@ -140,6 +153,10 @@ else
 fi
 
 # --- refusals ----------------------------------------------------------------
+git -C "$SRC" config user.email ""
+expect "an empty user.email in the source is refused, not replaced by the global one" 1 "no git user.email" 1.0.1 --push
+git -C "$SRC" config user.email "source@example.invalid"
+
 echo "// hook v3" > "$SRC/claude-hooks/core/session-start.js"
 release 1.0.2 1.0.2 0.1.1
 expect "changed content under an existing plugin tag is refused" 1 "v0.1.1 already exists" 1.0.2 --push
