@@ -8,7 +8,7 @@ const { analyzeConversation, detectTopicChanges } = require('./conversation-anal
 const { scoreMemoryRelevance } = require('./memory-scorer');
 const { formatMemoriesForContext } = require('./context-formatter');
 const { getSessionTracker } = require('./session-tracker');
-const { queryHttpMemories } = require('./memory-client');
+const { queryHttpMemories, resolveHttpConfig } = require('./memory-client');
 
 /**
  * Dynamic Context Update Manager
@@ -261,17 +261,18 @@ class DynamicContextUpdater {
      */
     async retrieveRelevantMemories(queries, memoryServiceConfig) {
         const allMemories = [];
+        const { endpoint, apiKey } = resolveHttpConfig(memoryServiceConfig);
 
         for (const queryObj of queries) {
             try {
                 const memories = await this.queryMemoryService(
-                    memoryServiceConfig.endpoint,
-                    memoryServiceConfig.apiKey,
+                    endpoint,
+                    apiKey,
                     queryObj.query,
                     {
                         limit: queryObj.limit,
                         excludeHashes: Array.from(this.loadedMemoryHashes),
-                        allowSelfSignedCerts: memoryServiceConfig.allowSelfSignedCerts === true
+                        allowSelfSignedCerts: memoryServiceConfig?.allowSelfSignedCerts === true
                     }
                 );
 

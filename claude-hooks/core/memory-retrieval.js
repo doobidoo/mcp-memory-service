@@ -6,7 +6,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
-const { queryHttpMemories } = require('../utilities/memory-client');
+const { queryHttpMemories, resolveHttpConfig } = require('../utilities/memory-client');
 
 // Import utilities
 const { detectProjectContext } = require('../utilities/project-detector');
@@ -78,11 +78,12 @@ async function retrieveMemories(context) {
         };
         
         // Query memory service
+        const { endpoint, apiKey } = resolveHttpConfig(config.memoryService);
         const memories = await queryMemoryService(
-            config.memoryService.endpoint,
-            config.memoryService.apiKey,
+            endpoint,
+            apiKey,
             memoryQuery,
-            config.memoryService.allowSelfSignedCerts === true
+            config.memoryService?.allowSelfSignedCerts === true
         );
         
         if (memories.length > 0) {

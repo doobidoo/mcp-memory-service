@@ -7,7 +7,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
-const { queryHttpMemories } = require('../utilities/memory-client');
+const { queryHttpMemories, resolveHttpConfig } = require('../utilities/memory-client');
 
 // Import utilities
 const { analyzeConversation, detectTopicChanges } = require('../utilities/conversation-analyzer');
@@ -205,16 +205,17 @@ async function onTopicChange(context) {
         }
 
         // Query memory service for each topic
+        const { endpoint, apiKey } = resolveHttpConfig(config.memoryService);
         const allMemories = [];
         for (const queryObj of queries) {
             const memories = await queryMemoryService(
-                config.memoryService.endpoint,
-                config.memoryService.apiKey,
+                endpoint,
+                apiKey,
                 queryObj.query,
                 {
                     limit: 2,
                     excludeHashes: Array.from(conversationState.loadedMemoryHashes),
-                    allowSelfSignedCerts: config.memoryService.allowSelfSignedCerts === true
+                    allowSelfSignedCerts: config.memoryService?.allowSelfSignedCerts === true
                 }
             );
             

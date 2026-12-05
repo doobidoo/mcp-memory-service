@@ -10,8 +10,11 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
 const http = require('http');
 const https = require('https');
+const os = require('os');
+const path = require('path');
 const { test } = require('node:test');
 
 function startSearchServer(searchHandler) {
@@ -24,7 +27,7 @@ function startSearchServer(searchHandler) {
         });
         req.on('end', () => {
             const parsedBody = data ? JSON.parse(data) : null;
-            requests.push({ method: req.method, url: req.url, body: parsedBody });
+            requests.push({ method: req.method, url: req.url, headers: req.headers, body: parsedBody });
 
             if (req.url === '/api/search') {
                 searchHandler(parsedBody, res);
@@ -216,4 +219,86 @@ test('utilities/mcp-client.js queryMemories calls memory_search and parses real 
     });
     const empty = await mcp.queryMemories('missing', 4);
     assert.deepStrictEqual(empty, []);
+});
+
+test('memory-retrieval and topic-change handlers read config.template.json http.* and ignore auto-detect', async () => {
+    const templatePath = path.join(__dirname, '..', 'config.template.json');
+    const template = JSON.parse(fs.readFileSync(templatePath, 'utf8'));
+
+    await withSearchServer((_body, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(samplePayload));
+    }, async (endpoint, requests) => {
+        const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mms-template-home-'));
+        const userConfigPath = path.join(fakeHome, '.claude', 'hooks', 'config.json');
+        fs.mkdirSync(path.dirname(userConfigPath), { recursive: true });
+
+        const cfg = JSON.parse(JSON.stringify(template));
+        cfg.memoryService.http.endpoint = endpoint;
+        // Keep the shipped "auto-detect" placeholder so we verify it is stripped;
+        // enable topicChange so onTopicChange exercises the same config shape.
+        cfg.hooks = {
+            ...cfg.hooks,
+            topicChange: { enabled: true, minSignificanceScore: 0.1, maxMemoriesPerUpdate: 3 },
+        };
+        fs.writeFileSync(userConfigPath, JSON.stringify(cfg));
+
+        const origHomedir = os.homedir;
+        os.homedir = () => fakeHome;
+        try {
+            const { handler: retrieveMemories } = require('../core/memory-retrieval');
+            let displayed = null;
+            const res = await retrieveMemories({
+                workingDirectory: path.join(__dirname, '..'),
+                query: 'sqlite',
+                displayResult: async (msg) => { displayed = msg; },
+            });
+
+            assert.strictEqual(res.success, true);
+            assert.strictEqual(res.memoriesFound, 2);
+            assert.ok(displayed && displayed.includes("SQLite-vec first"));
+            assert.strictEqual(requests.length, 1);
+            assert.strictEqual(requests[0].url, '/api/search');
+            assert.strictEqual(requests[0].headers['x-api-key'], undefined);
+
+            const topicChange = require('../core/topic-change');
+            topicChange.resetTopicTracking();
+            await topicChange.onTopicChange({
+                conversationText: 'We were talking about CSS button colors and layout styling',
+            });
+            await topicChange.onTopicChange({
+                conversationText: 'Now let us debug SQLite database architecture and authentication performance',
+            });
+            assert.ok(requests.length >= 2, 'topic-change should hit /api/search using memoryService.http.endpoint');
+            assert.strictEqual(requests[1].headers['x-api-key'], undefined);
+            topicChange.resetTopicTracking();
+        } finally {
+            os.homedir = origHomedir;
+            fs.rmSync(fakeHome, { recursive: true, force: true });
+        }
+    });
+});
+
+test('queryHttpMemories logs HTTP error statuses instead of silently treating them as empty', async () => {
+    for (const status of [401, 422, 500]) {
+        await withSearchServer((_body, res) => {
+            res.writeHead(status, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ detail: `err-${status}` }));
+        }, async (endpoint) => {
+            const { queryHttpMemories } = require('../utilities/memory-client');
+            const origWarn = console.warn;
+            const warnings = [];
+            console.warn = (...args) => warnings.push(args.join(' '));
+            try {
+                const memories = await queryHttpMemories(endpoint, 'bad-key', 'q');
+                assert.deepStrictEqual(memories, []);
+            } finally {
+                console.warn = origWarn;
+            }
+            assert.ok(
+                warnings.some((w) => w.includes(`HTTP ${status}`) && w.includes(`err-${status}`)),
+                `Expected warning containing HTTP ${status}, got: ${warnings.join(' | ')}`,
+            );
+        });
+    }
 });
