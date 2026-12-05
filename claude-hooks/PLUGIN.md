@@ -57,7 +57,7 @@ survives plugin upgrades:
 
 ```
 mkdir -p ~/.claude/hooks
-cp ~/.claude/plugins/marketplaces/doobidoo/mcp-memory-service/claude-hooks/config.template.json \
+cp ~/.claude/plugins/marketplaces/mcp-memory-service-claude-plugin/config.template.json \
    ~/.claude/hooks/config.json
 ```
 
