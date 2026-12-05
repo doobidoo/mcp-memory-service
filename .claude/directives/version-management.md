@@ -32,7 +32,8 @@ feature-branches → main (development)
    rule below.
 6. **Verify the artifacts**, not just the run (see below)
 7. **Release notes**: Publish a release object from the tag
-8. **Sync**: Release branch deleted, main stays current
+8. **Plugin mirror**: `bash scripts/release/sync_plugin_repo.sh X.Y.Z --push` (see below)
+9. **Sync**: Release branch deleted, main stays current
 
 ### The tag must be pushed with git
 
@@ -71,6 +72,29 @@ checks retry instead of concluding on a single probe.
 
 Exit 0 means every artifact is present and consistent. Exit 1 prints each unmet check
 with what was actually observed — do not create the release object until it is 0.
+
+### Sync the plugin mirror
+
+The Claude plugin directory validates the whole repository a plugin is submitted from.
+This repository cannot pass: its root `.gitattributes` carries Git LFS `filter` rules,
+which stop that validation, and its archive is close to the 50 MiB limit. The plugin is
+therefore submitted from `doobidoo/mcp-memory-service-claude-plugin`, a mirror that holds
+`claude-hooks/` at its root and nothing else. It takes no pull requests; `claude-hooks/`
+here stays the only place the plugin is developed.
+
+```bash
+bash scripts/release/sync_plugin_repo.sh X.Y.Z          # build and show, pushes nothing
+bash scripts/release/sync_plugin_repo.sh X.Y.Z --push   # one commit, one tag vA.B.C (plugin version)
+```
+
+Run it only after `verify_artifacts.sh` exits 0. The plugin pins the service to
+`==X.Y.Z`, so a mirror pushed before the PyPI upload names a version nobody can install.
+The script reads the release tag, not the working tree, refuses a pin that is not the
+release, a `.gitattributes`, a Git LFS pointer and a file over the directory's size
+limit, and runs `claude plugin validate --profile directory --strict` on the result when
+`claude` is installed. It never forces and never moves a tag: content that changed under
+an already tagged plugin version stops it, and the fix is the plugin version bump the
+release should have had. A second run for the same release is a no-op.
 
 ### A release can publish half of itself
 
