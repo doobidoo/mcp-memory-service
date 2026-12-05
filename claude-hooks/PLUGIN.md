@@ -8,8 +8,8 @@ not be active simultaneously.
 ## Install via plugin marketplace
 
 ```
-/plugin marketplace add doobidoo/mcp-memory-service
-/plugin install mcp-memory-service
+/plugin marketplace add doobidoo/mcp-memory-service-claude-plugin
+/plugin install mcp-memory-service@mcp-memory-service-claude-plugin
 ```
 
 Claude Code registers the MCP server (`.mcp.json`) and the hook wiring
@@ -57,7 +57,7 @@ survives plugin upgrades:
 
 ```
 mkdir -p ~/.claude/hooks
-cp ~/.claude/plugins/marketplaces/doobidoo/mcp-memory-service/claude-hooks/config.template.json \
+cp ~/.claude/plugins/marketplaces/mcp-memory-service-claude-plugin/config.template.json \
    ~/.claude/hooks/config.json
 ```
 

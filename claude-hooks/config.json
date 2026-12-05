@@ -12,7 +12,7 @@
     "fallbackEnabled": false,
     "http": {
       "endpoint": "http://127.0.0.1:8000",
-      "apiKey": "auto-detect",
+      "apiKey": "",
       "healthCheckTimeout": 3000,
       "useDetailedHealthCheck": true
     },
