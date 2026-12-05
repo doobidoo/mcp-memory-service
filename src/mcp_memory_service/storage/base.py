@@ -25,8 +25,18 @@ from typing import List, Optional, Dict, Any, Sequence, Tuple, Set
 from datetime import datetime, timezone, timedelta, date
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory, MemoryQueryResult
+from ..models.ontology import SEARCH_HIDDEN_TYPES
 
 logger = logging.getLogger(__name__)
+
+
+def _without_search_hidden(results: list[MemoryQueryResult]) -> list[MemoryQueryResult]:
+    """Drop search-hidden types (#2117) from a path that reads without a limit.
+
+    The exact and time-only searches load every match and truncate afterwards,
+    so dropping here, before the truncation, still fills the limit.
+    """
+    return [r for r in results if r.memory.memory_type not in SEARCH_HIDDEN_TYPES]
 
 
 class EmbeddingModelMismatchError(RuntimeError):
@@ -1557,11 +1567,14 @@ class MemoryStorage(ABC):
                         "error": "query required for ranked mode"
                     }
                 from ..reasoning.ranked_search import apply_ranked_rerank, RankedSearchWeights
-                # Over-fetch without pre-filtering: the shared tail applies
-                # tag_match and time filters uniformly (fixes #1028 review).
+                # Over-fetch; the shared tail applies tag_match and time filters
+                # uniformly (fixes #1028 review). Tags still go down: retrieve()
+                # keeps any-tag rows, a superset of either tag_match, and a tag
+                # filter is what lets search-hidden types through (#2117).
                 oversample = limit * 5 if (tags or start_time or end_time or agent_id) else limit * 3
                 candidates = await self.retrieve(
                     query, n_results=oversample,
+                    tags=tags,
                     include_superseded=include_superseded,
                     store=store,
                     as_of=as_of_ts,
@@ -1600,6 +1613,8 @@ class MemoryStorage(ABC):
                     results = self._post_filter_as_of(results, as_of_ts)
                 elif not include_superseded:
                     results = await self._drop_superseded(results, store=store)
+                if not tags:
+                    results = _without_search_hidden(results)
                 pre_filter_count = len(results)
 
             elif mode in ("semantic", "hybrid"):
@@ -1642,6 +1657,7 @@ class MemoryStorage(ABC):
                                 include_superseded=include_superseded,
                                 store=store,
                                 as_of=as_of_ts,
+                                tags=tags,
                             )
                         else:
                             # Fall back to semantic if hybrid disabled in config
@@ -1713,6 +1729,9 @@ class MemoryStorage(ABC):
                     elif not include_superseded:
                         # Issue #1803: hide superseded versions, as retrieve() does.
                         results = await self._drop_superseded(results, store=store)
+                        pre_filter_count = len(results)
+                    if not tags:
+                        results = _without_search_hidden(results)
                         pre_filter_count = len(results)
 
             # Apply time filters

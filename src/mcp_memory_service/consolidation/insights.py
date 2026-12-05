@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
-from .run_log import RUN_LOG_TYPE
+from ..models.ontology import RUN_LOG_TYPE
 
 
 @dataclass

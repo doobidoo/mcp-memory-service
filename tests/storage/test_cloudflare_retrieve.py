@@ -3,39 +3,24 @@ from unittest.mock import AsyncMock
 
 import httpx
 
+from mcp_memory_service.consolidation.run_log import RUN_LOG_TYPE
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.cloudflare import CloudflareStorage, _VECTORIZE_MAX_TOPK
+from mcp_memory_service.utils.hashing import generate_content_hash
+from tests.storage import _cloudflare_fakes
+
+# The fake D1 fixtures, from tests/storage/_cloudflare_fakes.py.
+cloudflare_storage = _cloudflare_fakes.cloudflare_storage
+d1 = _cloudflare_fakes.d1
 
 
 async def test_retrieve_tag_filter_overfetches_vectorize_matches():
-    storage = CloudflareStorage(
-        api_token="token",
-        account_id="account",
-        vectorize_index="index",
-        d1_database_id="database",
-    )
-    storage._generate_embedding = AsyncMock(return_value=[0.1, 0.2])
-    storage._retry_request = AsyncMock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "success": True,
-                "result": {
-                    "matches": [
-                        {"id": "near", "score": 0.9},
-                        {"id": "wanted", "score": 0.8},
-                    ]
-                },
-            },
-        )
-    )
-    storage._load_memory_from_match = AsyncMock(
-        side_effect=[
-            Memory(content="near", content_hash="near", tags=["other"]),
-            Memory(content="wanted", content_hash="wanted", tags=["wanted"]),
-        ]
-    )
-    storage._persist_access_metadata = AsyncMock()
+    matches = [{"id": "near", "score": 0.9}, {"id": "wanted", "score": 0.8}]
+    memories = [
+        Memory(content="near", content_hash="near", tags=["other"]),
+        Memory(content="wanted", content_hash="wanted", tags=["wanted"]),
+    ]
+    storage = _storage_with_matches(matches, memories)
 
     results = await storage.retrieve("query", n_results=1, tags=["wanted"])
 
@@ -61,7 +46,6 @@ async def test_retrieve_clamps_topk_to_vectorize_limit():
             json={"success": True, "result": {"matches": []}},
         )
     )
-    storage._load_memory_from_match = AsyncMock(return_value=None)
     storage._persist_access_metadata = AsyncMock()
 
     await storage.retrieve("query", n_results=40, tags=["wanted"])
@@ -87,7 +71,6 @@ async def test_retrieve_untagged_clamps_topk_to_vectorize_limit():
             json={"success": True, "result": {"matches": []}},
         )
     )
-    storage._load_memory_from_match = AsyncMock(return_value=None)
     storage._persist_access_metadata = AsyncMock()
 
     await storage.retrieve("query", n_results=120)
@@ -113,7 +96,6 @@ async def test_recall_clamps_topk_to_vectorize_limit():
             json={"success": True, "result": {"matches": []}},
         )
     )
-    storage._load_memory_from_match = AsyncMock(return_value=None)
 
     await storage.recall("query", n_results=150)
 
@@ -134,7 +116,6 @@ async def test_recall_keeps_the_search_text_out_of_info_logs(caplog):
     storage._retry_request = AsyncMock(
         return_value=httpx.Response(200, json={"success": True, "result": {"matches": []}})
     )
-    storage._load_memory_from_match = AsyncMock(return_value=None)
 
     with caplog.at_level(logging.INFO, logger="mcp_memory_service.storage.cloudflare"):
         await storage.recall("private search text", n_results=5)
@@ -157,7 +138,31 @@ def _storage_with_matches(matches, memories):
             json={"success": True, "result": {"matches": matches}},
         )
     )
-    storage._load_memory_from_match = AsyncMock(side_effect=memories)
+    # retrieve() reads the page's D1 rows in one query (#2117). The stub
+    # answers it as the SQL would: a None memory has no live row in this
+    # store, and the type and tag flags are computed from the memory.
+    loaded = {
+        match["id"]: memory for match, memory in zip(matches, memories) if memory is not None
+    }
+
+    async def load_rows(vector_ids, store=None, hide_search_hidden=False, tags=None):
+        return {
+            vector_id: {
+                "vector_id": vector_id,
+                "search_hidden": int(
+                    hide_search_hidden and loaded[vector_id].memory_type == RUN_LOG_TYPE
+                ),
+                "tag_match": int(not tags or any(t in loaded[vector_id].tags for t in tags)),
+            }
+            for vector_id in vector_ids
+            if vector_id in loaded
+        }
+
+    async def load_memory(row):
+        return loaded[row["vector_id"]]
+
+    storage._load_rows_by_vector_id = AsyncMock(side_effect=load_rows)
+    storage._load_memory_from_row = AsyncMock(side_effect=load_memory)
     storage._persist_access_metadata = AsyncMock()
     return storage
 
@@ -187,6 +192,7 @@ async def test_retrieve_surfaces_recall_ceiling_when_tag_filter_page_is_full(cap
         "candidates_returned": 100,
         "candidates_not_loaded": 0,
         "dropped_by_tag_filter": 99,
+        "dropped_as_hidden_type": 0,
         "truncated_to_n_results": 0,
         "results_returned": 1,
         "neighbour_ceiling_reached": True,
@@ -315,7 +321,6 @@ async def test_vectorize_queries_request_no_metadata_and_keep_topk_at_100():
                 json={"success": True, "result": {"matches": []}},
             )
         )
-        storage._load_memory_from_match = AsyncMock(return_value=None)
         storage._persist_access_metadata = AsyncMock()
 
         await query(storage)
@@ -326,80 +331,67 @@ async def test_vectorize_queries_request_no_metadata_and_keep_topk_at_100():
         assert payload["topK"] <= _VECTORIZE_MAX_TOPK
 
 
-async def test_load_memory_from_match_loads_by_vector_id_without_match_metadata():
+async def test_page_load_reads_by_vector_id_without_match_metadata():
     # Queries run with returnMetadata="none", so a match carries only an id
-    # and a score. The loader must reach D1 through the indexed vector_id
+    # and a score. The page load must reach D1 through the indexed vector_id
     # column (store() writes memory.content_hash there and as the Vectorize
-    # id) instead of the match metadata's content_hash. The lookup also
-    # excludes soft-deleted rows: every other read path does, and a
-    # survived Vectorize deletion must not resurface a deleted memory.
+    # id) instead of the match metadata's content_hash. It also excludes
+    # soft-deleted rows: every other read path does, and a survived Vectorize
+    # deletion must not resurface a deleted memory.
     storage = CloudflareStorage(
         api_token="token",
         account_id="account",
         vectorize_index="index",
         d1_database_id="database",
     )
+    row = {
+        "id": 1,
+        "vector_id": "hash-1",
+        "content": "body",
+        "content_hash": "hash-1",
+        "memory_type": "standard",
+        "created_at": 1000.0,
+        "created_at_iso": "2026-01-01T00:00:00+00:00",
+        "search_hidden": 0,
+        "tag_match": 1,
+    }
     storage._retry_request = AsyncMock(
         return_value=httpx.Response(
-            200,
-            json={
-                "success": True,
-                "result": [
-                    {
-                        "results": [
-                            {
-                                "id": 1,
-                                "content": "body",
-                                "content_hash": "hash-1",
-                                "memory_type": "standard",
-                                "created_at": 1000.0,
-                                "created_at_iso": "2026-01-01T00:00:00+00:00",
-                            }
-                        ]
-                    }
-                ],
-            },
+            200, json={"success": True, "result": [{"results": [row]}]}
         )
     )
     storage._load_memory_tags = AsyncMock(return_value=["wanted"])
 
-    memory = await storage._load_memory_from_match({"id": "hash-1", "score": 0.9})
+    rows = await storage._load_rows_by_vector_id(["hash-1"])
+    memory = await storage._load_memory_from_row(rows["hash-1"])
 
-    assert memory is not None
     assert memory.content_hash == "hash-1"
     assert memory.content == "body"
     assert memory.tags == ["wanted"]
     d1_payload = storage._retry_request.call_args.kwargs["json"]
-    assert (
-        d1_payload["sql"]
-        == "SELECT * FROM memories WHERE vector_id = ? AND deleted_at IS NULL"
-    )
-    assert d1_payload["params"] == ["hash-1"]
+    assert "m.vector_id IN (SELECT value FROM json_each(?))" in d1_payload["sql"]
+    assert "m.deleted_at IS NULL" in d1_payload["sql"]
+    assert d1_payload["params"] == ['["hash-1"]']
 
 
-async def test_load_memory_from_match_sql_excludes_soft_deleted_rows():
+async def test_page_load_leaves_soft_deleted_rows_out(cloudflare_storage, d1):
     # _delete_vectorize_vector only logs a warning on failure, so delete()
     # tombstones the D1 row while the Vectorize vector survives. A later
-    # match on that vector must hit the deleted_at guard and return None,
-    # not reconstruct the deleted memory.
-    storage = CloudflareStorage(
-        api_token="token",
-        account_id="account",
-        vectorize_index="index",
-        d1_database_id="database",
-    )
-    storage._retry_request = AsyncMock(
-        return_value=httpx.Response(
-            200,
-            json={"success": True, "result": [{"results": []}]},
-        )
-    )
+    # match on that vector must hit the deleted_at guard and load nothing,
+    # not reconstruct the deleted memory. Real SQL on the fake D1.
+    await cloudflare_storage._initialize_d1_schema()
+    memory = Memory(content="soon deleted", content_hash=generate_content_hash("soon deleted"))
+    ok, message = await cloudflare_storage.store(memory)
+    assert ok, message
+    assert set(await cloudflare_storage._load_rows_by_vector_id([memory.content_hash])) == {
+        memory.content_hash
+    }
 
-    memory = await storage._load_memory_from_match({"id": "hash-1", "score": 0.9})
+    ok, message = await cloudflare_storage.delete(memory.content_hash)
+    assert ok, message
+    assert d1.row(memory.content_hash)["deleted_at"] is not None
 
-    assert memory is None
-    sql = storage._retry_request.call_args.kwargs["json"]["sql"]
-    assert "deleted_at IS NULL" in sql
+    assert await cloudflare_storage._load_rows_by_vector_id([memory.content_hash]) == {}
 
 
 async def test_retrieve_named_store_asks_vectorize_for_the_whole_page():
@@ -413,14 +405,30 @@ async def test_retrieve_named_store_asks_vectorize_for_the_whole_page():
     assert storage._retry_request.call_args.kwargs["json"]["topK"] == _VECTORIZE_MAX_TOPK
 
 
-async def test_retrieve_unscoped_and_default_store_keep_the_n_results_query():
-    # No other store competes for the page here, so the extra D1 loads buy nothing.
+async def test_retrieve_untagged_asks_for_the_whole_page_but_loads_only_n_results():
+    # Run logs are skipped on the D1 load and can be the nearest neighbours, so
+    # an untagged query asks for the whole page (#2117). The loads still stop
+    # once n_results survive: one page read, then tags for the five kept rows.
     for store in ("default", "all", None):
-        storage = _storage_with_matches([], [])
+        matches = [{"id": f"m{i}", "score": 0.9 - i * 0.001} for i in range(20)]
+        memories = [Memory(content=f"m{i}", content_hash=f"m{i}") for i in range(20)]
+        storage = _storage_with_matches(matches, memories)
 
-        await storage.retrieve("query", n_results=5, store=store)
+        results = await storage.retrieve("query", n_results=5, store=store)
 
-        assert storage._retry_request.call_args.kwargs["json"]["topK"] == 5
+        assert storage._retry_request.call_args.kwargs["json"]["topK"] == _VECTORIZE_MAX_TOPK
+        assert [r.memory.content for r in results] == [f"m{i}" for i in range(5)]
+        assert storage._load_memory_from_row.await_count == 5
+
+
+async def test_retrieve_tagged_keeps_the_overfetch_query():
+    # A tag filter is the explicit ask for run logs, so nothing is skipped and
+    # the tagged query keeps its n_results * 3 page.
+    storage = _storage_with_matches([], [])
+
+    await storage.retrieve("query", n_results=5, tags=["wanted"])
+
+    assert storage._retry_request.call_args.kwargs["json"]["topK"] == 15
 
 
 async def test_retrieve_named_store_finds_its_memories_behind_another_stores():
@@ -449,7 +457,7 @@ async def test_retrieve_named_store_stops_loading_once_n_results_survive():
     results = await storage.retrieve("query", n_results=5, store="small")
 
     assert [r.memory.content for r in results] == [f"m{i}" for i in range(5)]
-    assert storage._load_memory_from_match.await_count == 5
+    assert storage._load_memory_from_row.await_count == 5
     assert results[0].debug_info["retrieval"]["recall_may_be_incomplete"] is False
 
 

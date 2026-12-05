@@ -35,7 +35,7 @@ from ..config import (
 from ..storage.base import MemoryStorage, RecreateRefused, recreate_kwargs
 from ..storage.semantic_dedup import SemanticDedupResult
 from ..models.memory import Memory
-from ..models.ontology import coerce_memory_type
+from ..models.ontology import SEARCH_HIDDEN_TYPE_TAGS, coerce_memory_type
 from ..plugins import PluginContext, PluginRegistry
 from ..utils.content_splitter import split_content
 from ..utils.hashing import generate_content_hash
@@ -911,18 +911,23 @@ class MemoryService:
             Dictionary with search results
         """
         try:
-            # Retrieve memories using semantic search.
-            # Note: storage.retrieve() only supports query and n_results, so the
-            # tags/type filters below are applied AFTER retrieval. Fetching only
-            # ``n_results`` and then filtering throws away the whole result set
-            # whenever the matching rows are not in that first window — that is
-            # why ``mistake_note_search`` returned empty over a populated table.
+            # Retrieve memories using semantic search. storage.retrieve() has
+            # no type filter, so memory_type is applied AFTER retrieval. Fetching
+            # only ``n_results`` and then filtering throws away the whole result
+            # set whenever the matching rows are not in that first window — that
+            # is why ``mistake_note_search`` returned empty over a populated table.
             fetch_n = n_results
             if tags or memory_type:
                 fetch_n = max(n_results * 10, n_results + 50)
+            # Tags go down to the search: it hides some types unless a tag
+            # filter asks for them (#2117), and asking for such a type is that
+            # ask, so its tag goes down too. The filter below still applies both.
+            storage_tags = list(tags) if tags else []
+            hidden_type_tag = SEARCH_HIDDEN_TYPE_TAGS.get(memory_type)
+            if hidden_type_tag and hidden_type_tag not in storage_tags:
+                storage_tags.append(hidden_type_tag)
             memories = await self.storage.retrieve(
-                query=query,
-                n_results=fetch_n
+                query=query, n_results=fetch_n, tags=storage_tags or None
             )
 
             # Apply optional post-filtering

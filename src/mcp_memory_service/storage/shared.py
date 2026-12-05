@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, Optional
 
 from ..compat import _sanitize_log_value
+from ..models.ontology import SEARCH_HIDDEN_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -209,3 +210,14 @@ def _merge_access_metadata_text(stored: Optional[str], metadata: Dict[str, Any])
         if key in metadata:
             merged[key] = metadata[key]
     return json.dumps(merged)
+
+
+def _search_visible_predicate(column: str = "m.memory_type") -> tuple[str, list[str]]:
+    """SQL predicate "<column> is not a search-hidden type" and its parameters (#2117).
+
+    Search and recall leave these types out unless the caller filters by tag.
+    An untyped row (NULL) stays visible; a bare ``NOT IN`` would drop it.
+    """
+    hidden = sorted(SEARCH_HIDDEN_TYPES)
+    placeholders = ", ".join("?" for _ in hidden)
+    return f"({column} IS NULL OR {column} NOT IN ({placeholders}))", hidden

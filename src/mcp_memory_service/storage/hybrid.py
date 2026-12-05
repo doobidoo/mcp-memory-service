@@ -2458,6 +2458,7 @@ class HybridMemoryStorage(MemoryStorage):
         include_superseded: bool = False,
         store: Optional[str] = "default",
         as_of: Optional[float] = None,
+        tags: Optional[List[str]] = None,
     ) -> List[MemoryQueryResult]:
         """BM25 + vector search on primary storage (#1576).
 
@@ -2473,6 +2474,7 @@ class HybridMemoryStorage(MemoryStorage):
             include_superseded=include_superseded,
             store=store,
             as_of=as_of,
+            tags=tags,
         )
 
     async def search(self, query: str, n_results: int = 5, min_similarity: float = 0.0) -> List[MemoryQueryResult]:

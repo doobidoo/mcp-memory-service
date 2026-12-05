@@ -19,7 +19,9 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from enum import Enum
+from types import MappingProxyType
 from typing import Dict, List, Optional, Final, Tuple
 
 
@@ -208,6 +210,21 @@ class BaseMemoryType(str, Enum):
     COMMUNICATION = "communication"
 
 
+# One memory per consolidation run (#2097). The type and the tag are separate
+# constants so either can change on its own; they live here because storage
+# imports the ontology and consolidation imports storage.
+RUN_LOG_TYPE: Final[str] = "consolidation-run"
+RUN_LOG_TAG: Final[str] = "consolidation-run"
+
+# Types that search and recall leave out unless the caller filters by tag
+# (#2117), each with the tag that asks for it. Listing paths still return
+# them. Widening this changes search results for existing data.
+SEARCH_HIDDEN_TYPE_TAGS: Final[Mapping[str, str]] = MappingProxyType(
+    {RUN_LOG_TYPE: RUN_LOG_TAG}
+)
+SEARCH_HIDDEN_TYPES: Final[frozenset[str]] = frozenset(SEARCH_HIDDEN_TYPE_TAGS)
+
+
 # Taxonomy hierarchy: base types → subtypes
 TAXONOMY: Final[Dict[str, List[str]]] = {
     # Software Development (26 types)
@@ -225,7 +242,7 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "user_correction",
         "tool_outcome",
         "preference_signal",
-        "consolidation-run",
+        RUN_LOG_TYPE,
     ],
     "decision": [
         "architecture",

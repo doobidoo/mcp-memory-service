@@ -45,7 +45,8 @@ from .relationship_inference import (
     RelationshipInferenceEngine,
     apply_review_band,
 )
-from .run_log import RUN_LOG_TYPE, build_run_log, store_run_log
+from ..models.ontology import RUN_LOG_TYPE
+from .run_log import build_run_log, store_run_log
 from .run_tracker import RunTracker
 from ..compat import _sanitize_log_value
 from ..utils.time_parser import memory_statement_time

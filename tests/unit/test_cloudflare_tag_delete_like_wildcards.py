@@ -14,7 +14,7 @@ import pytest
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.cloudflare import CloudflareStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
-from tests.unit.test_cloudflare_store_scope import _FakeD1
+from tests.storage._cloudflare_fakes import _FakeD1
 
 BACKSLASH_TAG = "dir" + chr(92) + "new"
 MULTI_BACKSLASH_TAG = "lib" + chr(92) + "x"
