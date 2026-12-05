@@ -39,13 +39,13 @@ const testConfigs = {
 const baseConfig = {
     http: {
         endpoint: 'https://localhost:8443',
-        apiKey: 'test-key-123',
+        apiKey: '',
         healthCheckTimeout: 2000,
         useDetailedHealthCheck: true
     },
     mcp: {
         serverCommand: ['uv', 'run', 'memory', 'server', '-s', 'cloudflare'],
-        serverWorkingDir: '/Users/hkr/Documents/GitHub/mcp-memory-service',
+        serverWorkingDir: null,
         connectionTimeout: 3000,
         toolCallTimeout: 5000
     },

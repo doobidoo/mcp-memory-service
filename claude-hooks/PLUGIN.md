@@ -8,8 +8,8 @@ not be active simultaneously.
 ## Install via plugin marketplace
 
 ```
-/plugin marketplace add doobidoo/mcp-memory-service
-/plugin install mcp-memory-service
+/plugin marketplace add doobidoo/mcp-memory-service-claude-plugin
+/plugin install mcp-memory-service@mcp-memory-service-claude-plugin
 ```
 
 Claude Code registers the MCP server (`.mcp.json`) and the hook wiring
