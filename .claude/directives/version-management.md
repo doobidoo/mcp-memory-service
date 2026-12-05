@@ -101,8 +101,11 @@ bash scripts/release/sync_plugin_repo.sh X.Y.Z          # build and show, pushes
 bash scripts/release/sync_plugin_repo.sh X.Y.Z --push   # one commit, one tag vA.B.C (plugin version)
 ```
 
-By hand, run it only after `verify_artifacts.sh` exits 0; the workflow has that order
-built in, because the release object is created after the verifier. The plugin pins the service to
+By hand, run it only after `verify_artifacts.sh` exits 0. The workflow has that order
+built in on both triggers: the release object is created after the verifier, and a
+dispatched run stops when the version has no published release object. A release older
+than the plugin the mirror already has is refused by the script, so a catch-up run
+cannot put an old plugin back on `main`. The plugin pins the service to
 `==X.Y.Z`, so a mirror pushed before the PyPI upload names a version nobody can install.
 The script reads the release tag, not the working tree, refuses a pin that is not the
 release, a `.gitattributes`, a Git LFS pointer and a file over the directory's size

@@ -9,7 +9,9 @@
 # maintainer's own token; one created with GITHUB_TOKEN would start nothing.
 #
 # workflow_dispatch is the catch-up path: a release whose run failed, or one that
-# predates this workflow. A second run for the same release is a no-op.
+# predates this workflow. It refuses a version without a published release
+# object. A second run for the same release is a no-op, and a release older than
+# what the mirror already has is refused by the script.
 #
 # Setup: a deploy key with write access on the plugin repository, its private
 # half here as secret PLUGIN_MIRROR_DEPLOY_KEY. A deploy key reaches that one
@@ -71,6 +73,16 @@ jobs:
         fi
         git fetch --quiet origin "refs/tags/v$V:refs/tags/v$V"
         echo "v=$V" >> "$GITHUB_OUTPUT"
+
+    - name: The release is published
+      # On the release event this is true by definition. On workflow_dispatch it
+      # is the check that keeps a catch-up run from getting ahead of the release:
+      # the object exists only after verify_artifacts.sh, and a draft is not
+      # returned here.
+      env:
+        V: ${{ steps.rel.outputs.v }}
+        GH_TOKEN: ${{ github.token }}
+      run: gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$V" --jq '"Release " + .tag_name + ", published " + .published_at'
 
     - name: Commit as the author of the release
       # The script copies the identity of this checkout into the mirror commit
