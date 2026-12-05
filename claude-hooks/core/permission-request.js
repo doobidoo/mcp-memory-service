@@ -218,7 +218,7 @@ function extractToolName(payload) {
     let toolName = payload.tool_name || '';
 
     // Strip mcp__servername__ prefix if present
-    // Examples: mcp__memory__retrieve_memory -> retrieve_memory
+    // Examples: mcp__memory__memory_search -> memory_search
     //           mcp__shodh-cloudflare__recall -> recall
     //           mcp__my_custom_server__get_data -> get_data
     // Use non-greedy match to handle server names with underscores
