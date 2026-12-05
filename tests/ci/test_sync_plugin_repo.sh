@@ -153,6 +153,11 @@ else
 fi
 
 # --- refusals ----------------------------------------------------------------
+# A release that was never mirrored and is older than what the mirror has: its
+# plugin tag does not exist, so only the version comparison can stop it.
+release 0.9.9 0.9.9 0.0.9
+expect "an older plugin that was never mirrored is not put on top of a newer one" 1 "newer than 0.0.9" 0.9.9 --push
+
 git -C "$SRC" config user.email ""
 expect "an empty user.email in the source is refused, not replaced by the global one" 1 "no git user.email" 1.0.1 --push
 git -C "$SRC" config user.email "source@example.invalid"
