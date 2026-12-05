@@ -32,7 +32,7 @@ feature-branches → main (development)
    rule below.
 6. **Verify the artifacts**, not just the run (see below)
 7. **Release notes**: Publish a release object from the tag
-8. **Plugin mirror**: `bash scripts/release/sync_plugin_repo.sh X.Y.Z --push` (see below)
+8. **Plugin mirror**: `plugin-mirror.yml` syncs it when the release object is published; check that run (see below)
 9. **Sync**: Release branch deleted, main stays current
 
 ### The tag must be pushed with git
@@ -82,12 +82,27 @@ therefore submitted from `doobidoo/mcp-memory-service-claude-plugin`, a mirror t
 `claude-hooks/` at its root and nothing else. It takes no pull requests; `claude-hooks/`
 here stays the only place the plugin is developed.
 
+Publishing the release object starts `.github/workflows/plugin-mirror.yml`, which runs
+the sync script with `--push`. Nothing has to be run by hand; what has to be done is
+look at the run:
+
+```bash
+gh run list --workflow plugin-mirror.yml --limit 1
+gh workflow run plugin-mirror.yml -f version=X.Y.Z   # catch-up: failed run, or a release without one
+```
+
+The workflow pushes with a deploy key of the mirror (secret `PLUGIN_MIRROR_DEPLOY_KEY`)
+and fails when the secret is missing. The script by hand is the fallback when Actions
+is down, not a second step: a local push racing the workflow leaves one of the two
+rejected as non-fast-forward.
+
 ```bash
 bash scripts/release/sync_plugin_repo.sh X.Y.Z          # build and show, pushes nothing
 bash scripts/release/sync_plugin_repo.sh X.Y.Z --push   # one commit, one tag vA.B.C (plugin version)
 ```
 
-Run it only after `verify_artifacts.sh` exits 0. The plugin pins the service to
+By hand, run it only after `verify_artifacts.sh` exits 0; the workflow has that order
+built in, because the release object is created after the verifier. The plugin pins the service to
 `==X.Y.Z`, so a mirror pushed before the PyPI upload names a version nobody can install.
 The script reads the release tag, not the working tree, refuses a pin that is not the
 release, a `.gitattributes`, a Git LFS pointer and a file over the directory's size
