@@ -225,6 +225,31 @@ def test_list_memories_tag_match_all_returns_intersection(test_app):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("bad_value", ["ALL", "and", ""])
+def test_list_memories_rejects_unknown_tag_match(test_app, bad_value):
+    """An unknown tag_match must be a 422, not a silent fall-back to OR matching.
+
+    The storage layer treats anything other than "all" as "any", so
+    ``tag_match=ALL`` used to return the union of the tags instead of the
+    intersection.
+    """
+    test_app.post("/api/memories", json={
+        "content": "Has both delta and epsilon tags",
+        "tags": ["delta", "epsilon"]
+    })
+    test_app.post("/api/memories", json={
+        "content": "Has only delta tag",
+        "tags": ["delta", "zeta"]
+    })
+
+    response = test_app.get(
+        "/api/memories", params={"tag": "delta,epsilon", "tag_match": bad_value}
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.integration
 def test_list_memories_tag_match_any_vs_all_different_results(test_app):
     """ANY and ALL modes should produce different result sets for the same tags."""
     # Store memory with both tags
