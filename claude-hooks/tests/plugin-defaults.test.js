@@ -62,4 +62,12 @@ for (const name of ['config.json', 'config.template.json']) {
             'with the fallback on, an unreachable HTTP server makes the hooks spawn mcp.serverCommand in the project directory',
         );
     });
+
+    // The hooks send whatever stands here as the key. "auto-detect" went out
+    // as X-API-Key and as a Bearer token, and a Bearer token that matches
+    // nothing is refused even by a server that asks for no key at all.
+    test(`${name} ships no API key, placeholder or real`, () => {
+        const { memoryService } = JSON.parse(fs.readFileSync(path.join(ROOT, name), 'utf8'));
+        assert.strictEqual(memoryService.http.apiKey, '');
+    });
 }

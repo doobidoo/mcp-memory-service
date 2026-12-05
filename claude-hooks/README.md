@@ -5,14 +5,14 @@ Automatic memory awareness and intelligent context injection for Claude Code usi
 ## Install as a Claude Code plugin
 
 ```
-/plugin install mcp-memory-service --marketplace doobidoo/mcp-memory-service
+/plugin install mcp-memory-service --marketplace doobidoo/mcp-memory-service-claude-plugin
 ```
 
 On Claude Code older than 2.1.275, add the marketplace first:
 
 ```
-/plugin marketplace add doobidoo/mcp-memory-service
-/plugin install mcp-memory-service
+/plugin marketplace add doobidoo/mcp-memory-service-claude-plugin
+/plugin install mcp-memory-service@mcp-memory-service-claude-plugin
 ```
 
 The plugin gives Claude Code a local memory: an MCP server with the memory
