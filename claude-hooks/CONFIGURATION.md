@@ -814,7 +814,7 @@ Log permission decisions to console for debugging.
 
 **Example Log Output**:
 ```
-[PermissionRequest Hook] Tool: retrieve_memory, Server: memory, Decision: allow
+[PermissionRequest Hook] Tool: memory_search, Server: memory, Decision: allow
 [PermissionRequest Hook] Tool: delete_memory, Server: memory, Decision: prompt
 ```
 
@@ -824,7 +824,7 @@ Log permission decisions to console for debugging.
 
 The hook processes tool names in this order:
 
-1. **Strip MCP prefix**: `mcp__memory__retrieve_memory` → `retrieve_memory`
+1. **Strip MCP prefix**: `mcp__memory__memory_search` → `memory_search`
 2. **Check destructive patterns**: If matches, require confirmation
 3. **Check safe patterns**: If matches, auto-approve
 4. **Default**: Unknown patterns require confirmation (safe-by-default)
@@ -872,7 +872,7 @@ Test your permission hook configuration:
 
 ```bash
 # Test with read-only tool (should auto-approve)
-echo '{"tool_name": "mcp__memory__retrieve_memory", "server_name": "memory"}' | \
+echo '{"tool_name": "mcp__memory__memory_search", "server_name": "memory"}' | \
   node ~/.claude/hooks/core/permission-request.js
 
 # Test with destructive tool (should prompt)

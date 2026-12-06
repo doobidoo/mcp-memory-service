@@ -551,17 +551,21 @@ class MemoryClient {
             const url = new URL(path, this.httpConfig.endpoint);
             const postData = JSON.stringify(payload);
 
+            const headers = {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(postData),
+                'Connection': 'close'
+            };
+            if (this.httpConfig.apiKey && this.httpConfig.apiKey !== 'auto-detect') {
+                headers['X-API-Key'] = this.httpConfig.apiKey;
+            }
+
             const options = {
                 hostname: url.hostname,
                 port: url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80),
                 path: url.pathname,
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Content-Length': Buffer.byteLength(postData),
-                    'X-API-Key': this.httpConfig.apiKey,
-                    'Connection': 'close'
-                },
+                headers,
                 // 10s covers cold-cache semantic search on /api/search, /api/search/by-time,
                 // /api/search/by-tag. Larger than storeMemoryHTTP (5s) and _attemptHealthCheck (3s)
                 // because search queries run embedding + vector scan, not a simple write/ping.
@@ -575,6 +579,12 @@ class MemoryClient {
                 let data = '';
                 res.on('data', (chunk) => data += chunk);
                 res.on('end', () => {
+                    if (res.statusCode < 200 || res.statusCode >= 300) {
+                        const detail = data.trim().slice(0, 200);
+                        console.warn(`[Memory Client] HTTP ${res.statusCode} from ${path}${detail ? `: ${detail}` : ''}`);
+                        resolve([]);
+                        return;
+                    }
                     try {
                         const response = JSON.parse(data);
                         // REST API returns { results: [{memory: {...}, similarity_score: ...}] }
@@ -767,4 +777,71 @@ class MemoryClient {
     }
 }
 
-module.exports = { MemoryClient };
+/**
+ * Resolve HTTP endpoint and optional API key from either nested
+ * `memoryService.http` (config.json / config.template.json) or flat
+ * `{ endpoint, apiKey }`. Ignores the `"auto-detect"` placeholder.
+ *
+ * @param {object} [memoryServiceConfig]
+ * @returns {{ endpoint: string, apiKey: string }}
+ */
+function resolveHttpConfig(memoryServiceConfig = {}) {
+    const httpConfig = (memoryServiceConfig && memoryServiceConfig.http) || {};
+    const endpoint = httpConfig.endpoint || (memoryServiceConfig && memoryServiceConfig.endpoint) || 'http://127.0.0.1:8000';
+    const rawKey = httpConfig.apiKey !== undefined ? httpConfig.apiKey : (memoryServiceConfig && memoryServiceConfig.apiKey);
+    const apiKey = typeof rawKey === 'string' && rawKey && rawKey !== 'auto-detect' ? rawKey : '';
+    return { endpoint, apiKey };
+}
+
+/**
+ * Run a one-shot semantic search against an HTTP memory service endpoint.
+ * Connects via MemoryClient, filters excluded hashes, and disconnects cleanly;
+ * returns an empty array if the server is unreachable or errors.
+ *
+ * @param {string} endpoint - Base URL of the memory service HTTP endpoint
+ * @param {string} apiKey - API key (empty string when none is configured)
+ * @param {string} query - Semantic search query string
+ * @param {object} [options] - { limit = 5, excludeHashes = [], allowSelfSignedCerts = false, logPrefix = '[Memory Hook]' }
+ * @returns {Promise<object[]>}
+ */
+async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
+    const {
+        limit = 5,
+        excludeHashes = [],
+        allowSelfSignedCerts = false,
+        logPrefix = '[Memory Hook]'
+    } = options;
+
+    try {
+        // Validate endpoint before sending; queryMemoriesHTTP stays on the configured
+        // scheme and never retries a failed HTTPS request over plain HTTP.
+        new URL('/api/search', endpoint);
+    } catch (error) {
+        console.warn(`${logPrefix} Invalid memory service endpoint:`, error.message);
+        return [];
+    }
+
+    const client = new MemoryClient({
+        protocol: 'http',
+        http: { endpoint, apiKey },
+        allowSelfSignedCerts: allowSelfSignedCerts === true,
+    });
+    client.activeProtocol = 'http';
+
+    try {
+        const memories = await client.queryMemories(query, limit);
+        if (!Array.isArray(memories)) {
+            return [];
+        }
+        return excludeHashes.length > 0
+            ? memories.filter(memory => !excludeHashes.includes(memory.content_hash))
+            : memories;
+    } catch (error) {
+        console.warn(`${logPrefix} Memory service request failed:`, error.message);
+        return [];
+    } finally {
+        await client.disconnect();
+    }
+}
+
+module.exports = { MemoryClient, queryHttpMemories, resolveHttpConfig };

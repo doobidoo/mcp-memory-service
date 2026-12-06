@@ -6,9 +6,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
-const { applySelfSignedCertsOption } = require('../utilities/tls-options');
-const https = require('https');
-const http = require('http');
+const { queryHttpMemories, resolveHttpConfig } = require('../utilities/memory-client');
 
 // Import utilities
 const { detectProjectContext } = require('../utilities/project-detector');
@@ -39,78 +37,10 @@ async function loadConfig() {
  * Query memory service for relevant memories
  */
 async function queryMemoryService(endpoint, apiKey, query, allowSelfSignedCerts = false) {
-    return new Promise((resolve, reject) => {
-        const url = new URL('/mcp', endpoint);
-        const isHttps = url.protocol === 'https:';
-        const postData = JSON.stringify({
-            jsonrpc: '2.0',
-            id: 1,
-            method: 'tools/call',
-            params: {
-                name: 'retrieve_memory',
-                arguments: {
-                    query: query.semanticQuery || '',
-                    n_results: query.limit || 5
-                }
-            }
-        });
-
-        const options = {
-            hostname: url.hostname,
-            port: url.port ? Number(url.port) : (isHttps ? 443 : 80),
-            path: url.pathname,
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(postData),
-                'Authorization': `Bearer ${apiKey}`
-            }
-        };
-
-        applySelfSignedCertsOption(options, isHttps, allowSelfSignedCerts, '[Memory Retrieval]');
-
-        const req = (isHttps ? https : http).request(options, (res) => {
-            let data = '';
-            res.on('data', (chunk) => {
-                data += chunk;
-            });
-            res.on('end', () => {
-                try {
-                    const response = JSON.parse(data);
-                    if (response.result && response.result.content) {
-                        let textData = response.result.content[0].text;
-                        
-                        try {
-                            // Convert Python dict format to JSON format safely
-                            textData = textData
-                                .replace(/'/g, '"')
-                                .replace(/True/g, 'true')
-                                .replace(/False/g, 'false')
-                                .replace(/None/g, 'null');
-                            
-                            const memories = JSON.parse(textData);
-                            resolve(memories.results || memories.memories || []);
-                        } catch (conversionError) {
-                            console.warn('[Memory Retrieval] Could not parse memory response:', conversionError.message);
-                            resolve([]);
-                        }
-                    } else {
-                        resolve([]);
-                    }
-                } catch (parseError) {
-                    console.warn('[Memory Retrieval] Parse error:', parseError.message);
-                    resolve([]);
-                }
-            });
-        });
-
-        req.on('error', (error) => {
-            console.warn('[Memory Retrieval] Network error:', error.message);
-            resolve([]);
-        });
-
-        req.write(postData);
-        req.end();
+    return queryHttpMemories(endpoint, apiKey, query?.semanticQuery || '', {
+        limit: query?.limit || 5,
+        allowSelfSignedCerts,
+        logPrefix: '[Memory Retrieval]',
     });
 }
 
@@ -148,11 +78,12 @@ async function retrieveMemories(context) {
         };
         
         // Query memory service
+        const { endpoint, apiKey } = resolveHttpConfig(config.memoryService);
         const memories = await queryMemoryService(
-            config.memoryService.endpoint,
-            config.memoryService.apiKey,
+            endpoint,
+            apiKey,
             memoryQuery,
-            config.memoryService.allowSelfSignedCerts === true
+            config.memoryService?.allowSelfSignedCerts === true
         );
         
         if (memories.length > 0) {
@@ -231,8 +162,6 @@ module.exports = {
     description: 'Retrieve relevant memories on user request',
     trigger: 'manual', // This hook is triggered manually
     handler: retrieveMemories,
-    // Exported for testing
-    _internal: { queryMemoryService },
     config: {
         async: true,
         timeout: 10000,

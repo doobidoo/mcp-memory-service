@@ -77,14 +77,14 @@ function executeHook(payload) {
 async function testSafeToolAutoApproved() {
     const payload = {
         hook_event_name: 'PermissionRequest',
-        tool_name: 'mcp__memory__retrieve_memory',
+        tool_name: 'mcp__memory__memory_search',
         server_name: 'memory'
     };
 
     const result = executeHook(payload);
 
     assert(result.hookSpecificOutput, 'Should return hookSpecificOutput');
-    assert(result.hookSpecificOutput.decision.behavior === 'allow', 'Should auto-approve retrieve_memory');
+    assert(result.hookSpecificOutput.decision.behavior === 'allow', 'Should auto-approve memory_search');
     assert(result.hookSpecificOutput.metadata?.auto_approved === true, 'Should mark as auto-approved');
 }
 
@@ -187,7 +187,7 @@ async function testDefaultConfigurationUsed() {
     // Execute hook - should use default patterns
     const payload = {
         hook_event_name: 'PermissionRequest',
-        tool_name: 'mcp__memory__retrieve_memory',
+        tool_name: 'mcp__memory__memory_search',
         server_name: 'memory'
     };
 
@@ -305,8 +305,8 @@ async function testTimeoutHandling() {
 async function testMCPPrefixExtraction() {
     const testCases = [
         {
-            input: 'mcp__memory__retrieve_memory',
-            expected: 'retrieve_memory',
+            input: 'mcp__memory__memory_search',
+            expected: 'memory_search',
             description: 'Standard MCP prefix'
         },
         {
@@ -325,8 +325,8 @@ async function testMCPPrefixExtraction() {
             description: 'Multiple underscores in server name'
         },
         {
-            input: 'retrieve_memory',
-            expected: 'retrieve_memory',
+            input: 'memory_search',
+            expected: 'memory_search',
             description: 'No MCP prefix'
         }
     ];
