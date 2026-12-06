@@ -1757,9 +1757,9 @@ async def handle_memory_search(server, arguments: dict) -> List[types.TextConten
     """Unified handler for memory search with flexible modes and filters."""
     from ...services.memory_service import MemoryService, normalize_tags
 
-    try:
-        _validate_tag_match(arguments)
+    _validate_tag_match(arguments)
 
+    try:
         # Initialize storage lazily when needed
         storage = await server._ensure_storage_initialized()
 
@@ -1816,8 +1816,6 @@ async def handle_memory_search(server, arguments: dict) -> List[types.TextConten
             )
         return response
 
-    except _InvalidTagMatchError:
-        raise
     except Exception as e:
         logger.error("Error in memory_search: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
         return [types.TextContent(type="text", text=f"Error searching memories: {str(e)}")]
