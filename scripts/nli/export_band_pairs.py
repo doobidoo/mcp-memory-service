@@ -26,6 +26,24 @@ Point ``--db`` at a copy of the store: initialization runs the storage's
 own migrations, and the export scan's searches record access stats, so the
 live database is not the right target. The export itself decides nothing —
 it only collects the candidates the band detector would pair up.
+
+A store short of labeled updates (#1460: adaptation on the one real store
+had 23) exports the window they sit in as a labeling queue instead: every
+pair the window holds, most likely to be an update first, ranked by a head
+adapted on the pairs already labeled.
+
+    python scripts/nli/export_band_pairs.py export \
+        --db /path/to/memory.db --out queue.jsonl \
+        --sim-min 0.75 --sim-max 0.95 \
+        --queue fourway_head_adapted --exclude labeled.jsonl
+
+Label from the top. Each row keeps its ``queue_rank``, and ``yield`` reports
+the updates found per stretch of the queue:
+
+    python scripts/nli/export_band_pairs.py yield --pairs queue.jsonl
+
+Label a few rows from the tail as well: against them, those stretches say
+whether the ranking was worth anything.
 """
 
 import argparse
@@ -52,24 +70,86 @@ async def _open_storage(db_path: str):
     return storage
 
 
+def _window_edges(args):
+    """The export's similarity window: --sim-min / --sim-max first, then the
+    env vars the detector's own band reads (MCP_CONTRADICTION_SIM_MIN /
+    _SIM_MAX), then the detector's defaults."""
+    lo = args.sim_min if args.sim_min is not None else float(
+        os.environ.get("MCP_CONTRADICTION_SIM_MIN", "0.4"))
+    hi = args.sim_max if args.sim_max is not None else float(
+        os.environ.get("MCP_CONTRADICTION_SIM_MAX", "0.75"))
+    return lo, hi
+
+
+async def _window_pairs(storage, memories, scan_state):
+    """Every pair the similarity window holds, each pair once.
+
+    The detector's own scan lets each memory lose only once, in iteration
+    order. Right for superseding, wrong for a labeling queue: a note with
+    two later states shows one of them, and which one depends on the scan
+    order. Same neighbour search, band test and time order as
+    ``contradictions._scan``; only that bookkeeping is left out.
+    """
+    from mcp_memory_service.consolidation import contradictions
+
+    pairs = {}
+    for memory in memories:
+        if not contradictions._is_scannable(memory, set()):
+            continue
+        similar = await contradictions._search_neighbours(
+            storage, memory.content, scan_state)
+        if not similar:
+            continue
+        if not contradictions._finds_itself(memory.content_hash, similar):
+            continue
+        for cand_hash, similarity, cand in contradictions._band_candidates(
+                memory.content_hash, memory.memory_type, similar):
+            key = frozenset((memory.content_hash, cand_hash))
+            if key not in pairs:
+                older, newer = contradictions._order_pair(memory, cand_hash, cand)
+                pairs[key] = {"older_hash": older, "newer_hash": newer,
+                              "similarity": similarity}
+    return list(pairs.values())
+
+
+def _pair_lines(pairs, by_hash):
+    """Export rows for the pairs whose two memories the scan still holds."""
+    lines = []
+    for pair in pairs:
+        older = by_hash.get(pair["older_hash"])
+        newer = by_hash.get(pair["newer_hash"])
+        if older is not None and newer is not None:
+            lines.append({"older": older.content, "newer": newer.content,
+                          "similarity": pair["similarity"], "label": ""})
+    return lines
+
+
+def _without_labeled(lines, paths):
+    """Leave out the pairs these files already hold, by text, either way
+    round. A head ranks the pairs it was adapted on to the top of its own
+    queue — memorized, not found. Returns (kept, left_out).
+    """
+    seen = set()
+    for path in paths:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    row = json.loads(line)
+                    seen.add((row["older"], row["newer"]))
+                    seen.add((row["newer"], row["older"]))
+    kept = [line for line in lines if (line["older"], line["newer"]) not in seen]
+    return kept, len(lines) - len(kept)
+
+
 async def cmd_export(args):
     from mcp_memory_service.consolidation import contradictions
 
-    # The band itself stays operator-configurable through the same env vars
-    # the detector reads (MCP_CONTRADICTION_SIM_MIN / _SIM_MAX / _KNN_K).
     os.environ["MCP_CONTRADICTION_DETECTION_ENABLED"] = "true"
-    contradictions.SIMILARITY_MIN = float(
-        os.environ.get("MCP_CONTRADICTION_SIM_MIN", "0.4")
-    )
-    contradictions.SIMILARITY_MAX = float(
-        os.environ.get("MCP_CONTRADICTION_SIM_MAX", "0.75")
-    )
+    window = _window_edges(args)
+    contradictions.SIMILARITY_MIN, contradictions.SIMILARITY_MAX = window
 
     storage = await _open_storage(args.db)
     try:
-        # _scan is the band detector's own candidate generation (what
-        # detect_contradictions runs); it returns full hashes, unlike the
-        # truncated pair summary in detect_contradictions' results dict.
         # Not a pure read: initialization runs the storage's own migrations
         # and the scan's searches record access stats — point --db at a
         # copy of the store, not the live database.
@@ -79,31 +159,46 @@ async def cmd_export(args):
             "search_errors": 0,
             "last_search_error": "",
         }
-        pairs = await contradictions._scan(storage, memories, scan_state)
+        if args.queue:
+            pairs = await _window_pairs(storage, memories, scan_state)
+        else:
+            # _scan is the band detector's own candidate generation (what
+            # detect_contradictions runs); it returns full hashes, unlike the
+            # truncated pair summary in detect_contradictions' results dict.
+            pairs = await contradictions._scan(storage, memories, scan_state)
     finally:
         await storage.close()
 
-    by_hash = {m.content_hash: m for m in memories}
-    lines = []
-    for pair in pairs:
-        older = by_hash.get(pair["older_hash"])
-        newer = by_hash.get(pair["newer_hash"])
-        if older is None or newer is None:
-            continue
-        lines.append({
-            "older": older.content,
-            "newer": newer.content,
-            "similarity": pair["similarity"],
-            "label": "",
-        })
+    lines = _pair_lines(pairs, {m.content_hash: m for m in memories})
+    left_out = 0
+    if args.exclude:
+        lines, left_out = _without_labeled(lines, args.exclude)
+    queue_p, head_ms = [], 0.0
+    if args.queue:
+        lines, queue_p, head_ms = _rank_queue(lines, args.queue)
 
     with open(args.out, "w", encoding="utf-8") as fh:
         for line in lines:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
-    print(f"exported {len(lines)} band candidate pairs to {args.out}")
-    print(f"detector summary: candidates={len(pairs)} "
+    _print_export(args, len(pairs), lines, window, scan_state,
+                  left_out, queue_p, head_ms)
+
+
+def _print_export(args, n_pairs, lines, window, scan_state, left_out, queue_p, head_ms):
+    """Counts only — never a pair text, so a private store stays private."""
+    kind = "pairs" if args.queue else "band candidate pairs"
+    print(f"exported {len(lines)} {kind} to {args.out}")
+    print(f"detector summary: candidates={n_pairs} "
           f"protected_skipped={scan_state['protected_skipped']} "
           f"search_errors={scan_state['search_errors']}")
+    if args.queue:
+        # sorted by p, so each count is also the rank its stretch ends at
+        print(f"queue: every pair in {window[0]:g}-{window[1]:g}, ranked by "
+              f"{args.queue} ({head_ms} ms/pair), most likely to supersede first")
+        print("  " + "  ".join(f"p>={t}: {sum(p >= t for p in queue_p)}"
+                               for t in (0.9, 0.75, 0.5)))
+        if left_out:
+            print(f"  {left_out} already labeled, left out")
     print("note: the scan records access stats — run against a copy of the store")
 
 
@@ -217,31 +312,29 @@ def _fourway_table(rows, fourway_preds):
     }
 
 
-def _head_fourway(head_dir, rows):
-    """Score every pair with a fine-tuned 4-way head: one inference.
+def _head_probs(head_dir, rows, flag):
+    """Per-pair class probabilities from a fine-tuned 4-way head: one inference.
 
-    The head replaces the bidirectional 3-way run + fourway_decide — it was
-    trained on ordered (older, newer) pairs to answer the store's question
-    directly ("does B make A out of date?"), so the temporal order the rule
-    machinery reconstructs is already what the model reads. Expects the
-    files scripts/nli/train_fourway_head.py writes into --out: model.onnx,
-    tokenizer.json, config.json. Returns (preds, ms_per_pair).
+    ``flag`` is the option the head dir came from, for the refusals. Expects
+    the files scripts/nli/train_fourway_head.py writes into --out:
+    model.onnx, tokenizer.json, config.json. Returns (probs, id2label,
+    ms_per_pair), probs[i] a list in label-id order.
     """
     missing = [f for f in ("model.onnx", "tokenizer.json", "config.json")
                if not os.path.isfile(os.path.join(head_dir, f))]
     if missing:
-        sys.exit(f"--fourway-head {head_dir}: missing {', '.join(missing)}")
+        sys.exit(f"{flag} {head_dir}: missing {', '.join(missing)}")
     try:
-        import numpy as np
-        import onnxruntime as ort
-        from tokenizers import Tokenizer
+        import numpy as np  # inline import: only the head scoring needs it
+        import onnxruntime as ort  # inline import: same
+        from tokenizers import Tokenizer  # inline import: same
     except ImportError as e:
-        sys.exit(f"--fourway-head needs onnxruntime and tokenizers: {e}")
+        sys.exit(f"{flag} needs onnxruntime and tokenizers: {e}")
     with open(os.path.join(head_dir, "config.json"), encoding="utf-8") as fh:
         head_cfg = json.load(fh)
     id2label = {int(k): v for k, v in head_cfg["id2label"].items()}
     if set(id2label.values()) != set(FOURWAY_CLASSES):
-        sys.exit(f"--fourway-head {head_dir}: id2label must be exactly "
+        sys.exit(f"{flag} {head_dir}: id2label must be exactly "
                  f"{sorted(FOURWAY_CLASSES)}, got {sorted(id2label.values())}")
     # truncate the way the head was trained to; train_fourway_head.py writes
     # the limit next to the weights, 128 predates that and stays the default
@@ -252,7 +345,7 @@ def _head_fourway(head_dir, rows):
     tok.enable_truncation(max_length=max_len)
     tok.enable_padding()
     names = {i.name for i in session.get_inputs()}
-    preds = []
+    probs = []
     t0 = time.perf_counter()
     for i in range(0, len(rows), 32):
         enc = tok.encode_batch([[r["older"], r["newer"]] for r in rows[i:i + 32]])
@@ -261,10 +354,108 @@ def _head_fourway(head_dir, rows):
                                    ("attention_mask", "attention_mask"),
                                    ("token_type_ids", "type_ids"))
                 if name in names}
-        logits = session.run(None, feed)[0]
-        preds.extend(id2label[int(row.argmax())] for row in logits)
+        # float64: a queue is ordered by differences float32 rounds away
+        # once the head is sure (1 - 1e-9 comes out as exactly 1.0)
+        logits = session.run(None, feed)[0].astype(np.float64)
+        exp = np.exp(logits - logits.max(axis=1, keepdims=True))
+        probs.extend((exp / exp.sum(axis=1, keepdims=True)).tolist())
     ms = (time.perf_counter() - t0) * 1000 / max(1, len(rows))
-    return preds, round(ms, 1)
+    return probs, id2label, round(ms, 1)
+
+
+def _head_fourway(head_dir, rows):
+    """Score every pair with a fine-tuned 4-way head: its top class.
+
+    The head replaces the bidirectional 3-way run + fourway_decide — it was
+    trained on ordered (older, newer) pairs to answer the store's question
+    directly ("does B make A out of date?"), so the temporal order the rule
+    machinery reconstructs is already what the model reads. Returns
+    (preds, ms_per_pair).
+    """
+    probs, id2label, ms = _head_probs(head_dir, rows, "--fourway-head")
+    return [id2label[max(range(len(p)), key=p.__getitem__)] for p in probs], ms
+
+
+def _rank_queue(lines, head_dir):
+    """Order the pool by a head's probability that the pair supersedes.
+
+    Returns (rows in queue order, each with a 1-based queue_rank; that
+    probability per row in the same order; ms_per_pair). Ties go to the
+    more similar pair, then to scan order.
+    """
+    probs, id2label, ms = _head_probs(head_dir, lines, "--queue")
+    supersedes = [i for i, name in id2label.items()
+                  if PRED_ACTIONS[name] == "supersede"]
+    p = [sum(row[i] for i in supersedes) for row in probs]
+    order = sorted(range(len(lines)),
+                   key=lambda i: (-p[i], -lines[i]["similarity"]))
+    ranked = [{**lines[i], "queue_rank": rank} for rank, i in enumerate(order, 1)]
+    return ranked, [p[i] for i in order], ms
+
+
+# Labeling queue: stretches of rank that double, so the yield block stays
+# short however far the labeler got.
+RANK_BANDS = (25, 50, 100, 200, 400, None)
+
+
+def _rank_band(rank):
+    """The band a queue rank falls in: 1-25, 26-50, 51-100, ..., 401+."""
+    low = 1
+    for high in RANK_BANDS:
+        if high is None or rank <= high:
+            return f"{low}-{high}" if high else f"{low}+"
+        low = high + 1
+
+
+def _queue_yield(labeled):
+    """Updates found per stretch of a labeling queue.
+
+    The queue is labeled from the top. A stretch's rate against the pool's
+    own — a few rows labeled from the tail — is what says whether the
+    ranking was worth anything.
+    """
+    bands = {}
+    for row in labeled:
+        band = bands.setdefault(_rank_band(row["queue_rank"]),
+                                {"labeled": 0, "updates": 0})
+        band["labeled"] += 1
+        band["updates"] += row["label"] == "updates"
+    return dict(sorted(bands.items(),
+                       key=lambda item: int(item[0].split("-")[0].rstrip("+"))))
+
+
+def _refuse_unknown_labels(rows):
+    """score's rule, for yield: a typo'd label is an error, not a skip."""
+    known = LABELS + tuple(FOUR2GOLD)
+    bad = [r.get("label") for r in rows
+           if r.get("label") not in known and r.get("label") not in (None, "")]
+    if bad:
+        sys.exit(f"unknown label values present (e.g. {bad[0]!r}); "
+                 f"label must be one of: " + ", ".join(known))
+
+
+def _queue_labeled(rows):
+    """The labeled rows of a queue, their labels in the gold scheme."""
+    return [{**r, "label": FOUR2GOLD.get(r["label"], r["label"])}
+            for r in rows
+            if r.get("label") in LABELS + tuple(FOUR2GOLD)
+            and isinstance(r.get("queue_rank"), int)]
+
+
+async def cmd_yield(args):
+    with open(args.pairs, encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh if line.strip()]
+    _refuse_unknown_labels(rows)
+    labeled = _queue_labeled(rows)
+    if not labeled:
+        sys.exit(f"{args.pairs}: no labeled row with a queue_rank — yield "
+                 f"needs a queue from export --queue, labels filled in")
+    print(json.dumps({
+        "n_pairs": len(rows),
+        "labeled_with_rank": len(labeled),
+        "updates": sum(r["label"] == "updates" for r in labeled),
+        "by_rank": _queue_yield(labeled),
+    }, indent=2))
 
 
 async def cmd_score(args):
@@ -383,6 +574,22 @@ def main():
     p_export.add_argument("--db", required=True,
                           help="path to a copy of the sqlite memory.db (the scan records access stats)")
     p_export.add_argument("--out", required=True, help="output JSONL path")
+    p_export.add_argument("--sim-min", type=float, default=None,
+                          help="lower edge of the similarity window (default: the "
+                               "detector's MCP_CONTRADICTION_SIM_MIN, else 0.4)")
+    p_export.add_argument("--sim-max", type=float, default=None,
+                          help="upper edge of the similarity window (default: the "
+                               "detector's MCP_CONTRADICTION_SIM_MAX, else 0.75)")
+    p_export.add_argument("--queue", metavar="DIR", default=None,
+                          help="rank the export as a labeling queue for updates with "
+                               "this 4-way head (a dir written by "
+                               "train_fourway_head.py, adapted on the store's own "
+                               "labels): every pair the window holds, most likely to "
+                               "supersede first, queue_rank on each row")
+    p_export.add_argument("--exclude", metavar="JSONL", action="append", default=[],
+                          help="pairs file whose pairs are left out (repeatable): the "
+                               "labeled set a head was adapted on comes back on top "
+                               "of its own queue")
 
     p_score = sub.add_parser("score", help="score pairs against an NLI backend")
     p_score.add_argument("--pairs", required=True,
@@ -396,8 +603,14 @@ def main():
                               "by scripts/nli/train_fourway_head.py) instead of the "
                               "bidirectional 3-way run + fourway_decide")
 
+    p_yield = sub.add_parser("yield",
+                             help="updates found per stretch of a labeled queue")
+    p_yield.add_argument("--pairs", required=True,
+                         help="a queue from the export step, labeled from the top")
+
     args = parser.parse_args()
-    asyncio.run({"export": cmd_export, "score": cmd_score}[args.cmd](args))
+    asyncio.run({"export": cmd_export, "score": cmd_score,
+                 "yield": cmd_yield}[args.cmd](args))
 
 
 if __name__ == "__main__":
