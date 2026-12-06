@@ -44,6 +44,11 @@ the updates found per stretch of the queue:
 
 Label a few rows from the tail as well: against them, those stretches say
 whether the ranking was worth anything.
+
+A store that writes its own memories — the consolidator's associations, a
+session hook's summaries — keeps them out of the pool with
+``--exclude-tag``. The summary then accounts for every pair the scan found
+and the export left out.
 """
 
 import argparse
@@ -146,6 +151,70 @@ def _without_labeled(lines: list, paths: list) -> tuple[list, int]:
     return kept, len(lines) - len(kept)
 
 
+def _split_unlisted(pairs: list, by_hash: dict) -> tuple[list, list]:
+    """Split the scan's pairs into those the listing holds on both sides and
+    the notes it does not hold.
+
+    ``get_all_memories()`` lists the default store; the neighbour search
+    filters on the embedding row's store instead. A note whose two store
+    columns disagree comes back as a neighbour and is missing from the
+    listing, and its pairs used to vanish without a word. Returns (held,
+    missing hashes).
+    """
+    held, missing = [], set()
+    for pair in pairs:
+        absent = {h for h in (pair["older_hash"], pair["newer_hash"])
+                  if h not in by_hash}
+        if absent:
+            missing |= absent
+        else:
+            held.append(pair)
+    return held, sorted(missing)
+
+
+async def _why_unlisted(storage: "SqliteVecMemoryStorage", hashes: list) -> dict:
+    """Ask each missing note why the listing lacks it."""
+    reasons = {"in another store": 0, "the listing could not read": 0,
+               "not found by hash": 0}
+    for content_hash in hashes:
+        if await storage.get_by_hash(content_hash, store="default") is not None:
+            reasons["the listing could not read"] += 1
+        elif await storage.get_by_hash(content_hash) is not None:
+            reasons["in another store"] += 1
+        else:
+            reasons["not found by hash"] += 1
+    return reasons
+
+
+def _without_tagged(pairs: list, by_hash: dict, tags: list) -> tuple[list, int]:
+    """Leave out the pairs with a memory carrying one of ``tags`` on either
+    side. The notes a store's own tools write — the consolidator's
+    associations, a session hook's summaries — are not labeling material.
+    Returns (kept, left_out).
+    """
+    excluded = set(tags)
+    kept = []
+    for pair in pairs:
+        sides = (by_hash[pair["older_hash"]], by_hash[pair["newer_hash"]])
+        if not any(excluded & set(memory.tags or []) for memory in sides):
+            kept.append(pair)
+    return kept, len(pairs) - len(kept)
+
+
+def _count(count: int, noun: str) -> str:
+    return f"{count} {noun}{'s' if count != 1 else ''}"
+
+
+def _unlisted_note(left_out: int, missing: list, reasons: dict) -> str:
+    """'' when nothing was dropped for a missing note. Pairs and notes are
+    counted apart: one missing note takes several pairs with it."""
+    if not left_out:
+        return ""
+    counts = ", ".join(f"{why} {n}" for why, n in reasons.items() if n)
+    return (f"{_count(left_out, 'pair')} left out with a note the listing "
+            f"does not hold ({_count(len(missing), 'note')}: {counts})")
+
+
 async def cmd_export(args: argparse.Namespace) -> None:
     from mcp_memory_service.consolidation import contradictions
 
@@ -171,13 +240,23 @@ async def cmd_export(args: argparse.Namespace) -> None:
             # detect_contradictions runs); it returns full hashes, unlike the
             # truncated pair summary in detect_contradictions' results dict.
             pairs = await contradictions._scan(storage, memories, scan_state)
+        by_hash = {m.content_hash: m for m in memories}
+        candidates = len(pairs)
+        # asked here: the lookup needs the storage open
+        pairs, missing = _split_unlisted(pairs, by_hash)
+        reasons = await _why_unlisted(storage, missing)
     finally:
         await storage.close()
 
-    lines = _pair_lines(pairs, {m.content_hash: m for m in memories})
-    left_out = 0
+    dropped = [_unlisted_note(candidates - len(pairs), missing, reasons)]
+    if args.exclude_tag:
+        pairs, tagged = _without_tagged(pairs, by_hash, args.exclude_tag)
+        dropped.append(f"{_count(tagged, 'pair')} left out with a tagged note "
+                       f"({', '.join(args.exclude_tag)})")
+    lines = _pair_lines(pairs, by_hash)
     if args.exclude:
         lines, left_out = _without_labeled(lines, args.exclude)
+        dropped.append(f"{left_out} already labeled, left out")
     queue_p, head_ms = [], 0.0
     if args.queue:
         lines, queue_p, head_ms = _rank_queue(lines, args.queue)
@@ -185,12 +264,12 @@ async def cmd_export(args: argparse.Namespace) -> None:
     with open(args.out, "w", encoding="utf-8") as fh:
         for line in lines:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
-    _print_export(args, len(pairs), lines, window, scan_state,
-                  left_out, queue_p, head_ms)
+    _print_export(args, candidates, lines, window, scan_state,
+                  dropped, queue_p, head_ms)
 
 
 def _print_export(args: argparse.Namespace, n_pairs: int, lines: list,
-                  window: tuple, scan_state: dict, left_out: int,
+                  window: tuple, scan_state: dict, dropped: list,
                   queue_p: list, head_ms: float) -> None:
     """Counts only — never a pair text, so a private store stays private."""
     kind = "pairs" if args.queue else "band candidate pairs"
@@ -198,14 +277,15 @@ def _print_export(args: argparse.Namespace, n_pairs: int, lines: list,
     print(f"detector summary: candidates={n_pairs} "
           f"protected_skipped={scan_state['protected_skipped']} "
           f"search_errors={scan_state['search_errors']}")
+    notes = [f"  {note}" for note in dropped if note]
+    if notes:
+        print("\n".join(notes))
     if args.queue:
         # sorted by p, so each count is also the rank its stretch ends at
         print(f"queue: every pair in {window[0]:g}-{window[1]:g}, ranked by "
               f"{args.queue} ({head_ms} ms/pair), most likely to supersede first")
         print("  " + "  ".join(f"p>={t}: {sum(p >= t for p in queue_p)}"
                                for t in (0.9, 0.75, 0.5)))
-        if left_out:
-            print(f"  {left_out} already labeled, left out")
     print("note: the scan records access stats — run against a copy of the store")
 
 
@@ -597,6 +677,12 @@ def main():
                           help="pairs file whose pairs are left out (repeatable): the "
                                "labeled set a head was adapted on comes back on top "
                                "of its own queue")
+    p_export.add_argument("--exclude-tag", metavar="TAG", action="append",
+                          default=[],
+                          help="leave out every pair with a memory carrying this "
+                               "tag on either side (repeatable): what a store's "
+                               "own tools write, like the consolidator's "
+                               "associations, is not labeling material")
 
     p_score = sub.add_parser("score", help="score pairs against an NLI backend")
     p_score.add_argument("--pairs", required=True,
