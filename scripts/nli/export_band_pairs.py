@@ -53,8 +53,12 @@ import os
 import re
 import sys
 import time
+from typing import TYPE_CHECKING
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+
+if TYPE_CHECKING:  # the storage stack is imported lazily; only the hint needs it
+    from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 
 
 async def _open_storage(db_path: str):
@@ -70,7 +74,7 @@ async def _open_storage(db_path: str):
     return storage
 
 
-def _window_edges(args):
+def _window_edges(args: argparse.Namespace) -> tuple[float, float]:
     """The export's similarity window: --sim-min / --sim-max first, then the
     env vars the detector's own band reads (MCP_CONTRADICTION_SIM_MIN /
     _SIM_MAX), then the detector's defaults."""
@@ -81,7 +85,8 @@ def _window_edges(args):
     return lo, hi
 
 
-async def _window_pairs(storage, memories, scan_state):
+async def _window_pairs(storage: "SqliteVecMemoryStorage", memories: list,
+                        scan_state: dict) -> list[dict]:
     """Every pair the similarity window holds, each pair once.
 
     The detector's own scan lets each memory lose only once, in iteration
@@ -112,7 +117,7 @@ async def _window_pairs(storage, memories, scan_state):
     return list(pairs.values())
 
 
-def _pair_lines(pairs, by_hash):
+def _pair_lines(pairs: list, by_hash: dict) -> list[dict]:
     """Export rows for the pairs whose two memories the scan still holds."""
     lines = []
     for pair in pairs:
@@ -124,7 +129,7 @@ def _pair_lines(pairs, by_hash):
     return lines
 
 
-def _without_labeled(lines, paths):
+def _without_labeled(lines: list, paths: list) -> tuple[list, int]:
     """Leave out the pairs these files already hold, by text, either way
     round. A head ranks the pairs it was adapted on to the top of its own
     queue — memorized, not found. Returns (kept, left_out).
@@ -141,7 +146,7 @@ def _without_labeled(lines, paths):
     return kept, len(lines) - len(kept)
 
 
-async def cmd_export(args):
+async def cmd_export(args: argparse.Namespace) -> None:
     from mcp_memory_service.consolidation import contradictions
 
     os.environ["MCP_CONTRADICTION_DETECTION_ENABLED"] = "true"
@@ -184,7 +189,9 @@ async def cmd_export(args):
                   left_out, queue_p, head_ms)
 
 
-def _print_export(args, n_pairs, lines, window, scan_state, left_out, queue_p, head_ms):
+def _print_export(args: argparse.Namespace, n_pairs: int, lines: list,
+                  window: tuple, scan_state: dict, left_out: int,
+                  queue_p: list, head_ms: float) -> None:
     """Counts only — never a pair text, so a private store stays private."""
     kind = "pairs" if args.queue else "band candidate pairs"
     print(f"exported {len(lines)} {kind} to {args.out}")
@@ -312,7 +319,7 @@ def _fourway_table(rows, fourway_preds):
     }
 
 
-def _head_probs(head_dir, rows, flag):
+def _head_probs(head_dir: str, rows: list, flag: str) -> tuple[list, dict, float]:
     """Per-pair class probabilities from a fine-tuned 4-way head: one inference.
 
     ``flag`` is the option the head dir came from, for the refusals. Expects
@@ -363,7 +370,7 @@ def _head_probs(head_dir, rows, flag):
     return probs, id2label, round(ms, 1)
 
 
-def _head_fourway(head_dir, rows):
+def _head_fourway(head_dir: str, rows: list) -> tuple[list, float]:
     """Score every pair with a fine-tuned 4-way head: its top class.
 
     The head replaces the bidirectional 3-way run + fourway_decide — it was
@@ -376,7 +383,7 @@ def _head_fourway(head_dir, rows):
     return [id2label[max(range(len(p)), key=p.__getitem__)] for p in probs], ms
 
 
-def _rank_queue(lines, head_dir):
+def _rank_queue(lines: list, head_dir: str) -> tuple[list, list, float]:
     """Order the pool by a head's probability that the pair supersedes.
 
     Returns (rows in queue order, each with a 1-based queue_rank; that
@@ -398,7 +405,7 @@ def _rank_queue(lines, head_dir):
 RANK_BANDS = (25, 50, 100, 200, 400, None)
 
 
-def _rank_band(rank):
+def _rank_band(rank: int) -> str:
     """The band a queue rank falls in: 1-25, 26-50, 51-100, ..., 401+."""
     low = 1
     for high in RANK_BANDS:
@@ -407,7 +414,7 @@ def _rank_band(rank):
         low = high + 1
 
 
-def _queue_yield(labeled):
+def _queue_yield(labeled: list) -> dict:
     """Updates found per stretch of a labeling queue.
 
     The queue is labeled from the top. A stretch's rate against the pool's
@@ -424,7 +431,7 @@ def _queue_yield(labeled):
                        key=lambda item: int(item[0].split("-")[0].rstrip("+"))))
 
 
-def _refuse_unknown_labels(rows):
+def _refuse_unknown_labels(rows: list) -> None:
     """score's rule, for yield: a typo'd label is an error, not a skip."""
     known = LABELS + tuple(FOUR2GOLD)
     bad = [r.get("label") for r in rows
@@ -434,7 +441,7 @@ def _refuse_unknown_labels(rows):
                  f"label must be one of: " + ", ".join(known))
 
 
-def _queue_labeled(rows):
+def _queue_labeled(rows: list) -> list:
     """The labeled rows of a queue, their labels in the gold scheme."""
     return [{**r, "label": FOUR2GOLD.get(r["label"], r["label"])}
             for r in rows
@@ -442,7 +449,7 @@ def _queue_labeled(rows):
             and isinstance(r.get("queue_rank"), int)]
 
 
-async def cmd_yield(args):
+async def cmd_yield(args: argparse.Namespace) -> None:
     with open(args.pairs, encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh if line.strip()]
     _refuse_unknown_labels(rows)

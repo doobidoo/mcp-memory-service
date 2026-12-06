@@ -202,7 +202,9 @@ def test_export_without_queue_keeps_the_detector_scan_and_its_output(
     _export(monkeypatch, "--out", str(out))
 
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
-    assert ("h_a", "h_c") not in [(r["older"], r["newer"]) for r in rows]
+    # the pair the pool has and the scan leaves out must not be here either:
+    # rows carry note texts, so the texts are what has to be compared
+    assert ("note a", "note c") not in [(r["older"], r["newer"]) for r in rows]
     assert len(rows) == 3
     assert all("queue_rank" not in r for r in rows)
     printed = capsys.readouterr().out
