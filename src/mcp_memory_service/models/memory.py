@@ -384,7 +384,10 @@ class Memory:
             updated_at_iso=self.updated_at_iso
         )
         
+        # metadata goes first: a key in it that carries the name of one of the
+        # memory's own fields must not replace that field (#2211, #467).
         return {
+            **self.metadata,
             "content": self.content,
             "content_hash": self.content_hash,
             "tags_str": ",".join(self.tags) if self.tags else "",
@@ -398,8 +401,7 @@ class Memory:
             "created_at_iso": self.created_at_iso,
             "updated_at": self.updated_at,
             "updated_at_iso": self.updated_at_iso,
-            **self.metadata,
-            "tags": self.tags,  # override any leaked metadata["tags"]
+            "tags": self.tags,
         }
 
     @classmethod
