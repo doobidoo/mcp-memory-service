@@ -113,10 +113,47 @@ def test_linked_issue_satisfies_the_rule():
     "This addresses the store-aware semantic dedup portion of #1517",  # PR #1563
     "See https://github.com/doobidoo/mcp-memory-service/issues/1517",
 ])
-def test_issue_mentioned_in_the_description_counts_as_linked(body):
-    data = pr([])
+def test_open_issue_mentioned_in_the_description_counts_as_linked(monkeypatch, body):
+    fetched = fetch_with_body(monkeypatch, body, gh_answering({"n1": open_issue(1460)}))
+    assert not claim.needs_issue(fetched)
+
+
+def fetch_with_body(monkeypatch, body, gh):
+    """A src/ PR with this description, through fetch_pr against a fake reference lookup."""
+    data = with_state(pr([]))
     data["body"] = body
-    assert not claim.needs_issue(data)
+    data["closingIssuesReferences"]["pageInfo"] = {"hasNextPage": False, "endCursor": "end"}
+    monkeypatch.setattr(claim, "graphql", lambda query, repo, number, cursor=None: {"pullRequest": data})
+    monkeypatch.setattr(claim, "gh", gh)
+    return claim.fetch_pr("doobidoo/mcp-memory-service", 2215)
+
+
+def test_closed_issue_cited_in_the_description_is_not_a_link(monkeypatch):
+    """PR #2215: cited the closed #1601 as precedent, in backticks, and passed with neither label."""
+    body = "matching the same issue previously addressed for `memory_store` (`#1601`)."
+    closed = {"n1601": {**issue(1601), "state": "CLOSED"}}
+    fetched = fetch_with_body(monkeypatch, body, gh_answering(closed))
+    assert claim.needs_issue(fetched)
+    assert claim.unclaimed_issues(fetched) == []
+
+
+def test_pull_request_named_in_the_description_is_not_a_link(monkeypatch):
+    fetched = fetch_with_body(monkeypatch, "Follow-up to #2213.", gh_answering({"n2213": {}}))
+    assert claim.needs_issue(fetched)
+
+
+def test_issue_of_another_repository_is_not_a_link(monkeypatch):
+    calls = []
+    fetched = fetch_with_body(monkeypatch, "See https://github.com/other/repo/issues/9", gh_answering({}, calls))
+    assert claim.needs_issue(fetched)
+    assert calls == []
+
+
+def test_failed_reference_lookup_falls_back_to_any_mention(monkeypatch):
+    """No answer from the lookup must not end in a wrong public no-issue notice."""
+    fetched = fetch_with_body(monkeypatch, "Refs #1460", lambda *args, stdin=None, check=True: "")
+    assert fetched["referencedIssues"] == {"nodes": [], "resolved": False}
+    assert not claim.needs_issue(fetched)
 
 
 def test_template_placeholder_is_not_a_link():
