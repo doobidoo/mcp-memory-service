@@ -175,7 +175,8 @@ def referenced_numbers(body: str | None, repo: str) -> list[int]:
     """"#N" and this repository's issue URLs in the description, HTML comments dropped."""
     text = HTML_COMMENT.sub("", body or "")
     numbers = {int(n) for n in TEXT_REF.findall(text)}
-    numbers |= {int(n) for n in re.findall(rf"github\.com/{re.escape(repo)}/issues/(\d+)", text)}
+    # GitHub resolves owner and repository names without regard to case.
+    numbers |= {int(n) for n in re.findall(rf"github\.com/{re.escape(repo)}/issues/(\d+)", text, re.IGNORECASE)}
     return sorted(numbers)[:MAX_TEXT_REFS]
 
 

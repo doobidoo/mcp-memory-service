@@ -128,6 +128,16 @@ def fetch_with_body(monkeypatch, body, gh):
     return claim.fetch_pr("doobidoo/mcp-memory-service", 2215)
 
 
+def test_issue_url_with_another_letter_case_counts_as_linked(monkeypatch):
+    """GitHub serves Doobidoo/MCP-Memory-Service too, so such a URL links the issue."""
+    body = "See https://GitHub.com/Doobidoo/MCP-Memory-Service/issues/1517"
+    calls = []
+    fetched = fetch_with_body(monkeypatch, body, gh_answering({"n1517": open_issue(1517)}, calls))
+    assert not claim.needs_issue(fetched)
+    assert claim.unclaimed_issues(fetched) == [1517]
+    assert len(calls) == 1
+
+
 def test_closed_issue_cited_in_the_description_is_not_a_link(monkeypatch):
     """PR #2215: cited the closed #1601 as precedent, in backticks, and passed with neither label."""
     body = "matching the same issue previously addressed for `memory_store` (`#1601`)."
