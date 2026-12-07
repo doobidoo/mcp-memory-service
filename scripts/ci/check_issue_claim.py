@@ -38,6 +38,8 @@ run, so it re-runs the latest successful or failed claim-check run of every open
 PR that closes the issue. The re-run reads current assignments through the API:
 assigning the author clears a stale warning, and unassigning restores it.
 
+A closed or merged PR is left as it is: its labels and comments no longer change.
+
 Needs the gh CLI with GH_TOKEN set. --dry-run only prints the verdict.
 Standard library only, so it runs on a bare runner with no install step.
 """
@@ -64,6 +66,7 @@ QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      state
       author { login __typename }
       authorAssociation
       body
@@ -309,6 +312,11 @@ def sync_no_issue(pr: dict, issue_api: str, number: int, dry_run: bool) -> None:
 
 def check_pr(repo: str, number: int, dry_run: bool) -> int:
     pr = fetch_pr(repo, number)
+    # An edit or a label on a closed or merged PR still starts a run. Its issues
+    # have usually been closed since, so nothing it names would count as a link.
+    if pr.get("state", "OPEN") != "OPEN":
+        print(f"PR #{number}: {pr['state'].lower()}, nothing to check")
+        return 0
     # REST, not `gh pr edit`/`gh pr comment`: those also query classic projects,
     # which fails under a GITHUB_TOKEN on some gh versions.
     issue_api = f"repos/{repo}/issues/{number}"

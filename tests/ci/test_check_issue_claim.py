@@ -287,6 +287,16 @@ def test_dry_run_writes_nothing(monkeypatch):
     assert fake.writes() == []
 
 
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_closed_or_merged_pr_is_left_alone(monkeypatch, state):
+    """PR #2087: merged with "Refs #N"; once #N closed, a bot edit would have labelled it no-issue."""
+    data = with_state(pr([issue()]), labels=["no-issue"])
+    data["state"] = state
+    code, fake = run_check(monkeypatch, data)
+    assert code == 0
+    assert fake.writes() == []
+
+
 def issue_closed_by(*prs):
     """Fake graphql answer: the PRs that close the issue, as (number, state)."""
     nodes = [{"number": n, "headRefOid": f"sha{n}", "state": state} for n, state in prs]
