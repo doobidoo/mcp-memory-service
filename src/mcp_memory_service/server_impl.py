@@ -1776,9 +1776,12 @@ class MemoryServer:
                 "Refused local-only tool over a remote transport: %s",
                 _sanitize_log_value(name),
             )
-            return [types.TextContent(type="text", text=json.dumps(
-                {"error": f"Tool not available over this transport: {name}"}
-            ))]
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps(
+                    {"error": f"Tool not available over this transport: {name}"}
+                ))],
+                isError=True,
+            )
 
         # Per-store scope gate for the SDK transports (SSE, Streamable HTTP),
         # which dispatch straight here. The FastAPI /mcp shim and stdio record no

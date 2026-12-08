@@ -82,7 +82,10 @@ class TestLocalOnlyToolsOverRemoteTransports:
         """
         server.remote_transport = True
         result = await server.call_tool(tool, {"project_path": "/etc"})
-        payload = json.loads(result[0].text)
+        # A refusal has to carry the MCP error flag, or a client that checks
+        # only isError reads the refused call as a successful one.
+        assert result.isError is True
+        payload = json.loads(result.content[0].text)
         assert "error" in payload
         assert "not available over this transport" in payload["error"]
 
