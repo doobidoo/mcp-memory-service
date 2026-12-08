@@ -157,10 +157,12 @@ SOURCE_NAME="$(git -C "$SOURCE" config user.name || true)"
 git -C "$MIRROR" config user.email "$SOURCE_EMAIL"
 [ -z "$SOURCE_NAME" ] || git -C "$MIRROR" config user.name "$SOURCE_NAME"
 HAS_HISTORY=0
+MIRROR_VERSION=""
 if git -C "$MIRROR" ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
   git -C "$MIRROR" fetch -q origin main "refs/tags/*:refs/tags/*"
   git -C "$MIRROR" reset -q --hard FETCH_HEAD
   HAS_HISTORY=1
+  MIRROR_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MIRROR/.claude-plugin/plugin.json" 2>/dev/null | head -1 || true)"
   # Remove everything first, so a file deleted upstream disappears here too.
   git -C "$MIRROR" rm -rq --ignore-unmatch .
 fi
@@ -181,6 +183,15 @@ if git -C "$MIRROR" rev-parse -q --verify "refs/tags/$PLUGIN_TAG" >/dev/null; th
   echo "In sync: the mirror already has plugin $PLUGIN_VERSION from $TAG. Nothing to do."
   rm -rf "$WORK"
   exit 0
+fi
+
+# A catch-up run for a release that was never mirrored has no tag to be found
+# above. If the mirror has moved past it, committing it would put the older
+# plugin on main, and rerunning the newer release would not bring it back: that
+# one is tagged and reports "In sync".
+if [ -n "$MIRROR_VERSION" ] && [ "$MIRROR_VERSION" != "$PLUGIN_VERSION" ] \
+   && [ "$(printf '%s\n%s\n' "$MIRROR_VERSION" "$PLUGIN_VERSION" | sort -V | tail -n 1)" = "$MIRROR_VERSION" ]; then
+  fail "the mirror is at plugin $MIRROR_VERSION, newer than $PLUGIN_VERSION from $TAG. An older release is not put on top of a newer one."
 fi
 
 if [ "$CHANGED" -eq 1 ]; then

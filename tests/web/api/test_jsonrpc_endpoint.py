@@ -65,6 +65,81 @@ def test_app(initialized_storage, monkeypatch):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    "tool_name,arguments,bad_tag_match",
+    [
+        pytest.param(
+            "memory_list",
+            {"tags": ["alpha", "beta"]},
+            "ALL",
+            id="memory-list-uppercase",
+        ),
+        pytest.param(
+            "memory_search",
+            {
+                "query": "tag matching",
+                "tags": ["alpha", "beta"],
+            },
+            "ALL",
+            id="memory-search-uppercase",
+        ),
+        pytest.param(
+            "memory_list",
+            {"tags": ["alpha", "beta"]},
+            "and",
+            id="memory-list-alias",
+        ),
+        pytest.param(
+            "memory_search",
+            {"query": "tag matching", "tags": ["alpha", "beta"]},
+            "and",
+            id="memory-search-alias",
+        ),
+    ],
+)
+def test_mcp_rejects_invalid_tag_match(test_app, tool_name, arguments, bad_tag_match):
+    """HTTP MCP must reject invalid tag-match enums like the SDK transports."""
+    response = test_app.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": {**arguments, "tag_match": bad_tag_match},
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert "tag_match" in result["content"][0]["text"]
+
+
+@pytest.mark.integration
+def test_mcp_keeps_unrelated_out_of_schema_arguments_accepted(test_app):
+    """The narrow enum fix must not turn the HTTP shim into generic schema validation."""
+    response = test_app.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_list",
+                "arguments": {"tag_match": "any", "legacy_extra": "ignored"},
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result.get("isError") is not True
+
+
+@pytest.mark.integration
 def test_initialized_notification_returns_202_with_empty_body(test_app):
     """
     JSON-RPC 2.0 requires servers never respond to notifications (messages

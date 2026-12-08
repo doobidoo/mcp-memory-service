@@ -15,10 +15,12 @@ members, collaborators and bots are exempt, as is a PR marked `skip-issue`.
 A PR that links no issue but changes src/ is labelled `no-issue` and gets one
 comment pointing at the same section (#1570). CONTRIBUTING.md asks for an issue
 first for any non-trivial change, and PR #1569 skipped that rule with a green
-check because it linked nothing. Linking means a closing reference or any "#N"
-or issue URL in the description, since a partial fix says "Refs #N". The check
-cannot tell a trivial fix from a change that needed an issue, so this one
-passes; a maintainer applies `skip-issue` to a small fix and the next run drops
+check because it linked nothing. Linking means a closing reference or an open
+issue of this repository named in the description, since a partial fix says
+"Refs #N". A closed issue or another pull request links nothing: PR #2215 cited
+the closed #1601 as precedent and passed with neither label. The check cannot
+tell a trivial fix from a change that needed an issue, so this one passes; a
+maintainer applies `skip-issue` to a small fix and the next run drops
 `no-issue`.
 
 Open issues of this repository that the description only mentions ("Refs #N",
@@ -35,6 +37,8 @@ label if present and exits 0. The check is informational, not required.
 run, so it re-runs the latest successful or failed claim-check run of every open
 PR that closes the issue. The re-run reads current assignments through the API:
 assigning the author clears a stale warning, and unassigning restores it.
+
+A closed or merged PR is left as it is: its labels and comments no longer change.
 
 Needs the gh CLI with GH_TOKEN set. --dry-run only prints the verdict.
 Standard library only, so it runs on a bare runner with no install step.
@@ -62,6 +66,7 @@ QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      state
       author { login __typename }
       authorAssociation
       body
@@ -96,7 +101,7 @@ for issues that someone else has claimed are usually closed.
 
 
 NO_ISSUE_COMMENT = f"""{NO_ISSUE_MARKER}
-This pull request changes code under `src/` but does not link an issue (`Fixes #N`).
+This pull request changes code under `src/` but does not link an open issue (`Fixes #N`).
 
 CONTRIBUTING.md asks for an issue first for any non-trivial change, so that the approach can be agreed before the code is written: https://github.com/doobidoo/mcp-memory-service/blob/main/CONTRIBUTING.md#before-you-start-claim-the-issue
 
@@ -114,9 +119,14 @@ def label_names(pr: dict) -> set[str]:
     return {label["name"] for label in pr["labels"]["nodes"]}
 
 
-# ponytail: for no-issue, any "#N" or issue URL in the description counts as a
-# link, PR numbers included. The claim side resolves them: one batched query for
-# up to MAX_TEXT_REFS numbers, keeping open issues of this repository only.
+# "#N" and issue URLs in the description are resolved in one batched query for
+# up to MAX_TEXT_REFS numbers, keeping open issues of this repository only. Both
+# the claim and no-issue read that result. ISSUE_REF is the fallback for
+# no-issue when the lookup did not answer: then any mention counts as a link,
+# so a failed lookup never posts a wrong notice.
+# ponytail: numbers past MAX_TEXT_REFS are never resolved, so a description
+# naming more than that can be labelled no-issue despite an open issue further
+# down the list; raise the cap if that ever happens.
 ISSUE_REF = re.compile(r"(?:^|[^\w&])#\d+\b|/issues/\d+")
 TEXT_REF = re.compile(r"(?:^|[^\w&])#(\d+)\b")
 MAX_TEXT_REFS = 20
@@ -128,12 +138,16 @@ HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 def needs_issue(pr: dict) -> bool:
     """A non-exempt PR that changes src/ and links no issue, unless marked skip-issue.
 
-    "Refs #N" or "part of #N" counts as a link: a PR that fixes only part of an
-    issue deliberately leaves out "Fixes #N" so the issue stays open.
+    "Refs #N" or "part of #N" to an open issue counts as a link: a PR that fixes
+    only part of an issue deliberately leaves out "Fixes #N" so the issue stays
+    open. A closed issue or a pull request named in the text does not.
     """
     if is_exempt(pr) or pr["closingIssuesReferences"]["nodes"]:
         return False
-    if ISSUE_REF.search(HTML_COMMENT.sub("", pr.get("body") or "")):
+    referenced = pr.get("referencedIssues") or {}
+    if referenced.get("nodes"):
+        return False
+    if not referenced.get("resolved", True) and ISSUE_REF.search(HTML_COMMENT.sub("", pr.get("body") or "")):
         return False
     if SKIP_ISSUE_LABEL in label_names(pr):
         return False
@@ -164,7 +178,8 @@ def referenced_numbers(body: str | None, repo: str) -> list[int]:
     """"#N" and this repository's issue URLs in the description, HTML comments dropped."""
     text = HTML_COMMENT.sub("", body or "")
     numbers = {int(n) for n in TEXT_REF.findall(text)}
-    numbers |= {int(n) for n in re.findall(rf"github\.com/{re.escape(repo)}/issues/(\d+)", text)}
+    # GitHub resolves owner and repository names without regard to case.
+    numbers |= {int(n) for n in re.findall(rf"github\.com/{re.escape(repo)}/issues/(\d+)", text, re.IGNORECASE)}
     return sorted(numbers)[:MAX_TEXT_REFS]
 
 
@@ -184,12 +199,25 @@ def fetch_referenced_issues(repo: str, numbers: list[int]) -> list[dict]:
     One aliased query for all numbers. A number that does not exist makes GraphQL
     report an error next to partial data, so the exit code is not checked here.
     """
+    return open_issues(fetch_reference_nodes(repo, numbers))
+
+
+def fetch_reference_nodes(repo: str, numbers: list[int]) -> list:
+    """One node per number: an issue, {} for a pull request, None for an unknown number.
+
+    Empty for a lookup that did not answer, which is how referenced_issues tells
+    "nothing open" from "could not look".
+    """
     if not numbers:
         return []
     owner, name = repo.split("/")
     out = gh("api", "graphql", "-f", f"query={reference_query(numbers)}", "-f", f"owner={owner}",
              "-f", f"name={name}", check=False)
-    return [node for node in reference_nodes(out) if node and node.get("state") == "OPEN"]
+    return reference_nodes(out)
+
+
+def open_issues(nodes: list) -> list[dict]:
+    return [node for node in nodes if node and node.get("state") == "OPEN"]
 
 
 def reference_nodes(out: str) -> list:
@@ -243,17 +271,21 @@ def fetch_pr(repo: str, number: int) -> dict:
         connection = page["closingIssuesReferences"]
         pr["closingIssuesReferences"]["nodes"].extend(connection["nodes"])
     pr["closingIssuesReferences"]["pageInfo"] = connection["pageInfo"]
-    pr["referencedIssues"] = {"nodes": referenced_issues(pr, repo, number)}
+    pr["referencedIssues"] = referenced_issues(pr, repo, number)
     return pr
 
 
-def referenced_issues(pr: dict, repo: str, number: int) -> list[dict]:
-    """Open issues the description mentions beyond its closing references."""
+def referenced_issues(pr: dict, repo: str, number: int) -> dict:
+    """Open issues the description mentions beyond its closing references.
+
+    "resolved" is False when numbers were asked for and the lookup answered none.
+    """
     if is_exempt(pr):
-        return []
+        return {"nodes": [], "resolved": True}
     closing = {issue["number"] for issue in pr["closingIssuesReferences"]["nodes"]}
     numbers = [n for n in referenced_numbers(pr.get("body"), repo) if n not in closing and n != number]
-    return fetch_referenced_issues(repo, numbers)
+    nodes = fetch_reference_nodes(repo, numbers)
+    return {"nodes": open_issues(nodes), "resolved": bool(nodes) or not numbers}
 
 
 def has_marker(pr: dict, marker: str) -> bool:
@@ -280,6 +312,11 @@ def sync_no_issue(pr: dict, issue_api: str, number: int, dry_run: bool) -> None:
 
 def check_pr(repo: str, number: int, dry_run: bool) -> int:
     pr = fetch_pr(repo, number)
+    # An edit or a label on a closed or merged PR still starts a run. Its issues
+    # have usually been closed since, so nothing it names would count as a link.
+    if pr.get("state", "OPEN") != "OPEN":
+        print(f"PR #{number}: {pr['state'].lower()}, nothing to check")
+        return 0
     # REST, not `gh pr edit`/`gh pr comment`: those also query classic projects,
     # which fails under a GITHUB_TOKEN on some gh versions.
     issue_api = f"repos/{repo}/issues/{number}"

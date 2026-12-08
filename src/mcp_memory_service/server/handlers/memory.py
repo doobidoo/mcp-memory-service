@@ -877,9 +877,22 @@ async def handle_retrieve_with_quality_boost(server, arguments: dict) -> List[ty
         )]
 
 
+class _InvalidTagMatchError(ValueError):
+    """Raised when a tool's advertised tag-match enum is not respected."""
+
+
+def _validate_tag_match(arguments: dict) -> None:
+    """Reject invalid tag-match values without validating unrelated arguments."""
+    tag_match = arguments.get("tag_match", "any")
+    if tag_match not in ("any", "all"):
+        raise _InvalidTagMatchError("Invalid tag_match: expected 'any' or 'all'")
+
+
 async def handle_memory_list(server, arguments: dict) -> List[types.TextContent]:
     """Unified handler for listing memories with pagination and optional filters."""
     from ...services.memory_service import normalize_tags
+
+    _validate_tag_match(arguments)
 
     try:
         # Initialize storage when needed
@@ -1743,6 +1756,8 @@ async def _format_full_memory_search(
 async def handle_memory_search(server, arguments: dict) -> List[types.TextContent]:
     """Unified handler for memory search with flexible modes and filters."""
     from ...services.memory_service import MemoryService, normalize_tags
+
+    _validate_tag_match(arguments)
 
     try:
         # Initialize storage lazily when needed

@@ -5,7 +5,7 @@
     "fallbackEnabled": false,
     "http": {
       "endpoint": "https://your-server:8443",
-      "apiKey": "auto-detect",
+      "apiKey": "",
       "healthCheckTimeout": 3000,
       "useDetailedHealthCheck": true
     },
