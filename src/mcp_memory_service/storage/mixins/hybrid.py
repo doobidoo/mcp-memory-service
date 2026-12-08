@@ -11,6 +11,8 @@ from ...models.memory import MemoryQueryResult
 
 logger = logging.getLogger(__name__)
 
+_MIN_HYBRID_CANDIDATE_POOL = 30
+
 
 class HybridMixin:
     """Mixin providing hybrid BM25 + vector search."""
@@ -34,6 +36,7 @@ class HybridMixin:
         sanitize_query: bool = True,
         include_superseded: bool = False,
         as_of: Optional[float] = None,
+        store: Optional[str] = None,
     ) -> List[Tuple[str, float]]:
         """Perform BM25 keyword search using FTS5."""
         try:
@@ -78,15 +81,23 @@ class HybridMixin:
                 else " AND (m.superseded_by IS NULL OR m.superseded_by = '')"
             )
 
+            effective_store = None if store in (None, "all") else store
+            store_filter = " AND m.store = ?" if effective_store is not None else ""
+            params: Tuple[object, ...] = (
+                (fts_query, effective_store, n_results)
+                if effective_store is not None
+                else (fts_query, n_results)
+            )
+
             def search_fts():
                 cursor = self.conn.execute(f'''
                     SELECT m.content_hash, bm25(memory_content_fts) as rank
                     FROM memory_content_fts f
                     JOIN memories m ON f.rowid = m.id
-                    WHERE memory_content_fts MATCH ? AND m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}
+                    WHERE memory_content_fts MATCH ? AND m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{store_filter}
                     ORDER BY rank
                     LIMIT ?
-                ''', (fts_query, n_results))
+                ''', params)
                 return cursor.fetchall()
 
             results = await self._execute_with_retry(search_fts)
@@ -221,7 +232,7 @@ class HybridMixin:
         BM25 is not store-aware, so both fusion paths run their results through
         this before truncating. ``store=None`` means every store.
         """
-        if store is None or not results:
+        if store is None or store == "all" or not results:
             return results
         hashes = [r.memory.content_hash for r in results]
         in_store = set()
@@ -259,18 +270,36 @@ class HybridMixin:
         merged set so the (store-unaware) BM25 half cannot leak other partitions.
         """
         try:
-            bm25_task = asyncio.create_task(self._search_bm25(query, n_results * 2, include_superseded=include_superseded, as_of=as_of))
-            vector_task = asyncio.create_task(self.retrieve(query, n_results * 2, include_superseded=include_superseded, store=store, as_of=as_of))
+            effective_store = None if store in (None, "all") else store
+            pool_k = max(n_results * 2, _MIN_HYBRID_CANDIDATE_POOL)
+            bm25_task = asyncio.create_task(
+                self._search_bm25(
+                    query,
+                    pool_k,
+                    include_superseded=include_superseded,
+                    as_of=as_of,
+                    store=effective_store,
+                )
+            )
+            vector_task = asyncio.create_task(
+                self.retrieve(
+                    query,
+                    pool_k,
+                    include_superseded=include_superseded,
+                    store=effective_store,
+                    as_of=as_of,
+                )
+            )
 
             bm25_results, vector_results = await asyncio.gather(bm25_task, vector_task)
 
             from ...config import MCP_HYBRID_FUSION_METHOD
             if MCP_HYBRID_FUSION_METHOD == 'rrf':
                 # Fuse everything, then scope to the store before truncating, as the
-                # weighted path below does: BM25 hits can come from any store.
+                # weighted path below does.
                 # Issue #1724: as_of is applied inside _fuse_rrf (pre-truncation).
                 fused = await self._fuse_rrf(bm25_results, vector_results, len(bm25_results) + len(vector_results), as_of=as_of)
-                return self._only_in_store(fused, store)[:n_results]
+                return self._only_in_store(fused, effective_store)[:n_results]
 
             bm25_scores = {}
             for content_hash, bm25_rank in bm25_results:
@@ -377,7 +406,7 @@ class HybridMixin:
             if as_of is not None:
                 merged_results = self._post_filter_as_of(merged_results, as_of)
 
-            results = self._only_in_store(merged_results, store)[:n_results]
+            results = self._only_in_store(merged_results, effective_store)[:n_results]
 
             logger.info("Hybrid search found %d results (BM25: %d, Vector: %d)",
                         len(results), len(bm25_results), len(vector_results))
