@@ -345,7 +345,8 @@ class MCPClient extends EventEmitter {
     }
 
     /**
-     * Parse memory results from text response (JSON or formatted memory_search text)
+     * Parse a tool text response: JSON, either memory_search text format, or
+     * JSON behind a text label
      */
     parseMemoryResults(textData) {
         if (!textData || typeof textData !== 'string') {
@@ -397,10 +398,50 @@ class MCPClient extends EventEmitter {
             });
         }
 
-        if (memories.length === 0) {
-            console.warn('[MCP Client] Could not parse memory results');
+        if (memories.length > 0) {
+            return memories;
         }
-        return memories;
+
+        // Bounded memory_search output (MCP_MAX_RESPONSE_CHARS > 0), one block per
+        // record from response_limiter._format_memory:
+        //   === Memory <N> ===
+        //   [Timestamp: <created_at>]
+        //   Content: <content>
+        //   Hash: <content_hash>
+        //   [Relevance Score: <score>]
+        //   [Tags: tag1, tag2]
+        //   ---
+        const boundedPattern = /=== Memory \d+ ===\r?\n(?:Timestamp:[ \t]*([^\r\n]*)\r?\n)?Content: ([\s\S]*?)\r?\nHash:[ \t]*([^\r\n]*)(?:\r?\nRelevance Score:[^\r\n]*)?(?:\r?\nTags:[ \t]*([^\r\n]*))?\r?\n---/g;
+        while ((match = boundedPattern.exec(trimmed)) !== null) {
+            const memory = {
+                content: match[2],
+                content_hash: match[3].trim(),
+                tags: (match[4] || '').split(',').map(t => t.trim()).filter(Boolean),
+            };
+            if (match[1]) {
+                memory.created_at = match[1].trim();
+            }
+            memories.push(memory);
+        }
+        if (memories.length > 0) {
+            return memories;
+        }
+
+        // Replies that put JSON after a text label, such as check_database_health
+        // ("Database Health Check Results:\n{...}"), which getHealthStatus reads
+        // through this parser.
+        const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+            try {
+                const extracted = JSON.parse(jsonMatch[0]);
+                return extracted.results || extracted.memories || [extracted];
+            } catch (_) {
+                // Not JSON after all
+            }
+        }
+
+        console.warn('[MCP Client] Could not parse memory results');
+        return [];
     }
 
     /**

@@ -569,7 +569,7 @@ class MemoryClient {
                 // 10s covers cold-cache semantic search on /api/search, /api/search/by-time,
                 // /api/search/by-tag. Larger than storeMemoryHTTP (5s) and _attemptHealthCheck (3s)
                 // because search queries run embedding + vector scan, not a simple write/ping.
-                timeout: 10000,
+                timeout: this.httpConfig.searchTimeoutMs || 10000,
                 agent: false  // Disable keepAlive — hook is one-shot, reused sockets race uvicorn close (ECONNRESET / socket hang up)
             };
             this._applySelfSignedCertsOption(options, url.protocol === 'https:');
@@ -801,7 +801,7 @@ function resolveHttpConfig(memoryServiceConfig = {}) {
  * @param {string} endpoint - Base URL of the memory service HTTP endpoint
  * @param {string} apiKey - API key (empty string when none is configured)
  * @param {string} query - Semantic search query string
- * @param {object} [options] - { limit = 5, excludeHashes = [], allowSelfSignedCerts = false, logPrefix = '[Memory Hook]' }
+ * @param {object} [options] - { limit = 5, excludeHashes = [], allowSelfSignedCerts = false, logPrefix = '[Memory Hook]', timeoutMs = 10000 }
  * @returns {Promise<object[]>}
  */
 async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
@@ -809,7 +809,8 @@ async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
         limit = 5,
         excludeHashes = [],
         allowSelfSignedCerts = false,
-        logPrefix = '[Memory Hook]'
+        logPrefix = '[Memory Hook]',
+        timeoutMs
     } = options;
 
     try {
@@ -823,7 +824,7 @@ async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
 
     const client = new MemoryClient({
         protocol: 'http',
-        http: { endpoint, apiKey },
+        http: { endpoint, apiKey, searchTimeoutMs: timeoutMs },
         allowSelfSignedCerts: allowSelfSignedCerts === true,
     });
     client.activeProtocol = 'http';

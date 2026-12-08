@@ -302,3 +302,70 @@ test('queryHttpMemories logs HTTP error statuses instead of silently treating th
         });
     }
 });
+
+test('utilities/mcp-client.js parses the bounded memory_search format (MCP_MAX_RESPONSE_CHARS)', async () => {
+    const { MCPClient } = require('../utilities/mcp-client');
+    const mcp = new MCPClient(['node', '--version']);
+    // Output of response_limiter.format_bounded_response for two records.
+    const handlerText = [
+        "Found 2 memories (mode: semantic) for query: 'sqlite'",
+        '',
+        '=== Memory 1 ===',
+        'Timestamp: 2023-11-14T22:13:20Z',
+        "Content: Architecture decision: it's SQLite-vec first",
+        'second line',
+        'Hash: hash-tags-apostrophe',
+        'Relevance Score: 0.91',
+        'Tags: architecture, storage',
+        '---',
+        '=== Memory 2 ===',
+        'Content: Plain note',
+        'Hash: hash-plain',
+        '---',
+    ].join('\n');
+    mcp.callTool = async () => ({ content: [{ type: 'text', text: handlerText }] });
+
+    const memories = await mcp.queryMemories('sqlite', 4);
+    assert.deepStrictEqual(memories, [
+        {
+            content: "Architecture decision: it's SQLite-vec first\nsecond line",
+            content_hash: 'hash-tags-apostrophe',
+            tags: ['architecture', 'storage'],
+            created_at: '2023-11-14T22:13:20Z',
+        },
+        { content: 'Plain note', content_hash: 'hash-plain', tags: [] },
+    ]);
+});
+
+test('utilities/mcp-client.js getHealthStatus keeps the check_database_health details', async () => {
+    const { MCPClient } = require('../utilities/mcp-client');
+    const mcp = new MCPClient(['node', '--version']);
+    const health = { validation: { status: 'healthy' }, statistics: { total_memories: 3 } };
+    mcp.callTool = async (toolName) => {
+        assert.strictEqual(toolName, 'check_database_health');
+        return {
+            content: [{ type: 'text', text: `Database Health Check Results:\n${JSON.stringify(health, null, 2)}` }],
+        };
+    };
+
+    const result = await mcp.getHealthStatus();
+    assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(result.data, [health]);
+});
+
+test('queryHttpMemories gives up after timeoutMs when the server never answers', async () => {
+    await withSearchServer(() => {}, async (endpoint) => {
+        const { queryHttpMemories } = require('../utilities/memory-client');
+        const origWarn = console.warn;
+        console.warn = () => {};
+        const started = Date.now();
+        try {
+            const memories = await queryHttpMemories(endpoint, '', 'q', { timeoutMs: 200 });
+            assert.deepStrictEqual(memories, []);
+        } finally {
+            console.warn = origWarn;
+        }
+        const elapsed = Date.now() - started;
+        assert.ok(elapsed < 3000, `expected the 200ms timeout to apply, took ${elapsed}ms`);
+    });
+});

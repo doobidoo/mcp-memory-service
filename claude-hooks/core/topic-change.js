@@ -66,6 +66,8 @@ async function queryMemoryService(endpoint, apiKey, query, options = {}) {
         excludeHashes,
         allowSelfSignedCerts,
         logPrefix: '[Topic Change Hook]',
+        // Up to three queries run in a row; 5s each keeps the old worst case.
+        timeoutMs: 5000,
     });
 
     console.log(`[Topic Change Hook] Retrieved ${filteredMemories.length} new memories for topic query`);
