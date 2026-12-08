@@ -1776,9 +1776,12 @@ class MemoryServer:
                 "Refused local-only tool over a remote transport: %s",
                 _sanitize_log_value(name),
             )
-            return [types.TextContent(type="text", text=json.dumps(
-                {"error": f"Tool not available over this transport: {name}"}
-            ))]
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps(
+                    {"error": f"Tool not available over this transport: {name}"}
+                ))],
+                isError=True,
+            )
 
         # Per-store scope gate for the SDK transports (SSE, Streamable HTTP),
         # which dispatch straight here. The FastAPI /mcp shim and stdio record no
@@ -1812,7 +1815,10 @@ class MemoryServer:
             # the response is JSON-encoded, so it needs no escaping, and altering it
             # would change the client-visible text (CodeQL py/log-injection).
             logger.error("Unknown tool: %s", _sanitize_log_value(name))
-            return [types.TextContent(type="text", text=json.dumps({"error": error_msg}))]
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps({"error": error_msg}))],
+                isError=True,
+            )
 
         try:
             # __self__ sentinel: dispatch to instance method on this server
