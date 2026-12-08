@@ -1312,7 +1312,7 @@ wheels = [
 
 [[package]]
 name = "mcp-memory-service"
-version = "13.2.2"
+version = "13.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },

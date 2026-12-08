@@ -17,6 +17,99 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [13.3.0] - 2026-12-08
+
+### Added
+
+- **`export --queue` turns the update window of the NLI labeling harness into a ranked labeling queue (#2209).**
+  The fifth real-store run (#1460) was bound by 23 labeled updates, and the detector's scan is
+  the wrong source for more: it lets each memory lose once, so a note with two later states
+  shows one of them. `export --queue HEAD` collects every pair in `--sim-min`/`--sim-max`
+  through the detector's own neighbour search, band test and time order, leaves out the pairs a
+  `--exclude labeled.jsonl` file already holds, and orders the rest by the head's probability of
+  `changes` plus `ends`. Each row carries its `queue_rank` and no verdict. `yield --pairs
+  queue.jsonl` reports the updates found per stretch of rank. `--sim-min`/`--sim-max` also work
+  on the plain export, whose output is unchanged without them.
+- **`export --exclude-tag` and a count of the pairs the export leaves out (#2210).**
+  `export --exclude-tag TAG` drops every pair with a memory carrying the tag on either side, on
+  the plain export and on `--queue`; the option repeats. On the second store, 17 of the first 20
+  queue rows were two consolidator association notes against each other. The summary also counts
+  the pairs that were dropped without a word before, those with a note missing from the
+  `get_all_memories()` listing, and says why per note: in another store, unreadable by the
+  listing, or not found by hash. With nothing left out the output is what it was.
+
+### Fixed
+
+- **Move hook search helpers from removed `retrieve_memory` calls to `MemoryClient` (#2200, #2198, anhdttlop9a8-hue).**
+  `core/memory-retrieval.js`, `core/topic-change.js`, and
+  `utilities/dynamic-context-updater.js` called `tools/call` with the v10 alias
+  `retrieve_memory` against `/mcp` and sliced results with a non-greedy regex plus
+  Python-literal replacement, failing on current servers, tags arrays, and apostrophes.
+  They now share `queryHttpMemories` built on `MemoryClient` (`/api/search` JSON), and
+  remaining `retrieve_memory` references in `claude-hooks/` (including `MCPClient.queryMemories`)
+  have been updated to `memory_search`, whose text replies `MCPClient` now reads in both
+  the default and the `MCP_MAX_RESPONSE_CHARS` format.
+- **`GET /api/memories` no longer treats an unknown `tag_match` as `any`.**
+  The parameter was a free-form string and the storage layer only checks for `"all"`,
+  so `tag_match=ALL` (or any typo) silently returned memories matching *any* of the
+  tags instead of all of them. The endpoint now accepts only `any` or `all` and answers
+  422 otherwise.
+- **The plugin sent the placeholder `auto-detect` to the memory service as an API key (#2205).**
+  `claude-hooks/config.json` and `config.template.json` shipped `"apiKey": "auto-detect"`, and
+  nothing in the hooks detects a key, so the word itself went out as `X-API-Key` and as a
+  Bearer token. A server refuses a Bearer token that matches nothing even when it allows
+  anonymous access, so on such a server the quality evaluation after a session summary got
+  a 401. Both files ship an empty key now. One thing changes with it: the session-end harvest hook falls back to
+  `MCP_API_KEY` from the environment when the config has no key, which the placeholder used to
+  block. Configs written by `install_hooks.py` are not affected, it replaces the placeholder
+  with a generated key.
+  The install lines in `claude-hooks/README.md` and `PLUGIN.md` name the plugin repository
+  `doobidoo/mcp-memory-service-claude-plugin` instead of this one.
+- **Reject invalid `tag_match` values on HTTP MCP list and search calls (#2206).** The `/mcp` shim called shared handlers without the SDK's input validation, so unsupported values silently fell back to matching any tag. The affected handlers now reject values outside `any` and `all` while preserving tolerance for unrelated extra arguments.
+- **A `content_hash` key in a memory's metadata replaced the memory's hash in search results (#2211).**
+  `Memory.to_dict()` spread `metadata` over the dict after the memory's own fields, so a
+  metadata key named `content_hash`, `type`, `content` or one of the timestamp names won.
+  Search results for such a memory carried a hash no row has: the contradiction scan could
+  not look the memory up and left its pairs alone, and `from_dict()` on that dict built a
+  memory with the wrong hash. On one store 347 of 10,139 memories had the key and 67 of
+  them a hash that differed. The memory's own fields are set after the spread now, as #467
+  already did for `tags`.
+- **Refused MCP tool calls reported success (#2215, normahubcc).**
+  `call_tool` answered an unknown tool name, and a local-only tool named over a remote
+  transport, with a plain text list, which the MCP SDK sends as `isError=false`. A client
+  that checks only that flag read the refusal as a successful call. Both paths now return
+  `CallToolResult` with `isError=True`, like the rate-limit refusal already did.
+
+### Internal
+
+- **The Claude Code plugin can be mirrored into its own repository (#2201).**
+  The Claude plugin directory validates the whole repository a plugin is submitted from,
+  and this one cannot pass: its root `.gitattributes` carries Git LFS `filter` rules and
+  its archive is close to the 50 MiB limit. `scripts/release/sync_plugin_repo.sh X.Y.Z`
+  copies `claude-hooks/` at a release tag to the root of
+  `doobidoo/mcp-memory-service-claude-plugin`, with `LICENSE` and a marketplace manifest,
+  as one commit and one tag per plugin version. It pushes only with `--push` and never
+  moves a tag. The release procedure runs it after `verify_artifacts.sh`.
+- **The plugin mirror commit was authored with the machine's fallback identity (#2202).**
+  `scripts/release/sync_plugin_repo.sh` commits in a temporary clone, which has no config
+  of its own, so the first sync was authored as `<login>@<hostname>.local`. The script
+  copies `user.name` and `user.email` from the source repository now and stops when
+  there is no `user.email`.
+- **The plugin mirror is synced by a workflow instead of by hand (#2208).**
+  `scripts/release/sync_plugin_repo.sh` was a step of the release procedure that nothing
+  enforced, so a release could leave `doobidoo/mcp-memory-service-claude-plugin`, and with
+  it the plugin directory listing, on the previous version. `plugin-mirror.yml` runs it when
+  the release object is published, which is the one step that comes after
+  `verify_artifacts.sh`, and on `workflow_dispatch` for a release that was missed. It pushes
+  with a deploy key of the mirror (secret `PLUGIN_MIRROR_DEPLOY_KEY`). The script now refuses
+  a release whose plugin is older than the one the mirror has, so a catch-up run cannot put
+  an old plugin back on `main`.
+- **The Claim Check passed a `src/` PR that cited only a closed issue (#2216).**
+  PR #2215 closed no issue and named the closed #1601 as precedent. Any `#N` in the
+  description counted as a link for `no-issue`, while the claim side dropped the closed
+  issue, so the PR got neither label. `no-issue` now reads the same resolved references
+  as the claim: only an open issue of this repository links a pull request.
+
 ## [13.2.2] - 2026-12-04
 
 ### Fixed
