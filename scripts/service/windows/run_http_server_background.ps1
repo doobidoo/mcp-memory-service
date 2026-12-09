@@ -167,7 +167,14 @@ while ($RestartCount -lt $MaxRestarts) {
 
         if ($UvPath) {
             $ExePath = $UvPath
-            $ExeArgs = @("run", "python", "scripts/server/run_http_server.py")
+            # --no-sync once the venv exists: a stdio MCP server started from the same
+            # .venv holds its .pyd files open, so the implicit sync of `uv run` fails
+            # with "os error 5" and the server exits 2 on every attempt. A fresh
+            # checkout (no .venv yet) still gets the sync. After dependency changes
+            # run `uv sync` yourself.
+            # @() around the if: a one-element result would otherwise unroll to a string
+            $UvRunArgs = @(if (Test-Path (Join-Path $ProjectRoot ".venv")) { "run", "--no-sync" } else { "run" })
+            $ExeArgs = $UvRunArgs + @("python", "scripts/server/run_http_server.py")
         } else {
             # Fallback: run python directly (same PATH issue applies)
             $PythonPath = $null
