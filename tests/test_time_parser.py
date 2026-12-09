@@ -129,6 +129,25 @@ class TestTimeParser:
         expected_year = current_year if 1 <= current_month else current_year - 1
         assert start_dt.month == 1
         assert start_dt.year == expected_year
+
+    def test_month_name_keeps_its_year(self, monkeypatch):
+        """Issue #1997: a year after a month name was dropped outside a range."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        for query, first, last in (
+            ("january 2025", date(2025, 1, 1), date(2025, 1, 31)),
+            ("december 2024", date(2024, 12, 1), date(2024, 12, 31)),
+            ("memories from january 2025", date(2025, 1, 1), date(2025, 1, 31)),
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts).date() == first, query
+            assert datetime.fromtimestamp(end_ts).date() == last, query
+
+        # Without a year right after it, a month name is still the most recent
+        # such month, and a number elsewhere in the query is not its year.
+        latest_january = parse_time_expression("january")
+        assert datetime.fromtimestamp(latest_january[0]).date() == date(2026, 1, 1)
+        for query in ("january notes from 2024", "january 20245"):
+            assert parse_time_expression(query) == latest_january, query
     
     def test_seasons(self):
         """Test parsing season names"""
@@ -643,6 +662,20 @@ class TestTimeParser:
         )
         assert from_cleaned == "find meetings about budget"
         assert (from_start, from_end) == (start_ts, end_ts)
+
+    def test_extract_month_name_keeps_its_year(self, monkeypatch):
+        """Issue #1997: recall searched the latest January and kept "2025" as text."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        cleaned, (start_ts, end_ts) = extract_time_expression(
+            "memories from january 2025"
+        )
+        assert "memories" in cleaned
+        assert "2025" not in cleaned
+        assert datetime.fromtimestamp(start_ts).date() == date(2025, 1, 1)
+        assert datetime.fromtimestamp(end_ts).date() == date(2025, 1, 31)
+
+        _, bare_month = extract_time_expression("memories from january")
+        assert bare_month == parse_time_expression("january")
 
     def test_extract_time_expression(self):
         """Test extracting time expressions from queries"""
