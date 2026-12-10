@@ -143,7 +143,9 @@ async def test_time_only_recall_returns_the_notes(corpus):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("query", [QUERY, f"{QUERY} today"], ids=["plain", "time-expression"])
+# "recently" is a rolling window: "today" misses the notes, stored an hour
+# back, for the first hour after midnight.
+@pytest.mark.parametrize("query", [QUERY, f"{QUERY} recently"], ids=["plain", "time-expression"])
 async def test_recall_memory_returns_the_notes(corpus, query):
     storage, notes, _logs = corpus
     assert _hashes(await storage.recall_memory(query, n_results=LIMIT)) == notes

@@ -198,7 +198,9 @@ async def test_retrieve_hybrid_returns_the_notes(corpus, fusion):
         {"query": QUERY, "mode": "ranked"},
         {"query": "consolidation", "mode": "exact"},
         {"after": "2000-01-01"},
-        {"time_expr": "today"},
+        # A rolling window: "today" misses the notes, stored an hour back,
+        # for the first hour after midnight.
+        {"time_expr": "last 2 days"},
     ],
     ids=["semantic", "semantic-boost", "hybrid", "hybrid-boost", "ranked", "exact",
          "after", "time-expr"],
