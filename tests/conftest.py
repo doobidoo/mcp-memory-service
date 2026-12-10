@@ -40,6 +40,35 @@ os.environ.setdefault('MCP_MEMORY_ALLOW_HASH_EMBEDDINGS', '1')
 # still exercises the real ONNX path. setdefault so a test can opt back in explicitly.
 os.environ.setdefault('MCP_MEMORY_ONNX_ALLOW_DOWNLOAD', '0')
 
+# Keep the developer's sync setup out of the suite. config/base.py loads the
+# nearest .env at import with override=False, and a worktree's .env is usually a
+# symlink to the one the local server runs on. These settings changed what the
+# tests saw or did, so runs failed on such a machine and passed in CI, which has
+# no .env:
+#
+#   MCP_AGENT_ID       stamped every stored memory with that agent. Metadata gained
+#                      an agent_id key and agent-scoped reads for any other agent
+#                      came back empty.
+#   MCP_SYNC_EVENTLOG  turned the sync event log on for every store, a path most
+#                      tests never set up.
+#   MCP_SYNC_PEERS, MCP_SYNC_PEER_URL, MCP_SYNC_PEER_API_KEY
+#                      gave the scheduler a real peer. A test that runs a sync cycle
+#                      "on a hub without peers" then pulled from the developer's hub
+#                      and pushed its own test memory to it, the same class of
+#                      accident the guards below exist for.
+#
+# Set to empty rather than removed: load_dotenv only skips a variable that is
+# present, so a deleted one would be loaded again. Every reader treats empty as
+# unset. Tests that need one of these set it per test with monkeypatch.
+for _sync_var in (
+    'MCP_AGENT_ID',
+    'MCP_SYNC_EVENTLOG',
+    'MCP_SYNC_PEERS',
+    'MCP_SYNC_PEER_URL',
+    'MCP_SYNC_PEER_API_KEY',
+):
+    os.environ[_sync_var] = ''
+
 # Scrub the settings that decide the embedding dimension (#234). Unlike the
 # setdefault calls above, these are removed rather than defaulted, and the
 # difference is the point: an outer value winning is exactly the bug. Whatever a
