@@ -148,6 +148,59 @@ class TestTimeParser:
         assert datetime.fromtimestamp(latest_january[0]).date() == date(2026, 1, 1)
         for query in ("january notes from 2024", "january 20245"):
             assert parse_time_expression(query) == latest_january, query
+
+    def test_month_day_year_is_that_day(self, monkeypatch):
+        """The day and year were dropped: all of the latest November was searched."""
+        _freeze_clock(monkeypatch, date(2026, 12, 10))
+        same_day = parse_time_expression("2025-11-05")
+        for query in (
+            "november 5, 2025",
+            "November 05 2025",
+            "november 5,2025",
+            "november 5th, 2025",
+            "notes from november 5, 2025.",
+        ):
+            assert parse_time_expression(query) == same_day, query
+
+        # A day the month does not have leaves the month and year. (None, None)
+        # would make memory_search(query=..., time_expr=...) drop the time filter.
+        assert parse_time_expression("february 29, 2024") == parse_time_expression(
+            "2024-02-29"
+        )
+        february_2025 = parse_time_expression("february 2025")
+        for query in ("february 29, 2025", "february 30, 2025", "february 0, 2025"):
+            assert parse_time_expression(query) == february_2025, query
+
+        # Without a whole four-digit year after the day, nothing changes.
+        latest_november = parse_time_expression("november")
+        for query in ("november 5", "november 5, 20255", "november 52025"):
+            assert parse_time_expression(query) == latest_november, query
+
+    def test_month_day_year_range_sides(self, monkeypatch):
+        """Both sides of a range dropped the day and the year."""
+        _freeze_clock(monkeypatch, date(2026, 12, 10))
+        for query, iso_query in (
+            (
+                "from november 1, 2025 to november 10, 2025",
+                "from 2025-11-01 to 2025-11-10",
+            ),
+            (
+                "between december 28, 2024 and january 3rd, 2025.",
+                "between 2024-12-28 and 2025-01-03",
+            ),
+            ("from november 1, 2025 to now", "from 2025-11-01 to now"),
+        ):
+            assert parse_time_expression(query) == parse_time_expression(iso_query), query
+
+        # Two dates that are not read as a range are not cut down to one day.
+        november_2025 = parse_time_expression("november 2025")
+        for query in (
+            "from november 1 to november 10, 2025",
+            "november 1, 2025 to november 10, 2025",
+            "from november 10, 2025 to november 1, 2025",
+            "from november 1, 2025 to november 31, 2025",
+        ):
+            assert parse_time_expression(query) == november_2025, query
     
     def test_seasons(self):
         """Test parsing season names"""
@@ -688,6 +741,35 @@ class TestTimeParser:
 
         _, bare_month = extract_time_expression("memories from january")
         assert bare_month == parse_time_expression("january")
+
+    def test_extract_month_day_year(self, monkeypatch):
+        """Recall kept "5, 2025" as search text."""
+        _freeze_clock(monkeypatch, date(2026, 12, 10))
+        for query, cleaned, iso_query in (
+            ("budget notes November 5, 2025", "budget notes", "2025-11-05"),
+            (
+                "budget notes from november 1, 2025 to november 10th, 2025",
+                "budget notes",
+                "from 2025-11-01 to 2025-11-10",
+            ),
+            (
+                "budget notes between november 1 2025 and november 10 2025",
+                "budget notes",
+                "between 2025-11-01 and 2025-11-10",
+            ),
+        ):
+            assert extract_time_expression(query) == (
+                cleaned,
+                parse_time_expression(iso_query),
+            ), query
+
+    def test_month_name_does_not_take_the_year_of_an_iso_date(self, monkeypatch):
+        """A month name right before an ISO date took that date's year as its own."""
+        _freeze_clock(monkeypatch, date(2026, 12, 10))
+        for query in ("notes from march 1995-07-17", "notes from march 10 , 1995-07-17"):
+            assert extract_time_expression(query)[1] == parse_time_expression(
+                "1995-07-17"
+            ), query
 
     def test_extract_time_expression(self):
         """Test extracting time expressions from queries"""

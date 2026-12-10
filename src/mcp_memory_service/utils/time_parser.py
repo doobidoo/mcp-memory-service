@@ -92,10 +92,15 @@ _RANGE_ENDPOINT = "|".join(
     f"(?:{PATTERNS[name].pattern})" for name in _RANGE_ENDPOINT_PATTERNS
 )
 _BARE_MONTH = re.compile(PATTERNS["month_name"].pattern)
-_RANGE_MONTH_YEAR = re.compile(rf"{PATTERNS['month_name'].pattern}\s+(\d{{4}})")
+# "march 2024", or one day of it: "march 5, 2024", "march 5th 2024"
+_RANGE_MONTH_YEAR = re.compile(
+    rf"{PATTERNS['month_name'].pattern}\s+"
+    rf"(?:(\d{{1,2}})(?:st|nd|rd|th)?(?:\s+|\s*,\s*))?(\d{{4}})"
+)
 # The same "march 2024" anywhere in a query. Whole words only, so a longer
-# number ("march 20245") is not cut down to a year.
-_MONTH_YEAR = re.compile(rf"\b{_RANGE_MONTH_YEAR.pattern}\b")
+# number ("march 20245") is not cut down to a year, and the year of a date
+# that follows ("march 2024-07-17") is not taken for the month's.
+_MONTH_YEAR = re.compile(rf"\b{_RANGE_MONTH_YEAR.pattern}\b(?![-/]\d)")
 PATTERNS["date_range"] = re.compile(
     rf"between\s+(\S[^&]{{0,50}}?)\s+and\s+"
     rf"({_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_MONTH_YEAR.pattern}|{_RANGE_ENDPOINT}|now)"
@@ -191,15 +196,11 @@ def _anchor_yearless_range(
 def _parse_range_side(expr: str) -> Tuple[Optional[float], Optional[float]]:
     """Parse one end of a ``from X to Y`` range.
 
-    ``now`` means today, and a month name with a year ("march 2024") keeps
-    that year instead of resolving to the most recent such month.
+    ``now`` means today; anything else is parsed like a single expression.
     """
     expr = expr.strip()
     if expr == "now":
         expr = "today"
-    month_year = _RANGE_MONTH_YEAR.fullmatch(expr)
-    if month_year:
-        return get_month_range(month_year.group(1), int(month_year.group(2)))
     return parse_time_expression(expr)
 
 
@@ -471,11 +472,15 @@ def parse_time_expression(
             return get_this_period_range(period)
         
         # A month name with a year right after it keeps that year
-        # ("january 2025"), as the sides of a range already do.
+        # ("january 2025"), and a day between the two is that one day.
         month_year_match = _MONTH_YEAR.search(query)
         if month_year_match:
-            month_name, year = month_year_match.groups()
-            return get_month_range(month_name, int(year))
+            month_name, day, year = month_year_match.groups()
+            # A second month name can be the other end of a range that was not
+            # read above ("november 1 to november 10, 2025"): keep the month.
+            if day is None or len(PATTERNS["month_name"].findall(query)) > 1:
+                return get_month_range(month_name, int(year))
+            return get_month_range(month_name, int(year), int(day))
 
         # Month names without a year: the most recent such month
         month_match = PATTERNS["month_name"].search(query)
@@ -729,8 +734,13 @@ def get_this_period_range(period: str) -> Tuple[float, float]:
         
     return start_dt.timestamp(), end_dt.timestamp()
 
-def get_month_range(month_name: str, year: Optional[int] = None) -> Tuple[float, float]:
-    """Get timestamp range for a named month (the most recent one unless ``year`` is given)."""
+def get_month_range(
+    month_name: str, year: Optional[int] = None, day: Optional[int] = None
+) -> Tuple[float, float]:
+    """Get timestamp range for a named month (the most recent one unless ``year`` is given).
+
+    With ``day``, only that day; a day the month does not have is ignored.
+    """
     # Map month name to number
     month_map = {
         "january": 1, "february": 2, "march": 3, "april": 4,
@@ -753,7 +763,10 @@ def get_month_range(month_name: str, year: Optional[int] = None) -> Tuple[float,
             last_day = date(year + 1, 1, 1) - timedelta(days=1)
         else:
             last_day = date(year, month_num + 1, 1) - timedelta(days=1)
-            
+
+        if day is not None and 1 <= day <= last_day.day:
+            first_day = last_day = date(year, month_num, day)
+
         start_dt = datetime.combine(first_day, time.min)
         end_dt = datetime.combine(last_day, time.max)
         return start_dt.timestamp(), end_dt.timestamp()
@@ -884,7 +897,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         r'\b\d+\s+years?\s+ago\b',
         r'\blast\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
         r'\bthis\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
-        r'\b(january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{4})?\b',
+        rf"{_MONTH_YEAR.pattern}|\b{PATTERNS['month_name'].pattern}\b",
         rf'\bbetween\s+\S[^&]{{0,50}}?\s+and\s+(?:{_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_MONTH_YEAR.pattern}|{_RANGE_ENDPOINT}|now)\b',
         r'\bin\s+the\s+(morning|afternoon|evening|night|noon|midnight)\b',
         r'\b(?:recently|lately|recent)\b',
