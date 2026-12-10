@@ -132,3 +132,80 @@ async def test_backfill_ignores_rows_without_embedding(storage):
         target,
     )
     assert res.debug_info["semantic_score"] == 0.0
+
+
+async def _store_target(storage, text: str, store: str, created_at: float | None = None):
+    mem = _memory(text)
+    ok, msg = await storage.store(mem, skip_semantic_dedup=True, store=store)
+    assert ok, msg
+    if created_at is not None:
+        storage.conn.execute(
+            "UPDATE memories SET created_at = ? WHERE content_hash = ?",
+            (created_at, mem.content_hash),
+        )
+        storage.conn.commit()
+    return mem
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["all", None])
+async def test_backfill_store_all_is_unscoped(storage, store):
+    """'all' must not reach the SQL as a literal store name (silent empty result)."""
+    default_target = await _seed(storage)
+    other = await _store_target(storage, "LEXICAL_TARGET quasarflag other store", "other")
+
+    results = await storage.retrieve_hybrid("QUERY_ANCHOR quasarflag", n_results=5, store=store)
+    for target in (default_target, other):
+        res = _result_for(results, target)
+        assert res.debug_info["keyword_score"] > 0.0
+        assert res.debug_info["semantic_score"] == pytest.approx(_TARGET_SEMANTIC, abs=1e-4)
+
+
+@pytest.mark.asyncio
+async def test_backfill_named_store_excludes_other_stores(storage):
+    default_target = await _seed(storage)
+    other = await _store_target(storage, "LEXICAL_TARGET quasarflag other store", "other")
+    query = "QUERY_ANCHOR quasarflag"
+    hashes = [default_target.content_hash, other.content_hash]
+
+    assert set(await storage._backfill_semantic_scores(query, hashes, "other", None)) == {other.content_hash}
+    assert set(await storage._backfill_semantic_scores(query, hashes, "default", None)) == {
+        default_target.content_hash
+    }
+
+    in_other = await storage.retrieve_hybrid(query, n_results=5, store="other")
+    assert {r.memory.content_hash for r in in_other} == {other.content_hash}
+    assert _result_for(in_other, other).debug_info["semantic_score"] == pytest.approx(
+        _TARGET_SEMANTIC, abs=1e-4
+    )
+
+
+@pytest.mark.asyncio
+async def test_backfill_as_of_matches_vector_leg_visibility(storage):
+    as_of = 1_000_000_000.0
+    q = "QUERY_ANCHOR quasarflag"
+    visible = await _store_target(storage, "LEXICAL_TARGET visible", "default", as_of - 100)
+    future = await _store_target(storage, "LEXICAL_TARGET created later", "default", as_of + 100)
+    gone = await _store_target(storage, "LEXICAL_TARGET superseded before", "default", as_of - 100)
+    later = await _store_target(storage, "LEXICAL_TARGET superseded after", "default", as_of - 100)
+    # superseded_at is the instant the row stopped being current.
+    for mem, sup_at in ((gone, as_of - 50), (later, as_of + 50)):
+        storage.conn.execute(
+            "UPDATE memories SET superseded_by = ?, superseded_at = ? WHERE content_hash = ?",
+            ("successor-hash", sup_at, mem.content_hash),
+        )
+    storage.conn.commit()
+
+    hashes = [m.content_hash for m in (visible, future, gone, later)]
+    scores = await storage._backfill_semantic_scores(q, hashes, "default", as_of)
+
+    assert set(scores) == {visible.content_hash, later.content_hash}
+    for h in scores:
+        assert scores[h] == pytest.approx(_TARGET_SEMANTIC, abs=1e-4)
+
+    # Same visible set as the vector leg of retrieve() at the same as_of.
+    vector = await storage.retrieve(q, 10, store="default", as_of=as_of)
+    assert {r.memory.content_hash for r in vector} == set(scores)
+
+    # Without as_of the filter is off: everything with an embedding is scored.
+    assert set(await storage._backfill_semantic_scores(q, hashes, "default", None)) == set(hashes)
