@@ -29,6 +29,16 @@ from ..models.memory import Memory, MemoryQueryResult
 logger = logging.getLogger(__name__)
 
 
+class StorageError(RuntimeError):
+    """A read could not be carried out, as opposed to finding nothing.
+
+    Raised by ``SqliteVecMemoryStorage.retrieve()`` when the backend is not
+    initialized, has no embedding model, cannot embed the query, or fails
+    during the query. An empty result (``[]``) means the search ran and
+    matched nothing. Issue #1467.
+    """
+
+
 class EmbeddingModelMismatchError(RuntimeError):
     """Exception raised when embedding models between local and remote storage don't match."""
 
