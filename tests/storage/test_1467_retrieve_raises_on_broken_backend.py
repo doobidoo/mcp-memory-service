@@ -56,7 +56,7 @@ async def test_closed_connection_raises_instead_of_empty_list(storage):
     ok, _ = await storage.store(_memory("a memory that exists before the backend breaks"))
     assert ok
     storage.conn.close()  # the connection object stays set, but every query now fails
-    with pytest.raises(StorageError) as exc:
+    with pytest.raises(StorageError, match="query failed") as exc:
         await storage.retrieve("a memory that exists", n_results=5)
     assert exc.value.__cause__ is not None  # chained with ``from e``
 
@@ -64,14 +64,14 @@ async def test_closed_connection_raises_instead_of_empty_list(storage):
 @pytest.mark.asyncio
 async def test_uninitialized_storage_raises(temp_db_path):
     s = SqliteVecMemoryStorage(os.path.join(temp_db_path, "never_initialized.db"))
-    with pytest.raises(StorageError):
+    with pytest.raises(StorageError, match="not initialized"):
         await s.retrieve("query", n_results=5)
 
 
 @pytest.mark.asyncio
 async def test_missing_embedding_model_raises(storage):
     storage.embedding_model = None
-    with pytest.raises(StorageError):
+    with pytest.raises(StorageError, match="no embedding model"):
         await storage.retrieve("query", n_results=5)
 
 
@@ -81,6 +81,6 @@ async def test_failed_query_embedding_raises(storage, monkeypatch):
         raise RuntimeError("embedding backend unavailable")
 
     monkeypatch.setattr(storage, "_generate_embedding", boom)
-    with pytest.raises(StorageError) as exc:
+    with pytest.raises(StorageError, match="query embedding") as exc:
         await storage.retrieve("query", n_results=5)
     assert isinstance(exc.value.__cause__, RuntimeError)
