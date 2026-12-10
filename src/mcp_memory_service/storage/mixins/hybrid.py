@@ -229,8 +229,10 @@ class HybridMixin:
     def _only_in_store(self, results: List[MemoryQueryResult], store: Optional[str]) -> List[MemoryQueryResult]:
         """Store isolation (#1466): drop results whose row is not in ``store``.
 
-        BM25 is not store-aware, so both fusion paths run their results through
-        this before truncating. ``store=None`` means every store.
+        ``_search_bm25()`` now filters by ``store`` at the SQL level (#2217),
+        and both fusion paths still pass merged results through this
+        fail-closed guard before truncating. ``store=None`` or ``"all"`` means
+        every store.
         """
         if store is None or store == "all" or not results:
             return results
@@ -265,9 +267,11 @@ class HybridMixin:
     ) -> List[MemoryQueryResult]:
         """Hybrid search combining BM25 keyword matching and vector similarity.
 
-        When ``store`` is given, results are scoped to that partition: the vector
-        half already filters by store, and a final store filter is applied over the
-        merged set so the (store-unaware) BM25 half cannot leak other partitions.
+        When ``store`` is given (other than ``None`` or ``"all"``), both the
+        BM25 half (via SQL-level ``m.store = ?`` filtering in ``_search_bm25()``)
+        and the vector half scope candidates to that partition, and
+        ``_only_in_store()`` is still applied over the merged set as a
+        fail-closed guard before truncating.
         """
         try:
             effective_store = None if store in (None, "all") else store

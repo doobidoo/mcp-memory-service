@@ -118,6 +118,7 @@ async def test_bm25_store_scope_prevents_cross_store_starvation(multi_store_stor
 @pytest.mark.asyncio
 async def test_retrieve_hybrid_small_limit_keeps_lexical_target_with_other_store_noise(
     multi_store_storage,
+    monkeypatch,
 ):
     """Store-scoped hybrid search surfaces an in-store lexical match outside vector top-10."""
     # Populate 12 lexical distractors in "docs" (stronger TF than default target).
@@ -168,6 +169,10 @@ async def test_retrieve_hybrid_small_limit_keeps_lexical_target_with_other_store
     )
     assert ok, msg
 
+    monkeypatch.setattr(
+        "mcp_memory_service.config.MCP_HYBRID_FUSION_METHOD",
+        "weighted_average",
+    )
     results = await multi_store_storage.retrieve_hybrid(
         "QUERY_ANCHOR quasarflag",
         n_results=5,
