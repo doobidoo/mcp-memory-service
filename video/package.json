@@ -16,14 +16,14 @@
     "@react-three/drei": "^9.96.0",
     "@react-three/fiber": "^8.15.16",
     "@react-three/postprocessing": "^3.0.4",
-    "@remotion/cli": "^4.0.197",
-    "@remotion/layout-utils": "^4.0.197",
-    "@remotion/three": "^4.0.197",
+    "@remotion/cli": "^4.0.410",
+    "@remotion/layout-utils": "^4.0.410",
+    "@remotion/three": "^4.0.410",
     "prism-react-renderer": "^2.3.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "recharts": "^2.12.0",
-    "remotion": "^4.0.197",
+    "remotion": "^4.0.410",
     "three": "^0.161.0"
   },
   "devDependencies": {
