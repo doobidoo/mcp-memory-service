@@ -93,6 +93,9 @@ _RANGE_ENDPOINT = "|".join(
 )
 _BARE_MONTH = re.compile(PATTERNS["month_name"].pattern)
 _RANGE_MONTH_YEAR = re.compile(rf"{PATTERNS['month_name'].pattern}\s+(\d{{4}})")
+# The same "march 2024" anywhere in a query. Whole words only, so a longer
+# number ("march 20245") is not cut down to a year.
+_MONTH_YEAR = re.compile(rf"\b{_RANGE_MONTH_YEAR.pattern}\b")
 PATTERNS["date_range"] = re.compile(
     rf"between\s+(\S[^&]{{0,50}}?)\s+and\s+"
     rf"({_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_MONTH_YEAR.pattern}|{_RANGE_ENDPOINT}|now)"
@@ -448,7 +451,14 @@ def parse_time_expression(
             period = this_period_match.group(1)
             return get_this_period_range(period)
         
-        # Month names
+        # A month name with a year right after it keeps that year
+        # ("january 2025"), as the sides of a range already do.
+        month_year_match = _MONTH_YEAR.search(query)
+        if month_year_match:
+            month_name, year = month_year_match.groups()
+            return get_month_range(month_name, int(year))
+
+        # Month names without a year: the most recent such month
         month_match = PATTERNS["month_name"].search(query)
         if month_match:
             month_name = month_match.group(1)
@@ -855,7 +865,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         r'\b\d+\s+years?\s+ago\b',
         r'\blast\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
         r'\bthis\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
-        r'\b(january|february|march|april|may|june|july|august|september|october|november|december)\b',
+        r'\b(january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{4})?\b',
         rf'\bbetween\s+\S[^&]{{0,50}}?\s+and\s+(?:{_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_MONTH_YEAR.pattern}|{_RANGE_ENDPOINT}|now)\b',
         r'\bin\s+the\s+(morning|afternoon|evening|night|noon|midnight)\b',
         r'\b(?:recently|lately|recent)\b',
