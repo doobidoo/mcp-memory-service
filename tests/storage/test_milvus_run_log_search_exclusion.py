@@ -245,6 +245,20 @@ async def test_retrieve_memories_by_type_returns_the_logs(corpus):
 
 
 @pytest.mark.asyncio
+async def test_retrieve_memories_by_type_finds_a_log_whose_tags_were_replaced(corpus):
+    # A tag-only edit keeps the type, so a type search must not rely on the tag.
+    storage, _notes, logs = corpus
+    edited = sorted(logs)[0]
+    ok, message = await storage.update_memory_metadata(edited, {"tags": ["reviewed"]})
+    assert ok, message
+
+    response = await MemoryService(storage).retrieve_memories(
+        QUERY, n_results=len(logs), memory_type=RUN_LOG_TYPE
+    )
+    assert {m["content_hash"] for m in response["memories"]} == logs
+
+
+@pytest.mark.asyncio
 async def test_listing_still_returns_the_logs(corpus):
     storage, notes, logs = corpus
     assert _hashes(await storage.get_all_memories(memory_type=RUN_LOG_TYPE)) == logs

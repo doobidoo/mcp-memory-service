@@ -2627,6 +2627,7 @@ class MilvusMemoryStorage(MemoryStorage):
         end_time: Optional[float] = None,
         store: Optional[str] = None,
         as_of: Optional[float] = None,
+        include_hidden_types: bool = False,
     ) -> List[MemoryQueryResult]:
         # `store` accepted for BaseStorage parity (multi-store, issue #133).
         # Single-collection backend — see store() for the full rationale.
@@ -2651,7 +2652,7 @@ class MilvusMemoryStorage(MemoryStorage):
         tag_filter = self._combine_filter(tag_filter, self._store_filter(confine_to))
 
         fetch_n = self._retrieve_fetch_limit(n_results, tag_filter)
-        if not tags:
+        if not tags and not include_hidden_types:
             # A tag filter is the explicit ask for hidden types (#2117). This
             # clause removes few rows, so it does not raise the over-fetch.
             tag_filter = self._combine_filter(tag_filter, self._search_visible_filter())

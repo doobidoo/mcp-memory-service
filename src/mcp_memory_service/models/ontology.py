@@ -19,9 +19,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Mapping
 from enum import Enum
-from types import MappingProxyType
 from typing import Dict, List, Optional, Final, Tuple
 
 
@@ -216,13 +214,10 @@ class BaseMemoryType(str, Enum):
 RUN_LOG_TYPE: Final[str] = "consolidation-run"
 RUN_LOG_TAG: Final[str] = "consolidation-run"
 
-# Types that search and recall leave out unless the caller filters by tag
-# (#2117), each with the tag that asks for it. Listing paths still return
-# them. Widening this changes search results for existing data.
-SEARCH_HIDDEN_TYPE_TAGS: Final[Mapping[str, str]] = MappingProxyType(
-    {RUN_LOG_TYPE: RUN_LOG_TAG}
-)
-SEARCH_HIDDEN_TYPES: Final[frozenset[str]] = frozenset(SEARCH_HIDDEN_TYPE_TAGS)
+# Types that search and recall leave out unless the caller filters by tag or
+# asks for the type (#2117). Listing paths still return them. Widening this
+# changes search results for existing data.
+SEARCH_HIDDEN_TYPES: Final[frozenset[str]] = frozenset({RUN_LOG_TYPE})
 
 
 # Taxonomy hierarchy: base types → subtypes

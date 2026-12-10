@@ -1183,7 +1183,7 @@ class CloudflareStorage(MemoryStorage):
         if response.status_code not in [200, 201]:
             raise ValueError(f"Failed to store content in R2: {response.status_code}")
     
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None, include_hidden_types: bool = False) -> List[MemoryQueryResult]:
         """Retrieve memories by semantic search."""
         try:
             # Generate query embedding
@@ -1224,7 +1224,7 @@ class CloudflareStorage(MemoryStorage):
             rows_by_vector_id = await self._load_rows_by_vector_id(
                 [match.get("id") for match in matches],
                 store=store,
-                hide_search_hidden=not tags,
+                hide_search_hidden=not tags and not include_hidden_types,
                 tags=tags,
             )
 

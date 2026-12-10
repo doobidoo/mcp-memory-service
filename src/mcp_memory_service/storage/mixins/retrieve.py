@@ -83,7 +83,7 @@ def _any_tag_condition(tags: Sequence[str], column: str = "m.tags") -> tuple[str
 class RetrieveMixin:
     """Mixin providing memory retrieval and search operations."""
 
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = 'default', as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = 'default', as_of: Optional[float] = None, include_hidden_types: bool = False) -> List[MemoryQueryResult]:
         """Retrieve memories using semantic search.
 
         as_of (epoch seconds, issue #1724): point-in-time query with
@@ -144,6 +144,8 @@ class RetrieveMixin:
                     if not tag_conditions:
                         logger.warning("Tag filter provided but contained no valid tags. Returning empty results.")
                         return []
+                    visible_condition, visible_params = "", []
+                elif include_hidden_types:
                     visible_condition, visible_params = "", []
                 else:
                     # A tag filter is the explicit ask for hidden types (#2117).
