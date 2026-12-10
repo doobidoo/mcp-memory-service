@@ -255,6 +255,64 @@ class HybridMixin:
             return []
         return [r for r in results if r.memory.content_hash in in_store]
 
+    async def _backfill_semantic_scores(
+        self,
+        query: str,
+        content_hashes: List[str],
+        store: Optional[str],
+        as_of: Optional[float],
+    ) -> dict:
+        """Semantic scores (issue #2228) for memories the vector leg did not return.
+
+        One ``vec_distance_cosine()`` query over ``content_hashes``, mapped like
+        ``retrieve()`` does: ``max(0.0, 1.0 - distance / 2.0)``. Rows that are
+        pending, deleted, outside ``store``/``as_of`` or have no embedding row
+        are left out, so callers keep ``0.0`` for them.
+        """
+        scores: dict = {}
+        try:
+            from sqlite_vec import serialize_float32
+
+            query_blob = serialize_float32(self._generate_embedding(query))
+
+            # Same visibility rules as the vector leg in retrieve().
+            extra = ""
+            extra_params: list = []
+            if store is not None:
+                extra += " AND m.store = ?"
+                extra_params.append(store)
+            if as_of is not None:
+                extra += (
+                    " AND m.created_at <= ?"
+                    " AND (m.superseded_by IS NULL OR m.superseded_by = ''"
+                    " OR COALESCE(m.superseded_at,"
+                    " (SELECT s.created_at FROM memories s WHERE s.content_hash = m.superseded_by AND s.deleted_at IS NULL)) > ?)"
+                )
+                extra_params.extend([as_of, as_of])
+
+            for start in range(0, len(content_hashes), 900):
+                batch = content_hashes[start:start + 900]
+                ph = ",".join("?" for _ in batch)
+
+                def fetch(ph=ph, batch=batch):
+                    return self.conn.execute(
+                        f"SELECT m.content_hash, vec_distance_cosine(e.content_embedding, ?) "
+                        f"FROM memories m JOIN memory_embeddings e ON e.rowid = m.id "
+                        f"WHERE m.content_hash IN ({ph}) AND m.deleted_at IS NULL "
+                        f"AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){extra}",
+                        (query_blob, *batch, *extra_params),
+                    ).fetchall()
+
+                for content_hash, distance in await self._execute_with_retry(fetch):
+                    if distance is not None:
+                        scores[content_hash] = max(0.0, 1.0 - float(distance) / 2.0)
+        except Exception as e:
+            logger.warning(
+                "Semantic backfill for BM25-only hits failed, keeping 0.0: %s",
+                _sanitize_log_value(e),
+            )
+        return scores
+
     async def retrieve_hybrid(
         self,
         query: str,
@@ -316,6 +374,17 @@ class HybridMixin:
                 vector_memories[result.memory.content_hash] = result.memory
 
             all_hashes = set(bm25_scores.keys()) | set(semantic_scores.keys())
+
+            # Issue #2228: a memory found only by BM25 sits outside the vector
+            # candidate pool, which says nothing about its similarity to the
+            # query. Compute its real semantic score instead of leaving 0.0.
+            backfill_hashes = [h for h in bm25_scores if h not in semantic_scores]
+            if backfill_hashes:
+                semantic_scores.update(
+                    await self._backfill_semantic_scores(
+                        query, backfill_hashes, effective_store, as_of
+                    )
+                )
 
             bm25_only_hashes = [h for h in all_hashes if h not in vector_memories]
             fetched_memories = {}
