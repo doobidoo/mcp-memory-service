@@ -93,6 +93,14 @@ class TextChunker:
             chunks = self._chunk_by_sentences(text)
         else:
             chunks = self._chunk_by_characters(text)
+
+        # A non-blank document can still produce nothing when every piece the
+        # splitter sees is below min_chunk_size: a short heading with short
+        # sections is the usual case. Reporting a successful ingest while
+        # storing nothing loses the text, so keep the whole document as one
+        # chunk instead of dropping it.
+        if not chunks:
+            chunks = [stripped]
         
         # Add metadata to each chunk
         result = []
