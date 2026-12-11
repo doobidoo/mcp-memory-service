@@ -35,7 +35,7 @@ from ..config import (
 from ..storage.base import MemoryStorage, RecreateRefused, recreate_kwargs
 from ..storage.semantic_dedup import SemanticDedupResult
 from ..models.memory import Memory
-from ..models.ontology import coerce_memory_type
+from ..models.ontology import SEARCH_HIDDEN_TYPES, coerce_memory_type
 from ..plugins import PluginContext, PluginRegistry
 from ..utils.content_splitter import split_content
 from ..utils.hashing import generate_content_hash
@@ -911,18 +911,21 @@ class MemoryService:
             Dictionary with search results
         """
         try:
-            # Retrieve memories using semantic search.
-            # Note: storage.retrieve() only supports query and n_results, so the
-            # tags/type filters below are applied AFTER retrieval. Fetching only
-            # ``n_results`` and then filtering throws away the whole result set
-            # whenever the matching rows are not in that first window — that is
-            # why ``mistake_note_search`` returned empty over a populated table.
+            # Retrieve memories using semantic search. storage.retrieve() has
+            # no type filter, so memory_type is applied AFTER retrieval. Fetching
+            # only ``n_results`` and then filtering throws away the whole result
+            # set whenever the matching rows are not in that first window — that
+            # is why ``mistake_note_search`` returned empty over a populated table.
             fetch_n = n_results
             if tags or memory_type:
                 fetch_n = max(n_results * 10, n_results + 50)
+            # Search hides some types unless asked (#2117). Asking for such a
+            # type is that ask, by type and not by its tag, which an edit can
+            # remove. The flag only goes down when set, so a storage without
+            # it still serves every other search.
+            extra = {"include_hidden_types": True} if memory_type in SEARCH_HIDDEN_TYPES else {}
             memories = await self.storage.retrieve(
-                query=query,
-                n_results=fetch_n
+                query=query, n_results=fetch_n, tags=tags or None, **extra
             )
 
             # Apply optional post-filtering

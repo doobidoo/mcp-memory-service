@@ -128,15 +128,19 @@ class TestCloudflareRecallContract:
         }
         storage._retry_request = AsyncMock(return_value=response)
 
-        loaded = {
-            "in": Memory(content="inside window", content_hash="in", created_at=150.0),
-            "out": Memory(content="outside window", content_hash="out", created_at=50.0),
+        # recall() reads the D1 rows for the whole Vectorize page at once (#2117).
+        rows = {
+            "in": {"id": 1, "vector_id": "in", "content": "inside window",
+                   "content_hash": "in", "created_at": 150.0, "search_hidden": 0},
+            "out": {"id": 2, "vector_id": "out", "content": "outside window",
+                    "content_hash": "out", "created_at": 50.0, "search_hidden": 0},
         }
 
-        async def fake_load(match, store=None):
-            return loaded[match["id"]]
+        async def fake_load_rows(vector_ids, store=None, hide_search_hidden=False, tags=None):
+            return {vector_id: rows[vector_id] for vector_id in vector_ids}
 
-        storage._load_memory_from_match = fake_load
+        storage._load_rows_by_vector_id = fake_load_rows
+        storage._load_memory_tags = AsyncMock(return_value=[])
 
         results = await CloudflareStorage.recall(
             storage,

@@ -14,7 +14,7 @@ from mcp_memory_service.storage.sync.forwarder import (
     secondary_id_for,
 )
 from mcp_memory_service.storage.sync.orchestrator import get_push_cursor
-from tests.unit.test_cloudflare_store_scope import cloudflare_storage, d1  # noqa: F401
+from tests.storage._cloudflare_fakes import cloudflare_storage, d1  # noqa: F401
 from tests.unit.test_secondary_forwarder_1506 import (  # noqa: F401
     _eventlog_on,
     _hub_applies_spoke_log,

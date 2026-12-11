@@ -8,6 +8,8 @@ from typing import List, Optional, Tuple
 
 from ...compat import _sanitize_log_value
 from ...models.memory import MemoryQueryResult
+from ..shared import _search_visible_predicate
+from .retrieve import _MAX_TAGS_FOR_SEARCH, _any_tag_condition
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +38,14 @@ class HybridMixin:
         sanitize_query: bool = True,
         include_superseded: bool = False,
         as_of: Optional[float] = None,
+        tags: Optional[List[str]] = None,
         store: Optional[str] = None,
     ) -> List[Tuple[str, float]]:
-        """Perform BM25 keyword search using FTS5."""
+        """Perform BM25 keyword search using FTS5.
+
+        ``tags`` keeps rows holding any of them, as ``retrieve()`` does. Without
+        tags, search-hidden types are left out (#2117).
+        """
         try:
             if not self.conn:
                 logger.error("Database not initialized")
@@ -81,23 +88,32 @@ class HybridMixin:
                 else " AND (m.superseded_by IS NULL OR m.superseded_by = '')"
             )
 
+            if tags:
+                if len(tags) > _MAX_TAGS_FOR_SEARCH:
+                    # Same cap as retrieve(), so both halves see the same tags.
+                    logger.warning("Too many tags provided for search (%s), limiting to %s", len(tags), _MAX_TAGS_FOR_SEARCH)
+                    tags = tags[:_MAX_TAGS_FOR_SEARCH]
+                scope_filter, scope_params = _any_tag_condition(tags)
+                if not scope_filter:
+                    logger.warning("Tag filter provided but contained no valid tags. Returning empty results.")
+                    return []
+            else:
+                visible_predicate, scope_params = _search_visible_predicate()
+                scope_filter = f" AND {visible_predicate}"
+
             effective_store = None if store in (None, "all") else store
             store_filter = " AND m.store = ?" if effective_store is not None else ""
-            params: Tuple[object, ...] = (
-                (fts_query, effective_store, n_results)
-                if effective_store is not None
-                else (fts_query, n_results)
-            )
+            store_params = (effective_store,) if effective_store is not None else ()
 
             def search_fts():
                 cursor = self.conn.execute(f'''
                     SELECT m.content_hash, bm25(memory_content_fts) as rank
                     FROM memory_content_fts f
                     JOIN memories m ON f.rowid = m.id
-                    WHERE memory_content_fts MATCH ? AND m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{store_filter}
+                    WHERE memory_content_fts MATCH ? AND m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{scope_filter}{store_filter}
                     ORDER BY rank
                     LIMIT ?
-                ''', params)
+                ''', (fts_query, *scope_params, *store_params, n_results))
                 return cursor.fetchall()
 
             results = await self._execute_with_retry(search_fts)
@@ -322,6 +338,7 @@ class HybridMixin:
         include_superseded: bool = False,
         store: Optional[str] = "default",
         as_of: Optional[float] = None,
+        tags: Optional[List[str]] = None,
     ) -> List[MemoryQueryResult]:
         """Hybrid search combining BM25 keyword matching and vector similarity.
 
@@ -330,6 +347,9 @@ class HybridMixin:
         and the vector half scope candidates to that partition, and
         ``_only_in_store()`` is still applied over the merged set as a
         fail-closed guard before truncating.
+
+        ``tags`` keeps results holding any of them, in both halves. Without tags,
+        search-hidden types are left out of both halves (#2117).
         """
         try:
             effective_store = None if store in (None, "all") else store
@@ -340,6 +360,7 @@ class HybridMixin:
                     pool_k,
                     include_superseded=include_superseded,
                     as_of=as_of,
+                    tags=tags,
                     store=effective_store,
                 )
             )
@@ -347,6 +368,7 @@ class HybridMixin:
                 self.retrieve(
                     query,
                     pool_k,
+                    tags=tags,
                     include_superseded=include_superseded,
                     store=effective_store,
                     as_of=as_of,

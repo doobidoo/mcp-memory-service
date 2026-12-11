@@ -332,10 +332,11 @@ async def test_retrieve_memories_basic(memory_service, mock_storage, sample_memo
     assert result["count"] == 3
     assert len(result["memories"]) == 3
 
-    # After fix: storage.retrieve() only accepts query and n_results
+    # No tag filter: nothing extra goes down to the search.
     mock_storage.retrieve.assert_called_once_with(
         query="test query",
-        n_results=3
+        n_results=3,
+        tags=None,
     )
 
 
@@ -366,12 +367,13 @@ async def test_retrieve_memories_with_filters(memory_service, mock_storage, samp
         memory_type="note"
     )
 
-    # storage.retrieve() only accepts query and n_results, so filtering happens in
-    # MemoryService after retrieval. When a filter is present the fetch is widened
-    # (max(n*10, n+50)) so matches outside the first `n_results` window are not lost.
+    # Tags go down to the search (#2117); memory_type is filtered in
+    # MemoryService after retrieval, so the fetch is widened (max(n*10, n+50))
+    # and matches outside the first `n_results` window are not lost.
     mock_storage.retrieve.assert_called_once_with(
         query="test",
-        n_results=55
+        n_results=55,
+        tags=["tag1"],
     )
 
 

@@ -18,7 +18,7 @@ from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.cloudflare import CloudflareStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
 from mcp_memory_service.web.dependencies import set_storage
-from tests.unit.test_cloudflare_store_scope import _FakeD1
+from tests.storage._cloudflare_fakes import _FakeD1
 
 TEXT_A = "store a keeps the zebra rollout notes"
 TEXT_B = "store b keeps the zebra incident notes"

@@ -111,7 +111,7 @@ from .shared import (
 )
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory, MemoryQueryResult
-from ..models.ontology import coerce_memory_type
+from ..models.ontology import SEARCH_HIDDEN_TYPES, coerce_memory_type
 from ..utils.hashing import generate_content_hash
 
 logger = logging.getLogger(__name__)
@@ -1156,6 +1156,19 @@ class MilvusMemoryStorage(MemoryStorage):
         if len(tag_clauses) == 1:
             return tag_clauses[0], True
         return "(" + f" {joiner} ".join(tag_clauses) + ")", True
+
+    @staticmethod
+    def _search_visible_filter() -> str:
+        """``memory_type not in [...]`` over the search-hidden types (#2117).
+
+        Search and recall add it when the caller gives no tags. An untyped row
+        is stored with ``memory_type == ""``, so it stays visible.
+        """
+        hidden = ", ".join(
+            f'"{escape_expr_value(memory_type)}"'
+            for memory_type in sorted(SEARCH_HIDDEN_TYPES)
+        )
+        return f"memory_type not in [{hidden}]"
 
     @staticmethod
     def _combine_filter(*parts: Optional[str]) -> str:
@@ -2614,6 +2627,7 @@ class MilvusMemoryStorage(MemoryStorage):
         end_time: Optional[float] = None,
         store: Optional[str] = None,
         as_of: Optional[float] = None,
+        include_hidden_types: bool = False,
     ) -> List[MemoryQueryResult]:
         # `store` accepted for BaseStorage parity (multi-store, issue #133).
         # Single-collection backend — see store() for the full rationale.
@@ -2638,6 +2652,10 @@ class MilvusMemoryStorage(MemoryStorage):
         tag_filter = self._combine_filter(tag_filter, self._store_filter(confine_to))
 
         fetch_n = self._retrieve_fetch_limit(n_results, tag_filter)
+        if not tags and not include_hidden_types:
+            # A tag filter is the explicit ask for hidden types (#2117). This
+            # clause removes few rows, so it does not raise the over-fetch.
+            tag_filter = self._combine_filter(tag_filter, self._search_visible_filter())
         if self._has_bm25:
             hits = await self._run_hybrid_search(query, query_embedding, tag_filter, fetch_n)
         else:
@@ -3863,6 +3881,8 @@ class MilvusMemoryStorage(MemoryStorage):
                 return []
 
             fetch_n = self._retrieve_fetch_limit(n_results, time_filter)
+            # recall_memory() takes no tags: hidden types stay out (#2117).
+            time_filter = self._combine_filter(time_filter, self._search_visible_filter())
             if self._has_bm25:
                 hits = await self._run_hybrid_search(
                     query, query_embedding, time_filter, fetch_n
@@ -4001,7 +4021,11 @@ class MilvusMemoryStorage(MemoryStorage):
         tag_match: str,
         store: Optional[str],
     ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
-        """``mode="exact"``: one pushed-down content query, or a post-filtered fallback."""
+        """``mode="exact"``: one pushed-down content query, or a post-filtered fallback.
+
+        ``combined_filter`` carries the search-hidden clause when there are no
+        tags (#2117); the fallback scan cannot push it down and drops them here.
+        """
         if not query:
             return [], 0, "query required for exact mode"
 
@@ -4041,6 +4065,11 @@ class MilvusMemoryStorage(MemoryStorage):
                     matched_memories = [
                         m for m in matched_memories if any(t in m.tags for t in tags)
                     ]
+            else:
+                matched_memories = [
+                    m for m in matched_memories
+                    if m.memory_type not in SEARCH_HIDDEN_TYPES
+                ]
 
         results = [
             MemoryQueryResult(memory=m, relevance_score=1.0, debug_info=None)
@@ -4056,8 +4085,13 @@ class MilvusMemoryStorage(MemoryStorage):
         combined_filter: str,
         quality_boost: float,
         ranking_weights: Optional[dict],
+        visible_filter: str = "",
     ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
-        """The query path: vector (or hybrid) search, then optional reranking."""
+        """The query path: vector (or hybrid) search, then optional reranking.
+
+        ``visible_filter`` (#2117) joins the search filter but, unlike the
+        caller's own filters, does not raise the over-fetch.
+        """
         # ranked over-fetches like quality_boost, then multi-signal reranks
         fetch_limit = limit * 3 if (quality_boost > 0 or mode == "ranked") else limit
         query_embedding = self._embed_query(query)
@@ -4065,6 +4099,7 @@ class MilvusMemoryStorage(MemoryStorage):
             return [], 0, "Failed to generate query embedding"
 
         fetch_n = self._retrieve_fetch_limit(fetch_limit, combined_filter)
+        combined_filter = self._combine_filter(combined_filter, visible_filter)
         if self._has_bm25:
             hits = await self._run_hybrid_search(
                 query, query_embedding, combined_filter, fetch_n
@@ -4204,8 +4239,10 @@ class MilvusMemoryStorage(MemoryStorage):
         if error:
             return _error(error)
 
+        # A tag filter is the explicit ask for search-hidden types (#2117).
+        visible_filter = "" if request["tags"] else self._search_visible_filter()
         results, pre_filter_count, error = await self._dispatch_search(
-            request, combined_filter, start_time, end_time, as_of_ts
+            request, combined_filter, visible_filter, start_time, end_time, as_of_ts
         )
         if error:
             return _error(error)
@@ -4221,7 +4258,7 @@ class MilvusMemoryStorage(MemoryStorage):
                 },
                 "tag_filter": request["tags"],
                 "quality_boost": request["quality_boost"],
-                "milvus_filter": combined_filter,
+                "milvus_filter": self._combine_filter(combined_filter, visible_filter),
             },
         )
 
@@ -4229,17 +4266,23 @@ class MilvusMemoryStorage(MemoryStorage):
         self,
         request: Dict[str, Any],
         combined_filter: str,
+        visible_filter: str,
         start_time: Optional[float],
         end_time: Optional[float],
         as_of_ts: Optional[float],
     ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
-        """Pick the execution path for ``mode`` and run it."""
+        """Pick the execution path for ``mode`` and run it.
+
+        ``combined_filter`` is what the caller asked for; ``visible_filter``
+        leaves search-hidden types out (#2117) and joins it on every path.
+        """
         mode = request["mode"]
         query = request["query"]
 
         if mode == "exact":
             return await self._search_exact(
-                query, combined_filter, start_time, end_time,
+                query, self._combine_filter(combined_filter, visible_filter),
+                start_time, end_time,
                 request["tags"], request["tag_match"], request["store"],
             )
         if mode == "ranked" and not query:
@@ -4250,8 +4293,11 @@ class MilvusMemoryStorage(MemoryStorage):
             return await self._search_semantic(
                 query, mode, request["limit"], combined_filter,
                 request["quality_boost"], request["ranking_weights"],
+                visible_filter=visible_filter,
             )
-        results, pre_filter_count = await self._search_scan(combined_filter, as_of_ts)
+        results, pre_filter_count = await self._search_scan(
+            self._combine_filter(combined_filter, visible_filter), as_of_ts
+        )
         return results, pre_filter_count, None
 
     async def search_memories(
@@ -4730,7 +4776,11 @@ class MilvusMemoryStorage(MemoryStorage):
         if refused:
             return []
 
-        store_filter = self._store_filter(confine_to)
+        # recall() takes no tags, so search-hidden types are always left out
+        # (#2117). Both paths below, fallbacks included, filter on this.
+        store_filter = self._combine_filter(
+            self._store_filter(confine_to), self._search_visible_filter()
+        )
         time_filter = self._combine_filter(
             self._time_window_filter(start_timestamp, end_timestamp), store_filter
         )

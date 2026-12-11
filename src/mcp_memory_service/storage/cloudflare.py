@@ -33,7 +33,7 @@ from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
 from .base import MemoryStorage
-from .shared import _access_metadata_merge_sql
+from .shared import _access_metadata_merge_sql, _search_visible_predicate
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,10 @@ def _store_shares_vector_index(store: Optional[str]) -> bool:
     Vectorize holds every store's vectors in one index with no store filter, so
     a query for a named store competes with all of them for its topK slots
     (#2061). ``None``/``"all"`` are unscoped and the legacy ``"default"`` store
-    is the single-store case, so those keep the n_results-sized query.
+    is the single-store case, so a tagged query there keeps its
+    ``n_results * 3`` page. An untagged query always asks for the whole
+    100-neighbour page, whatever the store, because run logs are skipped on
+    the D1 read and may be the nearest neighbours (#2117).
     """
     return store not in (None, "all", "default")
 
@@ -73,6 +76,7 @@ def _recall_ceiling_info(
     dropped_by_tag_filter: int,
     truncated_to_n_results: int,
     results_returned: int,
+    dropped_as_hidden_type: int,
 ) -> Dict[str, Any]:
     """Describe how much of a retrieve() query the Vectorize ceiling cut off.
 
@@ -85,6 +89,8 @@ def _recall_ceiling_info(
     once ``n_results`` of them pass the tag filter (or the untagged page was
     as long as the caller asked) the first ``n_results`` are the true top
     matches and nothing beyond the cut could have displaced them.
+    ``dropped_as_hidden_type`` counts search-hidden rows (run logs, #2117)
+    that an untagged query skipped.
     """
     ceiling = _VECTORIZE_MAX_TOPK
     ceiling_reached = candidates_returned >= ceiling
@@ -96,11 +102,32 @@ def _recall_ceiling_info(
         "candidates_returned": candidates_returned,
         "candidates_not_loaded": candidates_not_loaded,
         "dropped_by_tag_filter": dropped_by_tag_filter,
+        "dropped_as_hidden_type": dropped_as_hidden_type,
         "truncated_to_n_results": truncated_to_n_results,
         "results_returned": results_returned,
         "neighbour_ceiling_reached": ceiling_reached,
         "recall_may_be_incomplete": ceiling_reached and results_returned < n_results,
     }
+
+
+def _warn_recall_may_be_incomplete(info: Dict[str, Any]) -> None:
+    """Log a clipped recall described by ``_recall_ceiling_info``.
+
+    Logged as well as attached to ``debug_info`` because an empty result list
+    has nowhere to carry debug_info, and that is the worst case of #1236.
+    """
+    logger.warning(
+        "Vectorize recall may be incomplete: the query page came back full at the "
+        "%s-neighbour ceiling (wanted %s, requested %s, returned %s; %s dropped by the "
+        "tag filter, %s not loaded for this store, %s hidden from search, %s outside "
+        "the time window, %s results returned). A memory matching the query beyond "
+        "the ceiling is unreachable from this call.",
+        info["neighbour_ceiling"], _sanitize_log_value(info["candidates_wanted"]),
+        _sanitize_log_value(info["candidates_requested"]), info["candidates_returned"],
+        info["dropped_by_tag_filter"], info["candidates_not_loaded"],
+        info["dropped_as_hidden_type"], info.get("dropped_outside_time_window", 0),
+        info["results_returned"],
+    )
 
 
 def normalize_tags_for_search(tags: List[str]) -> List[str]:
@@ -1156,22 +1183,26 @@ class CloudflareStorage(MemoryStorage):
         if response.status_code not in [200, 201]:
             raise ValueError(f"Failed to store content in R2: {response.status_code}")
     
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None, include_hidden_types: bool = False) -> List[MemoryQueryResult]:
         """Retrieve memories by semantic search."""
         try:
             # Generate query embedding
             query_embedding = await self._generate_embedding(query)
             
             # Search Vectorize (without namespace for now). With tags the
-            # query over-fetches (n_results * 3) and filters client-side, but
+            # query over-fetches (n_results * 3) and filters on the D1 load, but
             # the topK ceiling clamps what Vectorize will hand back, so
             # both numbers are kept to report the truncation below (#1236).
             candidates_wanted = n_results * 3 if tags else n_results
-            store_overfetch = _store_shares_vector_index(store)
             # A named store shares the index with every other store, and the
             # confinement happens on the D1 load below, so ask for the whole
             # page: the nearest neighbours may all belong to a bigger store (#2061).
-            top_k = _VECTORIZE_MAX_TOPK if store_overfetch else min(candidates_wanted, _VECTORIZE_MAX_TOPK)
+            # Without tags, search-hidden types are skipped on that load too
+            # (#2117), and run logs can be the nearest neighbours, so an
+            # untagged query asks for the whole page as well. Vectorize has no
+            # metadata index here to filter them out in the query itself.
+            full_page = not tags or _store_shares_vector_index(store)
+            top_k = _VECTORIZE_MAX_TOPK if full_page else min(candidates_wanted, _VECTORIZE_MAX_TOPK)
             search_payload = {
                 "vector": query_embedding,
                 "topK": top_k,
@@ -1187,25 +1218,45 @@ class CloudflareStorage(MemoryStorage):
             
             matches = result.get("result", {}).get("matches", [])
             
-            # Convert to MemoryQueryResult objects
+            # One D1 read for the whole page: store, type and tag checks run
+            # in that query, so a skipped row costs no request of its own
+            # (#2117). Only the rows kept load their tags.
+            rows_by_vector_id = await self._load_rows_by_vector_id(
+                [match.get("id") for match in matches],
+                store=store,
+                hide_search_hidden=not tags and not include_hidden_types,
+                tags=tags,
+            )
+
             results = []
             candidates_not_loaded = 0
             dropped_by_tag_filter = 0
+            dropped_as_hidden_type = 0
+            truncated_to_n_results = 0
             for match in matches:
                 # Matches are ranked, so once n_results survive nothing below
                 # can displace them. Only the untagged path may stop here: the
                 # tagged path reports how many it truncated (#1236).
-                if store_overfetch and not tags and len(results) >= n_results:
+                if not tags and len(results) >= n_results:
                     break
 
-                memory = await self._load_memory_from_match(match, store=store)
-                if not memory:
+                row = rows_by_vector_id.get(match.get("id"))
+                if row is None:
                     candidates_not_loaded += 1
                     continue
-
-                # Filter by tags if specified
-                if tags and not any(tag in memory.tags for tag in tags):
+                if row["search_hidden"]:
+                    dropped_as_hidden_type += 1
+                    continue
+                if not row["tag_match"]:
                     dropped_by_tag_filter += 1
+                    continue
+                if len(results) >= n_results:
+                    truncated_to_n_results += 1
+                    continue
+
+                memory = await self._load_memory_from_row(row)
+                if not memory:
+                    candidates_not_loaded += 1
                     continue
 
                 # Record access for quality scoring (implicit signals)
@@ -1217,11 +1268,6 @@ class CloudflareStorage(MemoryStorage):
                 )
                 results.append(query_result)
 
-            truncated_to_n_results = 0
-            if tags:
-                truncated_to_n_results = max(0, len(results) - n_results)
-                results = results[:n_results]
-
             retrieval_info = _recall_ceiling_info(
                 n_results=n_results,
                 candidates_wanted=candidates_wanted,
@@ -1231,21 +1277,12 @@ class CloudflareStorage(MemoryStorage):
                 dropped_by_tag_filter=dropped_by_tag_filter,
                 truncated_to_n_results=truncated_to_n_results,
                 results_returned=len(results),
+                dropped_as_hidden_type=dropped_as_hidden_type,
             )
             for result in results:
                 result.debug_info["retrieval"] = dict(retrieval_info)
             if retrieval_info["recall_may_be_incomplete"]:
-                # Also logged because an empty result list has nowhere to
-                # carry debug_info, and that is the worst case of #1236.
-                logger.warning(
-                    "Vectorize recall may be incomplete: the query page came back full at the "
-                    "%s-neighbour ceiling (wanted %s, requested %s, returned %s; %s dropped by the "
-                    "tag filter, %s not loaded for this store, %s results returned). A memory matching the query beyond the "
-                    "ceiling is unreachable from this call.",
-                    _VECTORIZE_MAX_TOPK, _sanitize_log_value(candidates_wanted),
-                    _sanitize_log_value(top_k), len(matches), dropped_by_tag_filter,
-                    candidates_not_loaded, len(results),
-                )
+                _warn_recall_may_be_incomplete(retrieval_info)
 
             # Persist updated metadata for accessed memories
             for result in results:
@@ -1312,75 +1349,67 @@ class CloudflareStorage(MemoryStorage):
             )
             return results
 
-    async def _load_memory_from_match(
-        self, match: Dict[str, Any], store: Optional[str] = None
-    ) -> Optional[Memory]:
-        """Load full memory from a Vectorize match id.
+    async def _load_rows_by_vector_id(
+        self,
+        vector_ids: List[Optional[str]],
+        store: Optional[str] = None,
+        hide_search_hidden: bool = False,
+        tags: Optional[List[str]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Load the live D1 rows for a page of Vectorize matches in one query.
 
-        Vectorize holds every store's vectors, so a named ``store`` is applied
-        on this D1 load and a match from another store is not loaded (#1915).
+        Matches carry only an id (queries use returnMetadata="none", which
+        keeps the topK ceiling at 100), so rows are found by the indexed
+        ``vector_id`` column: normal stores use content_hash, conditional
+        restores may use a staged id. Soft-deleted rows are left out, because
+        _delete_vectorize_vector only warns on failure and a surviving vector
+        must not resurface a deleted memory. A named ``store`` is applied here,
+        since Vectorize holds every store's vectors (#1915).
+
+        Each row carries two flags so the caller can count what it skips:
+        ``search_hidden`` (with ``hide_search_hidden``, a type search leaves
+        out, #2117; such rows come back without content, metadata or R2 key)
+        and ``tag_match`` (with ``tags``, whether the row has any of them).
+        The ids and tags go in as JSON parameters, so a full page stays under
+        D1's bound-parameter limit. Returns the rows keyed by ``vector_id``.
         """
-        try:
-            vector_id = match.get("id")
-
-            if not vector_id:
-                logger.warning("Vectorize match without an id: %s", _sanitize_log_value(match))
-                return None
-
-            # Load from D1 by vector_id: normal stores use content_hash, while
-            # conditional restores may use a unique staged id. D1 keeps the
-            # exact id indexed here, so this needs no match metadata (queries
-            # use returnMetadata="none", which keeps the topK ceiling at 100).
-            # Exclude soft-deleted rows: _delete_vectorize_vector only warns
-            # on failure, so delete() can tombstone D1 while the vector
-            # survives, and a match on it must not resurface the memory.
-            store_sql, store_params = _store_clause(store)
-            sql = f"SELECT * FROM memories WHERE vector_id = ? AND deleted_at IS NULL{store_sql}"
-            payload = {"sql": sql, "params": [vector_id, *store_params]}
-            response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
-            result = response.json()
-
-            if not result.get("success") or not result.get("result", [{}])[0].get("results"):
-                logger.warning("Memory not found in D1: %s", _sanitize_log_value(vector_id))
-                return None
-            
-            row = result["result"][0]["results"][0]
-            
-            # Load content from R2 if needed
-            content = row["content"]
-            if row.get("r2_key") and content.startswith("[R2 Content:"):
-                content = await self._load_r2_content(row["r2_key"])
-            
-            # Load tags
-            tags = await self._load_memory_tags(row["id"])
-
-            # Parse and decompress metadata
-            metadata = {}
-            if row.get("metadata_json"):
-                metadata = json.loads(row["metadata_json"])
-                # Decompress CSV-encoded quality metadata if present
-                from ..quality.metadata_codec import decompress_metadata_from_sync
-                metadata = decompress_metadata_from_sync(metadata)
-
-            # Reconstruct Memory object
-            memory = Memory(
-                content=content,
-                content_hash=row.get("content_hash"),
-                tags=tags,
-                memory_type=row.get("memory_type"),
-                metadata=metadata,
-                created_at=row.get("created_at"),
-                created_at_iso=row.get("created_at_iso"),
-                updated_at=row.get("updated_at"),
-                updated_at_iso=row.get("updated_at_iso")
+        ids = [vector_id for vector_id in vector_ids if vector_id]
+        if not ids:
+            return {}
+        params: List[Any] = []
+        hidden_sql = "0"
+        if hide_search_hidden:
+            visible_sql, visible_params = _search_visible_predicate("m.memory_type")
+            hidden_sql = f"NOT {visible_sql}"
+            params.extend(visible_params)
+        store_sql, store_params = _store_clause(store, column="m.store")
+        params.extend([json.dumps(ids), *store_params])
+        tag_match_sql = "1"
+        if tags:
+            tag_match_sql = (
+                "EXISTS (SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id "
+                "WHERE mt.memory_id = page.id AND t.name IN (SELECT value FROM json_each(?)))"
             )
-            
-            return memory
-            
-        except Exception as e:
-            logger.error("Failed to load memory from match: %s", _sanitize_log_value(e))
-            return None
-    
+            params.append(json.dumps(list(tags)))
+        sql = (
+            f"WITH page AS (SELECT m.*, CASE WHEN {hidden_sql} THEN 1 ELSE 0 END AS search_hidden "
+            "FROM memories m WHERE m.vector_id IN (SELECT value FROM json_each(?)) "
+            f"AND m.deleted_at IS NULL{store_sql}) "
+            "SELECT id, content_hash, memory_type, created_at, created_at_iso, updated_at, "
+            "updated_at_iso, vector_id, store, search_hidden, "
+            "CASE WHEN search_hidden = 1 THEN '' ELSE content END AS content, "
+            "CASE WHEN search_hidden = 1 THEN NULL ELSE metadata_json END AS metadata_json, "
+            "CASE WHEN search_hidden = 1 THEN NULL ELSE r2_key END AS r2_key, "
+            f"{tag_match_sql} AS tag_match FROM page"
+        )
+        payload = {"sql": sql, "params": params}
+        response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
+        result = response.json()
+        if not result.get("success"):
+            raise ValueError(f"D1 query failed: {result}")
+        rows = result.get("result", [{}])[0].get("results") or []
+        return {row["vector_id"]: row for row in rows}
+
     async def _load_r2_content(self, r2_key: str) -> str:
         """Load content from R2."""
         response = await self._retry_request("GET", f"{self.r2_url}/{r2_key}")
@@ -2488,10 +2517,13 @@ class CloudflareStorage(MemoryStorage):
                     # Generate query embedding
                     query_embedding = await self._generate_embedding(query)
 
-                    # Search Vectorize with semantic query
+                    # Search Vectorize with semantic query. recall() takes no
+                    # tags, so search-hidden types are skipped (#2117), and
+                    # Vectorize cannot filter on time; ask for the whole page
+                    # so neither can use up the slots.
                     search_payload = {
                         "vector": query_embedding,
-                        "topK": min(n_results, _VECTORIZE_MAX_TOPK),
+                        "topK": _VECTORIZE_MAX_TOPK,
                         "returnMetadata": "none",
                         "returnValues": False
                     }
@@ -2510,25 +2542,74 @@ class CloudflareStorage(MemoryStorage):
 
                     matches = result.get("result", {}).get("matches", [])
 
-                    # Convert matches to MemoryQueryResult objects with time filtering
+                    # One D1 read for the whole page, so the rows that are
+                    # skipped (hidden type, outside the window) cost nothing
+                    # more; only the n_results kept load their tags.
+                    try:
+                        rows_by_vector_id = await self._load_rows_by_vector_id(
+                            [match.get("id") for match in matches],
+                            store=store,
+                            hide_search_hidden=True,
+                        )
+                    except Exception as e:
+                        # The page was found; only reading it failed. Falling
+                        # through to the time-only search below would answer a
+                        # semantic query with the newest rows, so fail as a
+                        # failed load of every match did before: no results.
+                        logger.error(
+                            "Recall - Loading the matched memories from D1 failed: %s",
+                            _sanitize_log_value(e),
+                        )
+                        return []
                     results = []
+                    candidates_not_loaded = 0
+                    dropped_as_hidden_type = 0
+                    dropped_outside_time_window = 0
                     for match in matches:
-                        memory = await self._load_memory_from_match(match, store=store)
-                        if memory:
-                            # Apply time filtering if needed
-                            if start_timestamp is not None and memory.created_at and memory.created_at < start_timestamp:
-                                continue
-                            if end_timestamp is not None and memory.created_at and memory.created_at > end_timestamp:
-                                continue
+                        if len(results) >= n_results:
+                            break
+                        row = rows_by_vector_id.get(match.get("id"))
+                        if row is None:
+                            candidates_not_loaded += 1
+                            continue
+                        if row["search_hidden"]:
+                            dropped_as_hidden_type += 1
+                            continue
+                        created_at = row.get("created_at")
+                        if created_at and (
+                            (start_timestamp is not None and created_at < start_timestamp)
+                            or (end_timestamp is not None and created_at > end_timestamp)
+                        ):
+                            dropped_outside_time_window += 1
+                            continue
+                        memory = await self._load_memory_from_row(row)
+                        if not memory:
+                            candidates_not_loaded += 1
+                            continue
+                        results.append(MemoryQueryResult(
+                            memory=memory,
+                            relevance_score=match.get("score", 0.0)
+                        ))
 
-                            query_result = MemoryQueryResult(
-                                memory=memory,
-                                relevance_score=match.get("score", 0.0)
-                            )
-                            results.append(query_result)
+                    retrieval_info = _recall_ceiling_info(
+                        n_results=n_results,
+                        candidates_wanted=n_results,
+                        candidates_requested=_VECTORIZE_MAX_TOPK,
+                        candidates_returned=len(matches),
+                        candidates_not_loaded=candidates_not_loaded,
+                        dropped_by_tag_filter=0,
+                        truncated_to_n_results=0,
+                        results_returned=len(results),
+                        dropped_as_hidden_type=dropped_as_hidden_type,
+                    )
+                    retrieval_info["dropped_outside_time_window"] = dropped_outside_time_window
+                    for query_result in results:
+                        query_result.debug_info["retrieval"] = dict(retrieval_info)
+                    if retrieval_info["recall_may_be_incomplete"]:
+                        _warn_recall_may_be_incomplete(retrieval_info)
 
                     logger.info("Recall - Retrieved %s memories with semantic search and time filtering", len(results))
-                    return results[:n_results]  # Ensure we don't exceed n_results
+                    return results
 
                 except Exception as e:
                     logger.error("Recall - Semantic search failed, falling back to time-based search: %s", _sanitize_log_value(e))
@@ -2537,15 +2618,18 @@ class CloudflareStorage(MemoryStorage):
             # Time-based search only (or fallback)
             logger.info("Recall - Using time-based search only")
 
-            # Build D1 query for time-based retrieval
+            # Build D1 query for time-based retrieval. The newest rows are
+            # often run logs; leave search-hidden types out before the LIMIT (#2117).
+            visible_predicate, visible_params = _search_visible_predicate("memory_type")
             if time_where:
-                sql = f"SELECT * FROM memories WHERE deleted_at IS NULL AND {time_where}{store_sql} ORDER BY created_at DESC LIMIT ?"
+                sql = f"SELECT * FROM memories WHERE deleted_at IS NULL AND {time_where}{store_sql} AND {visible_predicate} ORDER BY created_at DESC LIMIT ?"
                 params.extend(store_params)
+                params.extend(visible_params)
                 params.append(n_results)
             else:
                 # No time filters, get most recent
-                sql = f"SELECT * FROM memories WHERE deleted_at IS NULL{store_sql} ORDER BY created_at DESC LIMIT ?"
-                params = [*store_params, n_results]
+                sql = f"SELECT * FROM memories WHERE deleted_at IS NULL{store_sql} AND {visible_predicate} ORDER BY created_at DESC LIMIT ?"
+                params = [*store_params, *visible_params, n_results]
 
             payload = {"sql": sql, "params": params}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
