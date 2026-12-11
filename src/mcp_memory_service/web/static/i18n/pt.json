@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "Ligações apenas temporais",
+  "analytics.temporalLinksTip": "Mostrar ligações genéricas baseadas apenas na proximidade temporal",
   "meta.title": "MCP Memory Service - Painel",
   "meta.language.code": "pt",
   "meta.language.nativeName": "Português (Brasil)",

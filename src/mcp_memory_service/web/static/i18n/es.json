@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "Enlaces solo temporales",
+  "analytics.temporalLinksTip": "Mostrar conexiones genéricas basadas solo en la proximidad temporal",
   "actions.addMemory": "Agregar Memoria",
   "actions.advancedSearch": "Búsqueda Avanzada",
   "actions.browseTags": "Explorar Etiquetas",

@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "仅时间关联",
+  "analytics.temporalLinksTip": "显示仅基于时间接近的通用关联",
   "meta.title": "MCP 记忆服务仪表盘",
   "meta.language.code": "zh",
   "meta.language.nativeName": "中文",
