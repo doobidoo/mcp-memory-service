@@ -51,6 +51,16 @@ def test_app(initialized_storage, monkeypatch):
 
     set_storage(initialized_storage)
 
+    # `/mcp` caches one MemoryServer in a module global, built over whatever
+    # storage was current on the first tools/call. Without this reset every
+    # later test in the file talks to the first test's storage, which its
+    # fixture has already closed: memory_store fails with "Database not
+    # initialized" and memory_search used to answer with an empty result that
+    # echoes the query, so the content assertions passed on a store that
+    # never happened. Issue #1467 made that search an error.
+    from mcp_memory_service.web.api import mcp as mcp_api
+    monkeypatch.setattr(mcp_api, "_memory_server", None)
+
     async def mock_user():
         return AuthenticationResult(
             authenticated=True, client_id="test", scope="read write admin", auth_method="test",
