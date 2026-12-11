@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "Rein zeitliche Verbindungen",
+  "analytics.temporalLinksTip": "Allgemeine Verbindungen anzeigen, die nur auf zeitlicher Nähe beruhen",
   "actions.addMemory": "Erinnerung hinzufügen",
   "actions.advancedSearch": "Erweiterte Suche",
   "actions.browseTags": "Tags durchsuchen",
