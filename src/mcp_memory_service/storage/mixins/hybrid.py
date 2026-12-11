@@ -8,6 +8,7 @@ from typing import List, Optional, Tuple
 
 from ...compat import _sanitize_log_value
 from ...models.memory import MemoryQueryResult
+from ..base import StorageError
 
 logger = logging.getLogger(__name__)
 
@@ -285,15 +286,27 @@ class HybridMixin:
                     store=effective_store,
                 )
             )
-            vector_task = asyncio.create_task(
-                self.retrieve(
-                    query,
-                    pool_k,
-                    include_superseded=include_superseded,
-                    store=effective_store,
-                    as_of=as_of,
-                )
-            )
+
+            async def _vector_or_empty():
+                # Issue #1467: retrieve() raises StorageError when the vector
+                # half cannot run (e.g. the embedding provider is down). Keep
+                # the BM25 half instead of losing it in gather().
+                try:
+                    return await self.retrieve(
+                        query,
+                        pool_k,
+                        include_superseded=include_superseded,
+                        store=effective_store,
+                        as_of=as_of,
+                    )
+                except StorageError as e:
+                    logger.warning(
+                        "Vector half of hybrid search unavailable, using keyword matches only: %s",
+                        _sanitize_log_value(e),
+                    )
+                    return []
+
+            vector_task = asyncio.create_task(_vector_or_empty())
 
             bm25_results, vector_results = await asyncio.gather(bm25_task, vector_task)
 
