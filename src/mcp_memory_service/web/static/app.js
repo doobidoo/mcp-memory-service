@@ -8386,8 +8386,12 @@ class MemoryDashboard {
         if (!this.currentGraphData) return;
         this.clearGraphFocus(false);
         this.clearGraphFocus(true);
+        const f = this._filterGraphData(this.currentGraphData);
+        const nodeCount = document.getElementById('graphFullscreenNodeCount');
+        if (nodeCount) {
+            nodeCount.textContent = `${f.nodes.length} nodes, ${f.edges.length} edges`;
+        }
         if (this.use3DGraph && this.graphLayout !== 'rings') {
-            const f = this._filterGraphData(this.currentGraphData);
             ['_main', '_fs'].forEach(slot => {
                 const g = this['graph3d' + slot];
                 // Each force simulation mutates its own nodes and links.

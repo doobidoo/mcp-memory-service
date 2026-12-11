@@ -214,3 +214,17 @@ test('edge filters rerender the ring layout even with 3D mode selected', () => {
     app.applyGraphTypeFilter();
     assert.equal(renders, 1);
 });
+
+test('fullscreen counts follow the displayed connections after filter changes', () => {
+    const { app, context } = dashboard();
+    const count = { textContent: '' };
+    context.document.getElementById = id => id === 'graphFullscreenNodeCount' ? count : null;
+    app.currentGraphData = graphData();
+    app.use3DGraph = true;
+    app.clearGraphFocus = () => {};
+    app.applyGraphTypeFilter();
+    assert.equal(count.textContent, '4 nodes, 2 edges');
+    app.showGraphTemporalLinks = true;
+    app.applyGraphTypeFilter();
+    assert.equal(count.textContent, '4 nodes, 3 edges');
+});
