@@ -20,6 +20,7 @@ except ImportError:
     pass
 
 from ...models.memory import Memory, MemoryQueryResult
+from ..base import StorageError
 from ..read_policy import should_raise_read_error
 
 logger = logging.getLogger(__name__)
@@ -71,20 +72,22 @@ class RetrieveMixin:
         migration 021 have no superseded_at; their replacement moment is
         approximated with the successor's created_at.
         """
+        # Issue #1467: "could not search" raises StorageError; only a search
+        # that ran and matched nothing returns [].
         try:
             if not self.conn:
                 logger.error("Database not initialized")
-                return []
+                raise StorageError("retrieve(): database not initialized")
 
             if not self.embedding_model:
                 logger.warning("No embedding model available, cannot perform semantic search")
-                return []
+                raise StorageError("retrieve(): no embedding model available")
 
             try:
                 query_embedding = self._generate_embedding(query)
             except Exception as e:
                 logger.error("Failed to generate query embedding: %s", _sanitize_log_value(e))
-                return []
+                raise StorageError("retrieve(): failed to generate query embedding") from e
 
             def _count_embeddings():
                 cursor = self.conn.execute('SELECT COUNT(*) FROM memory_embeddings')
@@ -276,10 +279,12 @@ class RetrieveMixin:
             logger.debug("Retrieved %d memories for query: %s", len(results), _sanitize_log_value(query))
             return results
 
+        except StorageError:
+            raise
         except Exception as e:
             logger.error("Failed to retrieve memories: %s", _sanitize_log_value(e))
             logger.error(traceback.format_exc())
-            return []
+            raise StorageError("retrieve(): query failed") from e
 
     async def search_by_tag(self, tags: List[str], time_start: Optional[float] = None, include_superseded: bool = True) -> List[Memory]:
         """Search memories by tags with optional time filtering.
