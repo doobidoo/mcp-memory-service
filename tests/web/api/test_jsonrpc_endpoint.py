@@ -252,8 +252,10 @@ def test_mcp_tools_call_reads_x_agent_id_header(test_app):
     search_body = response_search.json()
     memories = search_body["result"]["content"][0]["text"]
     
-    # Should find the memory when searching by agent_id="zero"
-    assert "GraphQL schema design" in memories
+    # Should find the memory when searching by agent_id="zero". Assert on the
+    # part of the stored content that is not in the query: an empty result
+    # echoes the query back, so matching the query text proves nothing.
+    assert "patterns and best practices" in memories
 
 
 @pytest.mark.integration
@@ -307,8 +309,9 @@ def test_mcp_explicit_arg_overrides_header(test_app):
     search_body_tpol = response_search_tpol.json()
     memories_tpol = search_body_tpol["result"]["content"][0]["text"]
     
-    # Should find the memory when searching by explicit agent_id="tpol"
-    assert "Microservices communication" in memories_tpol
+    # Should find the memory when searching by explicit agent_id="tpol".
+    # "service mesh" is in the stored content but not in the query.
+    assert "service mesh" in memories_tpol
     
     # Search by header agent_id="zero" should NOT find it (precedence test)
     response_search_zero = test_app.post(
@@ -335,5 +338,5 @@ def test_mcp_explicit_arg_overrides_header(test_app):
     # Either no memories found message or empty results, but not the target content
     if "No memories found" not in memories_zero:
         # If memories were found, ensure our target memory is not among them
-        assert "Microservices communication" not in memories_zero
+        assert "service mesh" not in memories_zero
     # If "No memories found" message, that's what we want - the filter worked correctly
