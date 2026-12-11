@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "시간 기반 연결",
+  "analytics.temporalLinksTip": "시간적 근접성만을 기반으로 하는 일반 연결 표시",
   "actions.addMemory": "메모리 추가",
   "actions.advancedSearch": "고급 검색",
   "actions.browseTags": "태그 탐색",
