@@ -62,14 +62,16 @@ def _run(tmp_path: Path, *args: str, encoding: str) -> subprocess.CompletedProce
 
 
 @pytest.fixture()
-def db(tmp_path):
+def db(tmp_path: Path) -> Path:
     path = tmp_path / "sqlite_vec.db"
     _make_database(path)
     return path
 
 
 class TestCp1252Output:
-    def test_ontology_add_succeeds_on_the_first_call(self, tmp_path, db):
+    def test_ontology_add_succeeds_on_the_first_call(
+        self, tmp_path: Path, db: Path
+    ) -> None:
         """It used to write the type and then report a failure for it."""
         result = _run(
             tmp_path,
@@ -86,13 +88,13 @@ class TestCp1252Output:
         assert b"lesson" in result.stdout
         assert _overlay_rows(db) == [("lesson", None)]
 
-    def test_status_help_prints(self, tmp_path):
+    def test_status_help_prints(self, tmp_path: Path) -> None:
         result = _run(tmp_path, "status", "--help", encoding="cp1252")
 
         assert result.returncode == 0, result.stderr.decode("cp1252")
         assert b"\\u2192" in result.stdout
 
-    def test_a_utf8_stream_is_left_alone(self, tmp_path, db):
+    def test_a_utf8_stream_is_left_alone(self, tmp_path: Path, db: Path) -> None:
         result = _run(
             tmp_path,
             "ontology",
@@ -111,7 +113,9 @@ class TestCp1252Output:
 class TestTolerateUnencodableOutput:
     """The helper itself, on streams the subprocess tests cannot produce."""
 
-    def test_keeps_the_encoding_and_escapes_only_what_it_lacks(self, monkeypatch):
+    def test_keeps_the_encoding_and_escapes_only_what_it_lacks(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         raw = io.BytesIO()
         stream = io.TextIOWrapper(raw, encoding="cp1252")
         monkeypatch.setattr(sys, "stdout", stream)
@@ -125,7 +129,7 @@ class TestTolerateUnencodableOutput:
         assert stream.encoding == "cp1252"
         assert raw.getvalue() == b"caf\xe9 \\u2705"
 
-    def test_leaves_a_utf8_stream_strict(self, monkeypatch):
+    def test_leaves_a_utf8_stream_strict(self, monkeypatch: pytest.MonkeyPatch) -> None:
         stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         monkeypatch.setattr(sys, "stdout", stream)
 
@@ -135,7 +139,9 @@ class TestTolerateUnencodableOutput:
 
         assert stream.errors == "strict"
 
-    def test_a_stream_without_reconfigure_does_not_raise(self, monkeypatch):
+    def test_a_stream_without_reconfigure_does_not_raise(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """click's test runner and captured output replace the streams."""
         monkeypatch.setattr(sys, "stdout", io.StringIO())
         monkeypatch.setattr(sys, "stderr", None)

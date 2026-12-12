@@ -707,7 +707,7 @@ def logs(lines):
     _logs.main(args=args, prog_name="memory logs", standalone_mode=False)
 
 
-def _tolerate_unencodable_output():
+def _tolerate_unencodable_output() -> None:
     """Escape what stdout and stderr cannot encode instead of raising (#2214).
 
     On Windows a pipe or a redirected file gets the ANSI code page (cp1252),
@@ -718,14 +718,14 @@ def _tolerate_unencodable_output():
     reconfigure (click's test runner, captured output).
     """
     for stream in (sys.stdout, sys.stderr):
-        if not hasattr(stream, 'reconfigure'):
+        if not hasattr(stream, "reconfigure"):
             continue
         try:
             encoding = codecs.lookup(stream.encoding).name
         except (LookupError, TypeError):
-            encoding = ''
-        if not encoding.startswith('utf'):
-            stream.reconfigure(errors='backslashreplace')
+            encoding = ""
+        if not encoding.startswith("utf"):
+            stream.reconfigure(errors="backslashreplace")
 
 
 # ─── Compatibility entry points ───────────────────────────────────────────────
