@@ -75,18 +75,32 @@ class TextChunker:
         Returns:
             List of (chunk_text, chunk_metadata) tuples
         """
-        if not text or len(text.strip()) < self.strategy.min_chunk_size:
+        stripped = text.strip() if text else ""
+        if not stripped:
             return []
         
         metadata = metadata or {}
         
+        # min_chunk_size governs chunks produced by splitting, not a whole
+        # document that is shorter than it: returning [] made ingestion of a
+        # short file report success while storing nothing.
+        if len(stripped) < self.strategy.min_chunk_size:
+            chunks = [stripped]
         # Try different chunking strategies in order of preference
-        if self.strategy.respect_paragraph_boundaries:
+        elif self.strategy.respect_paragraph_boundaries:
             chunks = self._chunk_by_paragraphs(text)
         elif self.strategy.respect_sentence_boundaries:
             chunks = self._chunk_by_sentences(text)
         else:
             chunks = self._chunk_by_characters(text)
+
+        # A non-blank document can still produce nothing when every piece the
+        # splitter sees is below min_chunk_size: a short heading with short
+        # sections is the usual case. Reporting a successful ingest while
+        # storing nothing loses the text, so keep the whole document as one
+        # chunk instead of dropping it.
+        if not chunks:
+            chunks = [stripped]
         
         # Add metadata to each chunk
         result = []
@@ -328,4 +342,9 @@ class TextChunker:
                 else:
                     chunks.append((final_text, final_metadata))
         
+        # A document made only of a short header (or short sections) still has
+        # to reach storage as one chunk instead of being dropped entirely.
+        if not chunks and text.strip():
+            return self.chunk_text(text, metadata)
+
         return chunks
