@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "Liens purement temporels",
+  "analytics.temporalLinksTip": "Afficher les liens génériques fondés uniquement sur la proximité temporelle",
   "actions.addMemory": "Ajouter Mémoire",
   "actions.advancedSearch": "Recherche Avancée",
   "actions.browseTags": "Parcourir Tags",

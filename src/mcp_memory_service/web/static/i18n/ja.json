@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "時間のみの関連",
+  "analytics.temporalLinksTip": "時間的な近さのみに基づく一般的な関連を表示",
   "actions.addMemory": "メモリーを追加",
   "actions.advancedSearch": "高度な検索",
   "actions.browseTags": "タグを閲覧",
