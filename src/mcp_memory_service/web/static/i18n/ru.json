@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "Только временные связи",
+  "analytics.temporalLinksTip": "Показать общие связи, основанные только на близости по времени",
   "meta.title": "MCP Memory Service — Панель управления",
   "meta.language.code": "ru",
   "meta.language.nativeName": "Русский",

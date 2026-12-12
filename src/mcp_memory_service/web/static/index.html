@@ -906,6 +906,10 @@
                                                 </svg>
                                                 <span data-i18n="analytics.refresh">Refresh</span>
                                             </button>
+                                            <label title="Show generic connections based only on time proximity" data-i18n-title="analytics.temporalLinksTip">
+                                                <input type="checkbox" data-graph-temporal-links>
+                                                <span data-i18n="analytics.temporalLinks">Time-only links</span>
+                                            </label>
                                             <button id="graphDimensionBtn" class="btn btn-secondary" title="Toggle 3D / 2D rendering" data-i18n-title="analytics.graphDimensionTip">
                                                 <span id="graphDimensionLabel">3D</span>
                                             </button>
@@ -1257,6 +1261,10 @@
                     <h3 data-i18n="analytics.graphVisualization">Interactive Graph Visualization</h3>
                     <div class="graph-fullscreen-controls">
                         <span id="graphFullscreenNodeCount" class="graph-node-count"></span>
+                        <label title="Show generic connections based only on time proximity" data-i18n-title="analytics.temporalLinksTip">
+                            <input type="checkbox" data-graph-temporal-links>
+                            <span data-i18n="analytics.temporalLinks">Time-only links</span>
+                        </label>
                         <div class="graph-layout-toggle" role="group" aria-label="Graph layout" data-i18n-aria="analytics.graphLayoutLabel">
                             <button type="button" class="active" data-graph-layout="force" aria-pressed="true" data-i18n="analytics.forceLayout">Force</button>
                             <button type="button" data-graph-layout="rings" aria-pressed="false" data-i18n="analytics.ringLayout">Rings</button>

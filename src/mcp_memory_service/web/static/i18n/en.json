@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "Time-only links",
+  "analytics.temporalLinksTip": "Show generic connections based only on time proximity",
   "meta.title": "MCP Memory Service - Dashboard",
   "meta.language.code": "en",
   "meta.language.nativeName": "English",

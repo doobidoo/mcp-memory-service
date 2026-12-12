@@ -49,6 +49,12 @@ A store that writes its own memories — the consolidator's associations, a
 session hook's summaries — keeps them out of the pool with
 ``--exclude-tag``. The summary then accounts for every pair the scan found
 and the export left out.
+
+A note that pairs with half the window can still fill the top of a queue
+without carrying a tag — a list written to the same template every week.
+``--queue-cap N`` holds back the pairs past the Nth appearance of a note:
+they follow every kept pair, in the order they had, and the queue loses
+none.
 """
 
 import argparse
@@ -218,6 +224,11 @@ def _unlisted_note(left_out: int, missing: list, reasons: dict) -> str:
 async def cmd_export(args: argparse.Namespace) -> None:
     from mcp_memory_service.consolidation import contradictions
 
+    if args.queue_cap is not None:
+        if not args.queue:
+            sys.exit("--queue-cap needs --queue")
+        if args.queue_cap < 1:
+            sys.exit("--queue-cap must be 1 or more")
     os.environ["MCP_CONTRADICTION_DETECTION_ENABLED"] = "true"
     window = _window_edges(args)
     contradictions.SIMILARITY_MIN, contradictions.SIMILARITY_MAX = window
@@ -257,20 +268,22 @@ async def cmd_export(args: argparse.Namespace) -> None:
     if args.exclude:
         lines, left_out = _without_labeled(lines, args.exclude)
         dropped.append(f"{left_out} already labeled, left out")
-    queue_p, head_ms = [], 0.0
+    queue_p, head_ms, held = [], 0.0, 0
     if args.queue:
         lines, queue_p, head_ms = _rank_queue(lines, args.queue)
+        if args.queue_cap is not None:
+            lines, queue_p, held = _cap_queue(lines, queue_p, args.queue_cap)
 
     with open(args.out, "w", encoding="utf-8") as fh:
         for line in lines:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     _print_export(args, candidates, lines, window, scan_state,
-                  dropped, queue_p, head_ms)
+                  dropped, queue_p, head_ms, held)
 
 
 def _print_export(args: argparse.Namespace, n_pairs: int, lines: list,
                   window: tuple, scan_state: dict, dropped: list,
-                  queue_p: list, head_ms: float) -> None:
+                  queue_p: list, head_ms: float, held: int) -> None:
     """Counts only — never a pair text, so a private store stays private."""
     kind = "pairs" if args.queue else "band candidate pairs"
     print(f"exported {len(lines)} {kind} to {args.out}")
@@ -281,11 +294,16 @@ def _print_export(args: argparse.Namespace, n_pairs: int, lines: list,
     if notes:
         print("\n".join(notes))
     if args.queue:
-        # sorted by p, so each count is also the rank its stretch ends at
+        # sorted by p, so each count is also the rank its stretch ends at —
+        # until a cap holds pairs back; the next line then says how many
         print(f"queue: every pair in {window[0]:g}-{window[1]:g}, ranked by "
               f"{args.queue} ({head_ms} ms/pair), most likely to supersede first")
         print("  " + "  ".join(f"p>={t}: {sum(p >= t for p in queue_p)}"
                                for t in (0.9, 0.75, 0.5)))
+        if held:
+            print(f"  {_count(held, 'pair')} held back past the cap of "
+                  f"{args.queue_cap} per note; the kept queue ends at "
+                  f"rank {len(lines) - held}")
     print("note: the scan records access stats — run against a copy of the store")
 
 
@@ -478,6 +496,31 @@ def _rank_queue(lines: list, head_dir: str) -> tuple[list, list, float]:
                    key=lambda i: (-p[i], -lines[i]["similarity"]))
     ranked = [{**lines[i], "queue_rank": rank} for rank, i in enumerate(order, 1)]
     return ranked, [p[i] for i in order], ms
+
+
+def _cap_queue(ranked: list, probs: list, cap: int) -> tuple[list, list, int]:
+    """Hold back the pairs past ``cap`` appearances of a note, so one note
+    that pairs with half the window cannot fill the top of the queue.
+
+    Walks the queue as ranked, most likely to supersede first. A pair stays
+    while both its notes are under the cap, counting a note on either side;
+    the rest follow every kept pair, in the order they had. The ranks are
+    given out again and no pair is lost. Returns (rows, their
+    probabilities, how many pairs the cap held back).
+    """
+    seen, kept, held = {}, [], []
+    for row, p in zip(ranked, probs):
+        notes = (row["older"], row["newer"])
+        if all(seen.get(note, 0) < cap for note in notes):
+            for note in notes:
+                seen[note] = seen.get(note, 0) + 1
+            kept.append((row, p))
+        else:
+            held.append((row, p))
+    ordered = kept + held
+    rows = [{**row, "queue_rank": rank}
+            for rank, (row, _) in enumerate(ordered, 1)]
+    return rows, [p for _, p in ordered], len(held)
 
 
 # Labeling queue: stretches of rank that double, so the yield block stays
@@ -683,6 +726,11 @@ def main():
                                "tag on either side (repeatable): what a store's "
                                "own tools write, like the consolidator's "
                                "associations, is not labeling material")
+    p_export.add_argument("--queue-cap", metavar="N", type=int, default=None,
+                          help="with --queue: a note sits on at most N pairs "
+                               "before the rest, which follow every kept pair — "
+                               "one note that pairs with half the window no "
+                               "longer fills the top")
 
     p_score = sub.add_parser("score", help="score pairs against an NLI backend")
     p_score.add_argument("--pairs", required=True,
