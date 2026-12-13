@@ -283,7 +283,7 @@ class EmbeddingsMixin:
                     logger.warning(
                         "No embedding backend available; using hash embeddings (reduced quality). "
                         "Install ML dependencies for semantic search: pip install mcp-memory-service[ml]. "
-                        "The hash fallback is refused on databases that already contain memories; "
+                        "Populated databases without a hash fallback marker are protected; "
                         "set MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=1 to override for testing."
                     )
                     _HASH_FALLBACK_WARNED = True
@@ -399,7 +399,7 @@ class EmbeddingsMixin:
                 logger.warning(
                     "No embedding backend available; using hash embeddings (reduced quality). "
                     "Install ML dependencies for semantic search: pip install mcp-memory-service[ml]. "
-                    "The hash fallback is refused on databases that already contain memories; "
+                    "Populated databases without a hash fallback marker are protected; "
                     "set MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=1 to override for testing."
                 )
                 _HASH_FALLBACK_WARNED = True
@@ -418,14 +418,11 @@ class EmbeddingsMixin:
         counts = []
         for table in ("memories", "memory_embeddings"):
             count = 0
-            try:
-                cursor = self.conn.execute(f"SELECT COUNT(*) FROM {table}")
-                row = cursor.fetchone()
-                if row and row[0]:
-                    count = int(row[0])
-            except Exception as exc:
-                # Missing table (fresh DB) or unreadable — treat as empty for this table.
-                logger.debug("Could not count rows in %s: %s", table, _sanitize_log_value(exc))
+            if self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE",
+                (table,),
+            ).fetchone():
+                count = self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             counts.append(count)
         return counts[0], counts[1]
 
@@ -434,22 +431,35 @@ class EmbeddingsMixin:
         memories, embedding_rows = self._count_existing_rows() if self.conn else (0, 0)
         return f"{memories} memories and {embedding_rows} embedding rows"
 
+    def _has_hash_fallback_marker(self) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM metadata WHERE key = 'hash_fallback' AND value = '1'"
+        ).fetchone() is not None
+
+    async def _revoke_hash_fallback_for_model(self) -> None:
+        """Revoke only after startup checks pass so a rejected model leaves the marker intact."""
+        if not isinstance(self.embedding_model, _HashEmbeddingModel):
+            await self._run_in_thread(self._clear_hash_fallback_marker)
+
+    def _clear_hash_fallback_marker(self) -> None:
+        # Once a model can write, even a populated database with matching
+        # dimensions can no longer be assumed to contain only hash vectors.
+        if not self._has_hash_fallback_marker():
+            return
+        with self.conn:
+            self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+
     def _hash_fallback_allowed(self) -> bool:
         """Decide whether writing hash pseudo-vectors into this database is safe.
 
         Policy:
           - MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=1/true/yes force-allows the fallback.
           - MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=0/false/no force-refuses it.
-          - Unset: allow only when the database is effectively empty (no existing
-            ``memories`` or ``memory_embeddings`` rows). A database that already
-            contains real memories is protected, because hash pseudo-vectors would
-            silently poison semantic search with no per-row marker to find them later.
+          - Unset: allow an empty database or one marked on its first hash startup.
 
         Raises RuntimeError with an actionable message when the fallback is refused.
         """
         override = os.environ.get('MCP_MEMORY_ALLOW_HASH_EMBEDDINGS', '').strip().lower()
-        if override in ('1', 'true', 'yes'):
-            return True
         if override in ('0', 'false', 'no'):
             raise RuntimeError(
                 "The configured embedding backend is unavailable and "
@@ -460,9 +470,22 @@ class EmbeddingsMixin:
                 "or set MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=1 to override for testing."
             )
 
-        # Default policy: allow only on an effectively-empty database.
-        memories, embedding_rows = self._count_existing_rows() if self.conn else (0, 0)
-        if memories + embedding_rows == 0:
+        if self.conn is None or self._has_hash_fallback_marker():
+            return True
+        # Reserve the write lock before checking emptiness: a concurrent writer
+        # must not populate an unmarked database between the check and the mark.
+        with self.conn:
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            memories, embedding_rows = self._count_existing_rows()
+            if memories + embedding_rows == 0:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO metadata (key, value) VALUES ('hash_fallback', '1')"
+                )
+                return True
+            if self._has_hash_fallback_marker():
+                return True
+        if override in ('1', 'true', 'yes'):
             return True
         raise RuntimeError(
             "The configured embedding backend is unavailable; refusing to write hash "
@@ -476,10 +499,8 @@ class EmbeddingsMixin:
 
     async def _initialize_hash_embedding_fallback(self):
         """Initialize hash embedding model, matching existing DB dimension if possible."""
-        # Guard: never silently poison a database that already holds real memories.
-        # Called synchronously (a quick COUNT read) — initialization is single-threaded,
-        # and this raises RuntimeError when the fallback is refused.
-        self._hash_fallback_allowed()
+        # The provenance check can wait for a SQLite writer before it records the marker.
+        await self._run_in_thread(self._hash_fallback_allowed)
 
         existing_dim = await self._run_in_thread(self._get_existing_db_embedding_dimension)
         if existing_dim and existing_dim != self.embedding_dimension:

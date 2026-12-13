@@ -18,10 +18,13 @@ via the environment. They verify:
       on a non-empty database (for testing).
 """
 
+import asyncio
 import os
+import sqlite3
 import shutil
 import tempfile
 
+import numpy as np
 import pytest
 import pytest_asyncio
 
@@ -68,6 +71,222 @@ async def temp_db_path():
 
 
 @pytest.mark.asyncio
+async def test_mixed_case_memories_table_refuses_hash_fallback(monkeypatch, temp_db_path):
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    storage = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await storage.initialize()
+        assert storage.conn is not None
+        with storage.conn:
+            storage.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+            # SQLite needs an intermediate name for a case-only rename.
+            storage.conn.execute("ALTER TABLE memories RENAME TO intermediate")
+            storage.conn.execute("ALTER TABLE intermediate RENAME TO Memories")
+            storage.conn.execute(
+                "INSERT INTO memories(content, content_hash) VALUES ('existing', 'existing')"
+            )
+    finally:
+        await storage.close()
+
+    reopened = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        with pytest.raises(RuntimeError, match="1 memories and 0 embedding rows"):
+            await reopened.initialize()
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_event_loop_can_release_writer_during_hash_guard(monkeypatch, temp_db_path):
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    storage = SqliteVecMemoryStorage(temp_db_path)
+    writer = sqlite3.connect(temp_db_path)
+    loop = asyncio.get_running_loop()
+    try:
+        await storage.initialize()
+        assert storage.conn is not None
+        with storage.conn:
+            storage.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+        storage.conn.execute("PRAGMA busy_timeout = 1500")
+        writer.execute("BEGIN IMMEDIATE")
+
+        def release_on_lock_attempt(statement):
+            if statement == "BEGIN IMMEDIATE":
+                loop.call_soon_threadsafe(writer.rollback)
+
+        storage.conn.set_trace_callback(release_on_lock_attempt)
+        await storage._initialize_hash_embedding_fallback()
+        assert not writer.in_transaction
+    finally:
+        if storage.conn:
+            storage.conn.set_trace_callback(None)
+        await storage.close()
+        writer.close()
+
+
+@pytest.mark.asyncio
+async def test_hash_fallback_reopens_for_tag_lookup(monkeypatch, temp_db_path):
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    content = "Use gh CLI for downloads."
+    memory = Memory(
+        content=content, content_hash=generate_content_hash(content), tags=["github"]
+    )
+    storage = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await storage.initialize()
+        ok, message = await storage.store(memory)
+        assert ok, message
+    finally:
+        await storage.close()
+
+    reopened = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await reopened.initialize()
+        results = await reopened.search_by_tags(["github"])
+        assert [item.content for item in results] == [content]
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_explicit_refusal_wins_on_marked_db(monkeypatch, temp_db_path):
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    storage = SqliteVecMemoryStorage(temp_db_path)
+    await storage.initialize()
+    await storage.close()
+
+    monkeypatch.setenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", "0")
+    reopened = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        with pytest.raises(RuntimeError, match="set to refuse"):
+            await reopened.initialize()
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_model_backend_clears_marker_on_empty_db(monkeypatch, temp_db_path):
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    storage = SqliteVecMemoryStorage(temp_db_path)
+    await storage.initialize()
+    assert storage.conn.execute(
+        "SELECT 1 FROM metadata WHERE key = 'hash_fallback'"
+    ).fetchone()
+    await storage.close()
+
+    reopened = SqliteVecMemoryStorage(temp_db_path)
+    monkeypatch.setattr(embeddings_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+    monkeypatch.setitem(embeddings_mod._MODEL_CACHE, reopened.embedding_model_name, object())
+    monkeypatch.setitem(embeddings_mod._DIMENSION_CACHE, reopened.embedding_model_name, 384)
+    try:
+        await reopened.initialize()
+        assert not reopened.conn.execute(
+            "SELECT 1 FROM metadata WHERE key = 'hash_fallback'"
+        ).fetchone()
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_model_startup_preserves_hash_fallback(monkeypatch, temp_db_path):
+    """A rejected 768-dim model must leave the 384-dim hash database reopenable."""
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    content = "recover this memory after failed startup"
+    first = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await first.initialize()
+        ok, message = await first.store(
+            Memory(
+                content=content, content_hash=generate_content_hash(content), tags=["probe"]
+            )
+        )
+        assert ok, message
+    finally:
+        await first.close()
+
+    with monkeypatch.context() as model:
+        second = SqliteVecMemoryStorage(temp_db_path)
+        name = second.embedding_model_name
+        model.setattr(embeddings_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+        model.setitem(embeddings_mod._MODEL_CACHE, name, object())
+        model.setitem(embeddings_mod._DIMENSION_CACHE, name, 768)
+        try:
+            with pytest.raises(RuntimeError, match="Embedding dimension mismatch"):
+                await second.initialize()
+        finally:
+            await second.close()
+
+    third = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await third.initialize()
+        assert isinstance(third.embedding_model, _HashEmbeddingModel)
+        results = await third.search_by_tags(["probe"])
+        assert [memory.content for memory in results] == [content]
+    finally:
+        await third.close()
+
+
+@pytest.mark.asyncio
+async def test_model_write_blocks_hash_fallback_after_restart(monkeypatch, temp_db_path):
+    """Hash -> same-dimension model -> hash must refuse the last startup."""
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+
+    async def store_one(storage, content):
+        await storage.initialize()
+        ok, message = await storage.store(
+            Memory(content=content, content_hash=generate_content_hash(content))
+        )
+        assert ok, message
+
+    first = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await store_one(first, "hash memory")
+        assert isinstance(first.embedding_model, _HashEmbeddingModel)
+        assert first.conn.execute(
+            "SELECT 1 FROM metadata WHERE key = 'hash_fallback' AND value = '1'"
+        ).fetchone()
+    finally:
+        await first.close()
+
+    vector = np.zeros(384, dtype=np.float32)
+    vector[0] = 1.0
+
+    class FixedModel:
+        def encode(self, texts, **kwargs):
+            return np.tile(vector, (len(texts), 1))
+
+    second = SqliteVecMemoryStorage(temp_db_path)
+    name = second.embedding_model_name
+    monkeypatch.setattr(embeddings_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+    monkeypatch.setitem(embeddings_mod._MODEL_CACHE, name, FixedModel())
+    monkeypatch.setitem(embeddings_mod._DIMENSION_CACHE, name, len(vector))
+    try:
+        await store_one(second, "model memory")
+        rows = second.conn.execute(
+            "SELECT content_embedding FROM memory_embeddings"
+        ).fetchall()
+        assert len(rows) == 2
+        assert vector.tobytes() in [row[0] for row in rows]
+    finally:
+        await second.close()
+
+    _disable_ml_backends(monkeypatch)
+    third = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        with pytest.raises(RuntimeError, match="refusing to write hash pseudo-vectors"):
+            await third.initialize()
+    finally:
+        await third.close()
+
+
+@pytest.mark.asyncio
 async def test_fresh_empty_db_allows_hash_fallback(monkeypatch, temp_db_path):
     """(a) A fresh, empty DB falls back to hash embeddings and flags degraded mode."""
     _disable_ml_backends(monkeypatch)
@@ -103,6 +322,9 @@ async def test_non_empty_db_refuses_hash_fallback(monkeypatch, temp_db_path):
         )
     )
     assert ok is True
+    # Simulate a database created before hash fallback provenance was recorded.
+    with storage.conn:
+        storage.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
     storage.conn.close()
 
     # Now reopen with the override removed → the non-empty DB must refuse.
@@ -144,12 +366,18 @@ async def test_non_empty_db_override_allows_hash_fallback(monkeypatch, temp_db_p
         )
     )
     assert ok is True
+    with storage.conn:
+        storage.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
     storage.conn.close()
 
     # Reopen with the override still set → initialization must succeed.
     storage2 = SqliteVecMemoryStorage(temp_db_path)
     try:
         await storage2.initialize()
+        # An override on an unknown, populated database cannot certify its vectors.
+        assert not storage2.conn.execute(
+            "SELECT 1 FROM metadata WHERE key = 'hash_fallback'"
+        ).fetchone()
         assert isinstance(storage2.embedding_model, _HashEmbeddingModel)
         assert getattr(storage2, "embedding_backend_degraded", False) is True
     finally:
