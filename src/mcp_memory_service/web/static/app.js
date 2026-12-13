@@ -5,6 +5,10 @@
 
 console.log('⚡ app.js loading - TOP OF FILE');
 
+const GRAPH_RELATIONSHIP_TYPES = Object.freeze([
+    'causes', 'fixes', 'contradicts', 'supports', 'follows', 'related'
+]);
+
 class MemoryDashboard {
     // Delay between individual file uploads to avoid overwhelming the server (ms)
     static INDIVIDUAL_UPLOAD_DELAY = 500;
@@ -141,8 +145,11 @@ class MemoryDashboard {
         this.graphRingCenterId = null;
         this._graphFocusedNode = null;
         this._graphFocusNeighbors = new Set();
+        this._graphFocusFullscreen = false;
         this._graphClickTimer = null;
         this._graph2dClickTimer = null;
+        this.hiddenGraphEdgeTypes = new Set();
+        this._loadHiddenGraphEdgeTypes();
 
         // Bind methods
         this.handleSearch = this.handleSearch.bind(this);
@@ -7428,6 +7435,7 @@ class MemoryDashboard {
             // filter pills so every present type is filterable (no orphan "other").
             this._buildGraphTypeColors(data.nodes);
             this._renderTypeFilterPills();
+            this._renderEdgeFilterPills();
 
             this.renderGraphVisualization(container, data);
         } catch (error) {
@@ -7546,7 +7554,10 @@ class MemoryDashboard {
             .data(data.edges)
             .join('line')
             .attr('class', d => `graph-link link-${d.relationship_type || 'related'}`)
-            .attr('stroke-width', 1.5);
+            .attr('stroke-width', 1.5)
+            .style('stroke-opacity', d => this._isGraphEdgeVisible(d) ? 0.6 : 0)
+            .style('stroke-width', d => this._isGraphEdgeVisible(d) ? 1.5 : 0)
+            .style('pointer-events', d => this._isGraphEdgeVisible(d) ? null : 'none');
 
         // Create nodes
         const node = g.append('g')
@@ -7686,7 +7697,10 @@ class MemoryDashboard {
             .data(edges)
             .join('line')
             .attr('class', edge => `graph-link link-${edge.relationship_type || 'related'}`)
-            .attr('stroke-width', 1.5);
+            .attr('stroke-width', 1.5)
+            .style('stroke-opacity', edge => this._isGraphEdgeVisible(edge) ? 0.6 : 0)
+            .style('stroke-width', edge => this._isGraphEdgeVisible(edge) ? 1.5 : 0)
+            .style('pointer-events', edge => this._isGraphEdgeVisible(edge) ? null : 'none');
         const nodeColors = this.graphTypeColors || { 'untyped': '#9B59B6' };
         const node = g.append('g')
             .selectAll('circle')
@@ -8102,7 +8116,9 @@ class MemoryDashboard {
             .linkColor(d => {
                 const color = edgeColors[d.relationship_type] || edgeColors['related'];
                 let opacity = 0.12;
-                if (this._graphFocusedNode) {
+                if (!this._isGraphEdgeVisible(d)) {
+                    opacity = 0;
+                } else if (this._graphFocusedNode) {
                     const s = linkEndId(d.source);
                     const t = linkEndId(d.target);
                     const fId = this._graphFocusedNode.id;
@@ -8117,6 +8133,7 @@ class MemoryDashboard {
             })
             .linkCurvature(0.25)
             .linkWidth(d => {
+                if (!this._isGraphEdgeVisible(d)) return 0;
                 if (this._graphFocusedNode) {
                     const s = linkEndId(d.source);
                     const t = linkEndId(d.target);
@@ -8131,6 +8148,7 @@ class MemoryDashboard {
                 return hit ? 1.5 : 0.15;
             })
             .linkDirectionalParticles(d => {
+                if (!this._isGraphEdgeVisible(d)) return 0;
                 if (this._graphFocusedNode) {
                     const s = linkEndId(d.source);
                     const t = linkEndId(d.target);
@@ -8156,6 +8174,7 @@ class MemoryDashboard {
                 const nearIds = new Set(highlightNode ? [highlightNode] : []);
                 if (highlightNode) {
                     liveData.links.forEach(link => {
+                        if (!this._isGraphEdgeVisible(link)) return;
                         const s = linkEndId(link.source), t = linkEndId(link.target);
                         if (s === highlightNode) nearIds.add(t);
                         if (t === highlightNode) nearIds.add(s);
@@ -8375,6 +8394,7 @@ class MemoryDashboard {
         this.minGraphDegree = 1;
         this.graphRingCenterId = null;
         this._syncDegreeSlider(1, 1);
+        this._updateEdgeFilterCounts([]);
     }
 
     /**
@@ -8387,10 +8407,8 @@ class MemoryDashboard {
         this.clearGraphFocus(false);
         this.clearGraphFocus(true);
         const f = this._filterGraphData(this.currentGraphData);
-        const nodeCount = document.getElementById('graphFullscreenNodeCount');
-        if (nodeCount) {
-            nodeCount.textContent = `${f.nodes.length} nodes, ${f.edges.length} edges`;
-        }
+        this._updateFullscreenGraphCount(f);
+        this._updateEdgeFilterCounts(f.edges);
         if (this.use3DGraph && this.graphLayout !== 'rings') {
             ['_main', '_fs'].forEach(slot => {
                 const g = this['graph3d' + slot];
@@ -8485,6 +8503,282 @@ class MemoryDashboard {
     }
 
     /**
+     * Canonical relationship types represented by the filter pills.
+     */
+    _graphRelationshipTypes() {
+        return GRAPH_RELATIONSHIP_TYPES;
+    }
+
+    _graphEdgeColors() {
+        return {
+            causes: '#E74C3C',
+            fixes: '#27AE60',
+            contradicts: '#E67E22',
+            supports: '#3498DB',
+            follows: '#9B59B6',
+            related: '#95A5A6'
+        };
+    }
+
+    _graphEdgeType(edge) {
+        const rel = (edge && edge.relationship_type) || 'related';
+        // Ontology links such as shares_entity and derived_from share the
+        // Related / other pill, so every edge can be hidden or soloed.
+        return GRAPH_RELATIONSHIP_TYPES.includes(rel) ? rel : 'related';
+    }
+
+    /**
+     * Check whether an edge passes the active relationship-type filter.
+     *
+     * Adapted from second-brain-os (MIT License) by undefined-ui:
+     * layer visibility checks (`visible()`) paired with opacity retargeting so
+     * toggled layers fade in place without restarting the force layout.
+     */
+    _isGraphEdgeVisible(edge) {
+        const hidden = this.hiddenGraphEdgeTypes;
+        if (!hidden || hidden.size === 0) return true;
+        return !hidden.has(this._graphEdgeType(edge));
+    }
+
+    _loadHiddenGraphEdgeTypes() {
+        const valid = new Set(this._graphRelationshipTypes());
+        this.hiddenGraphEdgeTypes = new Set();
+        try {
+            if (typeof localStorage === 'undefined') return;
+            const raw = localStorage.getItem('memoryDashboardGraphHiddenEdgeTypes');
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) return;
+            parsed.forEach(rel => {
+                if (valid.has(rel)) this.hiddenGraphEdgeTypes.add(rel);
+            });
+        } catch (_error) {
+            this.hiddenGraphEdgeTypes = new Set();
+        }
+    }
+
+    _saveHiddenGraphEdgeTypes() {
+        try {
+            if (typeof localStorage === 'undefined') return;
+            localStorage.setItem(
+                'memoryDashboardGraphHiddenEdgeTypes',
+                JSON.stringify([...(this.hiddenGraphEdgeTypes || [])])
+            );
+        } catch (_error) {
+            // Storage may be unavailable in private browsing or restricted contexts.
+        }
+    }
+
+    _refresh3DGraphLinks(slot) {
+        const graph3d = this['graph3d' + slot];
+        if (!graph3d || typeof graph3d.linkColor !== 'function') return;
+        graph3d.linkColor(graph3d.linkColor())
+               .linkWidth(graph3d.linkWidth())
+               .linkDirectionalParticles(graph3d.linkDirectionalParticles());
+    }
+
+    _updateFullscreenGraphCount(filteredData) {
+        const nodeCount = document.getElementById('graphFullscreenNodeCount');
+        if (!nodeCount) return;
+        const data = filteredData || (this.currentGraphData ? this._filterGraphData(this.currentGraphData) : null);
+        if (!data) return;
+        const visibleEdges = (data.edges || []).filter(edge => this._isGraphEdgeVisible(edge)).length;
+        nodeCount.textContent = `${data.nodes.length} nodes, ${visibleEdges} edges`;
+    }
+
+    _apply2DEdgeFilterState(isFullscreen, animate = true) {
+        if (typeof d3 === 'undefined') return;
+        const container = isFullscreen
+            ? document.getElementById('graphFullscreenContainer')
+            : document.getElementById('graphVisualizationContainer');
+        if (!container) return;
+        const svg = d3.select(container).select('svg');
+        if (svg.empty()) return;
+
+        const links = svg.selectAll('.graph-link')
+            .style('pointer-events', d => this._isGraphEdgeVisible(d) ? null : 'none');
+        const target = animate ? links.transition().duration(200) : links;
+        target
+            .style('stroke-opacity', d => this._isGraphEdgeVisible(d) ? 0.6 : 0)
+            .style('stroke-width', d => this._isGraphEdgeVisible(d) ? 1.5 : 0);
+    }
+
+    /**
+     * Fade relationship edges in place without modifying graphData or restarting
+     * any 2D/3D/ring layout simulation.
+     *
+     * Adapted from second-brain-os (MIT License) by undefined-ui (`retarget()`).
+     */
+    applyGraphEdgeFilter() {
+        this._syncEdgeFilterButtons();
+        this._updateFullscreenGraphCount();
+        if (this._graphFocusedNode) {
+            const focusSlot = Boolean(this._graphFocusFullscreen);
+            this.setGraphFocus(this._graphFocusedNode, focusSlot);
+            const otherSlot = !focusSlot;
+            this._refresh3DGraphLinks(otherSlot ? '_fs' : '_main');
+            this._apply2DEdgeFilterState(otherSlot, true);
+            return;
+        }
+        this._refresh3DGraphLinks('_main');
+        this._refresh3DGraphLinks('_fs');
+        this._apply2DEdgeFilterState(false, true);
+        this._apply2DEdgeFilterState(true, true);
+    }
+
+    _formatGraphEdgeCount(count) {
+        const key = count === 1 ? 'analytics.edgeCountSingle' : 'analytics.edgeCount';
+        const fallback = count === 1 ? '{count} edge' : '{count} edges';
+        return this.t(key, fallback, { count });
+    }
+
+    _buildEdgeFilterButton(rel, edgeColors, isAll) {
+        const hidden = this.hiddenGraphEdgeTypes || new Set();
+        const active = isAll ? hidden.size === 0 : !hidden.has(rel);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'graph-type-filter graph-edge-filter'
+            + (isAll ? ' graph-edge-filter-all' : '')
+            + (active ? ' active' : '');
+        btn.dataset.rel = isAll ? 'all' : rel;
+        btn.setAttribute('aria-pressed', String(active));
+
+        if (isAll) {
+            btn.title = this.t('analytics.edgeFilterAllTip', 'Show all relationship types');
+            btn.dataset.i18nTitle = 'analytics.edgeFilterAllTip';
+            const label = document.createElement('span');
+            label.dataset.i18n = 'analytics.edgeFilterAll';
+            label.textContent = this.t('analytics.edgeFilterAll', 'All');
+            btn.appendChild(label);
+            btn.addEventListener('click', () => this.resetGraphEdgeFilter());
+        } else {
+            const swatch = document.createElement('span');
+            swatch.className = `legend-line edge-${rel}`;
+            swatch.style.background = edgeColors[rel] || edgeColors.related;
+            btn.appendChild(swatch);
+            const label = document.createElement('span');
+            const labelKey = rel === 'related'
+                ? 'analytics.edgeFilterRelated' : `analytics.${rel}`;
+            label.dataset.i18n = labelKey;
+            label.textContent = this.t(labelKey, rel === 'related' ? 'Related / other' : rel);
+            btn.appendChild(label);
+            btn.addEventListener('click', (e) => {
+                if (e && (e.shiftKey || e.altKey)) {
+                    this.soloGraphEdgeFilter(rel);
+                    return;
+                }
+                this.toggleGraphEdgeFilter(rel);
+            });
+            btn.addEventListener('dblclick', (e) => {
+                if (e && typeof e.preventDefault === 'function') e.preventDefault();
+                this.soloGraphEdgeFilter(rel);
+            });
+        }
+
+        const badge = document.createElement('span');
+        badge.className = 'graph-edge-count';
+        badge.textContent = '0';
+        btn.appendChild(badge);
+        btn.addEventListener('mouseenter', () => this._showPillTip(btn));
+        btn.addEventListener('mouseleave', () => this._hidePillTip());
+        return btn;
+    }
+
+    /**
+     * Render the relationship-type filter pill row in both normal and fullscreen
+     * graph views, keeping counts and active state synchronized.
+     */
+    _renderEdgeFilterPills(filteredEdges) {
+        if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
+        const edgeColors = this._graphEdgeColors();
+        const rels = this._graphRelationshipTypes();
+        const build = (container) => {
+            if (!container) return;
+            container.innerHTML = '';
+            container.appendChild(this._buildEdgeFilterButton('all', edgeColors, true));
+            rels.forEach(rel => {
+                container.appendChild(this._buildEdgeFilterButton(rel, edgeColors, false));
+            });
+        };
+        build(document.getElementById('graphEdgeFilterBar'));
+        build(document.getElementById('graphFullscreenEdgeFilterBar'));
+        this._updateEdgeFilterCounts(filteredEdges);
+    }
+
+    _edgeFilterButtons() {
+        const buttons = [];
+        ['graphEdgeFilterBar', 'graphFullscreenEdgeFilterBar'].forEach(id => {
+            const bar = document.getElementById(id);
+            if (bar && typeof bar.querySelectorAll === 'function') {
+                bar.querySelectorAll('.graph-edge-filter').forEach(btn => buttons.push(btn));
+            }
+        });
+        return buttons;
+    }
+
+    _syncEdgeFilterButtons() {
+        const hidden = this.hiddenGraphEdgeTypes || new Set();
+        this._edgeFilterButtons().forEach(btn => {
+            const rel = btn && btn.dataset && btn.dataset.rel;
+            if (!rel) return;
+            const active = rel === 'all' ? hidden.size === 0 : !hidden.has(rel);
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+        });
+    }
+
+    _updateEdgeFilterCounts(filteredEdges) {
+        const edges = Array.isArray(filteredEdges)
+            ? filteredEdges
+            : (this.currentGraphData ? this._filterGraphData(this.currentGraphData).edges : []);
+        const counts = new Map();
+        edges.forEach(edge => {
+            const rel = this._graphEdgeType(edge);
+            counts.set(rel, (counts.get(rel) || 0) + 1);
+        });
+        this._edgeFilterButtons().forEach(btn => {
+            const rel = btn && btn.dataset && btn.dataset.rel;
+            if (!rel) return;
+            const count = rel === 'all' ? edges.length : (counts.get(rel) || 0);
+            btn.dataset.count = String(count);
+            const badge = btn.querySelector('.graph-edge-count');
+            if (badge) badge.textContent = String(count);
+        });
+    }
+
+    /**
+     * Toggle a relationship type and synchronize both graph views in place.
+     * @param {string} rel Relationship type represented by the clicked pill.
+     */
+    toggleGraphEdgeFilter(rel) {
+        if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
+        if (this.hiddenGraphEdgeTypes.has(rel)) this.hiddenGraphEdgeTypes.delete(rel);
+        else this.hiddenGraphEdgeTypes.add(rel);
+        this._saveHiddenGraphEdgeTypes();
+        this.applyGraphEdgeFilter();
+    }
+
+    /** Show only one relationship type; All restores the other types. */
+    soloGraphEdgeFilter(rel) {
+        const all = this._graphRelationshipTypes();
+        if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
+        this.hiddenGraphEdgeTypes.clear();
+        all.forEach(other => {
+            if (other !== rel) this.hiddenGraphEdgeTypes.add(other);
+        });
+        this._saveHiddenGraphEdgeTypes();
+        this.applyGraphEdgeFilter();
+    }
+
+    /** Show all relationship types and synchronize both graph views in place. */
+    resetGraphEdgeFilter() {
+        if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
+        this.hiddenGraphEdgeTypes.clear();
+        this._saveHiddenGraphEdgeTypes();
+        this.applyGraphEdgeFilter();
+    }
+
+    /**
      * Instant, always-on-top count tooltip for a filter pill. Uses a single
      * position:fixed element reparented into the active fullscreen element (or
      * body) so it escapes the filter bar's stacking context and is visible in
@@ -8497,7 +8791,9 @@ class MemoryDashboard {
             document.body.appendChild(this._pillTip);
         }
         const tip = this._pillTip;
-        tip.textContent = btn.dataset.count || '';
+        tip.textContent = btn.dataset.rel
+            ? this._formatGraphEdgeCount(Number(btn.dataset.count) || 0)
+            : (btn.dataset.count || '');
         const host = document.fullscreenElement || document.body;
         if (tip.parentNode !== host) host.appendChild(tip);
         const r = btn.getBoundingClientRect();
@@ -8661,6 +8957,7 @@ class MemoryDashboard {
     setGraphFocus(node, isFullscreen) {
         if (!node) return;
         this._graphFocusedNode = node;
+        this._graphFocusFullscreen = Boolean(isFullscreen);
         const slot = isFullscreen ? '_fs' : '_main';
         const graph3d = this['graph3d' + slot];
         const linkEndId = (end) => (end && end.id !== undefined) ? end.id : end;
@@ -8678,6 +8975,7 @@ class MemoryDashboard {
         const nodesById = new Map((nodes || []).map(n => [n.id, n]));
 
         (links || []).forEach(l => {
+            if (!this._isGraphEdgeVisible(l)) return;
             const sId = linkEndId(l.source);
             const tId = linkEndId(l.target);
             const rel = l.relationship_type || 'related';
@@ -8930,14 +9228,17 @@ class MemoryDashboard {
             .style('opacity', d => (focusSet.has(d.id) ? 1.0 : 0.12));
 
         svg.selectAll('.graph-link')
+            .style('pointer-events', d => this._isGraphEdgeVisible(d) ? null : 'none')
             .transition().duration(200)
             .style('stroke-opacity', d => {
+                if (!this._isGraphEdgeVisible(d)) return 0;
                 const s = linkEndId(d.source), t = linkEndId(d.target);
                 if (s === node.id || t === node.id) return 0.55;
                 if (focusSet.has(s) && focusSet.has(t)) return 0.16;
                 return 0.025;
             })
             .style('stroke-width', d => {
+                if (!this._isGraphEdgeVisible(d)) return 0;
                 const s = linkEndId(d.source), t = linkEndId(d.target);
                 if (s === node.id || t === node.id) return 2.5;
                 if (focusSet.has(s) && focusSet.has(t)) return 1.2;
@@ -8962,9 +9263,10 @@ class MemoryDashboard {
             .style('opacity', 1.0);
 
         svg.selectAll('.graph-link')
+            .style('pointer-events', d => this._isGraphEdgeVisible(d) ? null : 'none')
             .transition().duration(200)
-            .style('stroke-opacity', 0.6)
-            .style('stroke-width', 1.5);
+            .style('stroke-opacity', d => this._isGraphEdgeVisible(d) ? 0.6 : 0)
+            .style('stroke-width', d => this._isGraphEdgeVisible(d) ? 1.5 : 0);
     }
 
     /**
@@ -9140,6 +9442,7 @@ class MemoryDashboard {
         modal.style.display = 'flex';
         this._graphFullscreenOpen = true;
         this._renderTypeFilterPills();
+        this._renderEdgeFilterPills();
         this._updateRotateButton();
 
         // Request real OS-level fullscreen (falls back to the overlay if denied)
@@ -9170,7 +9473,7 @@ class MemoryDashboard {
         // Show node count (deduped, matching what is actually drawn)
         if (this.currentGraphData) {
             const shown = this._filterGraphData(this.currentGraphData);
-            nodeCount.textContent = `${shown.nodes.length} nodes, ${shown.edges.length} edges`;
+            this._updateFullscreenGraphCount(shown);
             this.renderGraphVisualizationInContainer(container, this.currentGraphData, w, h, true);
         }
 
