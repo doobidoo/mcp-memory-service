@@ -8738,6 +8738,10 @@ class MemoryDashboard {
         });
     }
 
+    /**
+     * Toggle a relationship type and synchronize both graph views in place.
+     * @param {string} rel Relationship type represented by the clicked pill.
+     */
     toggleGraphEdgeFilter(rel) {
         if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
         if (this.hiddenGraphEdgeTypes.has(rel)) this.hiddenGraphEdgeTypes.delete(rel);
@@ -8758,6 +8762,7 @@ class MemoryDashboard {
         this.applyGraphEdgeFilter();
     }
 
+    /** Show all relationship types and synchronize both graph views in place. */
     resetGraphEdgeFilter() {
         if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
         this.hiddenGraphEdgeTypes.clear();
