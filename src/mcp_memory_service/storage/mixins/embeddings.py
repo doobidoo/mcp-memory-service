@@ -439,16 +439,15 @@ class EmbeddingsMixin:
     async def _initialize_database_embedding_model(self) -> None:
         await self._initialize_embedding_model()
         if not isinstance(self.embedding_model, _HashEmbeddingModel):
-            await self._run_in_thread(self._clear_empty_hash_fallback_marker)
+            await self._run_in_thread(self._clear_hash_fallback_marker)
 
-    def _clear_empty_hash_fallback_marker(self) -> None:
+    def _clear_hash_fallback_marker(self) -> None:
+        # Once a model can write, even a populated database with matching
+        # dimensions can no longer be assumed to contain only hash vectors.
         if not self._has_hash_fallback_marker():
             return
         with self.conn:
-            if not self.conn.in_transaction:
-                self.conn.execute("BEGIN IMMEDIATE")
-            if self._count_existing_rows() == (0, 0):
-                self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+            self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
 
     def _hash_fallback_allowed(self) -> bool:
         """Decide whether writing hash pseudo-vectors into this database is safe.

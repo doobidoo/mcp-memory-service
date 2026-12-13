@@ -24,6 +24,7 @@ import sqlite3
 import shutil
 import tempfile
 
+import numpy as np
 import pytest
 import pytest_asyncio
 
@@ -189,6 +190,60 @@ async def test_model_backend_clears_marker_on_empty_db(monkeypatch, temp_db_path
         ).fetchone()
     finally:
         await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_model_write_blocks_hash_fallback_after_restart(monkeypatch, temp_db_path):
+    """Hash -> same-dimension model -> hash must refuse the last startup."""
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+
+    async def store_one(storage, content):
+        await storage.initialize()
+        ok, message = await storage.store(
+            Memory(content=content, content_hash=generate_content_hash(content))
+        )
+        assert ok, message
+
+    first = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await store_one(first, "hash memory")
+        assert isinstance(first.embedding_model, _HashEmbeddingModel)
+        assert first.conn.execute(
+            "SELECT 1 FROM metadata WHERE key = 'hash_fallback' AND value = '1'"
+        ).fetchone()
+    finally:
+        await first.close()
+
+    vector = np.zeros(384, dtype=np.float32)
+    vector[0] = 1.0
+
+    class FixedModel:
+        def encode(self, texts, **kwargs):
+            return np.tile(vector, (len(texts), 1))
+
+    second = SqliteVecMemoryStorage(temp_db_path)
+    name = second.embedding_model_name
+    monkeypatch.setattr(embeddings_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+    monkeypatch.setitem(embeddings_mod._MODEL_CACHE, name, FixedModel())
+    monkeypatch.setitem(embeddings_mod._DIMENSION_CACHE, name, len(vector))
+    try:
+        await store_one(second, "model memory")
+        rows = second.conn.execute(
+            "SELECT content_embedding FROM memory_embeddings"
+        ).fetchall()
+        assert len(rows) == 2
+        assert vector.tobytes() in [row[0] for row in rows]
+    finally:
+        await second.close()
+
+    _disable_ml_backends(monkeypatch)
+    third = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        with pytest.raises(RuntimeError, match="refusing to write hash pseudo-vectors"):
+            await third.initialize()
+    finally:
+        await third.close()
 
 
 @pytest.mark.asyncio
