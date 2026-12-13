@@ -76,3 +76,43 @@ async def test_markdown_whose_sections_are_all_too_short_is_not_dropped(tmp_path
     chunks = [chunk async for chunk in TextLoader().extract_chunks(note)]
 
     assert [chunk.content for chunk in chunks] == [SHORT_SECTIONS]
+
+
+# Rebuilding dropped pieces must still respect chunk_size: a document that is
+# longer than one chunk cannot come back as a single chunk that exceeds it.
+
+TIGHT_STRATEGY = ChunkingStrategy(chunk_size=100, min_chunk_size=60, chunk_overlap=0)
+
+
+def test_dropped_paragraphs_come_back_as_bounded_chunks():
+    chunker = TextChunker(TIGHT_STRATEGY)
+    paragraphs = ["A" * 55, "B" * 55, "C" * 55]
+    document = "\n\n".join(paragraphs)
+
+    assert len(document) > TIGHT_STRATEGY.chunk_size
+    chunks = chunker.chunk_text(document)
+
+    assert [text for text, _ in chunks] == paragraphs
+    assert all(len(text) <= TIGHT_STRATEGY.chunk_size for text, _ in chunks)
+    assert chunks[0][1]["total_chunks"] == 3
+
+
+def test_dropped_pieces_are_packed_up_to_the_chunk_size():
+    chunker = TextChunker(TIGHT_STRATEGY)
+    paragraphs = [f"{index:02d}" + "x" * 53 for index in range(12)]
+    document = "\n\n".join(paragraphs)
+
+    chunks = [text for text, _ in chunker.chunk_text(document)]
+
+    assert len(chunks) == len(paragraphs)
+    assert all(len(text) <= TIGHT_STRATEGY.chunk_size for text in chunks)
+    assert all(text.strip() for text in chunks)
+    assert "\n\n".join(chunks) == document
+
+
+def test_short_document_that_fits_in_one_chunk_is_not_split():
+    chunker = TextChunker(TIGHT_STRATEGY)
+    document = "\n\n".join(["A" * 30, "B" * 30])
+
+    assert len(document) <= TIGHT_STRATEGY.chunk_size
+    assert [text for text, _ in chunker.chunk_text(document)] == [document]

@@ -97,10 +97,12 @@ class TextChunker:
         # A non-blank document can still produce nothing when every piece the
         # splitter sees is below min_chunk_size: a short heading with short
         # sections is the usual case. Reporting a successful ingest while
-        # storing nothing loses the text, so keep the whole document as one
-        # chunk instead of dropping it.
+        # storing nothing loses the text, so rebuild the chunks from the
+        # document instead of dropping it. The rebuilt chunks still honour
+        # chunk_size: a long document must not arrive as one oversized chunk
+        # that no reader can split again.
         if not chunks:
-            chunks = [stripped]
+            chunks = self._recover_dropped_units(stripped)
         
         # Add metadata to each chunk
         result = []
@@ -244,6 +246,106 @@ class TextChunker:
         
         return chunks
     
+    def _recover_dropped_units(self, text: str) -> List[str]:
+        """
+        Rebuild chunks for a document whose split pieces were all dropped.
+
+        min_chunk_size filters the pieces a splitter produces during normal
+        splitting. It must not remove text from a document that was already
+        accepted for ingestion, so the pieces are packed again without that
+        filter. A document that already fits in one chunk stays whole, and a
+        longer one is packed up to chunk_size so no chunk exceeds the limit.
+
+        Args:
+            text: Non-blank document text
+
+        Returns:
+            List of non-empty chunks, each at most chunk_size characters
+        """
+        if len(text) <= self.strategy.chunk_size:
+            return [text]
+
+        if self.strategy.respect_paragraph_boundaries:
+            units = self.paragraph_separator.split(text)
+            joiner = "\n\n"
+        elif self.strategy.respect_sentence_boundaries:
+            units = self.sentence_endings.split(text)
+            joiner = " "
+        else:
+            return self._split_into_windows(text)
+
+        chunks: List[str] = []
+        current = ""
+
+        for unit in units:
+            unit = unit.strip()
+            if not unit:
+                continue
+
+            # A single unit larger than the limit cannot be packed, so it is
+            # split on its own rather than becoming one oversized chunk.
+            if len(unit) > self.strategy.chunk_size:
+                if current:
+                    chunks.append(current)
+                    current = ""
+                chunks.extend(self._split_into_windows(unit))
+                continue
+
+            candidate = unit if not current else current + joiner + unit
+            if len(candidate) > self.strategy.chunk_size:
+                chunks.append(current)
+                current = unit
+            else:
+                current = candidate
+
+        if current:
+            chunks.append(current)
+
+        return chunks or [text]
+
+    def _split_into_windows(self, text: str) -> List[str]:
+        """
+        Split text into chunks of at most chunk_size without dropping a piece.
+
+        Only used for text that has already been accepted for ingestion, so
+        min_chunk_size is not applied here: a short tail is part of the
+        document and has to be stored.
+
+        Args:
+            text: Text to split
+
+        Returns:
+            List of non-empty chunks, each at most chunk_size characters
+        """
+        step = max(1, self.strategy.chunk_size)
+        overlap = max(0, min(self.strategy.chunk_overlap, step - 1))
+        chunks: List[str] = []
+        start = 0
+        length = len(text)
+
+        while start < length:
+            end = min(start + step, length)
+
+            # Prefer a word boundary, but never at the cost of an empty chunk.
+            if end < length:
+                for i in range(end, max(start + 1, end - 100), -1):
+                    if text[i - 1].isspace():
+                        end = i - 1
+                        break
+                if end <= start:
+                    end = min(start + step, length)
+
+            piece = text[start:end].strip()
+            if piece:
+                chunks.append(piece)
+
+            if end >= length:
+                break
+
+            start = max(start + 1, end - overlap)
+
+        return chunks or [text]
+
     def _get_overlap_text(self, text: str) -> str:
         """
         Get overlap text from the end of a chunk.
