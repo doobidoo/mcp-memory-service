@@ -362,7 +362,7 @@ class MigrationsMixin:
 
                     await self._run_in_thread(self._ensure_fts5_initialized)
 
-                    await self._initialize_database_embedding_model()
+                    await self._initialize_embedding_model()
                     # Guard (#143): fail loudly if the loaded model's dimension does not
                     # match the existing vec0 table. Without this, the mismatch first
                     # surfaces as a hard INSERT error far from its cause (it reads as data
@@ -383,6 +383,7 @@ class MigrationsMixin:
                         if strict_dimension_check:
                             raise RuntimeError(mismatch_msg)
                         logger.warning("%s (continuing: strict dimension check disabled)", mismatch_msg)
+                    await self._revoke_hash_fallback_for_model()
                     self._initialized = True
                     logger.info("SQLite-vec storage initialized successfully (existing database) with embedding dimension: %s", self.embedding_dimension)
                     return
@@ -452,7 +453,7 @@ class MigrationsMixin:
             except Exception as e:
                 logger.warning("Migration check for deleted_at (non-fatal): %s", _sanitize_log_value(e))
 
-            await self._initialize_database_embedding_model()
+            await self._initialize_embedding_model()
 
             try:
                 def _check_distance_migration():
@@ -537,6 +538,7 @@ class MigrationsMixin:
             if hasattr(self, '_seed_last_hlc_on_first_boot'):
                 await self._run_in_thread(self._seed_last_hlc_on_first_boot, self.conn)
 
+            await self._revoke_hash_fallback_for_model()
             self._initialized = True
 
             logger.info("SQLite-vec storage initialized successfully with embedding dimension: %s", self.embedding_dimension)

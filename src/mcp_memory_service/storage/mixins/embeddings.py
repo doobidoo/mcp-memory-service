@@ -436,8 +436,8 @@ class EmbeddingsMixin:
             "SELECT 1 FROM metadata WHERE key = 'hash_fallback' AND value = '1'"
         ).fetchone() is not None
 
-    async def _initialize_database_embedding_model(self) -> None:
-        await self._initialize_embedding_model()
+    async def _revoke_hash_fallback_for_model(self) -> None:
+        """Revoke only after startup checks pass so a rejected model leaves the marker intact."""
         if not isinstance(self.embedding_model, _HashEmbeddingModel):
             await self._run_in_thread(self._clear_hash_fallback_marker)
 

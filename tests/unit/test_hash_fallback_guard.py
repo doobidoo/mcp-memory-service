@@ -193,6 +193,46 @@ async def test_model_backend_clears_marker_on_empty_db(monkeypatch, temp_db_path
 
 
 @pytest.mark.asyncio
+async def test_failed_model_startup_preserves_hash_fallback(monkeypatch, temp_db_path):
+    """A rejected 768-dim model must leave the 384-dim hash database reopenable."""
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    content = "recover this memory after failed startup"
+    first = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await first.initialize()
+        ok, message = await first.store(
+            Memory(
+                content=content, content_hash=generate_content_hash(content), tags=["probe"]
+            )
+        )
+        assert ok, message
+    finally:
+        await first.close()
+
+    with monkeypatch.context() as model:
+        second = SqliteVecMemoryStorage(temp_db_path)
+        name = second.embedding_model_name
+        model.setattr(embeddings_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+        model.setitem(embeddings_mod._MODEL_CACHE, name, object())
+        model.setitem(embeddings_mod._DIMENSION_CACHE, name, 768)
+        try:
+            with pytest.raises(RuntimeError, match="Embedding dimension mismatch"):
+                await second.initialize()
+        finally:
+            await second.close()
+
+    third = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await third.initialize()
+        assert isinstance(third.embedding_model, _HashEmbeddingModel)
+        results = await third.search_by_tags(["probe"])
+        assert [memory.content for memory in results] == [content]
+    finally:
+        await third.close()
+
+
+@pytest.mark.asyncio
 async def test_model_write_blocks_hash_fallback_after_restart(monkeypatch, temp_db_path):
     """Hash -> same-dimension model -> hash must refuse the last startup."""
     _disable_ml_backends(monkeypatch)
