@@ -32,6 +32,15 @@ GRAPH_STRINGS = {
     "analytics.legendTip": "Show / hide legend",
     "analytics.legend": "Legend",
     "analytics.typeFilterTip": "Click a type to show/hide its nodes",
+    "analytics.filterByRelationship": "Filter by relationship:",
+    "analytics.edgeFilterTip": (
+        "Click a relationship to show/hide its edges; "
+        "Shift-click or double-click to show only one"
+    ),
+    "analytics.edgeFilterAll": "All",
+    "analytics.edgeFilterAllTip": "Show all relationship types",
+    "analytics.edgeCount": "{count} edges",
+    "analytics.edgeCountSingle": "{count} edge",
     "analytics.graphNodeHint": "Click node to view full memory",
     "analytics.graphRingHint": "Click to center; double-click for details",
     "analytics.noConnectedMemories": "No connected memories found. Try lowering the minimum connections filter.",
@@ -47,6 +56,8 @@ HTML_SITES = [
     ("data-i18n", "analytics.rotatePause", 2),
     ("data-i18n-title", "analytics.fullscreenTip", 1),
     ("data-i18n-title", "analytics.typeFilterTip", 2),
+    ("data-i18n", "analytics.filterByRelationship", 1),
+    ("data-i18n-title", "analytics.edgeFilterTip", 2),
     ("data-i18n-title", "analytics.fullscreenRotateTip", 1),
     ("data-i18n-title", "analytics.legendTip", 1),
     ("data-i18n-title", "analytics.exitFullscreenTip", 1),

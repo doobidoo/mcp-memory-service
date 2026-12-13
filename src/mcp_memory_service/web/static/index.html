@@ -930,6 +930,10 @@
                                             <span class="graph-filter-label" data-i18n="analytics.filterByType">Filter by type:</span>
                                             <div id="graphTypeFilterBar" class="graph-type-pills" title="Click a type to show/hide its nodes" data-i18n-title="analytics.typeFilterTip"></div>
                                         </div>
+                                        <div class="graph-filter-bar">
+                                            <span class="graph-filter-label" data-i18n="analytics.filterByRelationship">Filter by relationship:</span>
+                                            <div id="graphEdgeFilterBar" class="graph-type-pills graph-edge-pills" title="Click a relationship to show/hide its edges; Shift-click or double-click to show only one" data-i18n-title="analytics.edgeFilterTip"></div>
+                                        </div>
                                         <div id="graphVisualizationContainer" class="graph-container">
                                             <div class="loading-spinner"></div>
                                             <p data-i18n="analytics.loadingGraph">Loading graph...</p>
@@ -1281,6 +1285,7 @@
                     </div>
                 </div>
                 <div id="graphFullscreenFilterBar" class="graph-type-pills graph-fullscreen-filters" title="Click a type to show/hide its nodes" data-i18n-title="analytics.typeFilterTip"></div>
+                <div id="graphFullscreenEdgeFilterBar" class="graph-type-pills graph-edge-pills graph-fullscreen-filters" title="Click a relationship to show/hide its edges; Shift-click or double-click to show only one" data-i18n-title="analytics.edgeFilterTip"></div>
                 <div id="graphFullscreenContainer"></div>
                 <div id="graphFullscreenLegend" class="graph-legend graph-legend-overlay"></div>
             </div>
