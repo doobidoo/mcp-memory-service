@@ -80,29 +80,7 @@ class TextChunker:
             return []
         
         metadata = metadata or {}
-        
-        # min_chunk_size governs chunks produced by splitting, not a whole
-        # document that is shorter than it: returning [] made ingestion of a
-        # short file report success while storing nothing.
-        if len(stripped) < self.strategy.min_chunk_size:
-            chunks = [stripped]
-        # Try different chunking strategies in order of preference
-        elif self.strategy.respect_paragraph_boundaries:
-            chunks = self._chunk_by_paragraphs(text)
-        elif self.strategy.respect_sentence_boundaries:
-            chunks = self._chunk_by_sentences(text)
-        else:
-            chunks = self._chunk_by_characters(text)
-
-        # A non-blank document can still produce nothing when every piece the
-        # splitter sees is below min_chunk_size: a short heading with short
-        # sections is the usual case. Reporting a successful ingest while
-        # storing nothing loses the text, so rebuild the chunks from the
-        # document instead of dropping it. The rebuilt chunks still honour
-        # chunk_size: a long document must not arrive as one oversized chunk
-        # that no reader can split again.
-        if not chunks:
-            chunks = self._recover_dropped_units(stripped)
+        chunks = self._split_document(text, stripped)
         
         # Add metadata to each chunk
         result = []
@@ -119,6 +97,42 @@ class TextChunker:
         logger.debug("Created %d chunks from %d characters", len(chunks), len(text))
         return result
     
+    def _split_document(self, text: str, stripped: str) -> List[str]:
+        """
+        Split an accepted document with the configured strategy.
+
+        min_chunk_size governs chunks produced by splitting, not a whole
+        document that is shorter than it: returning [] made ingestion of a
+        short file report success while storing nothing. A document below
+        min_chunk_size but above chunk_size still has to respect chunk_size,
+        so it goes through the same bounded rebuild as the dropped pieces.
+
+        A non-blank document can also produce nothing when every piece the
+        splitter sees is below min_chunk_size: a short heading with short
+        sections is the usual case. Reporting a successful ingest while
+        storing nothing loses the text, so the chunks are rebuilt from the
+        document instead. The rebuilt chunks still honour chunk_size: a long
+        document must not arrive as one oversized chunk that no reader can
+        split again.
+
+        Args:
+            text: Text content to chunk, as given by the caller
+            stripped: The same text with surrounding whitespace removed
+
+        Returns:
+            List of non-empty chunks, never empty
+        """
+        if len(stripped) < self.strategy.min_chunk_size:
+            return self._recover_dropped_units(stripped)
+        if self.strategy.respect_paragraph_boundaries:
+            chunks = self._chunk_by_paragraphs(text)
+        elif self.strategy.respect_sentence_boundaries:
+            chunks = self._chunk_by_sentences(text)
+        else:
+            chunks = self._chunk_by_characters(text)
+
+        return chunks or self._recover_dropped_units(stripped)
+
     def _chunk_by_paragraphs(self, text: str) -> List[str]:
         """
         Chunk text by paragraph boundaries, respecting size limits.
@@ -265,43 +279,82 @@ class TextChunker:
         if len(text) <= self.strategy.chunk_size:
             return [text]
 
-        if self.strategy.respect_paragraph_boundaries:
-            units = self.paragraph_separator.split(text)
-            joiner = "\n\n"
-        elif self.strategy.respect_sentence_boundaries:
-            units = self.sentence_endings.split(text)
-            joiner = " "
-        else:
+        units, joiner = self._document_units(text)
+        if units is None:
             return self._split_into_windows(text)
 
+        return self._pack_units(units, joiner) or [text]
+
+    def _document_units(self, text: str) -> Tuple[List[str] | None, str]:
+        """
+        Split the text at the boundary its strategy cares about.
+
+        Args:
+            text: Non-blank document text
+
+        Returns:
+            The pieces and the text that joins them, or None for the character
+            strategy, which has no boundary and is split into fixed windows
+        """
+        if self.strategy.respect_paragraph_boundaries:
+            return self.paragraph_separator.split(text), "\n\n"
+        if self.strategy.respect_sentence_boundaries:
+            return self.sentence_endings.split(text), " "
+        return None, ""
+
+    def _pack_units(self, units: List[str], joiner: str) -> List[str]:
+        """
+        Pack units into chunks of at most chunk_size, dropping none.
+
+        Args:
+            units: Text pieces in document order
+            joiner: Text that separated the pieces in the document
+
+        Returns:
+            List of non-empty chunks, each at most chunk_size characters
+        """
         chunks: List[str] = []
         current = ""
-
         for unit in units:
-            unit = unit.strip()
-            if not unit:
-                continue
-
-            # A single unit larger than the limit cannot be packed, so it is
-            # split on its own rather than becoming one oversized chunk.
-            if len(unit) > self.strategy.chunk_size:
-                if current:
-                    chunks.append(current)
-                    current = ""
-                chunks.extend(self._split_into_windows(unit))
-                continue
-
-            candidate = unit if not current else current + joiner + unit
-            if len(candidate) > self.strategy.chunk_size:
-                chunks.append(current)
-                current = unit
-            else:
-                current = candidate
-
+            current = self._pack_unit(chunks, current, unit, joiner)
         if current:
             chunks.append(current)
+        return chunks
 
-        return chunks or [text]
+    def _pack_unit(
+        self, chunks: List[str], current: str, unit: str, joiner: str
+    ) -> str:
+        """
+        Add one unit and return the chunk left open for the next unit.
+
+        Args:
+            chunks: Chunks that were already closed
+            current: Chunk still open, may be empty
+            unit: Piece to add, may be empty
+            joiner: Text that separated this piece from the previous one
+
+        Returns:
+            The chunk left open after adding this unit
+        """
+        unit = unit.strip()
+        if not unit:
+            return current
+
+        # A single unit larger than the limit cannot be packed, so it is split
+        # on its own rather than becoming one oversized chunk.
+        if len(unit) > self.strategy.chunk_size:
+            if current:
+                chunks.append(current)
+            chunks.extend(self._split_into_windows(unit))
+            return ""
+
+        if not current:
+            return unit
+        if len(current) + len(joiner) + len(unit) <= self.strategy.chunk_size:
+            return current + joiner + unit
+
+        chunks.append(current)
+        return unit
 
     def _split_into_windows(self, text: str) -> List[str]:
         """
@@ -324,16 +377,7 @@ class TextChunker:
         length = len(text)
 
         while start < length:
-            end = min(start + step, length)
-
-            # Prefer a word boundary, but never at the cost of an empty chunk.
-            if end < length:
-                for i in range(end, max(start + 1, end - 100), -1):
-                    if text[i - 1].isspace():
-                        end = i - 1
-                        break
-                if end <= start:
-                    end = min(start + step, length)
+            end = self._window_end(text, start, step)
 
             piece = text[start:end].strip()
             if piece:
@@ -345,6 +389,29 @@ class TextChunker:
             start = max(start + 1, end - overlap)
 
         return chunks or [text]
+
+    def _window_end(self, text: str, start: int, step: int) -> int:
+        """
+        End offset of the window that begins at start, trimmed to a word.
+
+        Args:
+            text: Text being split
+            start: Offset the window begins at
+            step: Maximum window length
+
+        Returns:
+            Offset the window ends at, always greater than start
+        """
+        length = len(text)
+        end = min(start + step, length)
+
+        # Prefer a word boundary, but never at the cost of an empty chunk.
+        if end < length:
+            for index in range(end, max(start + 1, end - 100), -1):
+                if text[index - 1].isspace():
+                    return max(index - 1, start + 1)
+
+        return end
 
     def _get_overlap_text(self, text: str) -> str:
         """
