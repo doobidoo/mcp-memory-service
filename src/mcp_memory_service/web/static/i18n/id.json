@@ -1,4 +1,6 @@
 {
+  "analytics.temporalLinks": "Tautan waktu saja",
+  "analytics.temporalLinksTip": "Tampilkan hubungan umum yang hanya berdasarkan kedekatan waktu",
   "meta.title": "MCP Memory Service - Dasbor",
   "meta.language.code": "id",
   "meta.language.nativeName": "Bahasa Indonesia",

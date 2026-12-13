@@ -860,6 +860,9 @@ class MemoryDashboard {
         document.getElementById('graphLimitSelect')?.addEventListener('change', this.handleGraphRefresh.bind(this));
         document.getElementById('graphMinConnectionsSelect')?.addEventListener('change', this.handleGraphRefresh.bind(this));
         document.getElementById('graphDegreeSlider')?.addEventListener('input', this.handleGraphDegreeChange.bind(this));
+        document.querySelectorAll('[data-graph-temporal-links]').forEach(control => {
+            control.addEventListener('change', this.handleGraphTemporalChange.bind(this));
+        });
         document.getElementById('graphDimensionBtn')?.addEventListener('click', this.toggleGraphDimension.bind(this));
         document.querySelectorAll('[data-graph-layout]').forEach(button => {
             button.addEventListener('click', () => this.setGraphLayout(button.dataset.graphLayout));
@@ -8061,13 +8064,6 @@ class MemoryDashboard {
             relationship_type: e.relationship_type || 'related'
         }));
 
-        // Neighbor map for hover highlighting
-        const neighbors = new Map();
-        nodes.forEach(n => neighbors.set(n.id, new Set([n.id])));
-        links.forEach(l => {
-            neighbors.get(l.source)?.add(l.target);
-            neighbors.get(l.target)?.add(l.source);
-        });
         let highlightNode = null;
         const linkEndId = (end) => (end && end.id !== undefined) ? end.id : end;
 
@@ -8091,26 +8087,33 @@ class MemoryDashboard {
                     blending: THREE.AdditiveBlending,
                     transparent: true,
                     depthWrite: false,
-                    opacity: 0.75
+                    opacity: 0.6
                 });
                 const sprite = new THREE.Sprite(mat);
-                const s = 4 + Math.sqrt(node.connections || 1) * 2.5;
+                const s = 3 + Math.sqrt(node.connections || 1) * 1.5;
                 sprite.scale.set(s, s, 1);
                 node.__mat = mat;
                 node.__baseColor = baseHex;
                 return sprite;
             })
-            .linkColor(d => edgeColors[d.relationship_type] || edgeColors['related'])
-            .linkOpacity(d => {
+            // linkOpacity accepts a number, not an accessor. Per-link alpha
+            // belongs in linkColor; passing a function produces NaN opacity.
+            .linkOpacity(1)
+            .linkColor(d => {
+                const color = edgeColors[d.relationship_type] || edgeColors['related'];
+                let opacity = 0.12;
                 if (this._graphFocusedNode) {
                     const s = linkEndId(d.source);
                     const t = linkEndId(d.target);
                     const fId = this._graphFocusedNode.id;
-                    if (s === fId || t === fId) return 0.55;
-                    if (this._graphFocusNeighbors.has(s) && this._graphFocusNeighbors.has(t)) return 0.16;
-                    return 0.025;
+                    if (s === fId || t === fId) opacity = 0.55;
+                    else if (this._graphFocusNeighbors.has(s) && this._graphFocusNeighbors.has(t)) opacity = 0.12;
+                    else opacity = 0.015;
                 }
-                return 0.32;
+                const r = parseInt(color.slice(1, 3), 16);
+                const g = parseInt(color.slice(3, 5), 16);
+                const b = parseInt(color.slice(5, 7), 16);
+                return `rgba(${r},${g},${b},${opacity})`;
             })
             .linkCurvature(0.25)
             .linkWidth(d => {
@@ -8147,11 +8150,22 @@ class MemoryDashboard {
                 if (this._graphFocusedNode) {
                     return; // Retain focus opacities while focus mode is active
                 }
+                // Filters replace the renderer's data in place. Use the live
+                // nodes and edges so newly shown neighbours highlight too.
+                const liveData = Graph.graphData();
+                const nearIds = new Set(highlightNode ? [highlightNode] : []);
+                if (highlightNode) {
+                    liveData.links.forEach(link => {
+                        const s = linkEndId(link.source), t = linkEndId(link.target);
+                        if (s === highlightNode) nearIds.add(t);
+                        if (t === highlightNode) nearIds.add(s);
+                    });
+                }
                 // Dim non-neighbor sprites; relight neighbors
-                nodes.forEach(n => {
+                liveData.nodes.forEach(n => {
                     if (!n.__mat) return;
-                    const near = !highlightNode || neighbors.get(highlightNode)?.has(n.id);
-                    n.__mat.opacity = near ? 0.75 : 0.1;
+                    const near = !highlightNode || nearIds.has(n.id);
+                    n.__mat.opacity = near ? 0.6 : 0.1;
                     n.__mat.color.set(near ? n.__baseColor : '#223047');
                 });
                 Graph.linkWidth(Graph.linkWidth())
@@ -8248,6 +8262,7 @@ class MemoryDashboard {
         for (const e of (data.edges || [])) {
             const s = idOf(e.source), t = idOf(e.target);
             if (!ids.has(s) || !ids.has(t) || s === t) continue;
+            if (!this.showGraphTemporalLinks && this._isTemporalOnlyGraphEdge(e)) continue;
             const key = s < t ? `${s}|${t}` : `${t}|${s}`;
             if (seen.has(key)) continue;
             seen.add(key);
@@ -8289,6 +8304,31 @@ class MemoryDashboard {
             nodes: keptNodes,
             edges: edges.filter(e => keptIds.has(e.source) && keptIds.has(e.target))
         };
+    }
+
+    /** Identify generic links supported only by temporal proximity. */
+    _isTemporalOnlyGraphEdge(edge) {
+        // Preserve typed relationships even when their provenance is temporal.
+        if ((edge.relationship_type || 'related') !== 'related') return false;
+        let types = edge.connection_types;
+        if (typeof types === 'string') {
+            try {
+                types = JSON.parse(types);
+            } catch (_error) {
+                types = [types]; // Legacy rows can contain a bare type name.
+            }
+        }
+        return Array.isArray(types) && types.length > 0
+            && types.every(type => type === 'temporal_proximity');
+    }
+
+    /** Synchronize normal/fullscreen controls and apply the local edge filter. */
+    handleGraphTemporalChange(event) {
+        this.showGraphTemporalLinks = event.target.checked;
+        document.querySelectorAll('[data-graph-temporal-links]').forEach(control => {
+            control.checked = this.showGraphTemporalLinks;
+        });
+        this.applyGraphTypeFilter();
     }
 
     /**
@@ -8346,15 +8386,19 @@ class MemoryDashboard {
         if (!this.currentGraphData) return;
         this.clearGraphFocus(false);
         this.clearGraphFocus(true);
-        if (this.use3DGraph) {
-            const f = this._filterGraphData(this.currentGraphData);
-            const graphData = {
-                nodes: f.nodes.map(n => ({ ...n })),
-                links: f.edges.map(e => ({ source: e.source, target: e.target, relationship_type: e.relationship_type || 'related' }))
-            };
+        const f = this._filterGraphData(this.currentGraphData);
+        const nodeCount = document.getElementById('graphFullscreenNodeCount');
+        if (nodeCount) {
+            nodeCount.textContent = `${f.nodes.length} nodes, ${f.edges.length} edges`;
+        }
+        if (this.use3DGraph && this.graphLayout !== 'rings') {
             ['_main', '_fs'].forEach(slot => {
                 const g = this['graph3d' + slot];
-                if (g) g.graphData(graphData);
+                // Each force simulation mutates its own nodes and links.
+                if (g) g.graphData({
+                    nodes: f.nodes.map(n => ({ ...n })),
+                    links: f.edges.map(e => ({ source: e.source, target: e.target, relationship_type: e.relationship_type || 'related' }))
+                });
             });
         } else {
             this._renderCurrentGraphViews();
@@ -8541,9 +8585,8 @@ class MemoryDashboard {
         const Bloom = window.__UnrealBloomPass;
         const composer = typeof Graph.postProcessingComposer === 'function' ? Graph.postProcessingComposer() : null;
         if (Bloom && composer) {
-            // Gentle bloom — enough to make nodes glow without washing the
-            // scene into big white halos.
-            const bloom = new Bloom(new THREE.Vector2(width, height), 0.65, 0.8, 0.05);
+            // Keep faint links below the bloom threshold in dense graphs.
+            const bloom = new Bloom(new THREE.Vector2(width, height), 0.3, 0.5, 0.5);
             composer.addPass(bloom);
         }
     }
@@ -8667,7 +8710,7 @@ class MemoryDashboard {
                 n.__mat.opacity = isSelf ? 1.0 : (inFocus ? 0.85 : 0.12);
                 n.__mat.color.set(inFocus ? n.__baseColor : '#223047');
             });
-            graph3d.linkOpacity(graph3d.linkOpacity())
+            graph3d.linkColor(graph3d.linkColor())
                    .linkWidth(graph3d.linkWidth())
                    .linkDirectionalParticles(graph3d.linkDirectionalParticles());
         }
@@ -8702,10 +8745,10 @@ class MemoryDashboard {
                 const gData = graph3d.graphData();
                 (gData.nodes || []).forEach(n => {
                     if (!n.__mat) return;
-                    n.__mat.opacity = 0.75;
+                    n.__mat.opacity = 0.6;
                     n.__mat.color.set(n.__baseColor);
                 });
-                graph3d.linkOpacity(graph3d.linkOpacity())
+                graph3d.linkColor(graph3d.linkColor())
                        .linkWidth(graph3d.linkWidth())
                        .linkDirectionalParticles(graph3d.linkDirectionalParticles());
             }
