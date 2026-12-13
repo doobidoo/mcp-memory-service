@@ -397,6 +397,7 @@
   "analytics.edgeFilterTip": "Klik relasi untuk menampilkan atau menyembunyikan sisinya; Shift+klik atau klik dua kali untuk menampilkan satu saja",
   "analytics.edgeFilterAll": "Semua",
   "analytics.edgeFilterAllTip": "Tampilkan semua jenis relasi",
+  "analytics.edgeFilterRelated": "Terkait / lainnya",
   "analytics.edgeCount": "{count} sisi",
   "analytics.edgeCountSingle": "{count} sisi",
   "analytics.graphNodeHint": "Klik node untuk melihat memori lengkap",

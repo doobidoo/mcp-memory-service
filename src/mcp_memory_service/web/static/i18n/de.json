@@ -124,6 +124,7 @@
   "analytics.edgeFilterTip": "Beziehung anklicken, um ihre Kanten ein- oder auszublenden; Umschalttaste+Klick oder Doppelklick zeigt nur eine",
   "analytics.edgeFilterAll": "Alle",
   "analytics.edgeFilterAllTip": "Alle Beziehungstypen anzeigen",
+  "analytics.edgeFilterRelated": "Verwandt / andere",
   "analytics.edgeCount": "{count} Kanten",
   "analytics.edgeCountSingle": "{count} Kante",
   "analytics.graphNodeHint": "Knoten anklicken, um die ganze Erinnerung zu sehen",

@@ -398,6 +398,7 @@
   "analytics.edgeFilterTip": "点击关系以显示或隐藏对应的边；按住 Shift 点击或双击可仅显示该关系",
   "analytics.edgeFilterAll": "全部",
   "analytics.edgeFilterAllTip": "显示所有关系类型",
+  "analytics.edgeFilterRelated": "相关 / 其他",
   "analytics.edgeCount": "{count} 条边",
   "analytics.edgeCountSingle": "{count} 条边",
   "analytics.graphNodeHint": "点击节点查看完整记忆",

@@ -39,6 +39,7 @@ GRAPH_STRINGS = {
     ),
     "analytics.edgeFilterAll": "All",
     "analytics.edgeFilterAllTip": "Show all relationship types",
+    "analytics.edgeFilterRelated": "Related / other",
     "analytics.edgeCount": "{count} edges",
     "analytics.edgeCountSingle": "{count} edge",
     "analytics.graphNodeHint": "Click node to view full memory",

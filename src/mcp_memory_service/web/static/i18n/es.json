@@ -77,6 +77,7 @@
   "analytics.edgeFilterTip": "Haga clic en una relación para mostrar u ocultar sus enlaces; Mayús+clic o doble clic para mostrar solo una",
   "analytics.edgeFilterAll": "Todas",
   "analytics.edgeFilterAllTip": "Mostrar todos los tipos de relación",
+  "analytics.edgeFilterRelated": "Relacionadas / otras",
   "analytics.edgeCount": "{count} enlaces",
   "analytics.edgeCountSingle": "{count} enlace",
   "analytics.graphNodeHint": "Haga clic en un nodo para ver la memoria completa",

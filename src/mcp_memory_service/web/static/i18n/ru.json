@@ -397,6 +397,7 @@
   "analytics.edgeFilterTip": "Нажмите на связь, чтобы показать или скрыть её рёбра; Shift+клик или двойной клик покажет только её",
   "analytics.edgeFilterAll": "Все",
   "analytics.edgeFilterAllTip": "Показать все типы связей",
+  "analytics.edgeFilterRelated": "Связанные / другие",
   "analytics.edgeCount": "Рёбер: {count}",
   "analytics.edgeCountSingle": "{count} ребро",
   "analytics.graphNodeHint": "Нажмите на узел, чтобы просмотреть запись полностью",

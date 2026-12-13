@@ -397,6 +397,7 @@
   "analytics.edgeFilterTip": "किसी संबंध के किनारे दिखाने या छिपाने के लिए क्लिक करें; केवल एक दिखाने के लिए Shift+क्लिक या डबल-क्लिक करें",
   "analytics.edgeFilterAll": "सभी",
   "analytics.edgeFilterAllTip": "सभी संबंध प्रकार दिखाएँ",
+  "analytics.edgeFilterRelated": "संबंधित / अन्य",
   "analytics.edgeCount": "{count} किनारे",
   "analytics.edgeCountSingle": "{count} किनारा",
   "analytics.graphNodeHint": "पूरी मेमोरी देखने के लिए नोड पर क्लिक करें",

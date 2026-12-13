@@ -5,6 +5,10 @@
 
 console.log('⚡ app.js loading - TOP OF FILE');
 
+const GRAPH_RELATIONSHIP_TYPES = Object.freeze([
+    'causes', 'fixes', 'contradicts', 'supports', 'follows', 'related'
+]);
+
 class MemoryDashboard {
     // Delay between individual file uploads to avoid overwhelming the server (ms)
     static INDIVIDUAL_UPLOAD_DELAY = 500;
@@ -8499,11 +8503,10 @@ class MemoryDashboard {
     }
 
     /**
-     * Canonical graph relationship types and colors shared by pills, renderers,
-     * and focus HUD.
+     * Canonical relationship types represented by the filter pills.
      */
     _graphRelationshipTypes() {
-        return ['causes', 'fixes', 'contradicts', 'supports', 'follows', 'related'];
+        return GRAPH_RELATIONSHIP_TYPES;
     }
 
     _graphEdgeColors() {
@@ -8518,7 +8521,10 @@ class MemoryDashboard {
     }
 
     _graphEdgeType(edge) {
-        return (edge && edge.relationship_type) || 'related';
+        const rel = (edge && edge.relationship_type) || 'related';
+        // Ontology links such as shares_entity and derived_from share the
+        // Related / other pill, so every edge can be hidden or soloed.
+        return GRAPH_RELATIONSHIP_TYPES.includes(rel) ? rel : 'related';
     }
 
     /**
@@ -8651,8 +8657,10 @@ class MemoryDashboard {
             swatch.style.background = edgeColors[rel] || edgeColors.related;
             btn.appendChild(swatch);
             const label = document.createElement('span');
-            label.dataset.i18n = `analytics.${rel}`;
-            label.textContent = this.t(`analytics.${rel}`, rel);
+            const labelKey = rel === 'related'
+                ? 'analytics.edgeFilterRelated' : `analytics.${rel}`;
+            label.dataset.i18n = labelKey;
+            label.textContent = this.t(labelKey, rel === 'related' ? 'Related / other' : rel);
             btn.appendChild(label);
             btn.addEventListener('click', (e) => {
                 if (e && (e.shiftKey || e.altKey)) {
@@ -8732,7 +8740,7 @@ class MemoryDashboard {
             const rel = btn && btn.dataset && btn.dataset.rel;
             if (!rel) return;
             const count = rel === 'all' ? edges.length : (counts.get(rel) || 0);
-            btn.dataset.count = this._formatGraphEdgeCount(count);
+            btn.dataset.count = String(count);
             const badge = btn.querySelector('.graph-edge-count');
             if (badge) badge.textContent = String(count);
         });
@@ -8783,7 +8791,9 @@ class MemoryDashboard {
             document.body.appendChild(this._pillTip);
         }
         const tip = this._pillTip;
-        tip.textContent = btn.dataset.count || '';
+        tip.textContent = btn.dataset.rel
+            ? this._formatGraphEdgeCount(Number(btn.dataset.count) || 0)
+            : (btn.dataset.count || '');
         const host = document.fullscreenElement || document.body;
         if (tip.parentNode !== host) host.appendChild(tip);
         const r = btn.getBoundingClientRect();

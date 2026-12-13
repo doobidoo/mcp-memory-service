@@ -128,6 +128,7 @@
   "analytics.edgeFilterTip": "関係をクリックしてエッジを表示 / 非表示にします。Shift+クリックまたはダブルクリックで1種類のみ表示",
   "analytics.edgeFilterAll": "すべて",
   "analytics.edgeFilterAllTip": "すべての関係タイプを表示",
+  "analytics.edgeFilterRelated": "関連 / その他",
   "analytics.edgeCount": "{count} 本のエッジ",
   "analytics.edgeCountSingle": "{count} 本のエッジ",
   "analytics.graphNodeHint": "ノードをクリックするとメモリ全体を表示します",

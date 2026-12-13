@@ -397,6 +397,7 @@
   "analytics.edgeFilterTip": "Clique em uma relação para mostrar ou ocultar suas arestas; Shift+clique ou clique duplo para mostrar apenas uma",
   "analytics.edgeFilterAll": "Todas",
   "analytics.edgeFilterAllTip": "Mostrar todos os tipos de relação",
+  "analytics.edgeFilterRelated": "Relacionadas / outras",
   "analytics.edgeCount": "{count} arestas",
   "analytics.edgeCountSingle": "{count} aresta",
   "analytics.graphNodeHint": "Clique em um nó para ver a memória completa",

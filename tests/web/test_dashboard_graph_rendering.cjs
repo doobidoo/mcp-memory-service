@@ -336,6 +336,36 @@ test('hidden relationship types persist in localStorage and handle malformed sto
     assert(app.hiddenGraphEdgeTypes.has('contradicts'));
 });
 
+test('solo hides unlisted relationships and Related controls their visibility', () => {
+    const { app, context } = dashboard();
+    const { values, updates } = renderer(context);
+    app._addGraphCosmos = () => {};
+    const data = {
+        nodes: ['a', 'b', 'c', 'd'].map(id => ({ id, type: 'note' })),
+        edges: [
+            { source: 'a', target: 'b', relationship_type: 'contradicts' },
+            { source: 'a', target: 'c', relationship_type: 'shares_entity' },
+            { source: 'b', target: 'd', relationship_type: 'derived_from' },
+        ],
+    };
+    app.currentGraphData = data;
+    app.render3DGraph({ style: {}, addEventListener() {} }, data, 800, 600, false);
+    updates.length = 0;
+    app.soloGraphEdgeFilter('contradicts');
+    for (const link of values.graphData.links.slice(1)) {
+        assert.equal(alpha(values.linkColor(link)), 0);
+        assert.equal(values.linkWidth(link), 0);
+        assert.equal(values.linkDirectionalParticles(link), 0);
+    }
+    assert(alpha(values.linkColor(values.graphData.links[0])) > 0);
+    assert(!updates.includes('graphData'));
+
+    app.resetGraphEdgeFilter();
+    assert(values.graphData.links.every(link => alpha(values.linkColor(link)) > 0));
+    app.toggleGraphEdgeFilter('related');
+    assert(values.graphData.links.slice(1).every(link => alpha(values.linkColor(link)) === 0));
+});
+
 test('2D relationship filter fades SVG edges in place without re-layout and survives focus clear', () => {
     const { app, context } = dashboard();
     // Restore the real 2D focus/edge helpers instead of the minimal dashboard() no-ops.
@@ -537,6 +567,7 @@ test('relationship filter pills render all 6 types and keep normal and fullscree
             setAttribute: (k, v) => { attrs[k] = String(v); },
             getAttribute: k => attrs[k],
             appendChild(child) { el.children.push(child); return child; },
+            getBoundingClientRect() { return { left: 0, width: 10, bottom: 10 }; },
             addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
             dispatch(type, event = {}) { (listeners[type] || []).forEach(fn => fn(event)); },
             querySelector(sel) {
@@ -560,6 +591,7 @@ test('relationship filter pills render all 6 types and keep normal and fullscree
     const fsBar = makeEl('div');
     context.document.createElement = tag => makeEl(tag);
     context.document.createTextNode = text => ({ nodeType: 3, textContent: text });
+    context.document.body = makeEl('body');
     context.document.getElementById = id => {
         if (id === 'graphEdgeFilterBar') return mainBar;
         if (id === 'graphFullscreenEdgeFilterBar') return fsBar;
@@ -623,4 +655,36 @@ test('relationship filter pills render all 6 types and keep normal and fullscree
     app.applyGraphTypeFilter();
     assert.equal(findBtn(mainBar, 'related').querySelector('.graph-edge-count').textContent, '2');
     assert.equal(findBtn(fsBar, 'related').querySelector('.graph-edge-count').textContent, '2');
+
+    // Hover uses the currently loaded catalog without rebuilding the graph.
+    app.t = context.Dashboard.prototype.t;
+    app.fallbackTranslations = JSON.parse(fs.readFileSync(
+        'src/mcp_memory_service/web/static/i18n/en.json', 'utf8',
+    ));
+    app.translations = app.fallbackTranslations;
+    findBtn(mainBar, 'related').dispatch('mouseenter');
+    assert.equal(app._pillTip.textContent, '2 edges');
+    app.translations = JSON.parse(fs.readFileSync(
+        'src/mcp_memory_service/web/static/i18n/de.json', 'utf8',
+    ));
+    findBtn(fsBar, 'related').dispatch('mouseenter');
+    assert.equal(app._pillTip.textContent, '2 Kanten');
+    findBtn(mainBar, 'fixes').dispatch('mouseenter');
+    assert.equal(app._pillTip.textContent, '1 Kante');
+
+    // Part 2's node-type count tooltips retain their existing behavior.
+    const nodePill = makeEl('button');
+    nodePill.dataset.count = '4 nodes';
+    app._showPillTip(nodePill);
+    assert.equal(app._pillTip.textContent, '4 nodes');
+
+    app.currentGraphData.edges.push(
+        { source: 'a', target: 'c', relationship_type: 'shares_entity' },
+        { source: 'b', target: 'd', relationship_type: 'derived_from' },
+    );
+    app.applyGraphTypeFilter();
+    for (const bar of [mainBar, fsBar]) {
+        assert.equal(findBtn(bar, 'related').querySelector('.graph-edge-count').textContent, '4');
+        assert.equal(findBtn(bar, 'all').querySelector('.graph-edge-count').textContent, '5');
+    }
 });
