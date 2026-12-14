@@ -5362,6 +5362,26 @@ body.dark-mode .result-content {
     box-shadow: 0 0 4px rgba(255, 255, 255, 0.3);
 }
 
+.graph-edge-filter .legend-line {
+    width: 14px;
+    height: 3px;
+    border-radius: 2px;
+    display: inline-block;
+    flex-shrink: 0;
+}
+
+.graph-edge-filter .edge-contradicts {
+    border-top: 2px dashed #E67E22;
+    height: 0;
+    background: transparent !important;
+}
+
+.graph-edge-count {
+    font-size: 0.72rem;
+    opacity: 0.72;
+    font-variant-numeric: tabular-nums;
+}
+
 .graph-layout-toggle {
     display: inline-flex;
     min-height: 36px;
@@ -5446,6 +5466,16 @@ body.dark-mode .graph-layout-toggle button:hover {
     border-bottom: 1px solid var(--border-color);
     overflow: visible;
     background: rgba(10, 12, 20, 0.4);
+}
+
+.graph-fullscreen-filters .graph-edge-filter {
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    border-color: rgba(255, 255, 255, 0.22);
+}
+
+.graph-fullscreen-filters .graph-edge-filter.active {
+    border-color: var(--accent, #4A90E2);
 }
 
 /* Fullscreen legend: unobtrusive overlay, toggleable */

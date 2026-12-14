@@ -442,6 +442,7 @@ class StoreMixin:
                         _refused.append(_recreate_info)
                         self.conn.execute(f'RELEASE SAVEPOINT {_sp_name}')
                         return
+                    self._guard_embedding_write()
                     self._purge_tombstone(memory.content_hash)
                     cursor = self.conn.execute('''
                         INSERT INTO memories (
@@ -642,6 +643,7 @@ class StoreMixin:
                             False, RecreateRefused(_recreate_info[0], _recreate_info[1])
                         )
                         continue
+                    self._guard_embedding_write()
                     self._purge_tombstone(memory.content_hash)
 
                     cur = self.conn.execute('''

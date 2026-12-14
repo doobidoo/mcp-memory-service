@@ -21,6 +21,7 @@ ML dependencies (torch, transformers) at CLI startup time. Lifecycle commands
 making them start in under 3 seconds instead of 24+ seconds.
 """
 
+import codecs
 import os
 import sys
 from typing import Optional
@@ -706,10 +707,32 @@ def logs(lines):
     _logs.main(args=args, prog_name="memory logs", standalone_mode=False)
 
 
+def _tolerate_unencodable_output() -> None:
+    """Escape what stdout and stderr cannot encode instead of raising (#2214).
+
+    On Windows a pipe or a redirected file gets the ANSI code page (cp1252),
+    which has none of the symbols the commands print, so the first one raised
+    UnicodeEncodeError. The stream keeps its encoding, because whoever reads it
+    decodes with that one: only the characters it lacks become escapes such as
+    ``\\u2705``. A UTF stream is left alone, and so is a replaced one that has no
+    reconfigure (click's test runner, captured output).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            encoding = codecs.lookup(stream.encoding).name
+        except (LookupError, TypeError):
+            encoding = ""
+        if not encoding.startswith("utf"):
+            stream.reconfigure(errors="backslashreplace")
+
+
 # ─── Compatibility entry points ───────────────────────────────────────────────
 
 def memory_server_main():
     """Compatibility entry point for memory-server command."""
+    _tolerate_unencodable_output()
     import argparse  # inline import: keep optional dependencies lazy
     import warnings  # inline import: keep optional dependencies lazy
 
@@ -743,6 +766,7 @@ def memory_server_main():
 
 def main():
     """Main entry point for the CLI."""
+    _tolerate_unencodable_output()
     try:
         cli()
     except KeyboardInterrupt:
