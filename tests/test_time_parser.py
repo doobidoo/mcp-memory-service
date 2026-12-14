@@ -346,6 +346,18 @@ class TestTimeParser:
         end_dt = datetime.fromtimestamp(end_ts)
         assert (end_dt.year, end_dt.month, end_dt.day) == (2024, 3, 31)
 
+        # A bare start month takes the end month's year when that makes the
+        # range valid, including a cross-year window. "from march to january"
+        # above keeps its single-month fallback.
+        for query, first, last in (
+            ("from march to may 2024", date(2024, 3, 1), date(2024, 5, 31)),
+            ("from january to march 2024", date(2024, 1, 1), date(2024, 3, 31)),
+            ("from november to january 2025", date(2024, 11, 1), date(2025, 1, 31)),
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts).date() == first, query
+            assert datetime.fromtimestamp(end_ts).date() == last, query
+
         now_start, now_end = parse_time_expression("from 2024-01-01 to now")
         _, today_end = parse_time_expression("today")
         assert datetime.fromtimestamp(now_start) == datetime(2024, 1, 1, 0, 0, 0)
