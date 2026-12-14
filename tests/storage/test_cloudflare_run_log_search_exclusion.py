@@ -191,6 +191,43 @@ async def test_retrieve_memories_by_type_finds_a_log_whose_tags_were_replaced(co
     assert {m["content_hash"] for m in response["memories"]} == logs
 
 
+async def test_retrieve_memories_by_type_finds_a_log_that_other_memories_outrank(
+    cloudflare_storage, d1, monkeypatch
+):
+    # The type filter must run on the whole Vectorize page: here 60 notes rank
+    # ahead of the one log, whose tags were edited, which is more than
+    # retrieve_memories over-fetches for n_results=1 (51 rows).
+    storage, notes, logs, _pages = await _corpus(cloudflare_storage, monkeypatch, log_count=1)
+    now = time.time()
+    crowd = [
+        await _store(storage, f"Crowd {i}: the consolidation schedule moved",
+                     "note", ["decision-log"], now - 7200 - i)
+        for i in range(60)
+    ]
+    (log,) = logs
+    ok, message = await storage.update_memory_metadata(log, {"tags": ["reviewed"]})
+    assert ok, message
+    ranked = crowd + [log] + sorted(notes)
+    # Wrap the corpus' request, which serves D1 and ranks its own page.
+    earlier = storage._retry_request
+
+    async def request(method, url, **kwargs):
+        if url == f"{storage.vectorize_url}/query":
+            top_k = kwargs["json"]["topK"]
+            matches = [
+                {"id": h, "score": 0.99 - rank * 0.001}
+                for rank, h in enumerate(ranked[:top_k])
+            ]
+            return Mock(json=Mock(return_value={"success": True, "result": {"matches": matches}}))
+        return await earlier(method, url, **kwargs)
+
+    monkeypatch.setattr(storage, "_retry_request", request)
+    response = await MemoryService(storage).retrieve_memories(
+        QUERY, n_results=1, memory_type=RUN_LOG_TYPE
+    )
+    assert [m["content_hash"] for m in response["memories"]] == [log]
+
+
 @pytest.mark.parametrize("tag", [RUN_LOG_TAG, "horizon:daily"])
 async def test_retrieve_memories_by_a_run_log_tag_returns_the_logs(corpus, tag):
     storage, _notes, logs, _pages = corpus

@@ -145,7 +145,7 @@ def _storage_with_matches(matches, memories):
         match["id"]: memory for match, memory in zip(matches, memories) if memory is not None
     }
 
-    async def load_rows(vector_ids, store=None, hide_search_hidden=False, tags=None):
+    async def load_rows(vector_ids, store=None, hide_search_hidden=False, tags=None, memory_type=None):
         return {
             vector_id: {
                 "vector_id": vector_id,
@@ -153,6 +153,7 @@ def _storage_with_matches(matches, memories):
                     hide_search_hidden and loaded[vector_id].memory_type == RUN_LOG_TYPE
                 ),
                 "tag_match": int(not tags or any(t in loaded[vector_id].tags for t in tags)),
+                "type_match": int(not memory_type or loaded[vector_id].memory_type == memory_type),
             }
             for vector_id in vector_ids
             if vector_id in loaded
@@ -193,6 +194,7 @@ async def test_retrieve_surfaces_recall_ceiling_when_tag_filter_page_is_full(cap
         "candidates_not_loaded": 0,
         "dropped_by_tag_filter": 99,
         "dropped_as_hidden_type": 0,
+        "dropped_by_type_filter": 0,
         "truncated_to_n_results": 0,
         "results_returned": 1,
         "neighbour_ceiling_reached": True,

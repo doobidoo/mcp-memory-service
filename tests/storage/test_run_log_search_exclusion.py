@@ -294,6 +294,51 @@ async def test_retrieve_memories_by_type_finds_a_log_whose_tags_were_replaced(co
     assert {m["content_hash"] for m in response["memories"]} == logs
 
 
+# More than retrieve_memories' over-fetch for n_results=1 (51 rows).
+CROWD_COUNT = 60
+
+
+@pytest.mark.parametrize("backend", ["sqlite_vec", "hybrid"])
+async def test_retrieve_memories_by_type_finds_a_log_that_other_memories_outrank(
+    temp_db_path, monkeypatch, backend
+):
+    # The type filter must run before the limit: here every note is nearer
+    # than the one log, whose tags were edited, so filtering after a
+    # nearest-N fetch finds nothing.
+    monkeypatch.setenv("MCP_AGENT_ID", "node-a")
+    primary = await _sqlite_storage(os.path.join(temp_db_path, "crowd.db"))
+    try:
+        primary.embedding_model.encode.side_effect = lambda texts, **kw: np.stack(
+            [_LOG_VECTOR if t == QUERY or t.startswith("Crowd ") else _NOTE_VECTOR
+             for t in texts]
+        )
+        for i in range(CROWD_COUNT):
+            content = f"Crowd {i}: the consolidation schedule moved"
+            ok, message = await primary.store(
+                Memory(content=content, content_hash=generate_content_hash(content),
+                       tags=["decision-log"], memory_type="note"),
+                skip_semantic_dedup=True,
+            )
+            assert ok, message
+        report = ConsolidationReport(
+            time_horizon="daily", start_time=datetime.now(), end_time=datetime.now(),
+            memories_processed=1,
+        )
+        log = build_run_log(report, run_id="run-crowd", trigger="scheduled", success=True)
+        ok, message = await primary.store(log, skip_semantic_dedup=True)
+        assert ok, message
+        ok, message = await primary.update_memory_metadata(log.content_hash, {"tags": ["reviewed"]})
+        assert ok, message
+
+        storage = primary if backend == "sqlite_vec" else _hybrid_over(primary)
+        response = await MemoryService(storage).retrieve_memories(
+            QUERY, n_results=1, memory_type=RUN_LOG_TYPE
+        )
+        assert [m["content_hash"] for m in response["memories"]] == [log.content_hash]
+    finally:
+        await primary.close()
+
+
 @pytest.mark.parametrize("tag", [RUN_LOG_TAG, "horizon:daily"])
 async def test_retrieve_memories_by_a_run_log_tag_returns_the_logs(corpus, tag):
     # Any tag the logs carry is the explicit ask, with or without memory_type.

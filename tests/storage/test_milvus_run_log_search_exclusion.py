@@ -260,6 +260,55 @@ async def test_retrieve_memories_by_type_finds_a_log_whose_tags_were_replaced(co
     assert {m["content_hash"] for m in response["memories"]} == logs
 
 
+class _CrowdEncoder:
+    """The query and the crowd share one vector; everything else sits further away."""
+
+    def encode(self, texts, convert_to_numpy=True, **kwargs):
+        return np.stack(
+            [_LOG_VECTOR if text == QUERY or text.startswith("Crowd ") else _NOTE_VECTOR
+             for text in texts]
+        )
+
+
+@pytest.mark.asyncio
+async def test_retrieve_memories_by_type_finds_a_log_that_other_memories_outrank(
+    milvus_db_path, monkeypatch
+):
+    # The type filter must sit in the search expression: here 60 notes are
+    # nearer than the one log, whose tags were edited, which is more than
+    # retrieve_memories over-fetches for n_results=1 (51 rows).
+    async def _stub_init_embedding(self):
+        self.embedding_model = _CrowdEncoder()
+        self.embedding_dimension = _DIM
+
+    monkeypatch.setattr(
+        MilvusMemoryStorage, "_initialize_embedding_model", _stub_init_embedding
+    )
+    storage = MilvusMemoryStorage(
+        uri=str(milvus_db_path),
+        collection_name=f"mcp_run_log_crowd_{uuid.uuid4().hex[:12]}",
+        embedding_model="stub",
+    )
+    await storage.initialize()
+    storage.semantic_dedup_enabled = False
+    try:
+        now = time.time()
+        for i in range(60):
+            await _store(storage, f"Crowd {i}: the consolidation schedule moved",
+                         "note", ["decision-log"], now - 3600 - i)
+        log = await _store(storage, "Consolidation daily on node-a: 1 processed (run run-crowd)",
+                           RUN_LOG_TYPE, [RUN_LOG_TAG, "horizon:daily"], now)
+        ok, message = await storage.update_memory_metadata(log, {"tags": ["reviewed"]})
+        assert ok, message
+
+        response = await MemoryService(storage).retrieve_memories(
+            QUERY, n_results=1, memory_type=RUN_LOG_TYPE
+        )
+        assert [m["content_hash"] for m in response["memories"]] == [log]
+    finally:
+        await storage.close()
+
+
 @pytest.mark.asyncio
 async def test_listing_still_returns_the_logs(corpus):
     storage, notes, logs = corpus

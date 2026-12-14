@@ -77,6 +77,7 @@ def _recall_ceiling_info(
     truncated_to_n_results: int,
     results_returned: int,
     dropped_as_hidden_type: int,
+    dropped_by_type_filter: int = 0,
 ) -> Dict[str, Any]:
     """Describe how much of a retrieve() query the Vectorize ceiling cut off.
 
@@ -90,7 +91,8 @@ def _recall_ceiling_info(
     as long as the caller asked) the first ``n_results`` are the true top
     matches and nothing beyond the cut could have displaced them.
     ``dropped_as_hidden_type`` counts search-hidden rows (run logs, #2117)
-    that an untagged query skipped.
+    that an untagged query skipped, ``dropped_by_type_filter`` the rows of
+    another type when the caller asked for one.
     """
     ceiling = _VECTORIZE_MAX_TOPK
     ceiling_reached = candidates_returned >= ceiling
@@ -103,6 +105,7 @@ def _recall_ceiling_info(
         "candidates_not_loaded": candidates_not_loaded,
         "dropped_by_tag_filter": dropped_by_tag_filter,
         "dropped_as_hidden_type": dropped_as_hidden_type,
+        "dropped_by_type_filter": dropped_by_type_filter,
         "truncated_to_n_results": truncated_to_n_results,
         "results_returned": results_returned,
         "neighbour_ceiling_reached": ceiling_reached,
@@ -1183,7 +1186,7 @@ class CloudflareStorage(MemoryStorage):
         if response.status_code not in [200, 201]:
             raise ValueError(f"Failed to store content in R2: {response.status_code}")
     
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None, include_hidden_types: bool = False) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories by semantic search."""
         try:
             # Generate query embedding
@@ -1201,7 +1204,9 @@ class CloudflareStorage(MemoryStorage):
             # (#2117), and run logs can be the nearest neighbours, so an
             # untagged query asks for the whole page as well. Vectorize has no
             # metadata index here to filter them out in the query itself.
-            full_page = not tags or _store_shares_vector_index(store)
+            # A type filter is applied on that load as well, so it asks for
+            # the whole page too.
+            full_page = not tags or bool(memory_type) or _store_shares_vector_index(store)
             top_k = _VECTORIZE_MAX_TOPK if full_page else min(candidates_wanted, _VECTORIZE_MAX_TOPK)
             search_payload = {
                 "vector": query_embedding,
@@ -1224,14 +1229,16 @@ class CloudflareStorage(MemoryStorage):
             rows_by_vector_id = await self._load_rows_by_vector_id(
                 [match.get("id") for match in matches],
                 store=store,
-                hide_search_hidden=not tags and not include_hidden_types,
+                hide_search_hidden=not tags and not memory_type,
                 tags=tags,
+                memory_type=memory_type,
             )
 
             results = []
             candidates_not_loaded = 0
             dropped_by_tag_filter = 0
             dropped_as_hidden_type = 0
+            dropped_by_type_filter = 0
             truncated_to_n_results = 0
             for match in matches:
                 # Matches are ranked, so once n_results survive nothing below
@@ -1249,6 +1256,9 @@ class CloudflareStorage(MemoryStorage):
                     continue
                 if not row["tag_match"]:
                     dropped_by_tag_filter += 1
+                    continue
+                if not row.get("type_match", 1):
+                    dropped_by_type_filter += 1
                     continue
                 if len(results) >= n_results:
                     truncated_to_n_results += 1
@@ -1278,6 +1288,7 @@ class CloudflareStorage(MemoryStorage):
                 truncated_to_n_results=truncated_to_n_results,
                 results_returned=len(results),
                 dropped_as_hidden_type=dropped_as_hidden_type,
+                dropped_by_type_filter=dropped_by_type_filter,
             )
             for result in results:
                 result.debug_info["retrieval"] = dict(retrieval_info)
@@ -1355,6 +1366,7 @@ class CloudflareStorage(MemoryStorage):
         store: Optional[str] = None,
         hide_search_hidden: bool = False,
         tags: Optional[List[str]] = None,
+        memory_type: Optional[str] = None,
     ) -> Dict[str, Dict[str, Any]]:
         """Load the live D1 rows for a page of Vectorize matches in one query.
 
@@ -1370,6 +1382,8 @@ class CloudflareStorage(MemoryStorage):
         ``search_hidden`` (with ``hide_search_hidden``, a type search leaves
         out, #2117; such rows come back without content, metadata or R2 key)
         and ``tag_match`` (with ``tags``, whether the row has any of them).
+        With ``memory_type``, rows of another type load without content,
+        metadata or R2 key, as hidden rows do, since the caller skips them.
         The ids and tags go in as JSON parameters, so a full page stays under
         D1's bound-parameter limit. Returns the rows keyed by ``vector_id``.
         """
@@ -1382,6 +1396,11 @@ class CloudflareStorage(MemoryStorage):
             visible_sql, visible_params = _search_visible_predicate("m.memory_type")
             hidden_sql = f"NOT {visible_sql}"
             params.extend(visible_params)
+        # Params follow the SQL below: hidden, type, ids, store, tags.
+        type_match_sql = "1"
+        if memory_type:
+            type_match_sql = "m.memory_type IS ?"
+            params.append(memory_type)
         store_sql, store_params = _store_clause(store, column="m.store")
         params.extend([json.dumps(ids), *store_params])
         tag_match_sql = "1"
@@ -1392,14 +1411,15 @@ class CloudflareStorage(MemoryStorage):
             )
             params.append(json.dumps(list(tags)))
         sql = (
-            f"WITH page AS (SELECT m.*, CASE WHEN {hidden_sql} THEN 1 ELSE 0 END AS search_hidden "
+            f"WITH page AS (SELECT m.*, CASE WHEN {hidden_sql} THEN 1 ELSE 0 END AS search_hidden, "
+            f"CASE WHEN {type_match_sql} THEN 1 ELSE 0 END AS type_match "
             "FROM memories m WHERE m.vector_id IN (SELECT value FROM json_each(?)) "
             f"AND m.deleted_at IS NULL{store_sql}) "
             "SELECT id, content_hash, memory_type, created_at, created_at_iso, updated_at, "
-            "updated_at_iso, vector_id, store, search_hidden, "
-            "CASE WHEN search_hidden = 1 THEN '' ELSE content END AS content, "
-            "CASE WHEN search_hidden = 1 THEN NULL ELSE metadata_json END AS metadata_json, "
-            "CASE WHEN search_hidden = 1 THEN NULL ELSE r2_key END AS r2_key, "
+            "updated_at_iso, vector_id, store, search_hidden, type_match, "
+            "CASE WHEN search_hidden = 1 OR type_match = 0 THEN '' ELSE content END AS content, "
+            "CASE WHEN search_hidden = 1 OR type_match = 0 THEN NULL ELSE metadata_json END AS metadata_json, "
+            "CASE WHEN search_hidden = 1 OR type_match = 0 THEN NULL ELSE r2_key END AS r2_key, "
             f"{tag_match_sql} AS tag_match FROM page"
         )
         payload = {"sql": sql, "params": params}

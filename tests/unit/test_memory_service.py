@@ -367,13 +367,14 @@ async def test_retrieve_memories_with_filters(memory_service, mock_storage, samp
         memory_type="note"
     )
 
-    # Tags go down to the search (#2117); memory_type is filtered in
-    # MemoryService after retrieval, so the fetch is widened (max(n*10, n+50))
+    # Tags and memory_type go down to the search (#2117); MemoryService still
+    # checks both after retrieval, so the fetch is widened (max(n*10, n+50))
     # and matches outside the first `n_results` window are not lost.
     mock_storage.retrieve.assert_called_once_with(
         query="test",
         n_results=55,
         tags=["tag1"],
+        memory_type="note",
     )
 
 

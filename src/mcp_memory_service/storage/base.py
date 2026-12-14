@@ -249,7 +249,7 @@ class MemoryStorage(ABC):
         return final_results
 
     @abstractmethod
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = None, as_of: Optional[float] = None, include_hidden_types: bool = False) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = None, as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories by semantic search.
 
         Args:
@@ -264,9 +264,10 @@ class MemoryStorage(ABC):
             as_of: Optional epoch seconds for a point-in-time query (issue
                   #1724): only memories with created_at <= as_of that had not
                   yet been superseded at as_of are returned. None disables.
-            include_hidden_types: Return search-hidden types (#2117) without a
-                  tag filter. A type search sets it, so a hidden memory whose
-                  tags were edited is still found by its type.
+            memory_type: Optional type to keep, applied in the query before
+                  the limit, so rarer types are not crowded out by nearer
+                  memories of other types. Asking for a search-hidden type
+                  (#2117) returns it, whatever its tags.
         """
         pass
 

@@ -84,7 +84,7 @@ def _any_tag_condition(tags: Sequence[str], column: str = "m.tags") -> tuple[str
 class RetrieveMixin:
     """Mixin providing memory retrieval and search operations."""
 
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = 'default', as_of: Optional[float] = None, include_hidden_types: bool = False) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = 'default', as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories using semantic search.
 
         as_of (epoch seconds, issue #1724): point-in-time query with
@@ -125,7 +125,9 @@ class RetrieveMixin:
                     logger.warning("Too many tags provided for search (%s), limiting to %s", tags_given, _MAX_TAGS_FOR_SEARCH)
                     tags = tags[:_MAX_TAGS_FOR_SEARCH]
                 k_value = min(embedding_count, _MAX_TAG_SEARCH_CANDIDATES)
-            elif start_time is not None or end_time is not None:
+            elif memory_type or start_time is not None or end_time is not None:
+                # A type filter, like tags, sits inside the KNN subquery, so
+                # k is the candidate pool it fills, not the final count.
                 k_value = min(embedding_count, _MAX_TAG_SEARCH_CANDIDATES)
             else:
                 fetch_n = max(n_results * 3, 20) if min_confidence > 0.0 else n_results
@@ -148,7 +150,8 @@ class RetrieveMixin:
                         logger.warning("Tag filter provided but contained no valid tags. Returning empty results.")
                         return []
                     visible_condition, visible_params = "", []
-                elif include_hidden_types:
+                elif memory_type:
+                    # Asking for a type is the ask for it, hidden or not (#2117).
                     visible_condition, visible_params = "", []
                 else:
                     # A tag filter is the explicit ask for hidden types (#2117).
@@ -188,9 +191,12 @@ class RetrieveMixin:
                     time_params.append(end_time)
 
                 # Params must follow the placeholder order in the SQL below:
-                # MATCH, k, store, as_of..., tags..., time..., visible...
+                # MATCH, k, store, as_of..., tags..., type, time..., visible...
+                type_condition = " AND m.memory_type = ?" if memory_type else ""
                 params.extend(as_of_params)
                 params.extend(tag_params)
+                if memory_type:
+                    params.append(memory_type)
                 params.extend(time_params)
                 params.extend(visible_params)
 
@@ -208,7 +214,7 @@ class RetrieveMixin:
                         WHERE content_embedding MATCH ? AND k = ?{store_condition}
                           AND rowid IN (
                               SELECT m.id FROM memories m
-                              WHERE m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{as_of_filter}{tag_conditions}{time_conditions}{visible_condition}
+                              WHERE m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{as_of_filter}{tag_conditions}{type_condition}{time_conditions}{visible_condition}
                           )
                     ) e ON m.id = e.rowid
                     ORDER BY e.distance

@@ -25,7 +25,8 @@ class _StubStorage:
         self.chamadas: list[int] = []
 
     async def retrieve(
-        self, query: str, n_results: int = 10, tags: list[str] | None = None
+        self, query: str, n_results: int = 10, tags: list[str] | None = None,
+        memory_type: str | None = None,
     ):  # noqa: D401
         self.chamadas.append(n_results)
         return self._resultados[:n_results]

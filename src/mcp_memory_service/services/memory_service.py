@@ -35,7 +35,7 @@ from ..config import (
 from ..storage.base import MemoryStorage, RecreateRefused, recreate_kwargs
 from ..storage.semantic_dedup import SemanticDedupResult
 from ..models.memory import Memory
-from ..models.ontology import SEARCH_HIDDEN_TYPES, coerce_memory_type
+from ..models.ontology import coerce_memory_type
 from ..plugins import PluginContext, PluginRegistry
 from ..utils.content_splitter import split_content
 from ..utils.hashing import generate_content_hash
@@ -911,19 +911,16 @@ class MemoryService:
             Dictionary with search results
         """
         try:
-            # Retrieve memories using semantic search. storage.retrieve() has
-            # no type filter, so memory_type is applied AFTER retrieval. Fetching
-            # only ``n_results`` and then filtering throws away the whole result
-            # set whenever the matching rows are not in that first window — that
-            # is why ``mistake_note_search`` returned empty over a populated table.
+            # The storage applies memory_type in its query, before its limit,
+            # so a rare type is not crowded out by nearer memories of other
+            # types (#2117). The post-filter below still checks both filters,
+            # and the over-fetch keeps a tag filter from coming up short.
             fetch_n = n_results
             if tags or memory_type:
                 fetch_n = max(n_results * 10, n_results + 50)
-            # Search hides some types unless asked (#2117). Asking for such a
-            # type is that ask, by type and not by its tag, which an edit can
-            # remove. The flag only goes down when set, so a storage without
-            # it still serves every other search.
-            extra = {"include_hidden_types": True} if memory_type in SEARCH_HIDDEN_TYPES else {}
+            # Sent only when set, so a storage written before memory_type
+            # still serves every other search.
+            extra = {"memory_type": memory_type} if memory_type else {}
             memories = await self.storage.retrieve(
                 query=query, n_results=fetch_n, tags=tags or None, **extra
             )
