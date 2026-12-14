@@ -203,6 +203,29 @@ def _parse_range_side(expr: str) -> Tuple[Optional[float], Optional[float]]:
     return parse_time_expression(expr)
 
 
+def _reanchor_bare_month_start(
+    start_expr: str, start_ts: float, end_ts: float
+) -> float:
+    """Move a bare start month into the end's year when that makes it valid.
+
+    A bare month resolves to its most recent occurrence, which can land after
+    an end month that carries an explicit year ("from march to may 2024").
+    Try the end's year first, then the year before it for a cross-year window
+    ("from november to january 2025"). Leave the original start untouched
+    when no year gives a non-inverted range, so an intentionally inverted
+    window such as "from march to january" keeps its single-month fallback.
+    """
+    bare_month = _BARE_MONTH.fullmatch(start_expr.strip().lower())
+    if bare_month is None:
+        return start_ts
+    end_year = datetime.fromtimestamp(end_ts).year
+    for year in (end_year, end_year - 1):
+        reanchored_ts, _ = get_month_range(bare_month.group(1), year)
+        if reanchored_ts <= end_ts:
+            return reanchored_ts
+    return start_ts
+
+
 def _calculate_season_date_range(
     period: str,
     season_info: Dict[str, int],
@@ -282,17 +305,7 @@ def parse_time_expression(
                 # left inverted it matches nothing. Only a bare month name moves:
                 # a start with an explicit year keeps the year the user gave.
                 if start_ts > end_ts:
-                    bare_month = _BARE_MONTH.fullmatch(start_expr.strip().lower())
-                    if bare_month:
-                        # Same year as the end first ("between january and march"
-                        # in February, when March is last year's), then the year
-                        # before it ("between november and january").
-                        end_year = datetime.fromtimestamp(end_ts).year
-                        for year in (end_year, end_year - 1):
-                            reanchored_ts, _ = get_month_range(bare_month.group(1), year)
-                            if reanchored_ts <= end_ts:
-                                start_ts = reanchored_ts
-                                break
+                    start_ts = _reanchor_bare_month_start(start_expr, start_ts, end_ts)
                 if start_ts <= end_ts:
                     return start_ts, end_ts
 
@@ -308,8 +321,14 @@ def parse_time_expression(
                 start_ts, end_ts = _anchor_yearless_range(
                     start_expr, end_expr, start_ts, end_ts
                 )
-                # An inverted window ("from march to january") falls through
-                # to the single-expression parse, as before this pattern.
+                # A bare start month takes the end's year when the user gave a
+                # year on the end ("from march to may 2024"). Without that year,
+                # an inverted window such as "from march to january" keeps its
+                # single-expression fallback.
+                if start_ts > end_ts and _RANGE_MONTH_YEAR.fullmatch(
+                    end_expr.strip().lower()
+                ):
+                    start_ts = _reanchor_bare_month_start(start_expr, start_ts, end_ts)
                 if start_ts <= end_ts:
                     return start_ts, end_ts
 
