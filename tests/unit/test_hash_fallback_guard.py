@@ -175,6 +175,79 @@ async def test_concurrent_backends_guard_writes(monkeypatch, temp_db_path, path,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["no-model", "timeout", "insert"])
+async def test_sync_without_model_vector_preserves_marker(
+    monkeypatch, temp_db_path, failure
+):
+    """A failed sync embedding must not revoke another connection's hash marker."""
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("MCP_SYNC_EVENTLOG", "true")
+    monkeypatch.setenv("MCP_AGENT_ID", "local")
+
+    class Model:
+        def encode(self, texts, **kwargs):
+            if failure == "timeout":
+                raise TimeoutError("embedding request timed out")
+            return np.ones((len(texts), 384), dtype=np.float32)
+
+    def deny_vector_insert(action, table, *args):
+        if action == sqlite3.SQLITE_INSERT and table == "memory_embeddings":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    model = SqliteVecMemoryStorage(temp_db_path)
+    fallback = SqliteVecMemoryStorage(temp_db_path)
+    content = f"sync failure: {failure}"
+    try:
+        with monkeypatch.context() as backend:
+            name = model.embedding_model_name
+            backend.setattr(embeddings_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+            backend.setitem(embeddings_mod._MODEL_CACHE, name, Model())
+            backend.setitem(embeddings_mod._DIMENSION_CACHE, name, 384)
+            await model.initialize()
+        await fallback.initialize()
+        ok, message = await _write_vector(fallback, "store", "original hash memory")
+        assert ok, message
+
+        if failure == "no-model":
+            model.embedding_model = None
+        elif failure == "insert":
+            model.conn.set_authorizer(deny_vector_insert)
+
+        ok, message = await _write_vector(model, "sync", content)
+        row = fallback.conn.execute(
+            "SELECT embedding_pending FROM memories WHERE content = ?", (content,)
+        ).fetchone()
+        if failure == "insert":
+            assert not ok
+            assert row is None
+            assert not fallback.conn.execute(
+                "SELECT 1 FROM sync_events WHERE content_hash = ?",
+                (generate_content_hash(content),),
+            ).fetchone()
+        else:
+            assert ok, message
+            assert row == (1,)
+        assert fallback.conn.execute(
+            "SELECT COUNT(*) FROM memory_embeddings"
+        ).fetchone() == (1,)
+        assert fallback.conn.execute(
+            "SELECT value FROM metadata WHERE key = 'hash_fallback'"
+        ).fetchone() == ("1",)
+    finally:
+        await fallback.close()
+        await model.close()
+
+    reopened = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await reopened.initialize()
+        assert isinstance(reopened.embedding_model, _HashEmbeddingModel)
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
 async def test_mixed_case_memories_table_refuses_hash_fallback(monkeypatch, temp_db_path):
     _disable_ml_backends(monkeypatch)
     monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
