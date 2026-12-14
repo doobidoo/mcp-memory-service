@@ -1134,6 +1134,8 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
                 s.conn.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (old_id,))
 
             if can_embed:
+                # Refusal must roll back the event, not become an embedding_pending row.
+                s._guard_embedding_write()
                 try:
                     from sqlite_vec import serialize_float32
                     embedding = s._generate_embedding(content)

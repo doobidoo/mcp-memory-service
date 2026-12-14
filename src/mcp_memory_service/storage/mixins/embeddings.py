@@ -7,7 +7,7 @@ import os
 import struct
 import sys
 import traceback
-from typing import List
+from typing import List, NoReturn
 
 try:
     from sentence_transformers import SentenceTransformer
@@ -449,6 +449,21 @@ class EmbeddingsMixin:
         with self.conn:
             self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
 
+    def _guard_embedding_write(self) -> None:
+        """Check provenance after the memory write has acquired SQLite's writer lock.
+
+        The caller owns the transaction. Never commit here or recreate a revoked
+        marker: another connection may have switched backends since startup.
+        """
+        if not isinstance(self.embedding_model, _HashEmbeddingModel):
+            self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+            return
+        if self._has_hash_fallback_marker():
+            return
+        override = os.environ.get('MCP_MEMORY_ALLOW_HASH_EMBEDDINGS', '').strip().lower()
+        if override not in ('1', 'true', 'yes'):
+            self._refuse_hash_fallback(*self._count_existing_rows())
+
     def _hash_fallback_allowed(self) -> bool:
         """Decide whether writing hash pseudo-vectors into this database is safe.
 
@@ -487,6 +502,10 @@ class EmbeddingsMixin:
                 return True
         if override in ('1', 'true', 'yes'):
             return True
+        self._refuse_hash_fallback(memories, embedding_rows)
+
+    @staticmethod
+    def _refuse_hash_fallback(memories: int, embedding_rows: int) -> NoReturn:
         raise RuntimeError(
             "The configured embedding backend is unavailable; refusing to write hash "
             f"pseudo-vectors into a database holding {memories} memories and "

@@ -39,6 +39,7 @@ from mcp_memory_service.utils.hashing import generate_content_hash
 from mcp_memory_service.storage import sqlite_vec as sqlite_vec_mod
 from mcp_memory_service.storage.mixins import embeddings as embeddings_mod
 from mcp_memory_service.storage.mixins.embeddings import _HashEmbeddingModel
+from mcp_memory_service.storage.sync.apply import apply_remote_event
 
 pytestmark = pytest.mark.skipif(not SQLITE_VEC_AVAILABLE, reason="sqlite-vec not available")
 
@@ -68,6 +69,95 @@ async def temp_db_path():
         yield db_path
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+async def _write_vector(storage, path, content):
+    memory = Memory(content=content, content_hash=generate_content_hash(content))
+    if path == "store":
+        return await storage.store(memory)
+    if path == "batch":
+        return (await storage.store_batch([memory]))[0]
+
+    result = apply_remote_event(storage, {
+        "seq": 1,
+        "agent_id": "peer",
+        "event_id": memory.content_hash,
+        "op": "create",
+        "content_hash": memory.content_hash,
+        "hlc_physical": 10,
+        "hlc_logical": 0,
+        "payload": {"content": content, "content_hash": memory.content_hash},
+    })
+    return result.applied, result.reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["store", "batch", "sync"])
+@pytest.mark.parametrize("hash_first", [True, False], ids=["hash-first", "model-first"])
+async def test_concurrent_backends_guard_writes(monkeypatch, temp_db_path, path, hash_first):
+    """Keep both connections open so startup checks alone cannot protect writes."""
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("MCP_SYNC_EVENTLOG", "true")
+    monkeypatch.setenv("MCP_AGENT_ID", "local")
+    vector = np.zeros(384, dtype=np.float32)
+    vector[0] = 1.0
+
+    class FixedModel:
+        def encode(self, texts, **kwargs):
+            return np.tile(vector, (len(texts), 1))
+
+    fallback = SqliteVecMemoryStorage(temp_db_path)
+    model = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        if hash_first:
+            await fallback.initialize()
+        with monkeypatch.context() as backend:
+            name = model.embedding_model_name
+            backend.setattr(embeddings_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", True)
+            backend.setitem(embeddings_mod._MODEL_CACHE, name, FixedModel())
+            backend.setitem(embeddings_mod._DIMENSION_CACHE, name, len(vector))
+            await model.initialize()
+        if not hash_first:
+            await fallback.initialize()
+        assert isinstance(fallback.embedding_model, _HashEmbeddingModel)
+
+        ok, message = await _write_vector(model, path, "model vector")
+        assert ok, message
+        assert not fallback.conn.execute(
+            "SELECT 1 FROM metadata WHERE key = 'hash_fallback'"
+        ).fetchone()
+
+        ok, message = await _write_vector(fallback, path, "stale hash writer")
+        assert not ok
+        assert "refusing to write hash pseudo-vectors" in message
+        assert model.conn.execute("SELECT content FROM memories").fetchall() == [
+            ("model vector",)
+        ]
+        assert model.conn.execute(
+            "SELECT content_embedding FROM memory_embeddings"
+        ).fetchall() == [(vector.tobytes(),)]
+        assert not model.conn.execute(
+            "SELECT 1 FROM sync_events WHERE content_hash = ?",
+            (generate_content_hash("stale hash writer"),),
+        ).fetchone()
+
+        # The explicit override may write, but must not certify a mixed database.
+        monkeypatch.setenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", "1")
+        ok, message = await _write_vector(fallback, path, "stale hash writer")
+        assert ok, message
+        assert model.conn.execute("SELECT COUNT(*) FROM memory_embeddings").fetchone()[0] == 2
+    finally:
+        await fallback.close()
+        await model.close()
+
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS")
+    reopened = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        with pytest.raises(RuntimeError, match="refusing to write hash pseudo-vectors"):
+            await reopened.initialize()
+    finally:
+        await reopened.close()
 
 
 @pytest.mark.asyncio

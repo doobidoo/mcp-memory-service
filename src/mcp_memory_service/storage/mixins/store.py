@@ -461,6 +461,7 @@ class StoreMixin:
                         store
                     ))
                     memory_rowid = cursor.lastrowid
+                    self._guard_embedding_write()
 
                     # Defensive: clear any orphan embedding already sitting at this rowid.
                     # memories has no AUTOINCREMENT, so a rowid freed by a hard-delete can be
@@ -656,6 +657,7 @@ class StoreMixin:
                         memory.created_at_iso, memory.updated_at_iso, store
                     ))
                     rowid = cur.lastrowid
+                    self._guard_embedding_write()
 
                     # Defensive: clear any orphan embedding at a reused rowid (see store()).
                     self.conn.execute(
