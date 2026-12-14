@@ -450,10 +450,11 @@ class EmbeddingsMixin:
             self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
 
     def _guard_embedding_write(self) -> None:
-        """Check provenance after the memory write has acquired SQLite's writer lock.
+        """Check provenance inside the write transaction, before changing any rows.
 
         The caller owns the transaction. Never commit here or recreate a revoked
         marker: another connection may have switched backends since startup.
+        A busy snapshot must retry the whole transaction, including this check.
         """
         if not isinstance(self.embedding_model, _HashEmbeddingModel):
             self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")

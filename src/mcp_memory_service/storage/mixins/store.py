@@ -442,6 +442,7 @@ class StoreMixin:
                         _refused.append(_recreate_info)
                         self.conn.execute(f'RELEASE SAVEPOINT {_sp_name}')
                         return
+                    self._guard_embedding_write()
                     self._purge_tombstone(memory.content_hash)
                     cursor = self.conn.execute('''
                         INSERT INTO memories (
@@ -461,7 +462,6 @@ class StoreMixin:
                         store
                     ))
                     memory_rowid = cursor.lastrowid
-                    self._guard_embedding_write()
 
                     # Defensive: clear any orphan embedding already sitting at this rowid.
                     # memories has no AUTOINCREMENT, so a rowid freed by a hard-delete can be
@@ -643,6 +643,7 @@ class StoreMixin:
                             False, RecreateRefused(_recreate_info[0], _recreate_info[1])
                         )
                         continue
+                    self._guard_embedding_write()
                     self._purge_tombstone(memory.content_hash)
 
                     cur = self.conn.execute('''
@@ -657,7 +658,6 @@ class StoreMixin:
                         memory.created_at_iso, memory.updated_at_iso, store
                     ))
                     rowid = cur.lastrowid
-                    self._guard_embedding_write()
 
                     # Defensive: clear any orphan embedding at a reused rowid (see store()).
                     self.conn.execute(

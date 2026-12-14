@@ -71,7 +71,7 @@ async def temp_db_path():
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-async def _write_vector(storage, path, content):
+async def _write_vector(storage, path, content, *, hlc_physical=10):
     memory = Memory(content=content, content_hash=generate_content_hash(content))
     if path == "store":
         return await storage.store(memory)
@@ -84,7 +84,7 @@ async def _write_vector(storage, path, content):
         "event_id": memory.content_hash,
         "op": "create",
         "content_hash": memory.content_hash,
-        "hlc_physical": 10,
+        "hlc_physical": hlc_physical,
         "hlc_logical": 0,
         "payload": {"content": content, "content_hash": memory.content_hash},
     })
@@ -122,6 +122,12 @@ async def test_concurrent_backends_guard_writes(monkeypatch, temp_db_path, path,
             await fallback.initialize()
         assert isinstance(fallback.embedding_model, _HashEmbeddingModel)
 
+        if hash_first:
+            # Opening the model revoked the marker before either side wrote.
+            ok, message = await _write_vector(fallback, path, "empty database")
+            assert not ok
+            assert "holding 0 memories and 0 embedding rows" in message
+
         ok, message = await _write_vector(model, path, "model vector")
         assert ok, message
         assert not fallback.conn.execute(
@@ -131,6 +137,14 @@ async def test_concurrent_backends_guard_writes(monkeypatch, temp_db_path, path,
         ok, message = await _write_vector(fallback, path, "stale hash writer")
         assert not ok
         assert "refusing to write hash pseudo-vectors" in message
+        assert "holding 1 memories and 1 embedding rows" in message
+        if path == "store":
+            # A newer remote create would replace the row and remove its old vector.
+            ok, message = await _write_vector(
+                fallback, "sync", "model vector", hlc_physical=10**16
+            )
+            assert not ok
+            assert "holding 1 memories and 1 embedding rows" in message
         assert model.conn.execute("SELECT content FROM memories").fetchall() == [
             ("model vector",)
         ]

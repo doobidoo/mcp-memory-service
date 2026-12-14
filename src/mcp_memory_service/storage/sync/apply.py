@@ -1092,6 +1092,9 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
             model_mismatch = bool(embedding_model) and embedding_model != s.embedding_model_name
             can_embed = bool(content) and not model_mismatch
             embedding_pending = 0 if can_embed else 1
+            if can_embed:
+                # Check before replacing the memory or deleting its old vector.
+                s._guard_embedding_write()
 
             # Capture any pre-existing row id so we can clean up its stale embedding BEFORE
             # a replace changes the row id and orphans the old vector (Greptile P2).
@@ -1134,8 +1137,6 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
                 s.conn.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (old_id,))
 
             if can_embed:
-                # Refusal must roll back the event, not become an embedding_pending row.
-                s._guard_embedding_write()
                 try:
                     from sqlite_vec import serialize_float32
                     embedding = s._generate_embedding(content)
