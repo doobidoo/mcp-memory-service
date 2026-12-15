@@ -272,19 +272,21 @@ class TestSearchMemories:
         storage._run_hybrid_search.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_exact_mode_uses_get_by_exact_content(self):
-        """Exact mode uses get_by_exact_content."""
+    async def test_exact_mode_pushes_content_and_hidden_type_filter(self):
+        """Exact mode runs one pushed-down query that also leaves hidden types out (#2117)."""
         storage = _make_storage()
-        storage.get_by_exact_content = AsyncMock(return_value=[
+        storage._query_memories = AsyncMock(return_value=[
             Memory(content="exact match", content_hash="h1", tags=["t"]),
         ])
+        storage.get_by_exact_content = AsyncMock()
 
-        result = await storage.search_memories(query="exact match", mode="exact")
+        result = await storage.search_memories(query="Exact_Match", mode="exact")
 
         assert result["total"] == 1
-        # The fallback carries the scope through, otherwise it would read every
-        # partition while the pushed-down path confines (#1958).
-        storage.get_by_exact_content.assert_called_once_with("exact match", store="default")
+        filter_expr = storage._query_memories.call_args.kwargs["filter_expr"]
+        assert MilvusMemoryStorage._search_visible_filter() in filter_expr
+        assert 'content_lower like "%exact\\\\_match%"' in filter_expr
+        storage.get_by_exact_content.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_time_filter_pushed_to_milvus(self):

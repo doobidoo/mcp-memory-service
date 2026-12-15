@@ -22,6 +22,7 @@ except ImportError:
 from ...models.memory import Memory, MemoryQueryResult
 from ..base import StorageError
 from ..read_policy import should_raise_read_error
+from ..shared import _search_visible_predicate
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +61,30 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _any_tag_condition(tags: Sequence[str], column: str = "m.tags") -> tuple[str, list]:
+    """``" AND (<column> holds any of tags)"`` and its parameters.
+
+    Non-string tags are skipped with a warning. Returns ``("", [])`` when no
+    tag is usable; callers treat that as "nothing can match".
+    """
+    clauses = []
+    params: list = []
+    for tag in tags:
+        if not isinstance(tag, str):
+            tag_type = type(tag).__name__
+            logger.warning("Skipping non-string tag in search: %s", tag_type)
+            continue
+        clauses.append(f"(',' || {column} || ',') LIKE ? ESCAPE '\\'")
+        params.append(f"%,{_escape_like(tag.strip())},%")
+    if not clauses:
+        return "", []
+    return " AND (" + " OR ".join(clauses) + ")", params
+
+
 class RetrieveMixin:
     """Mixin providing memory retrieval and search operations."""
 
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = 'default', as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = 'default', as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories using semantic search.
 
         as_of (epoch seconds, issue #1724): point-in-time query with
@@ -104,7 +125,9 @@ class RetrieveMixin:
                     logger.warning("Too many tags provided for search (%s), limiting to %s", tags_given, _MAX_TAGS_FOR_SEARCH)
                     tags = tags[:_MAX_TAGS_FOR_SEARCH]
                 k_value = min(embedding_count, _MAX_TAG_SEARCH_CANDIDATES)
-            elif start_time is not None or end_time is not None:
+            elif memory_type or start_time is not None or end_time is not None:
+                # A type filter, like tags, sits inside the KNN subquery, so
+                # k is the candidate pool it fills, not the final count.
                 k_value = min(embedding_count, _MAX_TAG_SEARCH_CANDIDATES)
             else:
                 fetch_n = max(n_results * 3, 20) if min_confidence > 0.0 else n_results
@@ -122,23 +145,19 @@ class RetrieveMixin:
                     params.append(store)
 
                 if tags:
-                    tag_clauses = []
-                    for tag in tags:
-                        if not isinstance(tag, str):
-                            tag_type = type(tag).__name__
-                            logger.warning("Skipping non-string tag in search: %s", tag_type)
-                            continue
-                        stripped = tag.strip()
-                        tag_clauses.append(
-                            "(',' || m.tags || ',') LIKE ? ESCAPE '\\'"
-                        )
-                        tag_params.append(f"%,{_escape_like(stripped)},%")
-
-                    if not tag_clauses:
+                    tag_conditions, tag_params = _any_tag_condition(tags)
+                    if not tag_conditions:
                         logger.warning("Tag filter provided but contained no valid tags. Returning empty results.")
                         return []
-
-                    tag_conditions = " AND (" + " OR ".join(tag_clauses) + ")"
+                    visible_condition, visible_params = "", []
+                elif memory_type:
+                    # Asking for a type is the ask for it, hidden or not (#2117).
+                    visible_condition, visible_params = "", []
+                else:
+                    # A tag filter is the explicit ask for hidden types (#2117).
+                    # Inside the KNN subquery, so hidden rows do not use up k.
+                    visible_predicate, visible_params = _search_visible_predicate()
+                    visible_condition = f" AND {visible_predicate}"
 
                 # Issue #1724: point-in-time predicate. A memory is visible at
                 # as_of when it already existed (created_at <= as_of) and its
@@ -172,10 +191,14 @@ class RetrieveMixin:
                     time_params.append(end_time)
 
                 # Params must follow the placeholder order in the SQL below:
-                # MATCH, k, store, as_of..., tags..., time...
+                # MATCH, k, store, as_of..., tags..., type, time..., visible...
+                type_condition = " AND m.memory_type = ?" if memory_type else ""
                 params.extend(as_of_params)
                 params.extend(tag_params)
+                if memory_type:
+                    params.append(memory_type)
                 params.extend(time_params)
+                params.extend(visible_params)
 
                 sql = f'''
                     SELECT m.content_hash, m.content, m.tags, m.memory_type, m.metadata,
@@ -191,7 +214,7 @@ class RetrieveMixin:
                         WHERE content_embedding MATCH ? AND k = ?{store_condition}
                           AND rowid IN (
                               SELECT m.id FROM memories m
-                              WHERE m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{as_of_filter}{tag_conditions}{time_conditions}
+                              WHERE m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{as_of_filter}{tag_conditions}{type_condition}{time_conditions}{visible_condition}
                           )
                     ) e ON m.id = e.rowid
                     ORDER BY e.distance
@@ -1300,6 +1323,11 @@ class RetrieveMixin:
                         # another store's hits cannot consume the k budget.
                         memory_filter += " AND store = ?"
                         filter_params.append(store)
+                    # recall() takes no tags, so search-hidden types are always
+                    # left out, inside the KNN like the filters above (#2117).
+                    visible_predicate, visible_params = _search_visible_predicate("memory_type")
+                    memory_filter += f" AND {visible_predicate}"
+                    filter_params.extend(visible_params)
 
                     base_query = f'''
                         SELECT m.content_hash, m.content, m.tags, m.memory_type, m.metadata,
@@ -1381,6 +1409,11 @@ class RetrieveMixin:
             if store is not None:
                 where_parts.append("store = ?")
                 tail_params.append(store)
+            # The newest rows are often run logs; leave them out before the
+            # LIMIT, as the semantic branch does (#2117).
+            visible_predicate, visible_params = _search_visible_predicate("memory_type")
+            where_parts.append(visible_predicate)
+            tail_params.extend(visible_params)
 
             base_query = '''
                 SELECT content_hash, content, tags, memory_type, metadata,

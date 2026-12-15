@@ -208,6 +208,18 @@ class BaseMemoryType(str, Enum):
     COMMUNICATION = "communication"
 
 
+# One memory per consolidation run (#2097). The type and the tag are separate
+# constants so either can change on its own; they live here because storage
+# imports the ontology and consolidation imports storage.
+RUN_LOG_TYPE: Final[str] = "consolidation-run"
+RUN_LOG_TAG: Final[str] = "consolidation-run"
+
+# Types that search and recall leave out unless the caller filters by tag or
+# asks for the type (#2117). Listing paths still return them. Widening this
+# changes search results for existing data.
+SEARCH_HIDDEN_TYPES: Final[frozenset[str]] = frozenset({RUN_LOG_TYPE})
+
+
 # Taxonomy hierarchy: base types → subtypes
 TAXONOMY: Final[Dict[str, List[str]]] = {
     # Software Development (26 types)
@@ -225,7 +237,7 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "user_correction",
         "tool_outcome",
         "preference_signal",
-        "consolidation-run",
+        RUN_LOG_TYPE,
     ],
     "decision": [
         "architecture",

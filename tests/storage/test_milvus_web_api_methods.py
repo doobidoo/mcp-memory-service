@@ -301,7 +301,9 @@ class TestRecall:
         assert "created_at <= 300.0" in captured["filter"]
 
     @pytest.mark.asyncio
-    async def test_semantic_recall_without_a_window_passes_an_empty_filter(self):
+    async def test_semantic_recall_without_a_window_filters_only_hidden_types(self):
+        # No window means no created_at clause; the only filter left is the
+        # one that keeps search-hidden types out of recall (#2117).
         storage = _make_storage()
         captured: Dict[str, Any] = {}
 
@@ -313,7 +315,7 @@ class TestRecall:
 
         await storage.recall(query="anything")
 
-        assert captured["filter"] == ""
+        assert captured["filter"] == 'memory_type not in ["consolidation-run"]'
 
     @pytest.mark.asyncio
     async def test_embedding_failure_returns_empty_list(self):

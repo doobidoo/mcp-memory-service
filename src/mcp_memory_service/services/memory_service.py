@@ -911,18 +911,18 @@ class MemoryService:
             Dictionary with search results
         """
         try:
-            # Retrieve memories using semantic search.
-            # Note: storage.retrieve() only supports query and n_results, so the
-            # tags/type filters below are applied AFTER retrieval. Fetching only
-            # ``n_results`` and then filtering throws away the whole result set
-            # whenever the matching rows are not in that first window — that is
-            # why ``mistake_note_search`` returned empty over a populated table.
+            # The storage applies memory_type in its query, before its limit,
+            # so a rare type is not crowded out by nearer memories of other
+            # types (#2117). The post-filter below still checks both filters,
+            # and the over-fetch keeps a tag filter from coming up short.
             fetch_n = n_results
             if tags or memory_type:
                 fetch_n = max(n_results * 10, n_results + 50)
+            # Sent only when set, so a storage written before memory_type
+            # still serves every other search.
+            extra = {"memory_type": memory_type} if memory_type else {}
             memories = await self.storage.retrieve(
-                query=query,
-                n_results=fetch_n
+                query=query, n_results=fetch_n, tags=tags or None, **extra
             )
 
             # Apply optional post-filtering
