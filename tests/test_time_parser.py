@@ -201,7 +201,105 @@ class TestTimeParser:
             "from november 1, 2025 to november 31, 2025",
         ):
             assert parse_time_expression(query) == november_2025, query
-    
+
+    def test_day_first_date_is_that_day(self, monkeypatch):
+        """Issue #2253: the day was dropped, and a comma before the year hid it."""
+        _freeze_clock(monkeypatch, date(2026, 12, 10))
+        january_15 = parse_time_expression("2025-01-15")
+        for query in (
+            "15 january 2025",
+            "15 january, 2025",
+            "15th january 2025",
+            "15 jan 2025",
+            "15 jan, 2025",
+            "15th jan, 2025",
+            "January 15 2025",
+            "jan 15, 2025",
+            "notes from 15 january 2025.",
+        ):
+            assert parse_time_expression(query) == january_15, query
+
+        november_5 = parse_time_expression("2025-11-05")
+        for query in ("5 november 2025", "5 november, 2025", "5th nov, 2025"):
+            assert parse_time_expression(query) == november_5, query
+
+        # "sept" is longer than "sep", and "march" longer than "mar".
+        for query, iso_query in (
+            ("15 september 2025", "2025-09-15"),
+            ("15 sept, 2025", "2025-09-15"),
+            ("15 sep 2025", "2025-09-15"),
+            ("sept 15, 2025", "2025-09-15"),
+            ("15 march 2025", "2025-03-15"),
+            ("15 mar, 2025", "2025-03-15"),
+        ):
+            assert parse_time_expression(query) == parse_time_expression(iso_query), query
+
+        # A day the month does not have leaves the month and year, same as
+        # "february 29, 2025". A real leap day is that day.
+        february_2025 = parse_time_expression("february 2025")
+        assert parse_time_expression("29 february 2025") == february_2025
+        assert parse_time_expression("29 february 2024") == parse_time_expression(
+            "2024-02-29"
+        )
+
+        # Without a four-digit year, a day in front of a month name is still
+        # that month. An abbreviation with no year is not a date.
+        latest_january = parse_time_expression("january")
+        for query in ("15 january", "15th january", "january 15"):
+            assert parse_time_expression(query) == latest_january, query
+        assert parse_time_expression("15 jan") == (None, None)
+        assert parse_time_expression("jan 15") == (None, None)
+
+        january_2025 = parse_time_expression("january 2025")
+        assert datetime.fromtimestamp(january_2025[0]).date() == date(2025, 1, 1)
+        assert datetime.fromtimestamp(january_2025[1]).date() == date(2025, 1, 31)
+
+    def test_day_first_range_sides(self, monkeypatch):
+        """Both sides of a day-first range dropped the day (#2253)."""
+        _freeze_clock(monkeypatch, date(2026, 12, 10))
+        for query, iso_query in (
+            (
+                "from 1 november 2025 to 10 november 2025",
+                "from 2025-11-01 to 2025-11-10",
+            ),
+            (
+                "from 1 november, 2025 to 10 november, 2025",
+                "from 2025-11-01 to 2025-11-10",
+            ),
+            (
+                "between 28 december 2024 and 3 january 2025",
+                "between 2024-12-28 and 2025-01-03",
+            ),
+            (
+                "between 28 dec, 2024 and 3 jan 2025",
+                "between 2024-12-28 and 2025-01-03",
+            ),
+            ("from 1 november 2025 to now", "from 2025-11-01 to now"),
+        ):
+            assert parse_time_expression(query) == parse_time_expression(iso_query), query
+
+    def test_extract_day_first_date(self, monkeypatch):
+        """Recall kept the day as search text and searched the whole month."""
+        _freeze_clock(monkeypatch, date(2026, 12, 10))
+        for query, cleaned, iso_query in (
+            ("budget notes 15 january 2025", "budget notes", "2025-01-15"),
+            ("budget notes 15 jan, 2025", "budget notes", "2025-01-15"),
+            (
+                "budget notes from 1 november 2025 to 10 november 2025",
+                "budget notes",
+                "from 2025-11-01 to 2025-11-10",
+            ),
+            (
+                "budget notes between 28 december 2024 and 3 january 2025",
+                "budget notes",
+                "between 2024-12-28 and 2025-01-03",
+            ),
+        ):
+            assert extract_time_expression(query) == (
+                cleaned,
+                parse_time_expression(iso_query),
+            ), query
+
     def test_seasons(self):
         """Test parsing season names"""
         # Test summer
