@@ -26,7 +26,7 @@ from mcp_memory_service.storage.sync.forwarder import (
 )
 from mcp_memory_service.storage.sync.orchestrator import get_push_cursor
 from mcp_memory_service.utils.hashing import generate_content_hash
-from tests.unit.test_cloudflare_store_scope import _FakeD1, cloudflare_storage, d1  # noqa: F401
+from tests.storage._cloudflare_fakes import _FakeD1, cloudflare_storage, d1  # noqa: F401
 
 
 @pytest.fixture(autouse=True)

@@ -235,7 +235,10 @@ class TestCloudflareStorage:
                     "content": "Test memory content",
                     "memory_type": "standard",
                     "created_at": 1234567890,
-                    "metadata_json": "{}"
+                    "metadata_json": "{}",
+                    "vector_id": "mem_test123",
+                    "search_hidden": 0,
+                    "tag_match": 1
                 }]
             }]
         }
