@@ -278,6 +278,32 @@ class TestTimeParser:
         ):
             assert parse_time_expression(query) == parse_time_expression(iso_query), query
 
+    def test_day_span_inside_one_month(self, monkeypatch):
+        """A day span in one month is those days, not the last day (#2253)."""
+        _freeze_clock(monkeypatch, date(2026, 12, 10))
+        start = datetime(2025, 11, 1, 0, 0, 0)
+        end = datetime(2025, 11, 10, 23, 59, 59, 999999)
+        for query in (
+            "between 1 and 10 november 2025",
+            "from 1 to 10 november 2025",
+            "1st-10th november 2025",
+            "1 to 10 november 2025",
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts) == start, query
+            assert datetime.fromtimestamp(end_ts) == end, query
+
+        for query in (
+            "notes between 1 and 10 november 2025",
+            "notes from 1 to 10 november 2025",
+            "notes 1st-10th november 2025",
+            "notes 1 to 10 november 2025",
+        ):
+            cleaned, (start_ts, end_ts) = extract_time_expression(query)
+            assert cleaned == "notes", query
+            assert datetime.fromtimestamp(start_ts) == start, query
+            assert datetime.fromtimestamp(end_ts) == end, query
+
     def test_extract_day_first_date(self, monkeypatch):
         """Recall kept the day as search text and searched the whole month."""
         _freeze_clock(monkeypatch, date(2026, 12, 10))
