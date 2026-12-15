@@ -63,6 +63,8 @@ class TextChunker:
             r'^(#{1,6}\s+|Chapter\s+\d+|Section\s+\d+|Part\s+\d+|\d+\.\s+)',
             re.MULTILINE | re.IGNORECASE
         )
+        # Markdown code fence lines: the fence, then an info string or nothing
+        self.code_fence = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$', re.MULTILINE)
     
     def chunk_text(self, text: str, metadata: Dict[str, Any] = None) -> List[Tuple[str, Dict[str, Any]]]:
         """
@@ -460,60 +462,88 @@ class TextChunker:
         """
         metadata = metadata or {}
         
-        # Find section boundaries
-        section_matches = list(self.section_headers.finditer(text))
+        # Find section boundaries; a header-like line inside a code fence is code
+        fences = self._fenced_spans(text)
+        section_matches = [
+            match for match in self.section_headers.finditer(text)
+            if not any(start <= match.start() < end for start, end in fences)
+        ]
         if not section_matches:
             # No sections found, use regular chunking
             return self.chunk_text(text, metadata)
         
+        # Section i runs from boundary i to boundary i + 1
+        boundaries = [0] + [match.start() for match in section_matches] + [len(text)]
+        sections = [
+            [index, start, end]
+            for index, (start, end) in enumerate(zip(boundaries, boundaries[1:]))
+            if text[start:end].strip()
+        ]
+
+        # A section below min_chunk_size joins the next one, and a short last
+        # one joins the previous group, so no section is dropped here.
+        groups = []
+        pending = None
+        for index, start, end in sections:
+            if pending is None:
+                pending = [index, start, end]
+            else:
+                pending[2] = end
+            if len(text[pending[1]:pending[2]].strip()) >= self.strategy.min_chunk_size:
+                groups.append(pending)
+                pending = None
+        if pending is not None and groups:
+            groups[-1][2] = pending[2]
+
         chunks = []
-        section_start = 0
-        
-        for i, match in enumerate(section_matches):
-            section_end = match.start()
-            
-            # Extract previous section if it exists
-            if section_start < section_end:
-                section_text = text[section_start:section_end].strip()
-                if len(section_text) >= self.strategy.min_chunk_size:
-                    section_metadata = metadata.copy()
-                    section_metadata.update({
-                        'section_index': i,
-                        'is_section': True,
-                        'section_start': section_start,
-                        'section_end': section_end
-                    })
-                    
-                    # If section is too large, sub-chunk it
-                    if len(section_text) > self.strategy.chunk_size * 2:
-                        sub_chunks = self.chunk_text(section_text, section_metadata)
-                        chunks.extend(sub_chunks)
-                    else:
-                        chunks.append((section_text, section_metadata))
-            
-            section_start = match.start()
-        
-        # Handle final section
-        if section_start < len(text):
-            final_text = text[section_start:].strip()
-            if len(final_text) >= self.strategy.min_chunk_size:
-                final_metadata = metadata.copy()
-                final_metadata.update({
-                    'section_index': len(section_matches),
-                    'is_section': True,
-                    'section_start': section_start,
-                    'section_end': len(text)
-                })
-                
-                if len(final_text) > self.strategy.chunk_size * 2:
-                    sub_chunks = self.chunk_text(final_text, final_metadata)
-                    chunks.extend(sub_chunks)
-                else:
-                    chunks.append((final_text, final_metadata))
-        
+        for index, start, end in groups:
+            section_text = text[start:end].strip()
+            section_metadata = metadata.copy()
+            section_metadata.update({
+                'section_index': index,
+                'is_section': True,
+                'section_start': start,
+                'section_end': end
+            })
+
+            # If section is too large, sub-chunk it
+            if len(section_text) > self.strategy.chunk_size * 2:
+                chunks.extend(self.chunk_text(section_text, section_metadata))
+            else:
+                chunks.append((section_text, section_metadata))
+
         # A document made only of a short header (or short sections) still has
         # to reach storage as one chunk instead of being dropped entirely.
         if not chunks and text.strip():
             return self.chunk_text(text, metadata)
 
         return chunks
+
+    def _fenced_spans(self, text: str) -> List[Tuple[int, int]]:
+        """
+        Find the fenced code blocks of a Markdown text.
+
+        A fence closes on a line of the same character, at least as long as the
+        opening fence, with nothing after it. An unclosed fence runs to the end
+        of the text, as in CommonMark.
+
+        Args:
+            text: Text to scan
+
+        Returns:
+            List of (start, end) character offsets, one per fenced block
+        """
+        spans = []
+        opening = None
+        for match in self.code_fence.finditer(text):
+            fence = match.group(1)
+            if opening is None:
+                opening = match
+            elif (fence[0] == opening.group(1)[0]
+                  and len(fence) >= len(opening.group(1))
+                  and not match.group(2).strip()):
+                spans.append((opening.start(), match.end()))
+                opening = None
+        if opening is not None:
+            spans.append((opening.start(), len(text)))
+        return spans
