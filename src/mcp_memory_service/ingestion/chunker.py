@@ -463,11 +463,16 @@ class TextChunker:
         metadata = metadata or {}
         
         # Find section boundaries; a header-like line inside a code fence is code
+        # Headers and fences both come in text order, so walk the fences once
         fences = self._fenced_spans(text)
-        section_matches = [
-            match for match in self.section_headers.finditer(text)
-            if not any(start <= match.start() < end for start, end in fences)
-        ]
+        section_matches = []
+        fence_index = 0
+        for match in self.section_headers.finditer(text):
+            while fence_index < len(fences) and fences[fence_index][1] <= match.start():
+                fence_index += 1
+            if fence_index < len(fences) and fences[fence_index][0] <= match.start():
+                continue
+            section_matches.append(match)
         if not section_matches:
             # No sections found, use regular chunking
             return self.chunk_text(text, metadata)

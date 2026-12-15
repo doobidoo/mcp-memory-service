@@ -90,6 +90,20 @@ def test_a_section_after_a_closed_fence_still_starts_a_chunk(fence: str) -> None
     assert chunks == [setup, after]
 
 
+def test_headers_between_and_after_several_fences_still_start_sections() -> None:
+    chunker = TextChunker(ChunkingStrategy())
+    first = f"# First\n\n{LONG_A.strip()}\n\n```\na\n```\n\n```\nb\n```"
+    middle = f"## Middle\n\n{LONG_B.strip()}\n\n~~~\n# not a heading\n~~~"
+    after = f"## After\n\n{LONG_A.strip()}"
+
+    chunks = [
+        text
+        for text, _ in chunker.chunk_by_sections(f"{first}\n\n{middle}\n\n{after}\n")
+    ]
+
+    assert chunks == [first, middle, after]
+
+
 def test_an_unclosed_fence_runs_to_the_end_of_the_document() -> None:
     chunker = TextChunker(ChunkingStrategy())
     document = f"# Intro\n\n{LONG_A}\n\n```\n# not a heading\n{LONG_B}"
