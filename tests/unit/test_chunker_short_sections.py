@@ -113,6 +113,30 @@ def test_an_unclosed_fence_runs_to_the_end_of_the_document() -> None:
     assert chunks == [document.strip()]
 
 
+def test_a_line_with_inline_backticks_does_not_open_a_fence() -> None:
+    chunker = TextChunker(ChunkingStrategy())
+    first = f"# One\n\n{LONG_A.strip()}\n\n```inline code``` is how I quote this"
+    second = f"## Two\n\n{LONG_B.strip()}"
+    third = f"## Three\n\n{LONG_A.strip()}"
+
+    chunks = [
+        text
+        for text, _ in chunker.chunk_by_sections(f"{first}\n\n{second}\n\n{third}\n")
+    ]
+
+    assert chunks == [first, second, third]
+
+
+def test_a_tilde_fence_with_a_backtick_in_its_info_string_still_opens() -> None:
+    chunker = TextChunker(ChunkingStrategy())
+    setup = f"# Setup\n\n{LONG_A.strip()}\n\n~~~ uses `npm`\n# not a heading\n~~~"
+    after = f"## Next\n\n{LONG_B.strip()}"
+
+    chunks = [text for text, _ in chunker.chunk_by_sections(f"{setup}\n\n{after}\n")]
+
+    assert chunks == [setup, after]
+
+
 def test_short_sections_join_the_next_section_and_a_short_tail_joins_the_last() -> None:
     chunker = TextChunker(ChunkingStrategy())
     head = "## Port\n\nThe admin port is 8443."

@@ -461,8 +461,25 @@ class TextChunker:
             List of (chunk_text, chunk_metadata) tuples
         """
         metadata = metadata or {}
-        
-        # Find section boundaries; a header-like line inside a code fence is code
+
+        section_matches = self._section_matches(text)
+        if not section_matches:
+            # No sections found, use regular chunking
+            return self.chunk_text(text, metadata)
+
+        sections = self._sections(text, section_matches)
+        groups = self._merge_short_sections(text, sections)
+        chunks = self._section_chunks(text, groups, metadata)
+
+        # A document made only of a short header (or short sections) still has
+        # to reach storage as one chunk instead of being dropped entirely.
+        if not chunks and text.strip():
+            return self.chunk_text(text, metadata)
+
+        return chunks
+
+    def _section_matches(self, text: str) -> List[re.Match]:
+        """Find the section headers of a text that are not inside a code fence."""
         # Headers and fences both come in text order, so walk the fences once
         fences = self._fenced_spans(text)
         section_matches = []
@@ -473,20 +490,26 @@ class TextChunker:
             if fence_index < len(fences) and fences[fence_index][0] <= match.start():
                 continue
             section_matches.append(match)
-        if not section_matches:
-            # No sections found, use regular chunking
-            return self.chunk_text(text, metadata)
-        
+        return section_matches
+
+    @staticmethod
+    def _sections(text: str, section_matches: List[re.Match]) -> List[List[int]]:
+        """Split a text at its headers into non-blank [index, start, end] sections."""
         # Section i runs from boundary i to boundary i + 1
         boundaries = [0] + [match.start() for match in section_matches] + [len(text)]
-        sections = [
+        return [
             [index, start, end]
             for index, (start, end) in enumerate(zip(boundaries, boundaries[1:]))
             if text[start:end].strip()
         ]
 
-        # A section below min_chunk_size joins the next one, and a short last
-        # one joins the previous group, so no section is dropped here.
+    def _merge_short_sections(self, text: str, sections: List[List[int]]) -> List[List[int]]:
+        """
+        Merge sections below min_chunk_size into groups that reach it.
+
+        A section below min_chunk_size joins the next one, and a short last
+        one joins the previous group, so no section is dropped here.
+        """
         groups = []
         pending = None
         for index, start, end in sections:
@@ -499,7 +522,12 @@ class TextChunker:
                 pending = None
         if pending is not None and groups:
             groups[-1][2] = pending[2]
+        return groups
 
+    def _section_chunks(
+        self, text: str, groups: List[List[int]], metadata: Dict[str, Any]
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        """Turn [index, start, end] groups into chunks with section metadata."""
         chunks = []
         for index, start, end in groups:
             section_text = text[start:end].strip()
@@ -516,12 +544,6 @@ class TextChunker:
                 chunks.extend(self.chunk_text(section_text, section_metadata))
             else:
                 chunks.append((section_text, section_metadata))
-
-        # A document made only of a short header (or short sections) still has
-        # to reach storage as one chunk instead of being dropped entirely.
-        if not chunks and text.strip():
-            return self.chunk_text(text, metadata)
-
         return chunks
 
     def _fenced_spans(self, text: str) -> List[Tuple[int, int]]:
@@ -530,7 +552,8 @@ class TextChunker:
 
         A fence closes on a line of the same character, at least as long as the
         opening fence, with nothing after it. An unclosed fence runs to the end
-        of the text, as in CommonMark.
+        of the text, as in CommonMark. A backtick line with another backtick
+        after the fence does not open one.
 
         Args:
             text: Text to scan
@@ -543,7 +566,8 @@ class TextChunker:
         for match in self.code_fence.finditer(text):
             fence = match.group(1)
             if opening is None:
-                opening = match
+                if self._opens_fence(match):
+                    opening = match
             elif (fence[0] == opening.group(1)[0]
                   and len(fence) >= len(opening.group(1))
                   and not match.group(2).strip()):
@@ -552,3 +576,10 @@ class TextChunker:
         if opening is not None:
             spans.append((opening.start(), len(text)))
         return spans
+
+    @staticmethod
+    def _opens_fence(match: re.Match) -> bool:
+        """Tell whether a fence-like line opens a fence."""
+        # A backtick fence's info string cannot contain a backtick, so such a
+        # line is inline code, not an opening fence.
+        return match.group(1)[0] != '`' or '`' not in match.group(2)
