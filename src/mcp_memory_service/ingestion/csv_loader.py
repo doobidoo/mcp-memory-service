@@ -18,7 +18,6 @@ CSV document loader for tabular data files.
 
 import csv
 import logging
-import re
 from pathlib import Path
 from typing import AsyncGenerator, List, Optional
 import asyncio
@@ -209,7 +208,7 @@ class CSVLoader(DocumentLoader):
             # Auto-detect delimiter if not specified
             detected_delimiter = delimiter
             if detected_delimiter is None:
-                detected_delimiter = self._detect_delimiter(content)
+                detected_delimiter = self._detect_delimiter(content, quotechar=quotechar)
 
             # Parse CSV
             csv_reader = csv.reader(
@@ -247,38 +246,63 @@ class CSVLoader(DocumentLoader):
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, _read_sync)
 
-    def _detect_delimiter(self, content: str) -> str:
-        """
-        Auto-detect CSV delimiter by analyzing sample content.
+    def _sample_field_counts(
+        self,
+        content: str,
+        delimiter: str,
+        quotechar: str,
+        sample_size: int = 5,
+    ) -> list[int]:
+        """Count fields in the first non-empty CSV records for a candidate delimiter.
 
         Args:
             content: CSV content sample
+            delimiter: Candidate delimiter character
+            quotechar: Quote character used to enclose fields
+            sample_size: Maximum number of non-empty records to inspect
+
+        Returns:
+            List of field counts for each sampled non-empty record
+        """
+        reader = csv.reader(
+            io.StringIO(content, newline=""),
+            delimiter=delimiter,
+            quotechar=quotechar,
+        )
+        counts: list[int] = []
+        try:
+            for row in reader:
+                if any(cell.strip() for cell in row):
+                    counts.append(len(row))
+                    if len(counts) >= sample_size:
+                        break
+        except csv.Error:
+            return []
+        return counts
+
+    def _detect_delimiter(self, content: str, quotechar: str = '"') -> str:
+        """
+        Auto-detect CSV delimiter by analyzing sample content.
+
+        Uses ``csv.reader`` so delimiters and line breaks inside quoted fields
+        do not distort per-record field counts, while blank rows and Unicode
+        line separators inside cells are handled consistently with parsing.
+
+        Args:
+            content: CSV content sample
+            quotechar: Quote character used to enclose fields (default: ")
 
         Returns:
             Detected delimiter character
         """
         delimiters = [',', ';', '\t', '|', ':']
-
-        # Sample the first few lines. Split only at CSV line endings and drop blank
-        # rows: a trailing newline would otherwise add an empty sample line whose
-        # zero count breaks the consistency check below and silently falls back to
-        # a comma.
-        lines = [line for line in re.split(r'\r\n|\r|\n', content) if line.strip()][:5]
-        if len(lines) < 2:
-            return ','  # Default fallback
-
-        # Count occurrences of each delimiter in each line
         delimiter_counts = {}
-        for delimiter in delimiters:
-            counts = []
-            for line in lines:
-                count = line.count(delimiter)
-                counts.append(count)
-            # Use the delimiter that appears consistently across lines
-            if len(set(counts)) == 1 and counts[0] > 0:
-                delimiter_counts[delimiter] = counts[0]
 
-        # Return delimiter with highest consistent count
+        for delimiter in delimiters:
+            counts = self._sample_field_counts(content, delimiter, quotechar)
+            if len(counts) >= 2 and len(set(counts)) == 1 and counts[0] > 1:
+                delimiter_counts[delimiter] = counts[0] - 1
+
         if delimiter_counts:
             return max(delimiter_counts, key=delimiter_counts.get)
 

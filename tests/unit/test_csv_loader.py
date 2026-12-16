@@ -298,6 +298,45 @@ Jane,30"""
         assert "name: John" in chunks[0].content
         assert "age: 25" in chunks[0].content
 
+    @pytest.mark.asyncio
+    async def test_extract_chunks_auto_detects_delimiter_with_quoted_fields(self):
+        """Quoted delimiters and multiline quoted cells keep the real delimiter."""
+        loader = CSVLoader()
+        csv_content = (
+            'name;notes;age\n'
+            'John;"first; second\ncontinued";25\n'
+            'Jane;"quoted ""a; b""";30\n'
+        )
+        chunks = await extract_chunks_from_temp_file(loader, "quoted.csv", csv_content)
+
+        assert len(chunks) > 0
+        assert chunks[0].metadata['delimiter'] == ';'
+        assert chunks[0].metadata['headers'] == ['name', 'notes', 'age']
+        assert "name: John" in chunks[0].content
+        assert "age: 25" in chunks[0].content
+        assert 'notes: quoted "a; b"' in chunks[0].content
+
+    @pytest.mark.asyncio
+    async def test_extract_chunks_auto_detects_delimiter_with_custom_quotechar(self):
+        """Delimiter auto-detection respects a caller-supplied quotechar."""
+        loader = CSVLoader()
+        csv_content = (
+            "name;notes;age\n"
+            "John;'first; second';25\n"
+            "Jane;plain;30\n"
+        )
+        chunks = await extract_chunks_from_temp_file(
+            loader,
+            "single_quote.csv",
+            csv_content,
+            quotechar="'",
+        )
+
+        assert len(chunks) > 0
+        assert chunks[0].metadata['delimiter'] == ';'
+        assert chunks[0].metadata['headers'] == ['name', 'notes', 'age']
+        assert "notes: first; second" in chunks[0].content
+
 
 class TestCSVLoaderRegistry:
     """Test CSV loader registration."""
@@ -378,6 +417,36 @@ class TestCSVDelimiterDetection:
             "Jane;Another entry;30\n"
         )
         assert loader._detect_delimiter(content) == ';'
+
+    def test_detect_delimiter_ignores_delimiters_inside_quoted_fields(self):
+        """Delimiters inside quoted cells do not break consistency checks."""
+        loader = CSVLoader()
+        content = (
+            'name;notes;age\n'
+            'John;"first; second";25\n'
+            'Jane;plain;30\n'
+        )
+        assert loader._detect_delimiter(content) == ';'
+
+    def test_detect_delimiter_handles_multiline_quoted_fields(self):
+        """Newlines inside quoted cells do not split a record into uneven lines."""
+        loader = CSVLoader()
+        content = (
+            'name;notes;age\r\n'
+            'John;"line 1\r\nline 2";25\r\n'
+            'Jane;plain;30\r\n'
+        )
+        assert loader._detect_delimiter(content) == ';'
+
+    def test_detect_delimiter_respects_custom_quotechar(self):
+        """A non-default quotechar protects embedded delimiters during detection."""
+        loader = CSVLoader()
+        content = (
+            "name|notes|age\n"
+            "John|'a|b|c'|25\n"
+            "Jane|plain|30\n"
+        )
+        assert loader._detect_delimiter(content, quotechar="'") == '|'
 
 
 if __name__ == '__main__':
