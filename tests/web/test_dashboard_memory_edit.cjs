@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function dashboard(fields, editingMemory, searchResults = []) {
+function dashboard(fields, editingMemory, ...searches) {
     const keydowns = [];
     const context = vm.createContext({
         console: { log() {}, error() {} },
@@ -31,8 +31,9 @@ function dashboard(fields, editingMemory, searchResults = []) {
     app.apiCall = async (path, method, payload) => {
         calls.push({ path, method, payload });
         if (path.startsWith('/search')) {
-            if (searchResults instanceof Error) throw searchResults;
-            return { results: searchResults };
+            const results = await searches.shift();
+            if (results instanceof Error) throw results;
+            return { results };
         }
         return { success: true, content_hash: 'updated-hash' };
     };
@@ -106,18 +107,16 @@ test('new memories still use the create endpoint', async () => {
 });
 
 test('creating a memory refreshes a tag-only search and its count', async () => {
-    const form = {
-        ...fields('Projector', 'meeting'),
-        quickSearch: { value: '' },
-        tagFilter: { value: 'meeting' },
-        searchResultsList: { querySelectorAll: () => [] },
-        resultsCount: { dataset: { count: '1' } },
-    };
-    const { app, calls, events } = dashboard(form, null, [
-        { memory: { content: 'Room B' } },
+    const form = searchForm('Projector');
+    const room = { memory: { content: 'Room B' } };
+    const { app, calls, events } = dashboard(form, null, [room], [
+        room,
         { memory: { content: 'Projector' } },
     ]);
     app.currentView = 'search';
+    await app.handleFilterChange();
+    assert.equal(form.resultsCount.dataset.count, '1');
+    calls.length = 0;
 
     await app.handleSaveMemory();
 
@@ -130,18 +129,20 @@ test('creating a memory refreshes a tag-only search and its count', async () => 
 
 test('editing a memory reuses the search query, type and tag filters', async () => {
     const original = { content: 'Room A', content_hash: 'original' };
-    const form = {
-        ...fields('Room B', 'meeting'),
-        quickSearch: { value: 'room' },
-        tagFilter: { value: 'meeting' },
-        typeFilter: { value: 'note' },
-        searchResultsList: { innerHTML: 'Room A', querySelectorAll: () => [] },
-    };
+    const form = searchForm();
+    form.quickSearch.value = 'room';
+    form.typeFilter = { value: 'note' };
     const { app, calls, events } = dashboard(form, original, [
+        { memory: { ...original, tags: ['meeting'] } },
+    ], [
         { memory: { content: 'Room B', tags: ['meeting'] } },
         { memory: { content: 'Room C', tags: ['other'] } },
     ]);
     app.currentView = 'search';
+    await app.handleFilterChange();
+    calls.length = 0;
+    form.quickSearch.value = 'draft';
+    form.tagFilter.value = 'other';
 
     await app.handleSaveMemory();
 
@@ -149,20 +150,134 @@ test('editing a memory reuses the search query, type and tag filters', async () 
     assert.deepEqual(calls.map(c => c.path), ['/memories/original', '/search']);
     assert.equal(calls[1].payload.query, 'room');
     assert.equal(calls[1].payload.type, 'note');
+    assert.equal(form.quickSearch.value, 'draft');
+    assert.equal(form.tagFilter.value, 'other');
     assert.match(form.searchResultsList.innerHTML, /Room B/);
     assert.doesNotMatch(form.searchResultsList.innerHTML, /Room [AC]/);
 });
 
 test('a failed refresh reports a search error after a successful save', async () => {
-    const form = { ...fields('Room B'), tagFilter: { value: 'meeting' } };
-    const { app, events } = dashboard(form, null, new Error('Search unavailable'));
+    const { app, events } = dashboard(searchForm(), null, [], new Error('Search unavailable'));
     app.currentView = 'search';
+    await app.handleFilterChange();
 
     await app.handleSaveMemory();
 
     assert.deepEqual(events.filter(e => e.message).map(e => e.message), [
         'Memory saved successfully', 'Filter search failed',
     ]);
+});
+
+function searchForm(content = 'Room B') {
+    return {
+        ...fields(content, 'meeting'),
+        quickSearch: { value: '' },
+        tagFilter: { value: 'meeting' },
+        activeFilters: { style: {} },
+        activeFiltersList: {},
+        applyFiltersBtn: { classList: { add() {}, remove() {} } },
+        resultsCount: { dataset: {} },
+        searchResultsList: { querySelectorAll: () => [] },
+    };
+}
+
+test('manual search keeps the applied tag and leaves the draft untouched', async () => {
+    const form = searchForm();
+    const original = { content: 'Room A', content_hash: 'original' };
+    const { app, calls } = dashboard(form, original,
+        [{ memory: original }], [{ memory: { content: 'Room B' } }]);
+    app.currentView = 'search';
+    app.liveSearchEnabled = false;
+    await app.handleFilterChange();
+    form.tagFilter.value = 'other';
+    app.handleDebouncedFilterChange();
+
+    await app.handleSaveMemory();
+
+    assert.equal(calls.at(-1).path, '/search/by-tag');
+    assert.deepEqual([...calls.at(-1).payload.tags], ['meeting']);
+    assert.equal(form.tagFilter.value, 'other');
+    assert.match(form.activeFiltersList.innerHTML, /data-filter-value="meeting"/);
+    assert.match(form.searchResultsList.innerHTML, /Room B/);
+});
+
+test('saving after a header search does not apply draft filters', async () => {
+    const form = searchForm();
+    const invoice = { memory: { content: 'Invoice', tags: ['billing'] } };
+    const { app, calls } = dashboard(form, null, [], [invoice], [invoice]);
+    app.currentView = 'search';
+    await app.handleFilterChange();
+    await app.handleSearch('invoice');
+    form.quickSearch.value = 'draft';
+
+    await app.handleSaveMemory();
+
+    assert.equal(calls.at(-1).payload.query, 'invoice');
+    assert.match(form.searchResultsList.innerHTML, /Invoice/);
+    assert.equal(form.activeFilters.style.display, 'none');
+    assert.equal(form.tagFilter.value, 'meeting');
+});
+
+for (const outcome of ['results', 'error']) {
+    test(`a newer header search supersedes late refresh ${outcome}`, async () => {
+        const form = searchForm();
+        let release;
+        const pending = new Promise(resolve => { release = resolve; });
+        const invoice = { memory: { content: 'Invoice' } };
+        const { app, events } = dashboard(form, null, [], pending, [invoice]);
+        app.currentView = 'search';
+        await app.handleFilterChange();
+        const save = app.handleSaveMemory();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(form.applyFiltersBtn.disabled, true);
+
+        await app.handleSearch('invoice');
+        const stillLoading = form.applyFiltersBtn.disabled;
+        release(outcome === 'error' ? new Error('Too late') : []);
+        await save;
+
+        assert.equal(app.searchResults[0], invoice);
+        assert.equal(stillLoading, false);
+        assert.match(form.searchResultsList.innerHTML, /Invoice/);
+        assert.equal(form.resultsCount.dataset.count, '1');
+        assert.equal(events.some(e => e.kind === 'error'), false);
+    });
+}
+
+test('a late header result cannot replace newer filters or become the next refresh', async () => {
+    const form = searchForm();
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const meeting = { memory: { content: 'Meeting' } };
+    const { app, calls } = dashboard(form, null, pending, [meeting], [meeting]);
+    app.currentView = 'search';
+    const search = app.handleSearch('invoice');
+    await app.handleFilterChange();
+    release([{ memory: { content: 'Invoice' } }]);
+    await search;
+    assert.equal(app.searchResults[0], meeting);
+
+    await app.handleSaveMemory();
+    assert.equal(calls.at(-1).path, '/search/by-tag');
+});
+
+test('Clear All cancels a pending header search and leaves nothing to replay', async () => {
+    const form = searchForm();
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const { app, calls } = dashboard(form, null, [], pending);
+    app.currentView = 'search';
+    await app.handleFilterChange();
+    form.quickSearch.value = 'invoice';
+    const search = app.handleSearch('invoice');
+    app.clearAllFilters();
+    release([{ memory: { content: 'Invoice' } }]);
+    await search;
+    assert.equal(app.searchResults.length, 0);
+    await app.handleSaveMemory();
+
+    assert.equal(app.searchResults.length, 0);
+    assert.equal(calls.at(-1).path, '/memories');
 });
 
 test('Ctrl+K and Cmd+K focus quick search, plain K does not', () => {
