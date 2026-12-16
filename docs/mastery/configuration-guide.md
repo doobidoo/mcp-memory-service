@@ -2,6 +2,61 @@
 
 All configuration is driven via environment variables and sensible defaults resolved in `src/mcp_memory_service/config.py`.
 
+## MCP tool profiles
+
+Set `MCP_MEMORY_TOOL_PROFILE` in the server environment, restart the server and
+reconnect clients that cache tool lists. The server reads the setting once at
+startup. An unknown value logs a warning and selects `full`.
+
+| Profile | Local stdio | Remote | Advertised tools |
+| --- | ---: | ---: | --- |
+| `full` (default) | 29 | 27 | Individual tools, including mistake notes, quarantine and onboarding |
+| `core` | 12 | 11 | Everyday tools and grouped operations below |
+| `minimal` | 5 | 5 | `memory_store`, `memory_search`, `memory_list`, `memory_update`, `memory_delete` |
+
+Profiles control discovery. Existing names remain callable under the same
+permissions and rate limits, even when omitted from `tools/list`. Use authorization
+scopes to restrict access. Remote transports always exclude file ingestion and
+transcript harvesting, including their grouped forms.
+
+### Core actions
+
+Pass `action` alongside the original operation's arguments. For example,
+call `memory_store` with `{"action":"session","turns":[{"role":"user","content":"Test"}]}`
+to save raw turns. To get cache statistics, call `memory_health` with
+`{"action":"stats"}`.
+
+| Tool | Operations |
+| --- | --- |
+| `memory_store` | Omit `action` to store `content`, or use `session` with `turns`. |
+| `memory_session` | `bootstrap` with `agent_ids`, `commit` with `session_id`, `agent_id`, `task_summary` and `outcome`, or local `harvest`. |
+| `memory_graph` | Native graph actions, `explore` with a query, and ontology actions prefixed with `ontology_`, such as `ontology_get`. |
+| `memory_quality` | Native quality actions, `conflicts` and `resolve` with `winner_hash` and `loser_hash`. |
+| `memory_maintain` | Consolidation actions (`run`, `status`, `recommend`, `scheduler`, `pause`, `resume`, `merge`), `distill` or `cleanup`. Cleanup removes duplicates without a preview. |
+| `memory_health` | Omit `action` to check health, or use `stats`. |
+
+Search, list, update and delete keep their original arguments. Use
+`memory_search` with `content_hash` for one memory and `memory_detail` with
+`entity_id` for one entity. Local clients also get `memory_ingest`.
+
+### Choosing a maintenance operation
+
+| Goal | Full | Core | Effect |
+| --- | --- | --- | --- |
+| Remove duplicates only | `memory_cleanup` | `memory_maintain` / `cleanup` | Removes duplicates immediately, with no preview. |
+| Check for conflicts and stale records | `memory_quality` / `maintain` | Same | Defaults to a report. Setting `dry_run=false` can remove duplicates and resolve eligible conflicts. |
+| Consolidate a time window | `memory_consolidate` / `run` | `memory_maintain` / `run` | Supply `time_horizon`. Use `recommend` first for advice. |
+| Replace specific memories | `memory_consolidate` / `merge` | `memory_maintain` / `merge` | Stores your `merged_content`, then deletes the supplied sources. Check the result for failed deletions. |
+| Extract new insights | `memory_distill` | `memory_maintain` / `distill` | Previews candidates by default. With `dry_run=false`, an LLM produces separate insights and the originals remain. |
+
+### Moving data
+
+For a local SQLite-vec JSON export, see [export_memories.py](../../scripts/sync/export_memories.py).
+For a database backup, use the HTTP service's `POST /api/backup/now` with write
+access. Check the response's `success` field. Neither operation is an MCP tool.
+For independent records already in memory, call `memory_store` once per record
+and check each result. A session groups turns from one conversation.
+
 ## Base Paths
 
 - `MCP_MEMORY_BASE_DIR`: Root directory for service data. Defaults per-OS to an app-data directory and is created if missing.

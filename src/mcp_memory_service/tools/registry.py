@@ -31,46 +31,14 @@ class ToolDef:
 TOOL_REGISTRY: list[ToolDef] = [
     ToolDef(
         name="memory_store",
-        description="""Store one new memory (a fact, decision, note) with optional tags.
+        description="""Save one fact, decision or note supplied as content.
+Pass metadata.tags as a list or comma-separated string. A conversation_id
+bypasses semantic deduplication for incremental notes.
 
-Use this for a single piece of information you already have as text. For a whole
-multi-turn conversation use memory_store_session, for files on disk memory_ingest,
-and for the structured summary at the end of a session memory_commit_session.
+For raw turns use memory_store_session. For your own end-of-session summary
+use memory_commit_session. For a document on disk use memory_ingest.
 
-                    Accepts two tag formats in metadata:
-                    - Array: ["tag1", "tag2"]
-                    - String: "tag1,tag2"
-
-                    Use `conversation_id` to bypass semantic deduplication when saving
-                    incremental memories from the same conversation.
-
-                   Examples:
-                    # Using array format:
-                    {
-                        "content": "Memory content",
-                        "metadata": {
-                            "tags": ["important", "reference"],
-                            "type": "note"
-                        }
-                    }
-
-                    # Using string format(preferred):
-                    {
-                        "content": "Memory content",
-                        "metadata": {
-                            "tags": "important,reference",
-                            "type": "note"
-                        }
-                    }
-
-                    # Using conversation_id to save incremental notes:
-                    {
-                        "content": "User prefers dark mode",
-                        "conversation_id": "conv_abc123",
-                        "metadata": {
-                            "tags": "preference,ui"
-                        }
-                    }""",
+Example: {"content":"Use SQLite locally","metadata":{"tags":["database"]}}""",
         input_schema={
             "type": "object",
             "properties": {
@@ -126,24 +94,12 @@ and for the structured summary at the end of a session memory_commit_session.
     ),
     ToolDef(
         name="memory_store_session",
-        description="""Store a full conversation session as a single memory unit.
+        description="""Preserve raw conversation turns in order, each with role and content.
+Long sessions are split into chunks with a shared session tag. Supply session_id
+for a stable tag. For a single note use memory_store. For decisions and lessons
+you have already summarized use memory_commit_session.
 
-This keeps the raw turns. To record what was learned in a session (decisions,
-errors, corrections) use memory_commit_session instead.
-
-Use this instead of memory_store when you want to preserve the full context
-of a multi-turn conversation. All turns are stored together, making session-level
-retrieval more reliable than storing individual turns separately.
-
-Example:
-{
-"turns": [
-    {"role": "user", "content": "How do I configure Redis?"},
-    {"role": "assistant", "content": "Set REDIS_URL in your .env file..."}
-],
-"session_id": "optional-stable-id",
-"tags": "redis,configuration"
-}""",
+Example: {"turns":[{"role":"user","content":"How do I configure Redis?"}]}""",
         input_schema={
             "type": "object",
             "properties": {
@@ -562,7 +518,10 @@ Examples:
     ),
     ToolDef(
         name="memory_cleanup",
-        description="""Find and remove duplicate entries""",
+        description="""Remove duplicates immediately. Takes no arguments and offers no preview.
+Use memory_quality with action=maintain for a broader health check.
+Use memory_consolidate with action=merge to replace selected memories
+with text you supply.""",
         input_schema={"type": "object", "properties": {}},
         annotations={"destructiveHint": True},
     ),
@@ -695,57 +654,18 @@ Examples:
     ),
     ToolDef(
         name="memory_consolidate",
-        description="""Memory consolidation management - run, monitor, and control memory optimization.
+        description="""Run consolidation over a time window or replace selected memories.
+- run and recommend require time_horizon. Use recommend for advice before
+  running scoring, association discovery, compression and archival.
+- status reports health. scheduler lists jobs. pause and resume control all
+  jobs or a single time_horizon.
+- merge stores your merged_content, then deletes the originals identified by
+  content_hashes (at least two). Check the result for deletion failures.
 
-USE THIS WHEN:
-- User asks about memory optimization, cleanup, or consolidation
-- Need to check consolidation system health
-- Want to manually trigger or schedule consolidation
-- Need to pause/resume consolidation jobs
+For duplicates alone use memory_cleanup. For new insights that preserve the
+sources use memory_distill. For conflicts and stale records use memory_quality.
 
-ACTIONS:
-- run: Execute consolidation for a time horizon (requires time_horizon)
-  Performs dream-inspired memory consolidation:
-  • Exponential decay scoring
-  • Creative association discovery
-  • Semantic clustering and compression
-  • Controlled forgetting with archival
-
-- status: Get consolidation system health and statistics
-
-- recommend: Get optimization recommendations for a time horizon (requires time_horizon)
-  Analyzes memory state and suggests whether consolidation is needed
-
-- scheduler: View all scheduled consolidation jobs
-  Shows next run times and execution statistics
-
-- pause: Pause consolidation (all or specific horizon)
-  Temporarily stops automatic consolidation jobs
-
-- resume: Resume paused consolidation
-  Re-enables previously paused consolidation jobs
-
-- merge: Combine multiple existing memories into one consolidated entry (requires content_hashes and merged_content)
-  Verifies all source memories exist, stores the merged content, deletes originals
-
-TIME HORIZONS:
-- daily: Consolidate last 24 hours
-- weekly: Consolidate last 7 days
-- monthly: Consolidate last 30 days
-- quarterly: Consolidate last 90 days
-- yearly: Consolidate last 365 days
-
-Examples:
-{"action": "status"}
-{"action": "run", "time_horizon": "weekly"}
-{"action": "run", "time_horizon": "daily", "immediate": true}
-{"action": "recommend", "time_horizon": "monthly"}
-{"action": "scheduler"}
-{"action": "pause"}
-{"action": "pause", "time_horizon": "daily"}
-{"action": "resume", "time_horizon": "weekly"}
-{"action": "merge", "content_hashes": ["hash1", "hash2"], "merged_content": "Consolidated text"}
-{"action": "merge", "content_hashes": ["hash1", "hash2"], "merged_content": "text", "tags": ["important"], "memory_type": "note"}""",
+Example: {"action":"recommend","time_horizon":"weekly"}""",
         input_schema={
             "type": "object",
             "properties": {
@@ -770,7 +690,7 @@ Examples:
                 "immediate": {
                     "type": "boolean",
                     "default": True,
-                    "description": "For 'run' action: execute immediately vs schedule for later",
+                    "description": "Reserved for compatibility. The run action executes immediately.",
                 },
                 "content_hashes": {
                     "type": "array",
@@ -793,40 +713,16 @@ Examples:
             },
             "required": ["action"],
         },
-        annotations={"destructiveHint": False},
+        annotations={"destructiveHint": True},
     ),
     ToolDef(
         name="memory_ingest",
-        description="""Ingest documents or directories into memory database.
+        description="""Import a local document by file_path or a folder by directory_path.
+Split PDF, text, Markdown, reStructuredText or JSON files into searchable chunks.
+Use recursive=true for subfolders. For text already in hand use memory_store.
+For lessons extracted from Claude Code transcripts use memory_harvest.
 
-Reads files from disk and stores them as chunks. For text you already hold in the
-conversation use memory_store; for Claude Code session transcripts use memory_harvest.
-
-USE THIS WHEN:
-- User wants to import a document (PDF, TXT, MD, JSON)
-- Need to batch import a directory of documents
-- Building knowledge base from existing files
-
-SUPPORTED FORMATS:
-- PDF files (.pdf)
-- Text files (.txt, .md, .markdown, .rst)
-- JSON files (.json)
-
-MODE:
-- file: Ingest single document (requires file_path)
-- directory: Batch ingest all documents in directory (requires directory_path)
-
-CHUNKING:
-- Documents are split into chunks for better retrieval
-- chunk_size: Target characters per chunk (default: 1000)
-- chunk_overlap: Overlap between chunks (default: 200)
-
-Examples:
-{"file_path": "/path/to/document.pdf"}
-{"file_path": "/path/to/notes.md", "tags": ["documentation"]}
-{"directory_path": "/path/to/docs", "recursive": true}
-{"directory_path": "/path/to/project", "file_extensions": ["md", "txt"], "tags": ["project-docs"]}
-""",
+Example: {"directory_path":"/path/to/docs","recursive":true}""",
         input_schema={
             "type": "object",
             "properties": {
@@ -885,40 +781,13 @@ Examples:
     ),
     ToolDef(
         name="memory_harvest",
-        description="""Extract learnings from Claude Code session transcripts.
+        description="""Extract candidate lessons from local Claude Code transcript files.
+Select recent sessions or specific session_ids. Preview by default (dry_run=true).
+Set dry_run=false to save candidates. Optional use_llm sends candidates for
+LLM review. If you already wrote the summary, use memory_commit_session.
+For document chunks use memory_ingest.
 
-The server reads the transcript files itself and picks the candidates. If you can
-summarise the session yourself, call memory_commit_session instead; use this as the
-fallback, or to mine past sessions. For other documents use memory_ingest.
-
-USE THIS WHEN:
-- End of session — auto-capture decisions, bugs, conventions, learnings
-- User asks to "harvest" or "extract learnings" from sessions
-- Building knowledge base from past sessions
-
-MODES:
-- dry_run=true (DEFAULT): Preview candidates without storing
-- dry_run=false: Store candidates as tagged memories
-
-MEMORY TYPES EXTRACTED:
-- decision: Architectural choices, tool selections
-- bug: Issues encountered and root causes
-- convention: Patterns/rules established
-- learning: Insights, mistakes learned from
-- context: Session state for continuity
-
-LLM CLASSIFICATION (Phase 2):
-- use_llm=true: Validate candidates with Groq LLM (higher precision, ~$0.001/candidate)
-- Filters conversation fragments, deduplicates, refines content
-- Requires GROQ_API_KEY environment variable
-
-Examples:
-{"sessions": 1, "dry_run": true}
-{"sessions": 3, "types": ["decision", "bug"]}
-{"session_ids": ["abc123"], "dry_run": false}
-{"min_confidence": 0.7, "sessions": 1}
-{"sessions": 1, "use_llm": true, "dry_run": true}
-""",
+Example: {"sessions":3,"types":["decision","bug"],"dry_run":true}""",
         input_schema={
             "type": "object",
             "properties": {
@@ -985,27 +854,17 @@ Examples:
     ),
     ToolDef(
         name="memory_quality",
-        description="""Memory quality management - rate, inspect, and analyze.
+        description="""Inspect memory quality or check the collection for conflicts and stale records.
+- get and rate use content_hash. analyze reports the quality distribution.
+- maintain previews by default (dry_run=true). With dry_run=false it can remove
+  duplicates and resolve eligible conflicts. maintain_status shows the last run.
+- rebuild_entities rebuilds entity links for all live memories on a graph backend.
+  Preview first. Back up and pause other writers before setting dry_run=false.
 
-ACTIONS:
-- rate: Manually rate a memory's quality (thumbs up/down)
-- get: Get quality metrics for a specific memory
-- analyze: Analyze quality distribution across all memories
-- maintain: Run maintenance cycle (cleanup + conflicts + stale + quality)
-- maintain_status: Get stats from last maintenance run
-- rebuild_entities: Rebuild has_entity and shares_entity for ALL live memories using current extraction settings. Preview by default (dry_run=true); back up first and pause other writers before dry_run=false. Requires a graph backend.
+For duplicates alone use memory_cleanup. For time-based consolidation use
+memory_consolidate. For new insights from stored text use memory_distill.
 
-Examples:
-{"action": "rate", "content_hash": "abc123", "rating": 1, "feedback": "Very useful"}
-{"action": "get", "content_hash": "abc123"}
-{"action": "analyze"}
-{"action": "analyze", "min_quality": 0.5, "max_quality": 1.0}
-{"action": "maintain"}
-{"action": "maintain", "dry_run": false}
-{"action": "maintain_status"}
-{"action": "rebuild_entities"}
-{"action": "rebuild_entities", "dry_run": false}
-""",
+Example: {"action":"maintain","dry_run":true}""",
         input_schema={
             "type": "object",
             "properties": {
@@ -1300,12 +1159,11 @@ Examples:
     ),
     ToolDef(
         name="memory_commit_session",
-        description="""Record end-of-session learnings from an ephemeral agent. Stores decisions, errors, corrections as structured observations.
-
-Call this once when a session ends, with your own summary of it. The server then runs
-its learning pipeline in the background, and memory_bootstrap_profile serves the result
-to later sessions. Use memory_store_session to keep the raw conversation turns, and
-memory_harvest when the server should extract learnings from transcript files itself.""",
+        description="""Submit your own task_summary and outcome once at the end of a session.
+Include session_id and agent_id. Add decisions, errors or user_corrections
+for background learning. Later sessions can use memory_bootstrap_profile.
+To preserve raw turns use memory_store_session. To let the server extract
+lessons from local transcripts use memory_harvest.""",
         input_schema={
             "type": "object",
             "properties": {
@@ -1349,9 +1207,10 @@ memory_harvest when the server should extract learnings from transcript files it
     ),
     ToolDef(
         name="memory_bootstrap_profile",
-        description="""Generate a behavioral bootstrap profile for an ephemeral agent.
-Requires write scope because it resets session counters when a fresh start is due.
-For a read-only profile, read memory://agent/{agent_id}/bootstrap instead.""",
+        description="""Load learned rules for agent_ids at session start.
+Requires write scope because a fresh start can reset session counters.
+For read-only access use memory://agent/{agent_id}/bootstrap.
+For client setup instructions use memory_onboarding_guide.""",
         input_schema={
             "type": "object",
             "properties": {
@@ -1381,7 +1240,8 @@ For a read-only profile, read memory://agent/{agent_id}/bootstrap instead.""",
     ),
     ToolDef(
         name="memory_onboarding_guide",
-        description="""Get integration guide for a specific client type. """,
+        description="""Get setup instructions for a client_type such as kiro or claude-code.
+For learned rules specific to an agent use memory_bootstrap_profile.""",
         input_schema={
             "type": "object",
             "properties": {
@@ -1396,11 +1256,11 @@ For a read-only profile, read memory://agent/{agent_id}/bootstrap instead.""",
     ),
     ToolDef(
         name="memory_distill",
-        description="""Extract insights from existing memories via LLM rewriter (batch mode).
-
-Maintenance tool: it rewrites memories that are already stored and takes no new
-content from you. The server also runs it on a schedule. To add information use
-memory_store or memory_commit_session. dry_run defaults to true.""",
+        description="""Extract new insights from long memories already in storage using an LLM.
+Preview candidates by default (dry_run=true). With dry_run=false the server
+stores each insight separately, keeps the originals and tags processed sources.
+For a replacement that deletes the sources use memory_consolidate with
+action=merge. To add new text use memory_store.""",
         input_schema={
             "type": "object",
             "properties": {
@@ -1501,27 +1361,12 @@ Examples:
     ),
     ToolDef(
         name="memory_detail",
-        description="""Get the full ranked detail for a single entity.
+        description="""Inspect one entity by entity_id from memory_explore.
+Returns ranked memory chunks and optionally related entities. Use limit,
+include_related and max_hops to control the result. For a single memory by
+content_hash use memory_search.
 
-Takes an entity_id from memory_explore. For one memory by its content hash use
-memory_search with content_hash.
-
-USE THIS WHEN:
-- User drills into one entity from a knowledge map ("tell me more about X")
-- Need the full ranked list of chunks for an entity plus its related entities
-
-Returns:
-- entity_id, name
-- chunks: ranked memory chunks (relevance now; composite_score + score_components once #55 lands)
-- related_entities: neighbouring entities (gated by include_related / max_hops)
-
-Read-only.
-
-Examples:
-{"entity_id": "authentication-design"}
-{"entity_id": "python", "limit": 20, "include_related": false}
-{"entity_id": "database", "max_hops": 2}
-""",
+Example: {"entity_id":"python","limit":20,"include_related":false}""",
         input_schema={
             "type": "object",
             "properties": {
