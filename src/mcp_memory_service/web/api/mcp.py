@@ -150,6 +150,7 @@ def _get_memory_server():
             consolidator=cons,
             consolidation_scheduler=sched,
         )
+        _memory_server.remote_transport = True
     return _memory_server
 
 
@@ -272,11 +273,22 @@ async def mcp_endpoint(
                     status_code=400,
                 )
 
+            # Apply HTTP authorization to the same operation as SDK dispatch.
+            from ...tools.profiles import resolve_call
+
+            try:
+                target, params = resolve_call(server.tool_profile, tool_name, arguments)
+            except ValueError as exc:
+                response = MCPResponse(
+                    id=request.id, error={"code": -32602, "message": str(exc)}
+                )
+                return JSONResponse(content=response.model_dump(exclude_none=True))
+
             # Local-only tools (e.g. memory_harvest, memory_ingest) read
             # caller-supplied filesystem paths and must not reach a remote
             # caller. Return method-not-found so the tool looks nonexistent
             # to the HTTP client — matches what `tools/list` reports.
-            if _is_local_only(server, tool_name):
+            if _is_local_only(server, target):
                 response = MCPResponse(
                     id=request.id,
                     error={
@@ -286,7 +298,7 @@ async def mcp_endpoint(
                 )
                 return JSONResponse(content=response.model_dump(exclude_none=True))
 
-            refusal = await _scope_refusal(server, user, request.id, tool_name, arguments)
+            refusal = await _scope_refusal(server, user, request.id, target, params)
             if refusal is not None:
                 return refusal
 
