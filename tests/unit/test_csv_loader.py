@@ -481,6 +481,51 @@ class TestCSVDelimiterDetection:
         assert "col_2: d,e,f;foo;bar;baz" in text
         assert "col_3:" not in text
 
+    def test_detect_delimiter_handles_escaped_quotes_with_competing_delimiter(self):
+        """Valid escaped literal quotes (\"\") must not penalize the real delimiter."""
+        loader = CSVLoader()
+        content = (
+            'John;"12""";x,y\n'
+            'Jane;"34""";z,w\n'
+        )
+        assert loader._detect_delimiter(content) == ';'
+
+    def test_detect_delimiter_handles_escaped_quotes_and_quoted_competing_delimiter(self):
+        """Escaped quotes inside a field that also contains competing delimiters."""
+        loader = CSVLoader()
+        content = (
+            'John;"12"",a,b";x,y\n'
+            'Jane;"34"",c,d";z,w\n'
+        )
+        assert loader._detect_delimiter(content) == ';'
+
+    @pytest.mark.asyncio
+    async def test_extract_chunks_escaped_literal_quote_with_competing_delimiter(self, tmp_path):
+        """Escaped literal quotes with competing unquoted commas preserve three columns."""
+        csv_file = tmp_path / "escaped_quotes.csv"
+        csv_file.write_text(
+            'John;"12""";x,y\n'
+            'Jane;"34""";z,w\n',
+            encoding="utf-8",
+        )
+        loader = CSVLoader()
+        chunks = [
+            chunk
+            async for chunk in loader.extract_chunks(
+                csv_file, has_header=False, include_row_numbers=False
+            )
+        ]
+        assert len(chunks) == 1
+        assert chunks[0].metadata['delimiter'] == ';'
+        assert chunks[0].metadata['column_count'] == 3
+        text = chunks[0].content
+        assert "col_1: John" in text
+        assert 'col_2: 12"' in text
+        assert "col_3: x,y" in text
+        assert "col_1: Jane" in text
+        assert 'col_2: 34"' in text
+        assert "col_3: z,w" in text
+
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
