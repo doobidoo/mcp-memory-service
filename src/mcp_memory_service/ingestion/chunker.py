@@ -63,6 +63,8 @@ class TextChunker:
             r'^(#{1,6}\s+|Chapter\s+\d+|Section\s+\d+|Part\s+\d+|\d+\.\s+)',
             re.MULTILINE | re.IGNORECASE
         )
+        # Markdown code fence lines: the fence, then an info string or nothing
+        self.code_fence = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$', re.MULTILINE)
     
     def chunk_text(self, text: str, metadata: Dict[str, Any] = None) -> List[Tuple[str, Dict[str, Any]]]:
         """
@@ -459,61 +461,125 @@ class TextChunker:
             List of (chunk_text, chunk_metadata) tuples
         """
         metadata = metadata or {}
-        
-        # Find section boundaries
-        section_matches = list(self.section_headers.finditer(text))
+
+        section_matches = self._section_matches(text)
         if not section_matches:
             # No sections found, use regular chunking
             return self.chunk_text(text, metadata)
-        
-        chunks = []
-        section_start = 0
-        
-        for i, match in enumerate(section_matches):
-            section_end = match.start()
-            
-            # Extract previous section if it exists
-            if section_start < section_end:
-                section_text = text[section_start:section_end].strip()
-                if len(section_text) >= self.strategy.min_chunk_size:
-                    section_metadata = metadata.copy()
-                    section_metadata.update({
-                        'section_index': i,
-                        'is_section': True,
-                        'section_start': section_start,
-                        'section_end': section_end
-                    })
-                    
-                    # If section is too large, sub-chunk it
-                    if len(section_text) > self.strategy.chunk_size * 2:
-                        sub_chunks = self.chunk_text(section_text, section_metadata)
-                        chunks.extend(sub_chunks)
-                    else:
-                        chunks.append((section_text, section_metadata))
-            
-            section_start = match.start()
-        
-        # Handle final section
-        if section_start < len(text):
-            final_text = text[section_start:].strip()
-            if len(final_text) >= self.strategy.min_chunk_size:
-                final_metadata = metadata.copy()
-                final_metadata.update({
-                    'section_index': len(section_matches),
-                    'is_section': True,
-                    'section_start': section_start,
-                    'section_end': len(text)
-                })
-                
-                if len(final_text) > self.strategy.chunk_size * 2:
-                    sub_chunks = self.chunk_text(final_text, final_metadata)
-                    chunks.extend(sub_chunks)
-                else:
-                    chunks.append((final_text, final_metadata))
-        
+
+        sections = self._sections(text, section_matches)
+        groups = self._merge_short_sections(text, sections)
+        chunks = self._section_chunks(text, groups, metadata)
+
         # A document made only of a short header (or short sections) still has
         # to reach storage as one chunk instead of being dropped entirely.
         if not chunks and text.strip():
             return self.chunk_text(text, metadata)
 
         return chunks
+
+    def _section_matches(self, text: str) -> List[re.Match]:
+        """Find the section headers of a text that are not inside a code fence."""
+        # Headers and fences both come in text order, so walk the fences once
+        fences = self._fenced_spans(text)
+        section_matches = []
+        fence_index = 0
+        for match in self.section_headers.finditer(text):
+            while fence_index < len(fences) and fences[fence_index][1] <= match.start():
+                fence_index += 1
+            if fence_index < len(fences) and fences[fence_index][0] <= match.start():
+                continue
+            section_matches.append(match)
+        return section_matches
+
+    @staticmethod
+    def _sections(text: str, section_matches: List[re.Match]) -> List[List[int]]:
+        """Split a text at its headers into non-blank [index, start, end] sections."""
+        # Section i runs from boundary i to boundary i + 1
+        boundaries = [0] + [match.start() for match in section_matches] + [len(text)]
+        return [
+            [index, start, end]
+            for index, (start, end) in enumerate(zip(boundaries, boundaries[1:]))
+            if text[start:end].strip()
+        ]
+
+    def _merge_short_sections(self, text: str, sections: List[List[int]]) -> List[List[int]]:
+        """
+        Merge sections below min_chunk_size into groups that reach it.
+
+        A section below min_chunk_size joins the next one, and a short last
+        one joins the previous group, so no section is dropped here.
+        """
+        groups = []
+        pending = None
+        for index, start, end in sections:
+            if pending is None:
+                pending = [index, start, end]
+            else:
+                pending[2] = end
+            if len(text[pending[1]:pending[2]].strip()) >= self.strategy.min_chunk_size:
+                groups.append(pending)
+                pending = None
+        if pending is not None and groups:
+            groups[-1][2] = pending[2]
+        return groups
+
+    def _section_chunks(
+        self, text: str, groups: List[List[int]], metadata: Dict[str, Any]
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        """Turn [index, start, end] groups into chunks with section metadata."""
+        chunks = []
+        for index, start, end in groups:
+            section_text = text[start:end].strip()
+            section_metadata = metadata.copy()
+            section_metadata.update({
+                'section_index': index,
+                'is_section': True,
+                'section_start': start,
+                'section_end': end
+            })
+
+            # If section is too large, sub-chunk it
+            if len(section_text) > self.strategy.chunk_size * 2:
+                chunks.extend(self.chunk_text(section_text, section_metadata))
+            else:
+                chunks.append((section_text, section_metadata))
+        return chunks
+
+    def _fenced_spans(self, text: str) -> List[Tuple[int, int]]:
+        """
+        Find the fenced code blocks of a Markdown text.
+
+        A fence closes on a line of the same character, at least as long as the
+        opening fence, with nothing after it. An unclosed fence runs to the end
+        of the text, as in CommonMark. A backtick line with another backtick
+        after the fence does not open one.
+
+        Args:
+            text: Text to scan
+
+        Returns:
+            List of (start, end) character offsets, one per fenced block
+        """
+        spans = []
+        opening = None
+        for match in self.code_fence.finditer(text):
+            fence = match.group(1)
+            if opening is None:
+                if self._opens_fence(match):
+                    opening = match
+            elif (fence[0] == opening.group(1)[0]
+                  and len(fence) >= len(opening.group(1))
+                  and not match.group(2).strip()):
+                spans.append((opening.start(), match.end()))
+                opening = None
+        if opening is not None:
+            spans.append((opening.start(), len(text)))
+        return spans
+
+    @staticmethod
+    def _opens_fence(match: re.Match) -> bool:
+        """Tell whether a fence-like line opens a fence."""
+        # A backtick fence's info string cannot contain a backtick, so such a
+        # line is inline code, not an opening fence.
+        return match.group(1)[0] != '`' or '`' not in match.group(2)
