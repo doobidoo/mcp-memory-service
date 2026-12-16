@@ -1000,6 +1000,9 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         r'\b\d+\s+weeks?\s+ago\b',
         r'\b\d+\s+months?\s+ago\b',
         r'\b\d+\s+years?\s+ago\b',
+        # "last 2 weeks": unmatched, a word such as "recent" or "summer"
+        # elsewhere in the query set the window instead.
+        r'\blast\s+\d{1,4}\s+(?:days?|weeks?|months?|years?)\b',
         r'\blast\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
         r'\bthis\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
         # The span comes first, so "1 to 10 november 2025" is not cut
