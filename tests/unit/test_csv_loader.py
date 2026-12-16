@@ -448,6 +448,39 @@ class TestCSVDelimiterDetection:
         )
         assert loader._detect_delimiter(content, quotechar="'") == '|'
 
+    def test_detect_delimiter_prefers_quote_consistent_delimiter_over_quoted_punctuation(self):
+        """Punctuation inside quoted cells must not outrank the real delimiter."""
+        loader = CSVLoader()
+        content = (
+            'John;"a,b,c;foo;bar;baz"\n'
+            'Jane;"d,e,f;foo;bar;baz"\n'
+        )
+        assert loader._detect_delimiter(content) == ';'
+
+    @pytest.mark.asyncio
+    async def test_extract_chunks_headerless_quoted_competing_delimiters(self, tmp_path):
+        """Headerless semicolon CSV with commas inside quoted cells keeps two columns."""
+        csv_file = tmp_path / "competing.csv"
+        csv_file.write_text(
+            'John;"a,b,c;foo;bar;baz"\n'
+            'Jane;"d,e,f;foo;bar;baz"\n',
+            encoding="utf-8",
+        )
+        loader = CSVLoader()
+        chunks = [
+            chunk
+            async for chunk in loader.extract_chunks(
+                csv_file, has_header=False, include_row_numbers=False
+            )
+        ]
+        assert len(chunks) == 1
+        text = chunks[0].content
+        assert "col_1: John" in text
+        assert "col_2: a,b,c;foo;bar;baz" in text
+        assert "col_1: Jane" in text
+        assert "col_2: d,e,f;foo;bar;baz" in text
+        assert "col_3:" not in text
+
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

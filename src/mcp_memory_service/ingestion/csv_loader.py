@@ -252,8 +252,8 @@ class CSVLoader(DocumentLoader):
         delimiter: str,
         quotechar: str,
         sample_size: int = 5,
-    ) -> list[int]:
-        """Count fields in the first non-empty CSV records for a candidate delimiter.
+    ) -> tuple[list[int], int]:
+        """Count fields and unbalanced-quote cells in the first non-empty CSV records.
 
         Args:
             content: CSV content sample
@@ -262,7 +262,7 @@ class CSVLoader(DocumentLoader):
             sample_size: Maximum number of non-empty records to inspect
 
         Returns:
-            List of field counts for each sampled non-empty record
+            Tuple of (per-record field counts, count of sampled cells with unbalanced quotes)
         """
         reader = csv.reader(
             io.StringIO(content, newline=""),
@@ -270,15 +270,20 @@ class CSVLoader(DocumentLoader):
             quotechar=quotechar,
         )
         counts: list[int] = []
+        broken_quotes = 0
         try:
             for row in reader:
                 if any(cell.strip() for cell in row):
                     counts.append(len(row))
+                    if quotechar:
+                        broken_quotes += sum(
+                            1 for cell in row if cell.count(quotechar) % 2 == 1
+                        )
                     if len(counts) >= sample_size:
                         break
         except csv.Error:
-            return []
-        return counts
+            return [], 0
+        return counts, broken_quotes
 
     def _detect_delimiter(self, content: str, quotechar: str = '"') -> str:
         """
@@ -287,6 +292,8 @@ class CSVLoader(DocumentLoader):
         Uses ``csv.reader`` so delimiters and line breaks inside quoted fields
         do not distort per-record field counts, while blank rows and Unicode
         line separators inside cells are handled consistently with parsing.
+        Candidates that split quoted fields (leaving unbalanced quote characters
+        inside parsed cells) are ranked below quote-consistent candidates.
 
         Args:
             content: CSV content sample
@@ -296,15 +303,16 @@ class CSVLoader(DocumentLoader):
             Detected delimiter character
         """
         delimiters = [',', ';', '\t', '|', ':']
-        delimiter_counts = {}
+        delimiter_scores: dict[str, tuple[int, int]] = {}
 
         for delimiter in delimiters:
-            counts = self._sample_field_counts(content, delimiter, quotechar)
+            counts, broken_quotes = self._sample_field_counts(content, delimiter, quotechar)
             if len(counts) >= 2 and len(set(counts)) == 1 and counts[0] > 1:
-                delimiter_counts[delimiter] = counts[0] - 1
+                # Prefer fewer broken-quote cells first, then more delimiters per record.
+                delimiter_scores[delimiter] = (-broken_quotes, counts[0] - 1)
 
-        if delimiter_counts:
-            return max(delimiter_counts, key=delimiter_counts.get)
+        if delimiter_scores:
+            return max(delimiter_scores, key=delimiter_scores.__getitem__)
 
         return ','  # Default fallback
 
