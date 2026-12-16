@@ -4,10 +4,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function dashboard(fields, editingMemory) {
+function dashboard(fields, editingMemory, searchResults = []) {
+    const keydowns = [];
     const context = vm.createContext({
         console: { log() {}, error() {} },
-        document: { getElementById: id => fields[id], addEventListener() {} },
+        document: {
+            getElementById: id => fields[id] || null,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            addEventListener(type, fn) {
+                if (type === 'keydown') keydowns.push(fn);
+            },
+        },
         navigator: { userAgent: 'node-test' },
         window: { addEventListener() {} },
     });
@@ -22,13 +30,17 @@ function dashboard(fields, editingMemory) {
     app.currentView = '';
     app.apiCall = async (path, method, payload) => {
         calls.push({ path, method, payload });
+        if (path.startsWith('/search')) {
+            if (searchResults instanceof Error) throw searchResults;
+            return { results: searchResults };
+        }
         return { success: true, content_hash: 'updated-hash' };
     };
     app.t = (_key, fallback, vars) => fallback.replace('{reason}', vars?.reason ?? '');
     app.showToast = (message, kind) => events.push({ message, kind });
     app.closeModal = () => events.push({ kind: 'close' });
     app.resetAddMemoryModal = () => events.push({ kind: 'reset' });
-    return { app, calls, events };
+    return { app, calls, events, keydowns };
 }
 
 function fields(content, tags = 'memory, test', type = 'note') {
@@ -91,4 +103,81 @@ test('new memories still use the create endpoint', async () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].method, 'POST');
     assert.equal(calls[0].path, '/memories');
+});
+
+test('creating a memory refreshes a tag-only search and its count', async () => {
+    const form = {
+        ...fields('Projector', 'meeting'),
+        quickSearch: { value: '' },
+        tagFilter: { value: 'meeting' },
+        searchResultsList: { querySelectorAll: () => [] },
+        resultsCount: { dataset: { count: '1' } },
+    };
+    const { app, calls, events } = dashboard(form, null, [
+        { memory: { content: 'Room B' } },
+        { memory: { content: 'Projector' } },
+    ]);
+    app.currentView = 'search';
+
+    await app.handleSaveMemory();
+
+    assert.deepEqual(events.filter(e => e.message).map(e => e.kind), ['success']);
+    assert.deepEqual(calls.map(c => c.path), ['/memories', '/search/by-tag']);
+    assert.deepEqual([...calls[1].payload.tags], ['meeting']);
+    assert.match(form.searchResultsList.innerHTML, /Projector/);
+    assert.equal(form.resultsCount.dataset.count, '2');
+});
+
+test('editing a memory reuses the search query, type and tag filters', async () => {
+    const original = { content: 'Room A', content_hash: 'original' };
+    const form = {
+        ...fields('Room B', 'meeting'),
+        quickSearch: { value: 'room' },
+        tagFilter: { value: 'meeting' },
+        typeFilter: { value: 'note' },
+        searchResultsList: { innerHTML: 'Room A', querySelectorAll: () => [] },
+    };
+    const { app, calls, events } = dashboard(form, original, [
+        { memory: { content: 'Room B', tags: ['meeting'] } },
+        { memory: { content: 'Room C', tags: ['other'] } },
+    ]);
+    app.currentView = 'search';
+
+    await app.handleSaveMemory();
+
+    assert.deepEqual(events.filter(e => e.message).map(e => e.kind), ['success']);
+    assert.deepEqual(calls.map(c => c.path), ['/memories/original', '/search']);
+    assert.equal(calls[1].payload.query, 'room');
+    assert.equal(calls[1].payload.type, 'note');
+    assert.match(form.searchResultsList.innerHTML, /Room B/);
+    assert.doesNotMatch(form.searchResultsList.innerHTML, /Room [AC]/);
+});
+
+test('a failed refresh reports a search error after a successful save', async () => {
+    const form = { ...fields('Room B'), tagFilter: { value: 'meeting' } };
+    const { app, events } = dashboard(form, null, new Error('Search unavailable'));
+    app.currentView = 'search';
+
+    await app.handleSaveMemory();
+
+    assert.deepEqual(events.filter(e => e.message).map(e => e.message), [
+        'Memory saved successfully', 'Filter search failed',
+    ]);
+});
+
+test('Ctrl+K and Cmd+K focus quick search, plain K does not', () => {
+    let focused = 0;
+    const quickSearch = { addEventListener() {}, focus() { focused++; } };
+    const { app, keydowns } = dashboard({ quickSearch });
+    app.setupEventListeners();
+
+    for (const modifiers of [{ ctrlKey: true }, { metaKey: true }, {}]) {
+        focused = 0;
+        let prevented = false;
+        const event = { key: 'k', ...modifiers, preventDefault() { prevented = true; } };
+        for (const handler of keydowns) handler(event);
+        const shortcut = Boolean(modifiers.ctrlKey || modifiers.metaKey);
+        assert.equal(prevented, shortcut);
+        assert.equal(focused, shortcut ? 1 : 0);
+    }
 });

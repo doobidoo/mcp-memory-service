@@ -883,9 +883,9 @@ class MemoryDashboard {
 
         // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+            if (quickSearch && (e.ctrlKey || e.metaKey) && e.key === 'k') {
                 e.preventDefault();
-                document.getElementById('searchInput').focus();
+                quickSearch.focus();
             }
             if ((e.ctrlKey || e.metaKey) && e.key === 'm') {
                 e.preventDefault();
@@ -3544,26 +3544,22 @@ class MemoryDashboard {
             // Reset editing state
             this.editingMemory = null;
             this.resetAddMemoryModal();
-
-            // Refresh current view if needed
-            if (this.currentView === 'dashboard') {
-                this.loadDashboardData();
-            } else if (this.currentView === 'search') {
-                // Refresh search results
-                const query = document.getElementById('searchInput').value.trim();
-                if (query) {
-                    this.handleSearch(query);
-                }
-            } else if (this.currentView === 'browse') {
-                // Refresh browse view (tags cloud)
-                this.loadBrowseData();
-            }
         } catch (error) {
             console.error('Error saving memory:', error);
             this.showToast(
                 this.t('toast.saveMemoryFailed', 'Failed to save memory: {reason}', { reason: error.message }),
                 'error'
             );
+            return;
+        }
+
+        // A refresh failure must not be reported as a failed save.
+        if (this.currentView === 'dashboard') {
+            this.loadDashboardData();
+        } else if (this.currentView === 'search') {
+            await this.handleFilterChange();
+        } else if (this.currentView === 'browse') {
+            this.loadBrowseData();
         }
     }
 
