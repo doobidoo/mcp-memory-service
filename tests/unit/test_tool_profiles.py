@@ -222,3 +222,75 @@ async def test_actions_and_original_names_share_rate_limit(monkeypatch):
     second = await server.call_tool("memory_stats", {}, caller_identity="agent:one")
     assert second.isError
     assert "rate_limit" in second.content[0].text
+
+
+@pytest.mark.parametrize("profile", ["full", "core"])
+async def test_maintenance_choices_explain_side_effects(monkeypatch, profile):
+    server = make_server(monkeypatch, profile)
+    tools = {t.name: t for t in await server.list_tools()}
+    grouped = profile == "core"
+    merge = tools["memory_maintain" if grouped else "memory_consolidate"]
+    cleanup = tools["memory_maintain" if grouped else "memory_cleanup"]
+    distill = tools["memory_maintain" if grouped else "memory_distill"]
+    assert merge.annotations.destructiveHint is True
+    assert "merged_content" in merge.description
+    assert "deletes" in merge.description.lower()
+    assert "duplicates" in cleanup.description
+    assert "no preview" in cleanup.description.lower()
+    assert "keeps" in distill.description and "originals" in distill.description
+    for tool in (distill, tools["memory_quality"]):
+        assert "dry_run" in tool.description
+    assert "conflicts" in tools["memory_quality"].description
+
+
+async def test_write_choices_identify_inputs_up_front(monkeypatch):
+    server = make_server(monkeypatch, "full")
+    descriptions = {t.name: t.description for t in await server.list_tools()}
+    for name, source in {
+        "memory_store": "content",
+        "memory_store_session": "turns",
+        "memory_commit_session": "task_summary",
+        "memory_ingest": "file_path",
+        "memory_harvest": "transcript",
+    }.items():
+        assert source in descriptions[name].splitlines()[0].lower()
+    assert "dry_run" in descriptions["memory_harvest"]
+    assert "chunks" in descriptions["memory_store_session"]
+
+
+async def test_http_rejects_non_object_arguments(monkeypatch):
+    from mcp_memory_service.web.api import mcp
+
+    monkeypatch.setattr(mcp, "_memory_server", make_server(monkeypatch, "core"))
+    req = mcp.MCPRequest(
+        id=1, method="tools/call",
+        params={"name": "memory_session", "arguments": ["harvest"]},
+    )
+    response = await mcp.mcp_endpoint(req, http_request=None, user=None)
+    assert json.loads(response.body)["error"]["code"] == -32602
+
+
+async def test_group_schemas_require_fields_for_the_selected_action(monkeypatch):
+    from jsonschema import Draft202012Validator
+
+    server = make_server(monkeypatch, "core")
+    schemas = {t.name: t.inputSchema for t in await server.list_tools()}
+    for name, action, required in [
+        ("memory_store", None, {"content": "note"}),
+        ("memory_store", "store", {"content": "note"}),
+        ("memory_store", "session", {"turns": [{"role": "user", "content": "hi"}]}),
+        ("memory_session", "bootstrap", {"agent_ids": ["a"]}),
+        ("memory_session", "commit", {
+            "session_id": "s", "agent_id": "a", "task_summary": "x", "outcome": "success",
+        }),
+        ("memory_session", "harvest", {}),
+        ("memory_quality", "resolve", {"winner_hash": "a", "loser_hash": "b"}),
+        ("memory_graph", "explore", {"query": "notes"}),
+        ("memory_health", None, {}),
+    ]:
+        validator = Draft202012Validator(schemas[name])
+        args = dict(required, action=action) if action else required
+        assert validator.is_valid(args), (name, action)
+        for field in required:
+            incomplete = {k: v for k, v in args.items() if k != field}
+            assert not validator.is_valid(incomplete), (name, action, field)

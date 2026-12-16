@@ -39,6 +39,24 @@ Search, list, update and delete keep their original arguments. Use
 `memory_search` with `content_hash` for one memory and `memory_detail` with
 `entity_id` for one entity. Local clients also get `memory_ingest`.
 
+### Choosing a maintenance operation
+
+| Goal | Full | Core | Effect |
+| --- | --- | --- | --- |
+| Remove duplicates only | `memory_cleanup` | `memory_maintain` / `cleanup` | Removes duplicates immediately, with no preview. |
+| Check for conflicts and stale records | `memory_quality` / `maintain` | Same | Defaults to a report. Setting `dry_run=false` can remove duplicates and resolve eligible conflicts. |
+| Consolidate a time window | `memory_consolidate` / `run` | `memory_maintain` / `run` | Supply `time_horizon`. Use `recommend` first for advice. |
+| Replace specific memories | `memory_consolidate` / `merge` | `memory_maintain` / `merge` | Stores your `merged_content`, then deletes the supplied sources. Check the result for failed deletions. |
+| Extract new insights | `memory_distill` | `memory_maintain` / `distill` | Previews candidates by default. With `dry_run=false`, an LLM produces separate insights and the originals remain. |
+
+### Moving data
+
+For a local SQLite-vec JSON export, see [export_memories.py](../../scripts/sync/export_memories.py).
+For a database backup, use the HTTP service's `POST /api/backup/now` with write
+access. Check the response's `success` field. Neither operation is an MCP tool.
+For independent records already in memory, call `memory_store` once per record
+and check each result. A session groups turns from one conversation.
+
 ## Base Paths
 
 - `MCP_MEMORY_BASE_DIR`: Root directory for service data. Defaults per-OS to an app-data directory and is created if missing.
