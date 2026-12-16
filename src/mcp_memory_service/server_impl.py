@@ -271,6 +271,10 @@ class MemoryServer:
         # which is what makes `local_only_tools()` take effect. See
         # `_reject_local_only()`.
         self.remote_transport = False
+        self.tool_profile = os.getenv("MCP_MEMORY_TOOL_PROFILE", "full").strip().lower()
+        if self.tool_profile not in {"full", "core", "minimal"}:
+            logger.warning("Unknown MCP_MEMORY_TOOL_PROFILE, using full")
+            self.tool_profile = "full"
 
         # Initialize query time tracking
         self.query_times = deque(maxlen=50)  # Keep last 50 query times for averaging
@@ -1669,18 +1673,8 @@ class MemoryServer:
         annotation (GHSA-2mw6-h564-86wv). Only known read actions are exempt;
         entity extraction and unknown actions require write scope.
 
-        Otherwise derived per-call from `list_tools()`: a tool counts as write unless
-        its annotations explicitly set `readOnlyHint=True`. This matches the
-        MCP spec's default ("destructive=True, readOnly=False" unless declared
-        otherwise) and keeps the set in lockstep with the canonical tool list.
-
-        Conditional tools like `memory_consolidate` only appear in the list
-        once their gating state is satisfied, so this derives on each call
-        rather than caching a set locked in before the consolidator finished
-        initializing.
-
-        Fails closed: an unknown tool name, or a `list_tools()` that raises,
-        counts as requiring write scope.
+        Classify the resolved name from the canonical registry. Discovery
+        profiles may hide or combine tools. Unknown names require write scope.
         """
         if not name:
             return False
@@ -1693,26 +1687,18 @@ class MemoryServer:
         if name == "memory_ontology":
             from mcp_memory_service.server.handlers.ontology import ONTOLOGY_READ_ACTIONS
             return not (arguments and arguments.get("action") in ONTOLOGY_READ_ACTIONS)
-        try:
-            tools = await self.list_tools()
-        except Exception:
-            logger.exception("list_tools() raised during write-scope classification — failing closed")
-            return True
-        for tool in tools:
-            if tool.name == name:
-                return not (tool.annotations and getattr(tool.annotations, "readOnlyHint", False))
-        return True
+        from .tools.profiles import requires_write
+        return requires_write(name)
 
     async def list_tools(self) -> List[types.Tool]:
         """Return the canonical MCP tool list from declarative registry."""
         logger.info("=== HANDLING LIST_TOOLS REQUEST ===")
         try:
-            from mcp_memory_service.tools.registry import TOOL_REGISTRY
+            from .tools.profiles import discover
 
+            excluded = self.local_only_tools() if self.remote_transport else frozenset()
             tools = []
-            for tool_def in TOOL_REGISTRY:
-                if self._reject_local_only(tool_def.name):
-                    continue
+            for tool_def in discover(self.tool_profile, excluded):
                 annotations = None
                 if tool_def.annotations:
                     annotations = types.ToolAnnotations(**tool_def.annotations)
@@ -1748,6 +1734,11 @@ class MemoryServer:
         logger.info("=== HANDLING TOOL CALL: %s ===", _sanitize_log_value(name))
         if arguments is None:
             arguments = {}
+
+        from .tools.profiles import resolve_call, validate_call
+
+        original_name = name
+        name, arguments = resolve_call(self.tool_profile, name, arguments)
 
         # Per-caller sliding-window rate limiting (#1096). Unlimited by
         # default; configured via MCP_RATE_LIMIT_* env vars. A limiter
@@ -1804,6 +1795,9 @@ class MemoryServer:
                 raise PermissionError(
                     "insufficient_scope: tool '%s' requires %s access" % (name, required)
                 )
+
+        if self.tool_profile != "full":
+            validate_call(original_name, name, arguments)
 
         # Resolve handler from routing table
         from mcp_memory_service.tools.routing import resolve_handler
