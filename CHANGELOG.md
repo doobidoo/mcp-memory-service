@@ -17,6 +17,116 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [13.4.0] - 2026-12-15
+
+### Added
+
+- **Dashboard relationship-type pills (#2246, nighttttrain, part of #1855).**
+  Pills fade edges in place, group unlisted relationships under Related / other, and stay synchronized across normal and fullscreen views while preserving focus and temporal-link filtering, with count tooltips translated in the current language.
+- **`export --queue-cap N` keeps one note from filling the top of the NLI labeling queue (#2233, Yoel-qin).**
+  With `--queue`, the export walks the queue as ranked and holds back the pairs past the Nth appearance of a note, on either side of a pair. The held-back pairs follow every kept pair in their old order and the ranks are given out again, so no pair is lost: the queue is an order, not a filter. The summary says how many were held back. Without the flag, or when the cap holds nothing back, the output is unchanged; `--queue-cap` without `--queue`, or below 1, is refused.
+
+### Fixed
+
+- **A year typed after a month name was ignored outside a range (#1997, bardrop).**
+  `memory_search(time_expr="january 2025")`, the HTTP time search and recall
+  ("memories from january 2025") searched the most recent January instead, and
+  recall also searched for the text "2025". Only `between` and `from ... to`
+  ranges kept the year. A month name followed by a year now means that month of
+  that year; a month name alone is still the most recent one.
+- **Consolidation run logs no longer crowd out search and recall (#2117, seung-waedet).**
+  Every consolidation run stores a `consolidation-run` memory (#2097). Those are the
+  newest rows, so time-only recall, including the session-start hook, returned run logs
+  instead of memories, and semantic search returned them too. Search and recall now
+  leave them out unless the caller filters by one of their tags or asks for their type
+  (`retrieve_memories(memory_type="consolidation-run")`, which finds them even after a tag edit). Listing and
+  `GET /api/consolidation/runs` still return them.
+  `retrieve()` takes `memory_type`, applied in the query before the limit, so
+  `retrieve_memories(memory_type=...)` finds a type even when nearer memories of other types fill
+  its window (Cloudflare: within Vectorize's 100-neighbour page).
+  Exact search (`search_memories` with `mode="exact"`) without a tag no longer finds run logs.
+  `search_memories` in `ranked` and `hybrid` mode now applies `tags` in the search, not after it.
+- **`memory` CLI commands exited 1 on Windows when their output was redirected (#2214, harshdazz).**
+  A pipe or a file gets the cp1252 code page there, and the first symbol a command printed
+  raised `UnicodeEncodeError`: `memory status` blamed a healthy storage, and `memory ontology add`
+  reported a failure after writing the type. Both entry points now keep the stream's encoding and
+  escape only the characters it lacks (`\u2705`); a UTF stream is left as it is.
+- **Store-scoped hybrid search dropped matching memories in small result limits (#2217, lokeshanand1).**
+  `HybridMixin._search_bm25()` ran FTS5 `ORDER BY rank LIMIT ?` across all stores before `_only_in_store()` filtered out other stores, and `retrieve_hybrid()` requested only `n_results * 2` candidates per leg instead of enforcing a minimum candidate pool (`30`). Strong BM25 hits in other stores or semantically closer notes in the same store could push valid keyword matches out of the candidate window. `_search_bm25()` now filters `m.store = ?` directly in SQL when scoped, normalizes `"all"` alongside `None`, and enforces `_MIN_HYBRID_CANDIDATE_POOL = 30` across both legs.
+- **Windows HTTP server launcher exited 2 whenever a stdio server shared the venv (#2224).**
+  `run_http_server_background.ps1` started the server with `uv run`, whose implicit
+  sync tried to replace `.pyd` files that a running stdio MCP server holds open and
+  failed with "os error 5". The launcher now passes `--no-sync` once `.venv` exists;
+  after dependency changes run `uv sync` yourself.
+- SQLite databases created with hash fallback embeddings can reopen after restart
+  with the same configuration, including for tag lookups (#2226, Corden404).
+- **Hybrid search scored BM25-only matches as semantically unrelated (#2228, HeyImBG).**
+  Under weighted fusion, a memory found by keyword search but outside the vector
+  candidate pool kept a semantic score of `0.0`, however close it was to the query,
+  so its rank changed with `n_results`. `retrieve_hybrid()` now computes the real
+  cosine similarity for those memories with one extra `vec_distance_cosine()` query
+  (same store and `as_of` scope as the vector search). Pending or embedding-less rows
+  still score `0.0`. RRF fusion is unchanged.
+- **A day and year typed after a month name were ignored (#2231, agerescue).**
+  `memory_search(time_expr="november 5, 2025")`, the HTTP time search and recall
+  searched all of the most recent November instead, and both ends of
+  `from november 1, 2025 to november 10, 2025` did the same. Recall also searched
+  for the text "5, 2025". Such a date now means that one day, alone and as an end
+  of a range.
+  A month name right before an ISO date (`march 2025-07-17`) no longer takes
+  that date's year as its own.
+- **`retrieve()` on sqlite-vec returned `[]` when it could not search at all (#2234, closes #1467).**
+  A closed connection, an uninitialized storage, a missing embedding model and a failed
+  query embedding all came back as an empty result, so callers could not tell "nothing
+  matched" from "the backend is broken". `SqliteVecMemoryStorage.retrieve()` now raises
+  a typed `StorageError` (chained to the original error) in those cases. An empty
+  database or no match still returns `[]`. `retrieve_hybrid()` catches that error in its
+  vector half, so keyword matches are still returned when only embedding fails.
+  Contributed by @tonydzi.
+- **A year on the end month of `from March to May 2024` now covers the whole range (#2237, Twiink).**
+  The bare start month resolved to its most recent occurrence, so the inverted window fell back to `May 2024` alone. The from/to branch now re-anchors a bare start month into the end month's year, matching `between March and May 2024`, while `from March to January` keeps its single-month fallback.
+- **Short documents are ingested as one chunk instead of being dropped (#2245, Juupeee).**
+  Text shorter than `min_chunk_size` (100 characters by default) made
+  `chunk_text()` return no chunks, so ingesting a short note or runbook
+  reported success with 0 chunks stored and lost the text. The minimum now
+  applies only to chunks produced by splitting, and a document whose pieces
+  are all below the minimum, such as short headings with short sections or a
+  few short paragraphs, is split into chunks no larger than `chunk_size`
+  instead of being dropped.
+- **Dense 3D memory graphs retain transparent links and readable node glows (#2239, hekr4jivs).**
+  Correct the numeric `linkOpacity` contract and encode per-link focus opacity in
+  RGBA colors. Reduce bloom and node halos. Generic connections based only on
+  temporal proximity are hidden initially and can be shown in both graph views;
+  typed relationships and links with additional evidence remain visible.
+  Filtering keeps independent objects for the normal and fullscreen simulations.
+  The fullscreen node/edge counter follows filter changes.
+- **The Claude Code plugin pins CPython 3.12 for its `uvx` MCP server (#2244, Twiink).**
+  `uvx` could select a uv-managed CPython 3.15, which has no `onnxruntime` wheels, so the memory server exited at startup. The manifest now passes `--python 3.12`, and a CI test guards the interpreter and package pins.
+- SQLite now checks hash fallback permission on each vector write, so an open
+  hash writer stops after a model revokes the marker on another connection (#2250, Corden404).
+- **A day written before the month searched the whole month, or the wrong year (#2253, danyiimp).**
+  `15 january 2025` was read as all of January 2025, and `5 november, 2025` dropped
+  the year and searched the latest November. Both ends of
+  `from 1 november 2025 to 10 november 2025` did the same. A day-first date with
+  a four-digit year, with or without a comma, full name or abbreviation, is now
+  that one day. A span in that month, such as `1 to 10 november 2025` or
+  `1st-10th november 2025`, is the 1st through the 10th. `january 15, 2025`
+  and `january 2025` are unchanged.
+
+- **The video project's Remotion packages move to ^4.0.410 (#2207, ujjwalD16).**
+  Remotion below 4.0.410 is affected by remote code execution (GHSA-2jqp-f4gr-44fr) and arbitrary file write (GHSA-g6pc-6676-c23j). All four Remotion packages in `video/package.json` are bumped; nothing else changes.
+
+### Internal
+
+- **A local test run used the developer's sync settings, and one test pushed to the developer's hub (#2229).**
+  `config/base.py` loads the nearest `.env` at import, and in a worktree that file is
+  usually a symlink to the one the local server runs on. `MCP_AGENT_ID` stamped every
+  stored memory, so three tests failed locally and passed in CI. `MCP_SYNC_PEERS` gave
+  the scheduler a real peer, so the test for a hub without peers pulled from it and
+  pushed its test memory to it. `tests/conftest.py` now sets those two,
+  `MCP_SYNC_EVENTLOG`, `MCP_SYNC_PEER_URL` and `MCP_SYNC_PEER_API_KEY` to empty before
+  the first import.
+
 ## [13.3.0] - 2026-12-08
 
 ### Added
