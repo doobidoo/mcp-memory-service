@@ -423,12 +423,22 @@ class DeleteMixin:
                         (ch, ch)
                     )
 
+                deleted_at = time.time()
                 cursor = self.conn.execute(
                     "UPDATE memories SET deleted_at = ? WHERE (',' || tags || ',') LIKE ? ESCAPE '\\' AND deleted_at IS NULL",
-                    (time.time(), exact_match_pattern)
+                    (deleted_at, exact_match_pattern)
                 )
                 if cursor.rowcount > 0:
                     retract_sources_for_deleted_hashes(self.conn, content_hashes, sync=self)
+
+                    # One event per hash, between UPDATE and commit (ADR-0008),
+                    # so a delta-sync peer sees these deletes like any other.
+                    if hasattr(self, '_append_sync_event'):
+                        for ch in content_hashes:
+                            self._append_sync_event(
+                                self.conn, 'delete', ch,
+                                {'content_hash': ch, 'deleted_at': deleted_at},
+                            )
                 self.conn.commit()
                 return cursor.rowcount
 
@@ -498,9 +508,19 @@ class DeleteMixin:
                         (ch, ch)
                     )
 
-                cursor = self.conn.execute(update_query, [time.time()] + params + store_param)
+                deleted_at = time.time()
+                cursor = self.conn.execute(update_query, [deleted_at] + params + store_param)
                 if cursor.rowcount > 0:
                     retract_sources_for_deleted_hashes(self.conn, hashes, sync=self)
+
+                    # One event per hash, between UPDATE and commit (ADR-0008),
+                    # so a delta-sync peer sees these deletes like any other.
+                    if hasattr(self, '_append_sync_event'):
+                        for ch in hashes:
+                            self._append_sync_event(
+                                self.conn, 'delete', ch,
+                                {'content_hash': ch, 'deleted_at': deleted_at},
+                            )
                 self.conn.commit()
                 return cursor.rowcount, hashes
 
