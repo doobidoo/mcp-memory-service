@@ -303,15 +303,15 @@ Jane,30"""
         """Quoted delimiters and multiline quoted cells keep the real delimiter."""
         loader = CSVLoader()
         csv_content = (
-            'name;notes;age\n'
+            "name;notes;age\n"
             'John;"first; second\ncontinued";25\n'
             'Jane;"quoted ""a; b""";30\n'
         )
         chunks = await extract_chunks_from_temp_file(loader, "quoted.csv", csv_content)
 
         assert len(chunks) > 0
-        assert chunks[0].metadata['delimiter'] == ';'
-        assert chunks[0].metadata['headers'] == ['name', 'notes', 'age']
+        assert chunks[0].metadata["delimiter"] == ";"
+        assert chunks[0].metadata["headers"] == ["name", "notes", "age"]
         assert "name: John" in chunks[0].content
         assert "age: 25" in chunks[0].content
         assert 'notes: quoted "a; b"' in chunks[0].content
@@ -333,8 +333,8 @@ Jane,30"""
         )
 
         assert len(chunks) > 0
-        assert chunks[0].metadata['delimiter'] == ';'
-        assert chunks[0].metadata['headers'] == ['name', 'notes', 'age']
+        assert chunks[0].metadata["delimiter"] == ";"
+        assert chunks[0].metadata["headers"] == ["name", "notes", "age"]
         assert "notes: first; second" in chunks[0].content
 
 
@@ -422,21 +422,21 @@ class TestCSVDelimiterDetection:
         """Delimiters inside quoted cells do not break consistency checks."""
         loader = CSVLoader()
         content = (
-            'name;notes;age\n'
+            "name;notes;age\n"
             'John;"first; second";25\n'
-            'Jane;plain;30\n'
+            "Jane;plain;30\n"
         )
-        assert loader._detect_delimiter(content) == ';'
+        assert loader._detect_delimiter(content) == ";"
 
     def test_detect_delimiter_handles_multiline_quoted_fields(self):
         """Newlines inside quoted cells do not split a record into uneven lines."""
         loader = CSVLoader()
         content = (
-            'name;notes;age\r\n'
+            "name;notes;age\r\n"
             'John;"line 1\r\nline 2";25\r\n'
-            'Jane;plain;30\r\n'
+            "Jane;plain;30\r\n"
         )
-        assert loader._detect_delimiter(content) == ';'
+        assert loader._detect_delimiter(content) == ";"
 
     def test_detect_delimiter_respects_custom_quotechar(self):
         """A non-default quotechar protects embedded delimiters during detection."""
@@ -446,7 +446,7 @@ class TestCSVDelimiterDetection:
             "John|'a|b|c'|25\n"
             "Jane|plain|30\n"
         )
-        assert loader._detect_delimiter(content, quotechar="'") == '|'
+        assert loader._detect_delimiter(content, quotechar="'") == "|"
 
     def test_detect_delimiter_prefers_quote_consistent_delimiter_over_quoted_punctuation(self):
         """Punctuation inside quoted cells must not outrank the real delimiter."""
@@ -455,7 +455,7 @@ class TestCSVDelimiterDetection:
             'John;"a,b,c;foo;bar;baz"\n'
             'Jane;"d,e,f;foo;bar;baz"\n'
         )
-        assert loader._detect_delimiter(content) == ';'
+        assert loader._detect_delimiter(content) == ";"
 
     @pytest.mark.asyncio
     async def test_extract_chunks_headerless_quoted_competing_delimiters(self, tmp_path):
@@ -488,7 +488,7 @@ class TestCSVDelimiterDetection:
             'John;"12""";x,y\n'
             'Jane;"34""";z,w\n'
         )
-        assert loader._detect_delimiter(content) == ';'
+        assert loader._detect_delimiter(content) == ";"
 
     def test_detect_delimiter_handles_escaped_quotes_and_quoted_competing_delimiter(self):
         """Escaped quotes inside a field that also contains competing delimiters."""
@@ -497,7 +497,7 @@ class TestCSVDelimiterDetection:
             'John;"12"",a,b";x,y\n'
             'Jane;"34"",c,d";z,w\n'
         )
-        assert loader._detect_delimiter(content) == ';'
+        assert loader._detect_delimiter(content) == ";"
 
     @pytest.mark.asyncio
     async def test_extract_chunks_escaped_literal_quote_with_competing_delimiter(self, tmp_path):
@@ -516,8 +516,8 @@ class TestCSVDelimiterDetection:
             )
         ]
         assert len(chunks) == 1
-        assert chunks[0].metadata['delimiter'] == ';'
-        assert chunks[0].metadata['column_count'] == 3
+        assert chunks[0].metadata["delimiter"] == ";"
+        assert chunks[0].metadata["column_count"] == 3
         text = chunks[0].content
         assert "col_1: John" in text
         assert 'col_2: 12"' in text
@@ -525,6 +525,55 @@ class TestCSVDelimiterDetection:
         assert "col_1: Jane" in text
         assert 'col_2: 34"' in text
         assert "col_3: z,w" in text
+
+    def test_detect_delimiter_preserves_unquoted_inch_marks(self):
+        """Literal quotes inside unquoted cells must not penalize the real delimiter."""
+        loader = CSVLoader()
+        paired_inch_marks = (
+            'Panel 12" x 6";Frame 14" x 8";red,blue\n'
+            'Panel 10" x 5";Frame 12" x 7";green,yellow\n'
+        )
+        single_inch_marks = (
+            '12" board;14" frame;red,blue\n'
+            '10" board;12" frame;green,yellow\n'
+        )
+        assert loader._detect_delimiter(paired_inch_marks) == ";"
+        assert loader._detect_delimiter(single_inch_marks) == ";"
+
+    @pytest.mark.asyncio
+    async def test_extract_chunks_unquoted_inch_marks_with_competing_delimiter(self, tmp_path):
+        """Unquoted inch marks with competing commas preserve all three semicolon columns."""
+        csv_file = tmp_path / "inch_marks.csv"
+        csv_file.write_text(
+            'Panel 12" x 6";Frame 14" x 8";red,blue\n'
+            'Panel 10" x 5";Frame 12" x 7";green,yellow\n',
+            encoding="utf-8",
+        )
+        loader = CSVLoader()
+        chunks = [
+            chunk
+            async for chunk in loader.extract_chunks(
+                csv_file, has_header=False, include_row_numbers=False
+            )
+        ]
+        assert len(chunks) == 1
+        assert chunks[0].metadata["delimiter"] == ";"
+        assert chunks[0].metadata["column_count"] == 3
+        text = chunks[0].content
+        assert 'col_1: Panel 12" x 6"' in text
+        assert 'col_2: Frame 14" x 8"' in text
+        assert "col_3: red,blue" in text
+
+    def test_detect_delimiter_skips_blank_quoted_records_in_quote_scan(self):
+        """Prepended empty quoted records must not exhaust the quote scan sample budget."""
+        loader = CSVLoader()
+        content = (
+            '""\n'
+            '""\n'
+            'John;"a,b,c;foo;bar;baz"\n'
+            'Jane;"d,e,f;foo;bar;baz"\n'
+        )
+        assert loader._detect_delimiter(content) == ";"
 
 
 if __name__ == '__main__':

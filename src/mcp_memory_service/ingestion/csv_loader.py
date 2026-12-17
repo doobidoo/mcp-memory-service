@@ -280,66 +280,80 @@ class CSVLoader(DocumentLoader):
     @staticmethod
     def _consume_quoted_field(
         content: str, pos: int, delimiter: str, quotechar: str
-    ) -> tuple[int, bool]:
-        """Scan a quote-started CSV field and report whether its quoting is broken."""
+    ) -> tuple[int, bool, bool, bool]:
+        """Scan a quote-started CSV field.
+
+        Returns:
+            Tuple of (field_end, is_broken, is_valid_quoted, has_text)
+        """
         n = len(content)
-        pos += 1  # Skip opening quotechar
+        inner_start = pos + 1
+        pos = inner_start
         while True:
             quote_idx = content.find(quotechar, pos)
             if quote_idx == -1:
-                return n, True
+                has_text = bool(content[inner_start:n].strip())
+                return n, True, False, has_text
             pos = quote_idx + 1
             if pos < n and content[pos] == quotechar:
                 pos += 1  # Escaped quote pair ("") inside quoted field
                 continue
             end = CSVLoader._find_field_end(content, pos, delimiter)
-            return end, end != pos
+            has_text = bool(
+                content[inner_start:quote_idx].strip() or content[pos:end].strip()
+            )
+            is_broken = end != pos
+            return end, is_broken, not is_broken, has_text
 
     @staticmethod
     def _consume_raw_field(
         content: str, pos: int, delimiter: str, quotechar: str
-    ) -> tuple[int, bool]:
-        """Scan one raw CSV field and report whether it breaks quote structure."""
+    ) -> tuple[int, bool, bool, bool]:
+        """Scan one raw CSV field and report quote structure and text presence."""
         if pos < len(content) and content[pos] == quotechar:
             return CSVLoader._consume_quoted_field(content, pos, delimiter, quotechar)
         field_end = CSVLoader._find_field_end(content, pos, delimiter)
-        return field_end, quotechar in content[pos:field_end]
+        return field_end, False, False, bool(content[pos:field_end].strip())
 
     @staticmethod
     def _consume_raw_record(
         content: str, pos: int, delimiter: str, quotechar: str
-    ) -> tuple[int, int, bool]:
-        """Scan one raw CSV record and return (next_pos, broken_fields, has_text)."""
-        record_start = pos
+    ) -> tuple[int, int, int, bool]:
+        """Scan one raw CSV record and return (next_pos, broken, valid_quoted, has_text)."""
         broken = 0
+        valid_quoted = 0
+        has_text = False
         while True:
-            pos, is_broken = CSVLoader._consume_raw_field(
+            pos, is_broken, is_valid_quoted, field_has_text = CSVLoader._consume_raw_field(
                 content, pos, delimiter, quotechar
             )
             broken += int(is_broken)
+            valid_quoted += int(is_valid_quoted)
+            has_text = has_text or field_has_text
             if pos >= len(content) or content[pos] != delimiter:
                 break
             pos += 1
-        has_text = bool(content[record_start:pos].replace(delimiter, "").strip())
-        return CSVLoader._advance_newline(content, pos), broken, has_text
+        return CSVLoader._advance_newline(content, pos), broken, valid_quoted, has_text
 
     @staticmethod
-    def _count_broken_quote_fields(
+    def _count_quote_metrics(
         content: str, delimiter: str, quotechar: str, record_limit: int
-    ) -> int:
-        """Count raw fields with broken quotes across the first non-empty records."""
+    ) -> tuple[int, int]:
+        """Count broken and valid quoted fields across the first non-empty records."""
         pos = 0
         n = len(content)
         records_seen = 0
         broken_quotes = 0
+        valid_quoted = 0
         while pos < n and records_seen < record_limit:
-            pos, broken, has_text = CSVLoader._consume_raw_record(
+            pos, broken, valid, has_text = CSVLoader._consume_raw_record(
                 content, pos, delimiter, quotechar
             )
             if has_text:
                 broken_quotes += broken
+                valid_quoted += valid
                 records_seen += 1
-        return broken_quotes
+        return broken_quotes, valid_quoted
 
     def _sample_field_counts(
         self,
@@ -347,8 +361,8 @@ class CSVLoader(DocumentLoader):
         delimiter: str,
         quotechar: str,
         sample_size: int = 5,
-    ) -> tuple[list[int], int]:
-        """Count fields and quote-broken fields in the first non-empty CSV records.
+    ) -> tuple[list[int], int, int]:
+        """Count fields and quote metrics in the first non-empty CSV records.
 
         Args:
             content: CSV content sample
@@ -357,7 +371,7 @@ class CSVLoader(DocumentLoader):
             sample_size: Maximum number of non-empty records to inspect
 
         Returns:
-            Tuple of (per-record field counts, count of raw fields with broken quotes)
+            Tuple of (per-record field counts, broken quoted fields, valid quoted fields)
         """
         reader = csv.reader(
             io.StringIO(content, newline=""),
@@ -366,11 +380,11 @@ class CSVLoader(DocumentLoader):
         )
         counts = self._collect_sample_counts(reader, sample_size)
         if not counts or not quotechar:
-            return counts, 0
-        broken_quotes = self._count_broken_quote_fields(
+            return counts, 0, 0
+        broken_quotes, valid_quoted = self._count_quote_metrics(
             content, delimiter, quotechar, len(counts)
         )
-        return counts, broken_quotes
+        return counts, broken_quotes, valid_quoted
 
     def _detect_delimiter(self, content: str, quotechar: str = '"') -> str:
         """
@@ -379,9 +393,10 @@ class CSVLoader(DocumentLoader):
         Uses ``csv.reader`` so delimiters and line breaks inside quoted fields
         do not distort per-record field counts, while blank rows and Unicode
         line separators inside cells are handled consistently with parsing.
-        Candidates whose delimiters break raw CSV quote structure (such as
-        splitting across quoted fields or leaving stray quotes in unquoted
-        fields) are ranked below quote-consistent candidates.
+        Candidates whose delimiters break quoted fields are penalized, while
+        candidates with valid quoted fields are preferred over candidates that
+        only split across unquoted text. Literal quotes inside unquoted fields
+        (such as inch marks) are preserved without penalty.
 
         Args:
             content: CSV content sample
@@ -390,19 +405,26 @@ class CSVLoader(DocumentLoader):
         Returns:
             Detected delimiter character
         """
-        delimiters = [',', ';', '\t', '|', ':']
-        delimiter_scores: dict[str, tuple[int, int]] = {}
+        delimiters = [",", ";", "\t", "|", ":"]
+        delimiter_scores: dict[str, tuple[int, int, int]] = {}
 
         for delimiter in delimiters:
-            counts, broken_quotes = self._sample_field_counts(content, delimiter, quotechar)
+            counts, broken_quotes, valid_quoted = self._sample_field_counts(
+                content, delimiter, quotechar
+            )
             if len(counts) >= 2 and len(set(counts)) == 1 and counts[0] > 1:
-                # Prefer fewer broken-quote cells first, then more delimiters per record.
-                delimiter_scores[delimiter] = (-broken_quotes, counts[0] - 1)
+                # Prefer fewer broken quoted fields, then valid quoted structure,
+                # then more delimiters per record.
+                delimiter_scores[delimiter] = (
+                    -broken_quotes,
+                    int(valid_quoted > 0),
+                    counts[0] - 1,
+                )
 
         if delimiter_scores:
             return max(delimiter_scores, key=delimiter_scores.__getitem__)
 
-        return ','  # Default fallback
+        return ","  # Default fallback
 
     def _is_numeric(self, value: str) -> bool:
         """
