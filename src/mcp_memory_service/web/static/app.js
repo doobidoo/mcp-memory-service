@@ -883,9 +883,9 @@ class MemoryDashboard {
 
         // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+            if (quickSearch && (e.ctrlKey || e.metaKey) && e.key === 'k') {
                 e.preventDefault();
-                document.getElementById('searchInput').focus();
+                quickSearch.focus();
             }
             if ((e.ctrlKey || e.metaKey) && e.key === 'm') {
                 e.preventDefault();
@@ -3240,17 +3240,9 @@ class MemoryDashboard {
     async handleSearch(query) {
         if (!query.trim()) return;
 
+        if (this.debounceTimer) clearTimeout(this.debounceTimer);
         this.switchView('search');
-
-        try {
-            const results = await this.searchMemories(query);
-            this.searchResults = results;
-            this.renderSearchResults(results);
-            this.updateResultsCount(results.length);
-        } catch (error) {
-            console.error('Search error:', error);
-            this.showToast(this.t('toast.searchFailed', 'Search failed'), 'error');
-        }
+        return this._runSearch({ source: 'header', query });
     }
 
     /**
@@ -3293,22 +3285,33 @@ class MemoryDashboard {
      * Handle filter changes in search view
      */
     async handleFilterChange() {
-        const tagFilter = document.getElementById('tagFilter')?.value;
-        const dateFilter = document.getElementById('dateFilter')?.value;
-        const typeFilter = document.getElementById('typeFilter')?.value;
-        const query = document.getElementById('quickSearch')?.value?.trim() || '';
+        return this._runSearch({
+            source: 'filters',
+            query: document.getElementById('quickSearch')?.value?.trim() || '',
+            tagFilter: document.getElementById('tagFilter')?.value,
+            dateFilter: document.getElementById('dateFilter')?.value,
+            typeFilter: document.getElementById('typeFilter')?.value,
+        });
+    }
 
-        // A newer filter search or Clear All makes this one outdated: it must
-        // stop paging and must not replace what the newer one shows.
-        const searchId = this.filterSearchId = (this.filterSearchId || 0) + 1;
-        const isCurrent = () => searchId === this.filterSearchId;
+    _setFilterLoading(loading) {
+        const button = document.getElementById('applyFiltersBtn');
+        if (!button) return;
+        if (loading) button.classList.add('loading');
+        else button.classList.remove('loading');
+        button.disabled = loading;
+    }
 
-        // Add loading state
-        const applyBtn = document.getElementById('applyFiltersBtn');
-        if (applyBtn) {
-            applyBtn.classList.add('loading');
-            applyBtn.disabled = true;
-        }
+    /**
+     * Header searches, filters and save refreshes share one results list.
+     * Give even a replay of the same criteria its own request identity.
+     */
+    async _runSearch(criteria) {
+        const request = { ...criteria };
+        const { query, tagFilter, dateFilter, typeFilter } = request;
+        this.pendingSearch = request;
+        const isCurrent = () => this.pendingSearch === request;
+        this._setFilterLoading(request.source === 'filters');
 
         try {
             let results = [];
@@ -3398,6 +3401,7 @@ class MemoryDashboard {
             }
 
             if (!isCurrent()) return;
+            this.activeSearch = request;
             this.searchResults = results;
             this.renderSearchResults(results);
             this.updateResultsCount(results.length);
@@ -3405,14 +3409,15 @@ class MemoryDashboard {
 
         } catch (error) {
             if (!isCurrent()) return;
-            console.error('Filter search error:', error);
-            this.showToast(this.t('toast.filterSearchFailed', 'Filter search failed'), 'error');
+            console.error('Search error:', error);
+            const message = request.source === 'filters'
+                ? this.t('toast.filterSearchFailed', 'Filter search failed')
+                : this.t('toast.searchFailed', 'Search failed');
+            this.showToast(message, 'error');
         } finally {
-            // Remove loading state, unless a newer search owns it now
-            const applyBtn = document.getElementById('applyFiltersBtn');
-            if (applyBtn && isCurrent()) {
-                applyBtn.classList.remove('loading');
-                applyBtn.disabled = false;
+            if (isCurrent()) {
+                this.pendingSearch = null;
+                this._setFilterLoading(false);
             }
         }
     }
@@ -3544,26 +3549,24 @@ class MemoryDashboard {
             // Reset editing state
             this.editingMemory = null;
             this.resetAddMemoryModal();
-
-            // Refresh current view if needed
-            if (this.currentView === 'dashboard') {
-                this.loadDashboardData();
-            } else if (this.currentView === 'search') {
-                // Refresh search results
-                const query = document.getElementById('searchInput').value.trim();
-                if (query) {
-                    this.handleSearch(query);
-                }
-            } else if (this.currentView === 'browse') {
-                // Refresh browse view (tags cloud)
-                this.loadBrowseData();
-            }
         } catch (error) {
             console.error('Error saving memory:', error);
             this.showToast(
                 this.t('toast.saveMemoryFailed', 'Failed to save memory: {reason}', { reason: error.message }),
                 'error'
             );
+            return;
+        }
+
+        // A refresh failure must not be reported as a failed save.
+        if (this.currentView === 'dashboard') {
+            this.loadDashboardData();
+        } else if (this.currentView === 'search') {
+            // The inputs may contain edits the user hasn't submitted yet.
+            const search = this.pendingSearch || this.activeSearch;
+            if (search) await this._runSearch(search);
+        } else if (this.currentView === 'browse') {
+            this.loadBrowseData();
         }
     }
 
@@ -4371,9 +4374,11 @@ class MemoryDashboard {
 
         if (!activeFiltersContainer || !filtersList) return;
 
-        const tagFilter = document.getElementById('tagFilter')?.value?.trim();
-        const dateFilter = document.getElementById('dateFilter')?.value;
-        const typeFilter = document.getElementById('typeFilter')?.value;
+        const { tagFilter, dateFilter, typeFilter } = this.activeSearch ?? {
+            tagFilter: document.getElementById('tagFilter')?.value,
+            dateFilter: document.getElementById('dateFilter')?.value,
+            typeFilter: document.getElementById('typeFilter')?.value,
+        };
 
         const filters = [];
 
@@ -4485,13 +4490,10 @@ class MemoryDashboard {
         if (dateFilter) dateFilter.value = '';
         if (typeFilter) typeFilter.value = '';
 
-        // Cancel a filter search that is still running, and drop its loading state
-        this.filterSearchId = (this.filterSearchId || 0) + 1;
-        const applyBtn = document.getElementById('applyFiltersBtn');
-        if (applyBtn) {
-            applyBtn.classList.remove('loading');
-            applyBtn.disabled = false;
-        }
+        if (this.debounceTimer) clearTimeout(this.debounceTimer);
+        this.pendingSearch = null;
+        this.activeSearch = null;
+        this._setFilterLoading(false);
 
         this.searchResults = [];
         this.renderSearchResults([]);
