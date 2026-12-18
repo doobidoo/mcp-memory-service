@@ -53,7 +53,7 @@ Each memory has this shape:
 | tags | project tag, session tag, then category (`decision`, `learning`, `bug-fix`, `open-items`), then specifics (`issue-123`, component, person handle) |
 | type | `decision`, `learning`, `error`, or `action_item` for the open-items memory |
 
-All open items of the session go into exactly one `open-items` memory, separate from the decisions they came from.
+All open items of the session go into one `open-items` memory, separate from the decisions they came from.
 
 Keep each memory short and exact:
 
@@ -63,7 +63,7 @@ Keep each memory short and exact:
 - **Sentences.** One statement per sentence, in active voice. Use the same term for the same thing every time. Repeat the noun instead of a pronoun that points to an earlier sentence.
 - **No telegraphic style.** Keep articles and verbs, and do not invent abbreviations. A fragment saves characters and costs the reader the context this skill exists to keep.
 
-Write the `open-items` memory last and keep it to owner, next action and date for each item. Detail that another memory of this run already holds stays there.
+Write the `open-items` memory last and keep it to owner, next action and date for each item. Detail that another memory of this run already holds stays there. If the items still do not fit under the ceiling, continue in a second `open-items` memory with the same tags.
 
 The two paths nest these fields differently:
 
