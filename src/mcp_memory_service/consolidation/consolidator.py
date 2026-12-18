@@ -47,7 +47,7 @@ from .relationship_inference import (
 )
 from ..models.ontology import RUN_LOG_TYPE
 from .run_log import build_run_log, store_run_log
-from .run_tracker import RunTracker
+from .run_tracker import RunTracker, read_last_run_at
 from ..compat import _sanitize_log_value
 from ..utils.time_parser import memory_statement_time
 
@@ -803,9 +803,7 @@ class DreamInspiredConsolidator:
 
         # Incremental: only memories created since last run
         if time_horizon == "incremental":
-            last_run = None
-            if self.run_tracker:
-                last_run = await self.run_tracker.get_last_run_at("incremental")
+            last_run = await self._last_incremental_run_at()
             # Bootstrap: use the configured window on first run
             if last_run is None:
                 last_run = (now - window).timestamp()
@@ -819,6 +817,16 @@ class DreamInspiredConsolidator:
             memories = self._take_oldest_batch(memories)
 
         return memories
+
+    async def _last_incremental_run_at(self) -> Optional[float]:
+        """When the last incremental run was recorded, or None if never.
+
+        A run sets up its tracker before it selects memories. A dry run has no
+        tracker after a restart, so it reads the saved progress read-only (#2271).
+        """
+        if self.run_tracker:
+            return await self.run_tracker.get_last_run_at("incremental")
+        return read_last_run_at(self._resolve_tracker_db_path(), "incremental")
 
     async def _get_memories_in_range(
         self, start_time: float, end_time: float

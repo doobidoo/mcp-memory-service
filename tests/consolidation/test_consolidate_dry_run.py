@@ -18,6 +18,7 @@ import sqlite_vec
 
 from mcp_memory_service.consolidation import consolidator as consolidator_module
 from mcp_memory_service.consolidation.consolidator import DreamInspiredConsolidator
+from mcp_memory_service.consolidation.run_tracker import RunTracker
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.server.handlers import consolidation as handlers
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
@@ -177,3 +178,87 @@ async def test_dry_run_on_a_horizon_without_forgetting_previews_no_phase(server)
     assert plan["phases"] == {}
     assert plan["memories_processed"] == 1
     assert _dump(server.db_file) == db_before
+
+
+def _tracker_rows(path):
+    if not path.exists():
+        return None
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("SELECT * FROM consolidation_runs").fetchall()
+    except sqlite3.OperationalError:
+        return "no table"
+    finally:
+        conn.close()
+
+
+async def _incremental(server, **arguments):
+    return await handlers.handle_consolidate_memories(
+        server, {"time_horizon": "incremental", **arguments}
+    )
+
+
+@pytest.mark.asyncio
+async def test_incremental_dry_run_after_a_restart_reads_the_saved_progress(
+    temp_db_path, consolidation_config, monkeypatch
+):
+    """A fresh process has no run tracker yet; the preview must still use the
+    last recorded incremental run, as the real run does, and change nothing."""
+    monkeypatch.setattr(handlers, "CONSOLIDATION_ENABLED", True)
+    storage = SqliteVecMemoryStorage(os.path.join(temp_db_path, "incr.db"))
+    await storage.initialize()
+    try:
+        for i, days_old in enumerate((3, 3.5, 4)):
+            success, message = await storage.store(
+                _memory(f"Backlog note {i} about the deploy pipeline and its retries.",
+                        days_old, ["ops"], {}, "observation"),
+                skip_semantic_dedup=True,
+            )
+            assert success, message
+        tracker_db = Path(temp_db_path) / "consolidation_runs.db"
+        await RunTracker(tracker_db).record_run("incremental", 0)
+        five_days_ago = datetime.now(timezone.utc) - timedelta(days=5)
+        conn = sqlite3.connect(tracker_db)
+        conn.execute("UPDATE consolidation_runs SET last_run_at = ?",
+                     (five_days_ago.isoformat(),))
+        conn.commit()
+        conn.close()
+        rows_before = _tracker_rows(tracker_db)
+
+        server = SimpleNamespace(
+            storage=storage,
+            consolidator=DreamInspiredConsolidator(storage, consolidation_config),
+        )
+        plan = json.loads((await _incremental(server, dry_run=True))[0].text)
+        assert _tracker_rows(tracker_db) == rows_before
+
+        report = (await _incremental(server))[0].text
+        assert "Memories Processed: 3" in report
+        assert plan["memories_processed"] == 3
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tracker_state", ["no file", "no table"])
+async def test_incremental_dry_run_without_saved_progress_creates_nothing(
+    server, tracker_state
+):
+    tracker_db = Path(server.db_file).parent / "consolidation_runs.db"
+    if tracker_state == "no table":
+        sqlite3.connect(tracker_db).close()
+    before = _tracker_rows(tracker_db)
+
+    plan = json.loads((await _incremental(server, dry_run=True))[0].text)
+
+    # Bootstrap window, as a first real run: the one memory from yesterday is
+    # just outside 24h, so nothing is selected.
+    assert plan["memories_processed"] == 0
+    assert _tracker_rows(tracker_db) == before
+
+
+@pytest.mark.asyncio
+async def test_incremental_dry_run_in_the_same_process_after_a_run(server):
+    await _incremental(server)
+    plan = json.loads((await _incremental(server, dry_run=True))[0].text)
+    assert plan["memories_processed"] == 0
