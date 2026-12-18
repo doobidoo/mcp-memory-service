@@ -17,6 +17,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [13.5.0] - 2026-12-18
+
+### Added
+
+- **Reduce MCP tool discovery overhead with optional profiles (#2265).**
+  Set `MCP_MEMORY_TOOL_PROFILE=core` to advertise 12 local tools or `minimal`
+  for five. The default `full` keeps all 29. Existing tool names remain
+  callable with the same permissions and rate limits.
+  Tool descriptions now distinguish raw turns from session summaries and
+  explain which maintenance operations keep or delete source memories.
+  The consolidation tool flags destructive actions because a merge deletes sources.
+- **The remember-session skill leads with the outcome (#2270).**
+  Long memories are stored in full, but the embedding model sees only the first
+  part. The skill now asks for the result in the first sentence, one piece of
+  evidence and a target of 1,000 characters per memory, with a ceiling of 1,500.
+
+### Fixed
+
+- **Markdown ingestion dropped short sections next to a long one (#2249).**
+  `chunk_by_sections` kept a section only at `min_chunk_size` (100 characters) or more,
+  so as soon as one section was long enough, every shorter one was lost without a
+  warning: a port number under its own heading, short numbered steps. A `#` comment
+  inside a fenced code block also started a section, which cut the block open and
+  dropped its short pieces. A short section now joins the next one (a short last one
+  joins the previous chunk), and lines inside a code fence never start a section.
+  Contributed by @harshkumarse92-ship-it.
+- **Dashboard Search refreshes after creating or editing a memory (#2257, Corden404).** Successful saves no longer show a false error or leave filtered results stale, even for tag-only searches. Ctrl+K and Cmd+K focus the search box again.
+- **recall_memory ignored "last 2 weeks" when the query had another time word (#2267, Rhys-Lindmark).**
+  `extract_time_expression` had no pattern for "last N days/weeks/months/years", so
+  in "recent auth notes from the last 2 weeks" only "recent" was read (7 days), and
+  "summer project progress in the last 2 weeks" searched the summer season. A query
+  that was only "last 3 days" also went to semantic search with "last 3 days" as the
+  search text instead of a time-only recall. The phrase is now extracted, so the
+  window is the one asked for and the words leave the search text.
+
+### Internal
+
+- The auto-assign tests identify the claim re-check script by filename (#2263, abu-tahir-0).
+- Updated the GitHub Actions and Python dependency locks (#2259, #2260).
+
 ## [13.4.0] - 2026-12-15
 
 ### Added
