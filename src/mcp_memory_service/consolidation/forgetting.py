@@ -83,7 +83,7 @@ class ControlledForgettingEngine(ConsolidationBase):
         access_patterns = kwargs.get('access_patterns', {})
         time_horizon = kwargs.get('time_horizon', 'monthly')
         # dry_run: decide as usual, write no archive file (#2271)
-        dry_run = kwargs.get('dry_run', False)
+        dry_run = kwargs.get("dry_run", False)
         
         # Identify forgetting candidates
         candidates = await self._identify_forgetting_candidates(
@@ -363,15 +363,15 @@ class ControlledForgettingEngine(ConsolidationBase):
     
     @staticmethod
     def _choose_action(candidate: ForgettingCandidate) -> str:
-        """The action a candidate gets: 'deleted', 'archived' or 'compressed'."""
-        if candidate.can_be_deleted and 'potential_duplicate' in candidate.forgetting_reasons:
+        """The action a candidate gets: "deleted", "archived" or "compressed"."""
+        if candidate.can_be_deleted and "potential_duplicate" in candidate.forgetting_reasons:
             # Delete obvious duplicates or expired temporary content
-            return 'deleted'
+            return "deleted"
         if candidate.archive_priority <= 2:
             # Archive high and medium priority candidates
-            return 'archived'
+            return "archived"
         # Compress low priority candidates
-        return 'compressed'
+        return "compressed"
 
     def _plan_forgetting_candidate(self, candidate: ForgettingCandidate) -> ForgettingResult:
         """The result a candidate would get, without writing anything (#2271)."""
@@ -381,9 +381,9 @@ class ControlledForgettingEngine(ConsolidationBase):
             archive_path=None,
             compressed_version=None,
             metadata={
-                'archive_priority': candidate.archive_priority,
-                'reasons': candidate.forgetting_reasons,
-                'dry_run': True,
+                "archive_priority": candidate.archive_priority,
+                "reasons": candidate.forgetting_reasons,
+                "dry_run": True,
             },
         )
 
@@ -393,9 +393,9 @@ class ControlledForgettingEngine(ConsolidationBase):
         
         try:
             action = self._choose_action(candidate)
-            if action == 'deleted':
+            if action == "deleted":
                 return await self._delete_memory(candidate)
-            if action == 'archived':
+            if action == "archived":
                 return await self._archive_memory(candidate)
             return await self._compress_memory(candidate)
         
