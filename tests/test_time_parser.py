@@ -969,6 +969,27 @@ class TestTimeParser:
         assert lately_cleaned == "the auth service failed"
         assert lately_start is not None
 
+    def test_extract_last_n_periods(self, monkeypatch):
+        """Issue #2267: `last 2 weeks` was not extracted, so another word set the window."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        two_weeks = parse_time_expression("last 2 weeks")
+        assert datetime.fromtimestamp(two_weeks[0]) == datetime(2026, 10, 26)  # noqa: DTZ006
+
+        # "recent" alone is 7 days, "summer" alone the season.
+        for query, search_text in (
+            ("recent auth notes from the last 2 weeks", "auth notes from the"),
+            ("summer project progress in the last 2 weeks", "project progress in the"),
+        ):
+            cleaned, window = extract_time_expression(query)
+            assert window == two_weeks, query
+            assert cleaned == search_text
+
+        # Nothing but the time expression: time-only recall, no search text.
+        for query in ("last 3 days", "last 6 months", "last 1 year"):
+            cleaned, window = extract_time_expression(query)
+            assert cleaned == "", query
+            assert window == parse_time_expression(query)
+
     def test_day_before_yesterday_is_two_days_ago(self, monkeypatch):
         """Issue #2029: "day before yesterday" was parsed as yesterday."""
         _freeze_clock(monkeypatch, date(2026, 11, 15))
