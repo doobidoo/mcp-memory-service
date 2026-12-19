@@ -27,17 +27,17 @@ if MCP_HYBRID_FUSION_METHOD not in ('weighted_average', 'rrf'):
 # RRF parameters (only used when fusion_method='rrf')
 MCP_HYBRID_RRF_K = safe_get_int_env('MCP_HYBRID_RRF_K', 60, min_value=1, max_value=1000)
 MCP_HYBRID_RRF_CONSENSUS_BOOST = safe_get_float_env(
-    'MCP_HYBRID_RRF_CONSENSUS_BOOST', 0.1, min_value=0.0
+    "MCP_HYBRID_RRF_CONSENSUS_BOOST", 0.1, min_value=0.0
 )
 
 # Score fusion weights (must sum to 1.0). Malformed, non-finite or
 # out-of-range values fall back to the defaults instead of crashing
 # config import.
 MCP_HYBRID_KEYWORD_WEIGHT = safe_get_float_env(
-    'MCP_HYBRID_KEYWORD_WEIGHT', 0.3, min_value=0.0, max_value=1.0
+    "MCP_HYBRID_KEYWORD_WEIGHT", 0.3, min_value=0.0, max_value=1.0
 )
 MCP_HYBRID_SEMANTIC_WEIGHT = safe_get_float_env(
-    'MCP_HYBRID_SEMANTIC_WEIGHT', 0.7, min_value=0.0, max_value=1.0
+    "MCP_HYBRID_SEMANTIC_WEIGHT", 0.7, min_value=0.0, max_value=1.0
 )
 
 # Mistake Notes configuration
