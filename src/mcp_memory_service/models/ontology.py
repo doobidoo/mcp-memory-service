@@ -638,16 +638,8 @@ def _get_merged_taxonomy() -> Dict[str, List[str]]:
     custom_types = _load_custom_types_from_config()
     for base_type, subtypes in custom_types.items():
         subtypes = [st for st in subtypes if st not in builtin_names]
-        if base_type in merged:
-            # Merge subtypes, avoiding duplicates
-            existing = set(merged[base_type])
-            new_subtypes = [st for st in subtypes if st not in existing]
-            merged[base_type].extend(new_subtypes)
-            logger.info("Extended '%s' with %d custom subtypes", base_type, len(new_subtypes))
-        else:
-            # New base type
-            merged[base_type] = subtypes
-            logger.info("Added new custom base type '%s' with %d subtypes", base_type, len(subtypes))
+        merged.setdefault(base_type, []).extend(subtypes)
+        logger.info("Merged %d custom subtypes", len(subtypes))
 
     # Then the DB overlay (#1897): built-in, then env, then DB.
     _merge_overlay(merged)
