@@ -29,7 +29,7 @@ def _load_search_config(tmp_path, **env):
         "MCP_HYBRID_SEMANTIC_WEIGHT",
         "MCP_HYBRID_RRF_CONSENSUS_BOOST",
     ):
-        proc_env.pop(key, None)
+        proc_env[key] = ""
     proc_env.update(env)
     proc_env["MCP_MEMORY_BASE_DIR"] = str(tmp_path)
     result = subprocess.run(
