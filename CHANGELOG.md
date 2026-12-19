@@ -17,6 +17,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [13.6.0] - 2026-12-19
+
+
+### Added
+
+- **`memory_consolidate` can preview a run with `dry_run` (#2271, shu-chen-dot-ca).**
+  `action: "run"` archived, compressed and deleted memories with no way to see which
+  ones first. With `dry_run: true` it now writes nothing (store, sync event log,
+  consolidation archive, run log) and returns JSON naming, for the forgetting phase,
+  each memory a real run would archive, compress or delete (up to 100, with the
+  total). The other phases are listed under `not_previewed` for now. The default stays
+  `false`, and scheduled runs are unchanged.
+- **Six memory subtypes added for SecondBrain Pro compatibility.**
+  `discovery` (under `learning`), `context` and `test` (under `observation`), `task` and `project` (under `planning`) and `resolution` (under `decision`) are now built-in types, so the iOS app's memory types arrive unchanged. Harvested memories that pass `memory_type="context"` (`harvest/harvester.py`, `harvest/auto_capture.py`) are now stored as `context` instead of being coerced to `observation`. A custom type registered via `MCP_CUSTOM_MEMORY_TYPES` under one of these names is ignored for that name and keeps the built-in parent.
+
+### Fixed
+
+- Clarify legacy exact-hash cleanup guidance and remove the no-op duplicate cleanup step from `memory_quality` maintenance.
+- **Restore ONNX storage and semantic search in fresh installs and Docker images (#2279, fixes #2277).**
+  Tokenizers 1.0 removed the `Tokenizer.encode_batch` method used to generate
+  embeddings. ONNX installs now require tokenizers below 1.0. Reported by @michyprima.
+- Render page labels as plain text in the dashboard document viewer.
+
 ## [13.5.0] - 2026-12-18
 
 ### Added
