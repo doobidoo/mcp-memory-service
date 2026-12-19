@@ -8643,7 +8643,9 @@ class MemoryDashboard {
         hubs.forEach(hub => {
             const text = this._graphShortLabel(
                 this._graphHubLabelText([...groups.get(hub.id).values()], used));
-            if (!text) return;
+            // A content fallback can match a bigger hub's label too (shared
+            // boilerplate): a second copy names nothing, so leave it out.
+            if (!text || used.has(text)) return;
             labels.set(hub.id, text);
             used.add(text);
         });

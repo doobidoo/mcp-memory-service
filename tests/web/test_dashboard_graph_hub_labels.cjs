@@ -342,6 +342,24 @@ test('long tags are cut like the content fallback and still never repeat', () =>
     assert.equal(spaced.get('x'), 'a b');
 });
 
+test('a content fallback that matches a bigger hub label is left out', () => {
+    const { app } = dashboard();
+    const labels = app._graphHubLabels([
+        { id: 'a', connections: 9, tags: [], content: 'Meeting notes: weekly sync with the storage team' },
+        { id: 'b', connections: 8, tags: [], content: 'Meeting notes: weekly sync with the dashboard team' },
+        { id: 'c', connections: 7, tags: ['meeting'], content: 'c' },
+        { id: 'd', connections: 6, tags: [], content: 'meeting' },
+        { id: 'e', connections: 5, tags: [], content: 'Release checklist' },
+    ], []);
+    assert.equal(labels.get('a'), 'Meeting notes: weekly sy...');
+    assert.equal(labels.has('b'), false, 'same cut content as a bigger hub');
+    assert.equal(labels.get('c'), 'meeting');
+    assert.equal(labels.has('d'), false, 'content equal to a bigger hub tag label');
+    assert.equal(labels.get('e'), 'Release checklist');
+    const texts = Array.from(labels.values());
+    assert.equal(new Set(texts).size, texts.length);
+});
+
 test('fewer nodes than labels and an empty graph are handled', () => {
     const { app } = dashboard();
     assert.equal(app._graphHubLabels([], []).size, 0);
