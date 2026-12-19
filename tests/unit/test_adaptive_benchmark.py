@@ -1,6 +1,14 @@
+import json
+
 import pytest
 
-from scripts.benchmarks.benchmark_adaptive_retrieval import fuse, metrics, parse_hits
+from scripts.benchmarks.benchmark_adaptive_retrieval import (
+    DEV,
+    fuse,
+    metrics,
+    paired_cases,
+    parse_hits,
+)
 
 
 def test_fusion_votes_once_per_list_and_breaks_ties_by_hash():
@@ -23,10 +31,6 @@ def test_handler_errors_and_unknown_ids_are_not_misses():
 
 
 def test_devbench_pairs_resolve_to_existing_memories():
-    import json
-
-    from scripts.benchmarks.benchmark_adaptive_retrieval import DEV, paired_cases
-
     data = paired_cases(json.loads(DEV.read_bytes()))
     assert len(data["cases"]) == 8
     for case in data["cases"]:

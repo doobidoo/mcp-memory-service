@@ -11,6 +11,8 @@ import statistics
 import tempfile
 import time
 from collections import defaultdict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -83,15 +85,9 @@ class PilotServer:
         return self.storage
 
 
-async def measure(server: PilotServer, case: dict, arm: str, lookup: dict,
-                  memories: dict) -> dict:
-    """Run one bounded plan and score the final evidence."""
+async def _search_plan(server: PilotServer, queries: list[str], arm: str) -> list[str]:
     from mcp_memory_service.server.handlers.memory import handle_memory_search
 
-    queries = {"A": [case["question"]], "B": [case["question"]],
-               "C": [case["rewrite"]]}.get(arm, case["plan"])
-    if not 1 <= len(queries) <= 3 or len(set(queries)) != len(queries):
-        raise ValueError("Expected one to three distinct queries")
     gate = asyncio.Semaphore(1 if arm == "D_serial" else 2)
 
     async def search(query: str) -> str:
@@ -102,11 +98,12 @@ async def measure(server: PilotServer, case: dict, arm: str, lookup: dict,
         async with gate:
             return (await handle_memory_search(server, args))[0].text
 
-    start = time.perf_counter()
     async with asyncio.timeout(30), asyncio.TaskGroup() as group:
         tasks = [group.create_task(search(q)) for q in queries]
-    texts = [task.result() for task in tasks]
-    lists = [parse_hits(text, lookup) for text in texts]
+    return [task.result() for task in tasks]
+
+
+def _bounded_ids(lists: list[list[str]], lookup: dict, memories: dict) -> list[str]:
     ids = []
     evidence = ""
     for key in fuse(lists)[:10]:
@@ -115,6 +112,20 @@ async def measure(server: PilotServer, case: dict, arm: str, lookup: dict,
             break
         evidence += entry
         ids.append(lookup[key])
+    return ids
+
+
+async def measure(server: PilotServer, case: dict, arm: str, lookup: dict,
+                  memories: dict) -> dict:
+    """Run one bounded plan and score the final evidence."""
+    queries = {"A": [case["question"]], "B": [case["question"]],
+               "C": [case["rewrite"]]}.get(arm, case["plan"])
+    if not 1 <= len(queries) <= 3 or len(set(queries)) != len(queries):
+        raise ValueError("Expected one to three distinct queries")
+    start = time.perf_counter()
+    texts = await _search_plan(server, queries, arm)
+    lists = [parse_hits(text, lookup) for text in texts]
+    ids = _bounded_ids(lists, lookup, memories)
     elapsed = (time.perf_counter() - start) * 1000
     return dict(ms=elapsed, ids=ids, scores=metrics(ids, case["gold"]),
                 ranks=[[lookup[h] for h in hits] for hits in lists],
@@ -123,42 +134,22 @@ async def measure(server: PilotServer, case: dict, arm: str, lookup: dict,
                 calls=len(texts), bytes=sum(len(t.encode()) for t in texts))
 
 
-async def run(path: Path, repeats: int) -> dict:
-    """Load a local corpus and interleave arms with deterministic scheduling."""
-    from mcp_memory_service.models.memory import Memory
-    from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
-
-    raw = path.read_bytes()
-    data = json.loads(raw)
-    if path == DEV:
-        data = paired_cases(data)
-    lookup = {}
+async def _pilot_rows(server: PilotServer, data: dict, lookup: dict, repeats: int) -> dict:
     rows = defaultdict(list)
     rng = random.Random(42)
-    with tempfile.TemporaryDirectory() as tmp:
-        storage = SqliteVecMemoryStorage(str(Path(tmp) / "pilot.db"))
-        await storage.initialize()
-        try:
-            for name, content in data["memories"].items():
-                key = hashlib.sha256(content.encode()).hexdigest()
-                memory = Memory(content=content, content_hash=key,
-                                created_at=1767225600, updated_at=1767225600)
-                ok, _ = await storage.store(memory, skip_semantic_dedup=True)
-                if not ok or key in lookup:
-                    raise ValueError("Fixture ingestion failed")
-                lookup[key] = name
-            server = PilotServer(storage)
-            jobs = [(i, arm) for i in range(len(data["cases"]))
-                    for arm in ("A", "B", "C", "D", "D_serial")]
-            for iteration in range(-5, repeats):
-                rng.shuffle(jobs)
-                for i, arm in jobs:
-                    case = data["cases"][i]
-                    row = await measure(server, case, arm, lookup, data["memories"])
-                    if iteration >= 0:
-                        rows[f"{i}-{case['class']}-{arm}"].append(row)
-        finally:
-            await storage.close()
+    jobs = [(i, arm) for i in range(len(data["cases"]))
+            for arm in ("A", "B", "C", "D", "D_serial")]
+    for iteration in range(-5, repeats):
+        rng.shuffle(jobs)
+        for i, arm in jobs:
+            case = data["cases"][i]
+            row = await measure(server, case, arm, lookup, data["memories"])
+            if iteration >= 0:
+                rows[f"{i}-{case['class']}-{arm}"].append(row)
+    return rows
+
+
+def _summary(rows: dict, repeats: int) -> dict:
     summary = {}
     for label, runs in sorted(rows.items()):
         times = sorted(row["ms"] for row in runs)
@@ -168,6 +159,42 @@ async def run(path: Path, repeats: int) -> dict:
                       p95=round(times[math.ceil(.95 * repeats) - 1], 3),
                       stable=all(r["ids"] == result["ids"] for r in runs))
         summary[label] = result
+    return summary
+
+
+@asynccontextmanager
+async def fixture_server(memories: dict) -> AsyncIterator[tuple[PilotServer, dict]]:
+    """Load unique passages into a disposable database and expose their IDs."""
+    from mcp_memory_service.models.memory import Memory
+    from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
+
+    lookup = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        storage = SqliteVecMemoryStorage(str(Path(tmp) / "pilot.db"))
+        await storage.initialize()
+        try:
+            for name, content in memories.items():
+                key = hashlib.sha256(content.encode()).hexdigest()
+                memory = Memory(content=content, content_hash=key,
+                                created_at=1767225600, updated_at=1767225600)
+                ok, _ = await storage.store(memory, skip_semantic_dedup=True)
+                if not ok or key in lookup:
+                    raise ValueError("Fixture ingestion failed")
+                lookup[key] = name
+            yield PilotServer(storage), lookup
+        finally:
+            await storage.close()
+
+
+async def run(path: Path, repeats: int) -> dict:
+    """Load a local corpus and interleave arms with deterministic scheduling."""
+    raw = path.read_bytes()
+    data = json.loads(raw)
+    if path == DEV:
+        data = paired_cases(data)
+    async with fixture_server(data["memories"]) as (server, lookup):
+        rows = await _pilot_rows(server, data, lookup, repeats)
+    summary = _summary(rows, repeats)
     return dict(sha256=hashlib.sha256(raw).hexdigest(), repeats=repeats, results=summary)
 
 
