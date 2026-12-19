@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "Liens purement temporels",
   "analytics.temporalLinksTip": "Afficher les liens génériques fondés uniquement sur la proximité temporelle",
+  "analytics.hubLabels": "Étiquettes des pôles",
+  "analytics.hubLabelsTip": "Afficher le thème des mémoires les plus connectées à côté d’elles (3D uniquement)",
   "actions.addMemory": "Ajouter Mémoire",
   "actions.advancedSearch": "Recherche Avancée",
   "actions.browseTags": "Parcourir Tags",

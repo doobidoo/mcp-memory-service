@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "Ligações apenas temporais",
   "analytics.temporalLinksTip": "Mostrar ligações genéricas baseadas apenas na proximidade temporal",
+  "analytics.hubLabels": "Rótulos dos hubs",
+  "analytics.hubLabelsTip": "Mostrar o tema das memórias mais conectadas ao lado delas (somente 3D)",
   "meta.title": "MCP Memory Service - Painel",
   "meta.language.code": "pt",
   "meta.language.nativeName": "Português (Brasil)",

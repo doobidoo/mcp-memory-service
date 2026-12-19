@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "Rein zeitliche Verbindungen",
   "analytics.temporalLinksTip": "Allgemeine Verbindungen anzeigen, die nur auf zeitlicher Nähe beruhen",
+  "analytics.hubLabels": "Hub-Beschriftungen",
+  "analytics.hubLabelsTip": "Das Thema der am stärksten verknüpften Erinnerungen neben ihnen anzeigen (nur 3D)",
   "actions.addMemory": "Erinnerung hinzufügen",
   "actions.advancedSearch": "Erweiterte Suche",
   "actions.browseTags": "Tags durchsuchen",

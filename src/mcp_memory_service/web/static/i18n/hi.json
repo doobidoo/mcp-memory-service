@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "केवल समय आधारित संबंध",
   "analytics.temporalLinksTip": "केवल समय की निकटता पर आधारित सामान्य संबंध दिखाएँ",
+  "analytics.hubLabels": "हब लेबल",
+  "analytics.hubLabelsTip": "सबसे ज़्यादा जुड़ी मेमोरी के पास उनका विषय दिखाएँ (केवल 3D)",
   "meta.title": "MCP मेमोरी सेवा - डैशबोर्ड",
   "meta.language.code": "hi",
   "meta.language.nativeName": "हिन्दी",
