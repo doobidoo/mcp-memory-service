@@ -23,7 +23,7 @@ Quick reference; each rule is expanded in the sections below. Violations cause r
 11. **Before any SSH/network task, verify `hostname` and connection direction** (source → target).
 12. **Report outcomes faithfully.** "Tests pass" means you ran them and saw them pass; if a step was skipped or failed, say so with the output.
 13. **Write in the maintainer's or contributor's own voice.** Commit messages, PR descriptions, CHANGELOG entries, issue/PR comments, and release notes read as authored by the maintainer or contributor.
-14. **CONTRIBUTING.md binds maintainers and agents too.** Before starting work on issue #N, check for existing work three ways: `gh issue view N --json comments,assignees,closedByPullRequestsReferences` (claims, assignee, linked PRs), `gh pr list --search "N" --state all`, and a `gh pr list --search "<topic keywords>" --state open`, since a PR can cover an issue without naming its number. If someone else claimed it or an open PR covers it, stop and report that. Otherwise claim it the way CONTRIBUTING.md asks: comment on the issue, and also run `gh issue edit N --add-assignee @me` so other sessions can see the claim. Henry asking for the work is the maintainer confirmation. An agent never claims an issue it was not asked to take. Every review thread (Greptile's included) gets a fix or a reply before it is resolved; see "Source Control & Hosting" for the ruleset that enforces this.
+14. **CONTRIBUTING.md binds maintainers and agents too.** Before starting work on issue #N, check for existing work three ways: `gh issue view N --json comments,assignees,closedByPullRequestsReferences` (claims, assignee, linked PRs), `gh pr list --search "N" --state all`, and a `gh pr list --search "<topic keywords>" --state open`, since a PR can cover an issue without naming its number. If someone else claimed it or an open PR covers it, stop and report that. Otherwise claim it the way CONTRIBUTING.md asks: comment on the issue, and also run `gh issue edit N --add-assignee @me` so other sessions can see the claim. Henry asking for the work is the maintainer confirmation. An agent never claims an issue it was not asked to take. Reply in every review thread, including Greptile's, and verify the reply before resolving it.
 
 ## Answering vs Acting
 
@@ -311,6 +311,7 @@ https://github.com/doobidoo/mcp-memory-service/wiki
 When the user's request matches an available skill, invoke it via the Skill tool. When in doubt, invoke the skill.
 
 Key routing rules:
+- Pull request work at any stage → read and follow the repository [PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md).
 - Codebase / architecture question → invoke /graphify (see the graphify section below)
 - Contributor issue, PR comment, feature proposal, off-platform message → invoke /contributor-triage
 - Reviewing an incoming PR diff → invoke /pr-review
