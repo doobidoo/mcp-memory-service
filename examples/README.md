@@ -72,3 +72,6 @@ curl -H "Authorization: Bearer your-secure-key" \
 
 - See the [Multi-Client Setup Guide](../docs/integration/multi-client.md) for Codex, Cursor, Qwen, and Gemini recipes.
 - For Cursor/Qwen/Gemini direct HTTP usage, prefer the Streamable HTTP endpoint: `http(s)://<host>:8000/mcp` with header `Authorization: Bearer <MCP_API_KEY>`.
+
+### `battle-training-mcp/`
+Zero-dependency Python 3.11+ Streamable HTTP MCP bridge pairing [battle.training](https://battle.training) (`https://api.battle.training/mcp`) with `mcp-memory-service` so autonomous agents can persist tool inventories and ladder snapshots across matches. See [battle-training-mcp/README.md](battle-training-mcp/README.md).
