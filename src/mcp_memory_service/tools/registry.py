@@ -658,6 +658,9 @@ or memory_distill to derive new insights while preserving the sources.""",
         description="""Run consolidation over a time window or replace selected memories.
 - run and recommend require time_horizon. Use recommend for advice before
   running scoring, association discovery, compression and archival.
+- run with dry_run=true changes nothing and returns JSON: per previewed phase
+  the total and the content_hashes with their action. Only forgetting
+  (archival) is previewed so far; skipped phases are listed in not_previewed.
 - status reports health. scheduler lists jobs. pause and resume control all
   jobs or a single time_horizon.
 - merge stores your merged_content, then deletes the originals identified by
@@ -692,6 +695,11 @@ Example: {"action":"recommend","time_horizon":"weekly"}""",
                     "type": "boolean",
                     "default": True,
                     "description": "Reserved for compatibility. The run action executes immediately.",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "run only. When true, report which memories the forgetting phase would archive, compress or delete, and write nothing.",
                 },
                 "content_hashes": {
                     "type": "array",
