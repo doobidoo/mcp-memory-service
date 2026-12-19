@@ -381,7 +381,7 @@ async def handle_maintain_status() -> List[types.TextContent]:
 
 async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
     """
-    One-shot maintenance cycle: cleanup → conflicts → stale → quality.
+    One-shot maintenance cycle: conflicts → stale → quality.
 
     dry_run=true (default): report only, no mutations.
     """
@@ -405,19 +405,7 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
         "errors": [],
     }
 
-    # Step 1: Cleanup duplicates
-    try:
-        if dry_run:
-            stats = await storage.get_stats()
-            report["steps"]["cleanup"] = {"skipped_dry_run": True, "current_total": stats.get("total_memories", 0)}
-        else:
-            count_removed, msg = await storage.cleanup_duplicates()
-            report["steps"]["cleanup"] = {"duplicates_removed": count_removed, "message": msg}
-    except Exception as e:
-        report["errors"].append(f"cleanup: {e}")
-        report["steps"]["cleanup"] = {"error": str(e)}
-
-    # Step 2: Conflict detection + optional auto-resolve
+    # Step 1: Conflict detection + optional auto-resolve
     try:
         conflicts = await storage.get_conflicts()
         resolved = 0
@@ -489,7 +477,7 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
         report["errors"].append(f"conflicts: {e}")
         report["steps"]["conflicts"] = {"error": str(e)}
 
-    # Step 2b: clear conflict:unresolved tags whose conflict is gone (#1840). After
+    # Step 1b: clear conflict:unresolved tags whose conflict is gone (#1840). After
     # auto-resolve, and guarded on its own so a failure keeps the totals above.
     try:
         stale_tags = await storage.reconcile_conflict_tags(dry_run=dry_run)
@@ -498,7 +486,7 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
         stale_tags = {"error": str(e)}
     report["steps"].setdefault("conflicts", {})["stale_tags"] = stale_tags
 
-    # Step 3: Stale memory detection
+    # Step 2: Stale memory detection
     try:
         stale_count = await storage.count_all_memories(stale_days=config["stale_days"])
         report["steps"]["stale"] = {
@@ -509,7 +497,7 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
         report["errors"].append(f"stale: {e}")
         report["steps"]["stale"] = {"error": str(e)}
 
-    # Step 4: Quality snapshot
+    # Step 3: Quality snapshot
     try:
         all_memories = await storage.get_all_memories()
         if all_memories:
@@ -531,7 +519,7 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
         report["errors"].append(f"quality: {e}")
         report["steps"]["quality"] = {"error": str(e)}
 
-    # Pre-fetch memories once; shared by Steps 5 and 6 to avoid duplicate DB calls.
+    # Pre-fetch memories once; shared by Steps 4 and 5 to avoid duplicate DB calls.
     # Fallback guards against stale sys.modules cache when server runs across upgrades.
     try:
         from ...config import MAINTAIN_SCAN_LIMIT, MCP_INSIGHT_CARDS_ENABLED
@@ -548,7 +536,7 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
     _all_mems = await storage.get_all_memories()
     _scan_slice = _all_mems if MAINTAIN_SCAN_LIMIT == 0 else _all_mems[:MAINTAIN_SCAN_LIMIT]
 
-    # Step 5: Batch entity extraction
+    # Step 4: Batch entity extraction
     try:
         from mcp_memory_service.reasoning.entities import EntityExtractor
         from .graph import get_graph_storage
@@ -614,7 +602,7 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
         report["errors"].append(f"entities: {e}")
         report["steps"]["entities"] = {"error": str(e)}
 
-    # Step 6: Insight Cards generation (opt-in)
+    # Step 5: Insight Cards generation (opt-in)
     if MCP_INSIGHT_CARDS_ENABLED:
         try:
             from ...consolidation.insights import InsightGenerator, store_insights
@@ -652,7 +640,7 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
     else:
         report["steps"]["insights"] = {"skipped": True, "reason": "MCP_INSIGHT_CARDS_ENABLED=false"}
 
-    # Step 7: Temporal Contradiction Detection (opt-in)
+    # Step 6: Temporal Contradiction Detection (opt-in)
     from mcp_memory_service.consolidation.contradictions import detect_contradictions, CONTRADICTION_ENABLED
     if CONTRADICTION_ENABLED:
         try:
