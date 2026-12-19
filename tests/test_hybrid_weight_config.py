@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -22,7 +23,7 @@ PROBE = (
 )
 
 
-def _load_search_config(tmp_path, **env):
+def _load_search_config(tmp_path: Path, **env: str) -> dict[str, float]:
     proc_env = dict(os.environ)
     for key in (
         "MCP_HYBRID_KEYWORD_WEIGHT",
@@ -44,7 +45,7 @@ def _load_search_config(tmp_path, **env):
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def test_both_weights_zero_fall_back_to_defaults(tmp_path):
+def test_both_weights_zero_fall_back_to_defaults(tmp_path: Path) -> None:
     values = _load_search_config(
         tmp_path,
         MCP_HYBRID_KEYWORD_WEIGHT="0",
@@ -65,8 +66,11 @@ def test_both_weights_zero_fall_back_to_defaults(tmp_path):
     ],
 )
 def test_malformed_or_non_finite_weights_fall_back_to_defaults(
-    tmp_path, env, expected_keyword, expected_semantic
-):
+    tmp_path: Path,
+    env: dict[str, str],
+    expected_keyword: float,
+    expected_semantic: float,
+) -> None:
     values = _load_search_config(tmp_path, **env)
     assert values["keyword"] == pytest.approx(expected_keyword)
     assert values["semantic"] == pytest.approx(expected_semantic)
@@ -88,14 +92,19 @@ def test_malformed_or_non_finite_weights_fall_back_to_defaults(
     ],
 )
 def test_single_zero_weight_is_valid_and_normalized(
-    tmp_path, env, expected_keyword, expected_semantic
-):
+    tmp_path: Path,
+    env: dict[str, str],
+    expected_keyword: float,
+    expected_semantic: float,
+) -> None:
     values = _load_search_config(tmp_path, **env)
     assert values["keyword"] == pytest.approx(expected_keyword)
     assert values["semantic"] == pytest.approx(expected_semantic)
 
 
 @pytest.mark.parametrize("boost", ["abc", "nan", "inf"])
-def test_malformed_or_non_finite_consensus_boost_falls_back(tmp_path, boost):
+def test_malformed_or_non_finite_consensus_boost_falls_back(
+    tmp_path: Path, boost: str
+) -> None:
     values = _load_search_config(tmp_path, MCP_HYBRID_RRF_CONSENSUS_BOOST=boost)
     assert values["boost"] == pytest.approx(0.1)
