@@ -43,6 +43,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for CI proof requirements.
 
 ## Commit & Pull Request Guidelines
 
+For pull request work, follow the repository
+[PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md). Reply in each review thread,
+including Greptile threads, and verify the reply before resolving it.
+
 Branch before committing, using names such as `fix/issue-description`. Follow
 semantic commits, e.g. `fix(storage): handle literal tag wildcards`. Open PRs on
 GitHub with the problem, solution, linked issue, test commands/results, and
