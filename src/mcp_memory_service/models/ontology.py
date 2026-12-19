@@ -139,22 +139,34 @@ def _refresh_overlay() -> None:
     clear_ontology_caches()
 
 
+def _former_base_parents() -> Dict[str, str]:
+    """Redirect children only when a live DB base became a built-in subtype."""
+    bases = {key for key, parent in _OVERLAY_ENTRIES if parent is None}
+    return {
+        subtype: base
+        for base, subtypes in TAXONOMY.items()
+        for subtype in subtypes
+        if subtype in bases
+    }
+
+
 def _merge_overlay(merged: Dict[str, List[str]]) -> None:
     """Add the DB overlay to ``merged`` in place. Additive only.
 
     A name that already exists is skipped, so the overlay can neither shadow
-    nor re-parent a built-in or env type. A subtype whose parent is not a base
-    type here (removed, or never known on this node) is skipped too.
+    nor re-parent a built-in or env type. Children of former DB bases follow
+    the built-in parent after an upgrade. Other dangling children are skipped.
     """
     known = set(merged).union(*merged.values())
+    redirects = _former_base_parents()
     # Base types first, so a subtype can hang off a base type from the overlay.
     for key, parent in sorted(_OVERLAY_ENTRIES, key=lambda entry: entry[1] is not None):
         if key in known or not _is_valid_custom_type_name(key):
             continue
         if parent is None:
             merged[key] = []
-        elif parent in merged:
-            merged[parent].append(key)
+        elif (base := redirects.get(parent, parent)) in merged:
+            merged[base].append(key)
         else:
             continue
         known.add(key)
