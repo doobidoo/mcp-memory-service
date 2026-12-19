@@ -8617,7 +8617,7 @@ class MemoryDashboard {
      * each one: the most frequent tag of the hub and its
      * direct neighbours, skipping tags more than half the loaded nodes share
      * and tags a bigger hub already shows, else the start of the hub's
-     * content. Returns Map(node id -> text).
+     * content. Every label is cut to 24 characters. Returns Map(node id -> text).
      */
     _graphHubLabels(nodes, edges) {
         const labels = new Map();
@@ -8641,7 +8641,8 @@ class MemoryDashboard {
         // same best tag takes its next one instead of a duplicate landmark.
         const used = new Set(common);
         hubs.forEach(hub => {
-            const text = this._graphHubLabelText([...groups.get(hub.id).values()], used);
+            const text = this._graphShortLabel(
+                this._graphHubLabelText([...groups.get(hub.id).values()], used));
             if (!text) return;
             labels.set(hub.id, text);
             used.add(text);
@@ -8667,7 +8668,9 @@ class MemoryDashboard {
         const counts = new Map();
         group.forEach(n => {
             new Set(Array.isArray(n.tags) ? n.tags : []).forEach(tag => {
-                if (tag && !skipTags.has(tag)) counts.set(tag, (counts.get(tag) || 0) + 1);
+                // A tag is skipped when its cut text is taken too: two long
+                // tags with the same start would otherwise read the same.
+                if (tag && !skipTags.has(tag) && !skipTags.has(this._graphShortLabel(tag))) counts.set(tag, (counts.get(tag) || 0) + 1);
             });
         });
         let best = '';
@@ -8678,9 +8681,13 @@ class MemoryDashboard {
                 bestCount = count;
             }
         });
-        if (best) return best;
-        const content = String(group[0].content || '').replace(/\s+/g, ' ').trim();
-        return content.length > 24 ? content.substring(0, 24).trimEnd() + '...' : content;
+        return best || String(group[0].content || '');
+    }
+
+    /** Label text as drawn: whitespace collapsed, cut to 24 characters. */
+    _graphShortLabel(text) {
+        const flat = String(text || '').replace(/\s+/g, ' ').trim();
+        return flat.length > 24 ? flat.substring(0, 24).trimEnd() + '...' : flat;
     }
 
     /** True when the node keeps at least one edge under the relationship filter. */

@@ -317,6 +317,31 @@ test('label text: shared tags skipped, no duplicate landmarks, content fallback'
     assert.equal(moreCommon.get('c'), 'A long content preview t...');
 });
 
+test('long tags are cut like the content fallback and still never repeat', () => {
+    const { app } = dashboard();
+    const file = 'source_file:Quarterly-Planning-Notes-and-Retrospective-2026-final-v3.pdf';
+    const other = 'source_file:Quarterly-Planning-Budget-2027.pdf'; // same first 24 chars
+    const nodes = [
+        { id: 'doc', connections: 9, tags: [file], content: 'chunk 1' },
+        { id: 'doc2', connections: 1, tags: [file], content: 'chunk 2' },
+        { id: 'budget', connections: 8, tags: [other, 'budget'], content: 'b' },
+        ...['p', 'q', 'r', 's', 't'].map(id => ({ id, connections: 1, tags: [`own-${id}`], content: id })),
+    ];
+    const labels = app._graphHubLabels(nodes, [{ source: 'doc', target: 'doc2' }]);
+    assert.equal(labels.get('doc'), 'source_file:Quarterly-Pl...');
+    assert.equal(labels.get('doc').length, 27);
+    // The second tag would cut to the same text, so the hub takes its next tag.
+    assert.equal(labels.get('budget'), 'budget');
+    assert(Array.from(labels.values()).every(text => text.length <= 27));
+
+    // Whitespace in a tag collapses before the cut, like the content fallback.
+    const spaced = app._graphHubLabels([
+        { id: 'x', connections: 2, tags: ['  a\n  b  '] },
+        { id: 'y', connections: 1, tags: [] },
+    ], []);
+    assert.equal(spaced.get('x'), 'a b');
+});
+
 test('fewer nodes than labels and an empty graph are handled', () => {
     const { app } = dashboard();
     assert.equal(app._graphHubLabels([], []).size, 0);
