@@ -29,9 +29,17 @@ It needs no additional secret, service, model, or dependency.
 ## Preview
 
 Manual workflow runs default to **dry run**, covering both reminders and the
-digest. Scheduled runs post reminders. Digest comments additionally require the
-existing `TRIAGE_DIGEST_ISSUE` repository variable; without it the digest still
-appears in the Actions run summary. A failed review scan fails the run but leaves
+digest. Scheduled runs post reminders. The workflow finds the open
+`Maintainer triage digest` issue by its `triage-digest` label and bot author.
+The first publishing run creates the label and recognizes the original
+maintainer-owned thread with the `automated` and `housekeeping` labels.
+The old `TRIAGE_DIGEST_ISSUE` variable is no longer read.
+
+After 15 bot digests, the next report starts a linked successor. The old
+issue closes only after the new report is posted. A retry can finish linking
+and closing a previous thread. If unrelated active digest threads are found,
+check the open issues before retrying. Manual dry runs never write to GitHub.
+The digest still appears in the Actions run summary. A failed review scan fails the run but leaves
 the existing digest step enabled, with an explicit warning in the summary.
 The scan has a two-minute step deadline; the digest retains a separate
 five-minute step budget inside a ten-minute job, so a slow scan cannot consume
