@@ -201,3 +201,110 @@ def test_takeover_candidates_are_listed_first(digest):
     text = digest.render(data, 14, NOW)
     assert text.index("Ready for maintainer takeover") < text.index("Review threads awaiting")
     assert "`#81` stalled fix" in text
+
+
+def digest_thread(number=1359):
+    thread = issue(number, author="doobidoo")
+    thread.update(title="Maintainer triage digest", body="Original digest",
+                  labels=[{"name": "housekeeping"}, {"name": "automated"}])
+    return thread
+
+
+def bot_comment(body="### Triage digest — 2026-12-18 04:00 UTC"):
+    return {"user": {"login": "github-actions[bot]"}, "body": body}
+
+
+@pytest.mark.parametrize("count", [14, 15, 81])
+def test_rotation_counts_only_bot_digests(digest, count):
+    old = digest_thread()
+    comments = [bot_comment()] * count + [
+        bot_comment("Other automation"),
+        dict(bot_comment(), user={"login": "someone"}),
+    ]
+    writes = []
+
+    def api(path, method="GET", body=None):
+        if method == "GET":
+            assert path.startswith("/issues/1359/comments?")
+            return comments
+        writes.append((method, path, body))
+        if path == "/issues":
+            return issue(2000, labels=body["labels"], author="github-actions[bot]")
+
+    digest.post_rotating(api, [old], "today")
+    if count == 14:
+        assert writes == [("POST", "/issues/1359/comments", {"body": "today"})]
+        return
+    assert writes[0][:2] == ("POST", "/issues")
+    assert "#1359" in writes[0][2]["body"]
+    assert set(writes[0][2]["labels"]) == {"automated", "housekeeping", "triage-digest"}
+    assert writes[1] == ("POST", "/issues/2000/comments", {"body": "today"})
+    assert "#2000" in writes[2][2]["body"]
+    assert writes[3] == ("PATCH", "/issues/1359", {"state": "closed"})
+
+
+@pytest.mark.parametrize("failure", ["/issues", "/issues/2000/comments"])
+def test_failed_rotation_preserves_old_issue(digest, failure):
+    def api(path, method="GET", body=None):
+        assert method != "PATCH"
+        if path == failure:
+            raise SystemExit("failed")
+        if method == "GET":
+            return [bot_comment()] * 15
+        return issue(2000, labels=body["labels"], author="github-actions[bot]")
+
+    with pytest.raises(SystemExit, match="failed"):
+        digest.post_rotating(api, [digest_thread()], "today")
+
+
+def test_resume_rotation_without_duplicate_link(digest):
+    successor = digest_thread(2000)
+    successor["body"] = "Previous digest: #1359"
+    writes = []
+
+    def api(path, method="GET", body=None):
+        if method == "GET":
+            return [bot_comment()] * 15 + [bot_comment("Continued in #2000.")]
+        writes.append((method, path))
+
+    digest.post_rotating(api, [successor, digest_thread()], "next")
+    assert writes == [("POST", "/issues/2000/comments"), ("PATCH", "/issues/1359")]
+
+
+def test_ambiguous_threads_do_not_write(digest):
+    with pytest.raises(SystemExit, match="Ambiguous"):
+        digest.post_rotating(pytest.fail, [digest_thread(), digest_thread(2000)], "x")
+
+
+def test_rotation_dry_run_excludes_only_managed_threads(digest, monkeypatch, capsys):
+    active = digest_thread(2000)
+    active["user"]["login"] = "github-actions[bot]"
+    active["labels"] = [{"name": "triage-digest"}]
+    other = dict(active, number=2001, user={"login": "someone"})
+    get = fake_get([digest_thread(), active, other], [])
+    monkeypatch.setattr(digest, "make_api", lambda token: get)
+    monkeypatch.setenv("GH_TOKEN", "test")
+    monkeypatch.setattr("sys.argv", ["digest", "--rotate"])
+    assert digest.main() == 0
+    assert "1 open issues" in capsys.readouterr().out
+
+
+def test_first_publish_creates_label_and_thread(digest, monkeypatch):
+    writes = []
+
+    def api(path, method="GET", body=None):
+        if method == "GET":
+            return []
+        writes.append((method, path))
+        if path == "/issues":
+            return issue(42, labels=body["labels"], author="github-actions[bot]")
+
+    monkeypatch.setattr(digest, "make_api", lambda token: api)
+    monkeypatch.setenv("GH_TOKEN", "test")
+    monkeypatch.setattr("sys.argv", ["digest", "--rotate", "--post"])
+    assert digest.main() == 0
+    assert writes == [
+        ("POST", "/labels"),
+        ("POST", "/issues"),
+        ("POST", "/issues/42/comments"),
+    ]

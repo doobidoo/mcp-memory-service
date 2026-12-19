@@ -4,8 +4,8 @@
 Replaces codeberg_triage_digest.py, which kept reporting on the frozen Codeberg
 archive after development moved back to GitHub on 2026-09-05. The digest shape is
 unchanged: new items from the last 24h, issues quiet for N days that are waiting on a
-maintainer reply, open PRs, and unlabelled issues. Capped at 30 lines, and it takes
-no action of its own.
+maintainer reply, open PRs, and unlabelled issues. Capped at 30 lines.
+In rotating mode only the digest threads are managed.
 
 Issue numbers and logins are rendered as inline code so the daily comment neither
 pings anyone nor adds a cross-reference to every listed issue. The digest always
@@ -19,6 +19,7 @@ Reads the token from GITHUB_TOKEN or GH_TOKEN. Locally:
 Usage:
     github_triage_digest.py                      # print, post nothing
     github_triage_digest.py --issue 1400 --post  # print and comment on #1400
+    github_triage_digest.py --rotate --post     # scheduled publishing mode
     github_triage_digest.py --stale-days 21
 
 Standard library only, so it runs on a bare runner with no install step.
@@ -41,6 +42,10 @@ MAINTAINERS = {"doobidoo"}
 MAX_LINES = 30
 PER_PAGE = 100
 MAX_PAGES = 5
+DIGEST_LABEL = "triage-digest"
+DIGEST_TITLE = "Maintainer triage digest"
+DIGEST_LIMIT = 15
+BOT = "github-actions[bot]"
 
 # Cap on the per-issue comment lookups the stale filter is allowed to make, so a
 # large backlog cannot turn one digest into hundreds of API calls.
@@ -118,7 +123,7 @@ def maintainer_spoke_last(item: dict, get: Get) -> bool:
 
 
 def collect(get: Get, stale_days: int, now: dt.datetime,
-            digest_issue: int | None = None) -> dict[str, Any]:
+            digest_issue: int | None = None, *, rotate: bool = False) -> dict[str, Any]:
     day_ago = now - dt.timedelta(days=1)
 
     # The issues endpoint returns pull requests too; they carry a `pull_request` key.
@@ -127,9 +132,10 @@ def collect(get: Get, stale_days: int, now: dt.datetime,
     # get_all stops at MAX_PAGES; a full last page means there may be more.
     capped = PER_PAGE * MAX_PAGES
     truncated = len(raw_issues) >= capped or len(pulls) >= capped
+    threads = [i for i in raw_issues if is_digest_thread(i)] if rotate else []
     issues = [
         i for i in raw_issues
-        if "pull_request" not in i and i["number"] != digest_issue
+        if "pull_request" not in i and i["number"] != digest_issue and i not in threads
     ]
 
     def is_new(item: dict) -> bool:
@@ -157,6 +163,7 @@ def collect(get: Get, stale_days: int, now: dt.datetime,
         "unlabelled": [i for i in issues if not i.get("labels")],
         "open_pulls": pulls,
         "open_issues": issues,
+        "threads": threads,
         "truncated": truncated,
     }
 
@@ -247,23 +254,80 @@ def render(data: dict[str, Any], stale_days: int, now: dt.datetime) -> str:
     return "\n".join(lines)
 
 
+def is_digest_thread(item: dict) -> bool:
+    """Recognize labelled threads and the original maintainer-owned digest."""
+    if "pull_request" in item or item["title"] != DIGEST_TITLE:
+        return False
+    labels = {label["name"] for label in item["labels"]}
+    author = item["user"]["login"]
+    if author in MAINTAINERS and {"housekeeping", "automated"} <= labels:
+        return True
+    return author == BOT and DIGEST_LABEL in labels
+
+
+def post_rotating(api: Callable[..., Any], threads: list[dict], digest: str) -> None:
+    """Publish before retiring the predecessor, resuming interrupted rotations."""
+    threads = sorted(threads, key=lambda issue: issue["number"])
+    old = threads[0] if threads else None
+    current = threads[-1] if threads else None
+    previous = f"Previous digest: #{old['number']}" if old else ""
+    if len(threads) > 1 and (
+        len(threads) != 2 or previous not in (current.get("body") or "").splitlines()
+    ):
+        sys.exit("Ambiguous digest threads. Check open issues before retrying.")
+
+    comments = []
+    if old:
+        comments = get_all(api, f"/issues/{old['number']}/comments?sort=created")
+        comments = [c["body"] for c in comments if (c.get("user") or {}).get("login") == BOT]
+    full = sum(c.startswith("### Triage digest — ") for c in comments) >= DIGEST_LIMIT
+    if current is None or (current == old and full):
+        labels = {label["name"] for label in old["labels"]} if old else {
+            "housekeeping", "automated"
+        }
+        labels.add(DIGEST_LABEL)
+        body = (
+            "Daily maintainer triage snapshots. Please discuss individual items "
+            f"on their own issues. This thread rotates after {DIGEST_LIMIT} digests."
+        )
+        if previous:
+            body += f"\n\n{previous}"
+        current = api("/issues", method="POST", body={
+            "title": DIGEST_TITLE, "labels": sorted(labels), "body": body,
+        })
+        if DIGEST_LABEL not in {label["name"] for label in current["labels"]}:
+            sys.exit("Successor is missing the digest label. Check issue permissions.")
+
+    number = current["number"]
+    api(f"/issues/{number}/comments", method="POST", body={"body": digest})
+    if old and old["number"] != number:
+        path = f"/issues/{old['number']}"
+        link = f"Continued in #{number}."
+        if link not in comments:
+            api(f"{path}/comments", method="POST", body={"body": link})
+        api(path, method="PATCH", body={"state": "closed"})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--issue", type=int, help="digest issue: excluded from the report, "
+    target = ap.add_mutually_exclusive_group()
+    target.add_argument("--rotate", action="store_true",
+                        help="discover the active digest and rotate after 15 posts")
+    target.add_argument("--issue", type=int, help="digest issue: excluded from the report, "
                     "and the one --post comments on")
     ap.add_argument("--stale-days", type=int, default=14)
     ap.add_argument("--post", action="store_true",
-                    help="comment the digest on --issue; without this it only prints")
+                    help="publish to --issue or --rotate; without this it only prints")
     ap.add_argument("--review-report", type=Path,
                     help="JSON output from github_review_reminders.py")
     args = ap.parse_args()
-    if args.post and args.issue is None:
-        ap.error("--post needs --issue")
+    if args.post and args.issue is None and not args.rotate:
+        ap.error("--post needs --issue or --rotate")
 
     api = make_api(resolve_token())
     now = dt.datetime.now(dt.timezone.utc)
-    data = collect(api, args.stale_days, now, args.issue)
+    data = collect(api, args.stale_days, now, args.issue, rotate=args.rotate)
     if args.review_report:
         review = json.loads(args.review_report.read_text())
         data["waiting_reviewer"] = review["waiting_reviewer"]
@@ -274,6 +338,18 @@ def main() -> int:
 
     if not args.post:
         print("\n[info] dry run — nothing posted. Pass --post to comment.", file=sys.stderr)
+        return 0
+
+    if args.rotate:
+        if data["truncated"] and not data["threads"]:
+            sys.exit("Incomplete scan. Cannot safely identify the active digest.")
+        labels = get_all(api, "/labels?")
+        if not any(label["name"] == DIGEST_LABEL for label in labels):
+            api("/labels", method="POST", body={
+                "name": DIGEST_LABEL, "color": "0E8A16",
+                "description": "Maintainer triage digest threads",
+            })
+        post_rotating(api, data["threads"], digest)
         return 0
 
     api(f"/issues/{args.issue}/comments", method="POST", body={"body": digest})
