@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "Только временные связи",
   "analytics.temporalLinksTip": "Показать общие связи, основанные только на близости по времени",
+  "analytics.hubLabels": "Подписи узлов-центров",
+  "analytics.hubLabelsTip": "Показывать тему самых связанных записей рядом с ними (только 3D)",
   "meta.title": "MCP Memory Service — Панель управления",
   "meta.language.code": "ru",
   "meta.language.nativeName": "Русский",
