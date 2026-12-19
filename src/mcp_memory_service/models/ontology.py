@@ -36,6 +36,7 @@ except (ImportError, ValueError):
 # Module-level caches for performance optimization
 _ALL_TYPES_CACHE: Optional[List[str]] = None
 _PARENT_TYPE_MAP_CACHE: Optional[Dict[str, str]] = None
+_REDIRECTED_PARENTS: Dict[str, str] = {}
 _BASE_TYPES_CACHE: Optional[set] = None
 _MERGED_TAXONOMY_CACHE: Optional[Dict[str, List[str]]] = None
 _ALLOWED_PAIRS_CACHE: Optional[Dict[str, set]] = None
@@ -50,6 +51,7 @@ def clear_ontology_caches():
     global _ALLOWED_PAIRS_CACHE, _MERGED_RELATIONSHIPS_CACHE, _TYPE_PATTERNS_CACHE, _ENTITY_ALIASES_CACHE
     _ALL_TYPES_CACHE = None
     _PARENT_TYPE_MAP_CACHE = None
+    _REDIRECTED_PARENTS.clear()
     _BASE_TYPES_CACHE = None
     _MERGED_TAXONOMY_CACHE = None
     _ALLOWED_PAIRS_CACHE = None
@@ -167,9 +169,20 @@ def _merge_overlay(merged: Dict[str, List[str]]) -> None:
             merged[key] = []
         elif (base := redirects.get(parent, parent)) in merged:
             merged[base].append(key)
+            if base != parent:
+                _REDIRECTED_PARENTS[key] = parent
         else:
             continue
         known.add(key)
+
+
+def get_retention_parent(memory_type: str, periods: Dict[str, int]) -> Optional[str]:
+    """Prefer a configured former base only for children redirected during merge."""
+    parent = get_parent_type(memory_type)
+    former = _REDIRECTED_PARENTS.get(memory_type)
+    if former and former in periods:
+        return former
+    return parent or get_stored_parent(memory_type)
 
 
 def get_retention_overlay() -> Dict[str, int]:
