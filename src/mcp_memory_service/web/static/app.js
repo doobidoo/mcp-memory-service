@@ -4197,7 +4197,7 @@ class MemoryDashboard {
                                 <div class="chunk-header">
                                     <span class="chunk-number">Chunk ${index + 1}</span>
                                     <div class="chunk-meta">
-                                        ${memory.metadata && memory.metadata.page ? `Page ${memory.metadata.page} • ` : ''}
+                                        ${memory.metadata && memory.metadata.page ? `Page ${this.escapeHtml(memory.metadata.page)} • ` : ''}
                                         ${memory.content.length} chars
                                     </div>
                                 </div>
