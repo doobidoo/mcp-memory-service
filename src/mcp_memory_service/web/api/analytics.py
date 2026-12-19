@@ -797,8 +797,13 @@ async def get_graph_visualization(
         )
         # How much of the store the graph can show at all, independent of
         # ``limit``: a memory without a memory-to-memory edge is never a node.
-        graph_data["meta"]["connected_memories"] = await storage.count_connected_memories(store=scope)
-        graph_data["meta"]["total_memories"] = await storage.count_all_memories(store=scope)
+        # The total is only shown next to the connected count, and counting
+        # every memory is not free on Milvus, so skip it when it has no use.
+        connected = await storage.count_connected_memories(store=scope)
+        graph_data["meta"]["connected_memories"] = connected
+        graph_data["meta"]["total_memories"] = (
+            await storage.count_all_memories(store=scope) if connected is not None else None
+        )
         return GraphVisualizationData(**graph_data)
 
     except Exception as e:
