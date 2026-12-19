@@ -5139,8 +5139,9 @@ class MemoryDashboard {
                 // Render chunks
                 if (response.memories && response.memories.length > 0) {
                     const chunksHtml = response.memories.map((memory, index) => {
-                        const chunkIndex = memory.chunk_index !== undefined ? memory.chunk_index : index;
-                        const page = memory.page ? ` • Page ${memory.page}` : '';
+                        const chunkIndex = Number.isSafeInteger(memory.chunk_index) && memory.chunk_index >= 0
+                            ? memory.chunk_index : index;
+                        const page = memory.page ? ` • Page ${this.escapeHtml(memory.page)}` : '';
                         const contentPreview = memory.content.length > 300
                             ? memory.content.substring(0, 300) + '...'
                             : memory.content;
