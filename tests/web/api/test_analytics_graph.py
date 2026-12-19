@@ -814,3 +814,41 @@ async def test_graph_visualization_store_scope_excludes_cross_store_edges(
 
     assert response.status_code == 200
     assert response.json()["nodes"] == []
+
+
+@pytest.mark.asyncio
+async def test_graph_visualization_meta_counts_connected_of_total(test_app, storage_with_graph_data):
+    """meta says how much of the store is connected, whatever the limit.
+
+    All ten fixture memories sit on an edge. Three of them only as the target
+    of a directed one, and those count too.
+    """
+    isolated = Memory(content="isolated", content_hash=generate_content_hash("isolated"), tags=["test"])
+    assert (await storage_with_graph_data.store(isolated))[0]
+
+    meta = test_app.get("/api/analytics/graph-visualization?limit=2").json()["meta"]
+
+    assert meta["total_nodes"] == 2
+    assert meta["connected_memories"] == 10
+    assert meta["total_memories"] == 11
+
+
+@pytest.mark.asyncio
+async def test_graph_visualization_skips_the_total_without_a_connected_count(
+    test_app, storage_with_graph_data, monkeypatch
+):
+    """A backend that cannot count connected memories is not asked for the total either."""
+    async def no_count(store=None):
+        return None
+
+    async def must_not_run(**kwargs):
+        raise AssertionError("count_all_memories called although the total is not shown")
+
+    monkeypatch.setattr(storage_with_graph_data, "count_connected_memories", no_count)
+    monkeypatch.setattr(storage_with_graph_data, "count_all_memories", must_not_run)
+
+    response = test_app.get("/api/analytics/graph-visualization")
+
+    assert response.status_code == 200
+    assert response.json()["meta"]["connected_memories"] is None
+    assert response.json()["meta"]["total_memories"] is None

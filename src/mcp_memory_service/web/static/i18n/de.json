@@ -136,6 +136,7 @@
   "analytics.graphCloseFocus": "Fokusmodus schließen (Esc)",
   "analytics.graphConnectedNeighbors": "Verbundene Nachbarn ({count})",
   "analytics.graphNoNeighbors": "Keine verbundenen Nachbarn",
+  "analytics.graphConnectedOf": "{connected} von {total} Erinnerungen verbunden",
   "analytics.minimize": "Minimieren",
   "analytics.expand": "Erweitern",
   "analytics.noConnectedMemories": "Keine verbundenen Erinnerungen gefunden. Senken Sie den Filter für Min. Verbindungen.",

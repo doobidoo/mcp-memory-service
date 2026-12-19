@@ -5891,6 +5891,9 @@ class MilvusMemoryStorage(MemoryStorage):
             tgt = row.get("target_hash")
             if src and tgt:
                 targets_by_source.setdefault(src, set()).add(tgt)
+                # A directed edge is stored once; without the reverse entry its
+                # target is never a candidate node (same rule as SQLite).
+                targets_by_source.setdefault(tgt, set()).add(src)
 
         candidates = sorted(
             targets_by_source.items(),
