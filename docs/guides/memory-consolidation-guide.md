@@ -96,6 +96,14 @@ curl -X POST http://127.0.0.1:8000/api/consolidation/trigger \
 mcp__memory__memory_consolidate(action="run", time_horizon="daily", immediate=true)
 ```
 
+Preview a run first with `dry_run=true`. It changes nothing and returns JSON: for
+the forgetting phase, how many memories would be archived, compressed or deleted and
+their content hashes (at most 100, with the total). The other phases are not
+previewed yet and are listed under `not_previewed`.
+```python
+mcp__memory__memory_consolidate(action="run", time_horizon="monthly", dry_run=true)
+```
+
 ### 3. Code Execution API (Most Token-Efficient)
 ```python
 from mcp_memory_service.api import consolidate

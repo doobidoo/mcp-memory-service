@@ -22,7 +22,7 @@ Extracted from server_impl.py Phase 2.2 refactoring.
 import json
 import logging
 import traceback
-from typing import List
+from typing import Any, List, Optional
 
 from mcp import types
 from ...config import CONSOLIDATION_ENABLED
@@ -32,6 +32,22 @@ logger = logging.getLogger(__name__)
 
 
 from ...compat import _sanitize_log_value
+
+async def _dry_run_response(
+    server, time_horizon: str, dry_run: Any
+) -> Optional[List[types.TextContent]]:
+    """The response to a dry run, or None when the run is a real one (#2271).
+
+    A dry run writes nothing and answers in JSON, so a caller can compare it
+    with the run that follows.
+    """
+    if not isinstance(dry_run, bool):
+        return [types.TextContent(type="text", text="Error: dry_run must be a boolean")]
+    if not dry_run:
+        return None
+    plan = await server.consolidator.preview(time_horizon)
+    return [types.TextContent(type="text", text=json.dumps(plan))]
+
 
 async def handle_consolidate_memories(
     server, arguments: dict
@@ -65,6 +81,12 @@ async def handle_consolidate_memories(
                     text="Error: Invalid time_horizon. Must be one of: daily, weekly, monthly, quarterly, yearly, incremental",
                 )
             ]
+
+        preview = await _dry_run_response(
+            server, time_horizon, arguments.get("dry_run", False)
+        )
+        if preview is not None:
+            return preview
 
         # time_horizon is checked against the allow-list above, so it can only be
         # one of six literals here — lazy %-formatting rather than a sanitize call.
@@ -488,7 +510,11 @@ async def handle_memory_consolidate(server, arguments: dict) -> List[types.TextC
                 ]
 
             return await handle_consolidate_memories(
-                server, {"time_horizon": time_horizon}
+                server,
+                {
+                    "time_horizon": time_horizon,
+                    "dry_run": arguments.get("dry_run", False),
+                },
             )
 
         elif action == "status":
