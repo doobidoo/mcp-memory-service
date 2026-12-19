@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "Enlaces solo temporales",
   "analytics.temporalLinksTip": "Mostrar conexiones genéricas basadas solo en la proximidad temporal",
+  "analytics.hubLabels": "Etiquetas de nodos centrales",
+  "analytics.hubLabelsTip": "Mostrar el tema de las memorias más conectadas junto a ellas (solo 3D)",
   "actions.addMemory": "Agregar Memoria",
   "actions.advancedSearch": "Búsqueda Avanzada",
   "actions.browseTags": "Explorar Etiquetas",
