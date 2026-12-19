@@ -141,3 +141,21 @@ async def test_connected_count_ignores_limit_entities_and_isolated(storage, grap
     assert await storage.count_connected_memories() == 4
     assert await storage.count_connected_memories(store="elsewhere") == 0
 
+
+@pytest.mark.asyncio
+async def test_target_of_a_directed_edge_is_a_node(storage, graph_storage):
+    """A directed edge is stored once, so its target has no outgoing row.
+
+    Selecting by source_hash alone left such a memory out of the graph and out
+    of the connected count although it has a drawable edge.
+    """
+    cause = await _store(storage, "the cause")
+    effect = await _store(storage, "the effect, never a source itself")
+    await graph_storage.store_association(cause, effect, 0.9, ["causal"], relationship_type="causes")
+
+    data = await storage.get_graph_visualization_data(min_connections=1, limit=50)
+
+    connections = {node["id"]: node["connections"] for node in data["nodes"]}
+    assert connections == {cause: 1, effect: 1}
+    assert len(data["edges"]) == 1
+    assert await storage.count_connected_memories() == 2
