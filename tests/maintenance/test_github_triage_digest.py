@@ -308,3 +308,32 @@ def test_first_publish_creates_label_and_thread(digest, monkeypatch):
         ("POST", "/issues"),
         ("POST", "/issues/42/comments"),
     ]
+
+
+def test_partial_scan_blocks_even_known_thread(digest, monkeypatch):
+    monkeypatch.setattr(digest, "MAX_PAGES", 1)
+    monkeypatch.setattr(digest, "PER_PAGE", 1)
+    get = fake_get([digest_thread()], [])
+    monkeypatch.setattr(digest, "make_api", lambda token: get)
+    monkeypatch.setenv("GH_TOKEN", "test")
+    monkeypatch.setattr("sys.argv", ["digest", "--rotate", "--post"])
+    with pytest.raises(SystemExit, match="Incomplete scan"):
+        digest.main()
+
+
+def test_rotation_counts_reports_beyond_five_pages(digest):
+    writes = []
+
+    def api(path, method="GET", body=None):
+        if method == "GET":
+            page = int(path.rsplit("=", 1)[1])
+            assert page <= 6
+            if page <= 5:
+                return [bot_comment("Other automation")] * 100
+            return [bot_comment()] * 15
+        writes.append(path)
+        if path == "/issues":
+            return issue(2000, labels=body["labels"], author="github-actions[bot]")
+
+    digest.post_rotating(api, [digest_thread()], "today")
+    assert writes[:2] == ["/issues", "/issues/2000/comments"]

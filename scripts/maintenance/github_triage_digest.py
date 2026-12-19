@@ -276,11 +276,32 @@ def post_rotating(api: Callable[..., Any], threads: list[dict], digest: str) -> 
     ):
         sys.exit("Ambiguous digest threads. Check open issues before retrying.")
 
-    comments = []
+    reports = 0
+    linked = False
     if old:
-        comments = get_all(api, f"/issues/{old['number']}/comments?sort=created")
-        comments = [c["body"] for c in comments if (c.get("user") or {}).get("login") == BOT]
-    full = sum(c.startswith("### Triage digest — ") for c in comments) >= DIGEST_LIMIT
+        # On retry the continuation link may be well past the last report.
+        resuming = current != old
+        link = f"Continued in #{current['number']}."
+        page = 1
+        while True:
+            batch = api(
+                f"/issues/{old['number']}/comments?sort=created"
+                f"&per_page={PER_PAGE}&page={page}"
+            )
+            for comment in batch:
+                if (comment.get("user") or {}).get("login") != BOT:
+                    continue
+                body = comment["body"]
+                if body.startswith("### Triage digest — "):
+                    reports += 1
+                if resuming and body == link:
+                    linked = True
+            if len(batch) < PER_PAGE:
+                break
+            if linked or (not resuming and reports >= DIGEST_LIMIT):
+                break
+            page += 1
+    full = reports >= DIGEST_LIMIT
     if current is None or (current == old and full):
         labels = {label["name"] for label in old["labels"]} if old else {
             "housekeeping", "automated"
@@ -303,7 +324,7 @@ def post_rotating(api: Callable[..., Any], threads: list[dict], digest: str) -> 
     if old and old["number"] != number:
         path = f"/issues/{old['number']}"
         link = f"Continued in #{number}."
-        if link not in comments:
+        if not linked:
             api(f"{path}/comments", method="POST", body={"body": link})
         api(path, method="PATCH", body={"state": "closed"})
 
@@ -341,7 +362,7 @@ def main() -> int:
         return 0
 
     if args.rotate:
-        if data["truncated"] and not data["threads"]:
+        if data["truncated"]:
             sys.exit("Incomplete scan. Cannot safely identify the active digest.")
         labels = get_all(api, "/labels?")
         if not any(label["name"] == DIGEST_LABEL for label in labels):
