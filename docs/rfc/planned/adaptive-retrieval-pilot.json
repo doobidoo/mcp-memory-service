@@ -1,0 +1,17 @@
+{
+  "memories": {
+    "m1": "Atlas moved to Forge North because the old host lacked protected branches.",
+    "m2": "Atlas releases now start from signed tags instead of manual builds.",
+    "m3": "Atlas migration took place on Tuesday.",
+    "m4": "Atlas migration checklist covered repository names.",
+    "m5": "Atlas migration rehearsal lasted an hour.",
+    "m6": "Atlas migration logs are archived.",
+    "m7": "Boreal moved for cheaper storage and still builds manually.",
+    "m8": "Atlas staging deploys nightly."
+  },
+  "cases": [
+    {"class":"single","history":[],"question":"When does Atlas staging deploy?","rewrite":"When does Atlas staging deploy?","plan":["When does Atlas staging deploy?"],"gold":[["m8"]]},
+    {"class":"multipart","history":[],"question":"Why did Atlas migrate and what changed for releases?","rewrite":"Why did Atlas migrate and what changed for releases?","plan":["Why did Atlas migrate?","What changed for Atlas releases?"],"gold":[["m1"],["m2"]]},
+    {"class":"follow-up","history":["We are discussing the Atlas repository migration."],"question":"What changed for releases after that?","rewrite":"What changed for Atlas releases after migration?","plan":["What changed for Atlas releases after migration?"],"gold":[["m2"]]}
+  ]
+}

@@ -28,6 +28,22 @@ async def storage(temp_db_path, monkeypatch):
     ontology.clear_ontology_caches()
 
 
+async def test_upgrade_preserves_children_of_former_base(storage):
+    # Before the upgrade, task was a user-defined base in this database.
+    other = sqlite3.connect(storage.db_path)
+    try:
+        upsert_memory_type(other, "task", None)
+        upsert_memory_type(other, "todo", "task")
+        upsert_memory_type(other, "orphan", "code_edit")
+    finally:
+        other.close()
+
+    assert ontology.coerce_memory_type("todo") == "todo"
+    assert ontology.get_parent_type("todo") == "planning"
+    assert ontology.get_parent_type("task") == "planning"
+    assert not ontology.validate_memory_type("orphan")
+
+
 async def test_added_types_validate_and_resolve_their_parent(storage):
     assert await storage.add_memory_type("Legal") == "legal"
     await storage.add_memory_type("contract", parent="legal")
