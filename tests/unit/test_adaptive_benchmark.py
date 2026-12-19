@@ -16,6 +16,11 @@ def test_fusion_votes_once_per_list_and_breaks_ties_by_hash():
     assert fuse([[]]) == []
 
 
+def test_duplicate_preserves_later_positions() -> None:
+    """A rank-two hit beats a rank-three hit even after a duplicate."""
+    assert fuse([["x", "x", "a"], ["y", "b"]]) == ["x", "y", "b", "a"]
+
+
 def test_coverage_requires_all_facts():
     gold = [["a", "b"], ["c"]]
     assert metrics(["b", "c"], gold)[:2] == (1, 2 / 3)

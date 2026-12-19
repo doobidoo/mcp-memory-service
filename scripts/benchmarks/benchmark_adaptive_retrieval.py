@@ -48,7 +48,11 @@ def fuse(lists: list[list[str]]) -> list[str]:
     scores = defaultdict(float)
     best = {}
     for hits in lists:
-        for rank, key in enumerate(dict.fromkeys(hits), 1):
+        seen = set()
+        for rank, key in enumerate(hits, 1):
+            if key in seen:
+                continue
+            seen.add(key)
             scores[key] += 1 / (60 + rank)
             best[key] = min(best.get(key, rank), rank)
     return sorted(scores, key=lambda key: (-scores[key], best[key], key))
