@@ -93,6 +93,7 @@
   "analytics.graphCloseFocus": "Fermer le mode focus (Échap)",
   "analytics.graphConnectedNeighbors": "Voisins connectés ({count})",
   "analytics.graphNoNeighbors": "Aucun voisin connecté",
+  "analytics.graphConnectedOf": "{connected} mémoires connectées sur {total}",
   "analytics.minimize": "Réduire",
   "analytics.expand": "Agrandir",
   "analytics.noConnectedMemories": "Aucune mémoire connectée trouvée. Essayez de réduire le filtre de connexions minimales.",

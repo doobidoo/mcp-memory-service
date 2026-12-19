@@ -1070,6 +1070,36 @@ class RetrieveMixin:
             logger.error("Unexpected error getting relationship type distribution: %s", _sanitize_log_value(e))
             return {}
 
+    async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
+        """Count live memories with at least one drawable memory-to-memory edge.
+
+        Same selection as ``get_graph_visualization_data`` with
+        ``min_connections=1`` and no limit: both endpoints live and in scope,
+        has_entity rows excluded because they point at an entity name.
+        """
+        try:
+            if not self.conn:
+                return None
+            scope = "" if store is None else " AND m.store = ? AND target.store = ?"
+            params = () if store is None else (store, store)
+
+            def _count():
+                return self.conn.execute("""
+                    SELECT COUNT(DISTINCT m.content_hash)
+                    FROM memories m
+                    INNER JOIN memory_graph mg ON m.content_hash = mg.source_hash
+                    INNER JOIN memories target
+                      ON target.content_hash = mg.target_hash
+                     AND target.deleted_at IS NULL
+                    WHERE m.deleted_at IS NULL
+                      AND COALESCE(mg.relationship_type, 'related') != 'has_entity'
+                """ + scope, params).fetchone()[0]
+
+            return await self._execute_with_retry(_count)
+        except sqlite3.Error as e:
+            logger.error("Database error counting connected memories: %s", _sanitize_log_value(e))
+            return None
+
     async def get_graph_visualization_data(
         self,
         limit: int = 100,

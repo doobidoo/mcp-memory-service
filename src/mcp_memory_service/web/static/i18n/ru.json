@@ -409,6 +409,7 @@
   "analytics.graphCloseFocus": "Закрыть режим фокусировки (Esc)",
   "analytics.graphConnectedNeighbors": "Связанные соседи ({count})",
   "analytics.graphNoNeighbors": "Нет связанных соседей",
+  "analytics.graphConnectedOf": "Связано воспоминаний: {connected} из {total}",
   "analytics.minimize": "Свернуть",
   "analytics.expand": "Развернуть",
   "analytics.noConnectedMemories": "Связанные записи не найдены. Попробуйте уменьшить минимальное количество связей.",

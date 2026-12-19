@@ -795,6 +795,10 @@ async def get_graph_visualization(
         graph_data = await storage.get_graph_visualization_data(
             limit, min_connections, store=scope
         )
+        # How much of the store the graph can show at all, independent of
+        # ``limit``: a memory without a memory-to-memory edge is never a node.
+        graph_data["meta"]["connected_memories"] = await storage.count_connected_memories(store=scope)
+        graph_data["meta"]["total_memories"] = await storage.count_all_memories(store=scope)
         return GraphVisualizationData(**graph_data)
 
     except Exception as e:

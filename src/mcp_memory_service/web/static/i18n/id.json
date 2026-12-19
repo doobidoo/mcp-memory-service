@@ -409,6 +409,7 @@
   "analytics.graphCloseFocus": "Tutup Mode Fokus (Esc)",
   "analytics.graphConnectedNeighbors": "Tetangga Terhubung ({count})",
   "analytics.graphNoNeighbors": "Tidak ada tetangga terhubung",
+  "analytics.graphConnectedOf": "{connected} dari {total} memori terhubung",
   "analytics.minimize": "Kecilkan",
   "analytics.expand": "Perluas",
   "analytics.noConnectedMemories": "Tidak ada memori terhubung yang ditemukan. Coba turunkan filter koneksi minimum.",

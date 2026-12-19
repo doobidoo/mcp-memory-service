@@ -814,3 +814,22 @@ async def test_graph_visualization_store_scope_excludes_cross_store_edges(
 
     assert response.status_code == 200
     assert response.json()["nodes"] == []
+
+
+@pytest.mark.asyncio
+async def test_graph_visualization_meta_counts_connected_of_total(test_app, storage_with_graph_data):
+    """meta says how much of the store is connected, whatever the limit.
+
+    Seven of the ten fixture memories are the source of an edge; like the node
+    query, the count follows source_hash, so a memory that is only the target
+    of a directed edge is not counted.
+    """
+    isolated = Memory(content="isolated", content_hash=generate_content_hash("isolated"), tags=["test"])
+    assert (await storage_with_graph_data.store(isolated))[0]
+
+    meta = test_app.get("/api/analytics/graph-visualization?limit=2").json()["meta"]
+
+    assert meta["total_nodes"] == 2
+    assert meta["connected_memories"] == 7
+    assert meta["total_memories"] == 11
+
