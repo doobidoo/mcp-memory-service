@@ -8640,13 +8640,16 @@ class MemoryDashboard {
         // Biggest hub first, so it gets its best tag; a smaller hub with the
         // same best tag takes its next one instead of a duplicate landmark.
         const used = new Set(common);
+        const shown = new Set();
         hubs.forEach(hub => {
             const text = this._graphShortLabel(
                 this._graphHubLabelText([...groups.get(hub.id).values()], used));
             // A content fallback can match a bigger hub's label too (shared
-            // boilerplate): a second copy names nothing, so leave it out.
-            if (!text || used.has(text)) return;
+            // boilerplate): a second copy names nothing, so leave it out. Only
+            // labels already shown count here, not the skipped common tags.
+            if (!text || shown.has(text)) return;
             labels.set(hub.id, text);
+            shown.add(text);
             used.add(text);
         });
         return labels;

@@ -360,6 +360,22 @@ test('a content fallback that matches a bigger hub label is left out', () => {
     assert.equal(new Set(texts).size, texts.length);
 });
 
+test('a content fallback equal to a skipped common tag is still shown', () => {
+    const { app } = dashboard();
+    // 'storage' is on 3 of 4 nodes, so it is skipped as a tag; hub a's content
+    // is the same word, and no other hub shows it.
+    const labels = app._graphHubLabels([
+        { id: 'a', connections: 9, tags: ['storage'], content: 'storage' },
+        { id: 'b', connections: 8, tags: ['storage', 'sync'], content: 'b' },
+        { id: 'c', connections: 7, tags: ['storage'], content: 'storage' },
+        { id: 'd', connections: 6, tags: [], content: 'd' },
+    ], []);
+    assert.equal(labels.get('a'), 'storage');
+    assert.equal(labels.get('b'), 'sync');
+    assert.equal(labels.has('c'), false, 'a repeat of a shown label is still left out');
+    assert.equal(labels.get('d'), 'd');
+});
+
 test('fewer nodes than labels and an empty graph are handled', () => {
     const { app } = dashboard();
     assert.equal(app._graphHubLabels([], []).size, 0);
