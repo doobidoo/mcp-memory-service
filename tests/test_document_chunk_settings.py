@@ -2,12 +2,22 @@
 
 import io
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from click.testing import CliRunner
-from fastapi import HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.testclient import TestClient
 
 from mcp_memory_service.cli.main import cli
 from mcp_memory_service.config import documents as document_config
@@ -204,9 +214,20 @@ def test_cli_rejects_invalid_explicit_chunk_settings(
     get_storage.assert_not_awaited()
 
 
+@pytest.fixture
+def isolated_upload_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Dict[str, Any]]:
+    sessions: Dict[str, Any] = {}
+    monkeypatch.setattr(web_documents, "upload_sessions", sessions)
+    yield sessions
+    sessions.clear()
+
+
 @pytest.mark.asyncio
 async def test_web_uploads_resolve_omitted_and_mixed_values(
     monkeypatch: pytest.MonkeyPatch,
+    isolated_upload_sessions: Dict[str, Any],
 ) -> None:
     monkeypatch.setattr(document_config, "DOCUMENT_CHUNK_SIZE", 350)
     monkeypatch.setattr(document_config, "DOCUMENT_CHUNK_OVERLAP", 40)
@@ -223,6 +244,7 @@ async def test_web_uploads_resolve_omitted_and_mixed_values(
     )
     single_args = background.add_task.call_args.args
     assert single_args[5:7] == (350, 0)
+    Path(single_args[2]).unlink(missing_ok=True)
 
     background.reset_mock()
     await web_documents.batch_upload_documents(
@@ -236,6 +258,9 @@ async def test_web_uploads_resolve_omitted_and_mixed_values(
     )
     batch_args = background.add_task.call_args.args
     assert batch_args[4:6] == (500, 40)
+    for _, temp_path, _ in batch_args[2]:
+        Path(temp_path).unlink(missing_ok=True)
+    assert len(isolated_upload_sessions) == 2
 
 
 @pytest.mark.parametrize(
@@ -244,7 +269,9 @@ async def test_web_uploads_resolve_omitted_and_mixed_values(
 )
 @pytest.mark.asyncio
 async def test_web_upload_rejects_invalid_explicit_values(
-    chunk_size: Optional[int], chunk_overlap: Optional[int]
+    chunk_size: Optional[int],
+    chunk_overlap: Optional[int],
+    isolated_upload_sessions: Dict[str, Any],
 ) -> None:
     background = MagicMock()
     with pytest.raises(HTTPException) as exc_info:
@@ -259,11 +286,14 @@ async def test_web_upload_rejects_invalid_explicit_values(
         )
     assert exc_info.value.status_code == 422
     background.add_task.assert_not_called()
+    assert isolated_upload_sessions == {}
 
 
 @pytest.mark.asyncio
 async def test_web_processing_uses_constructor_chunk_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_upload_sessions: Dict[str, Any],
 ) -> None:
     storage = _RecordingStorage()
     monkeypatch.setattr(
@@ -306,6 +336,139 @@ async def test_web_processing_uses_constructor_chunk_settings(
     )
     assert len(storage.memories) >= 10
     assert max(len(memory.content) for memory in storage.memories) <= 231
+    assert set(isolated_upload_sessions) == {"single", "batch"}
+
+
+_Calls = List[Tuple[Any, ...]]
+_UploadClient = Tuple[TestClient, _Calls, _Calls]
+
+
+@pytest.fixture
+def web_upload_client(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_upload_sessions: Dict[str, Any],
+) -> _UploadClient:
+    single_calls: _Calls = []
+    batch_calls: _Calls = []
+
+    async def record_single(*args: Any) -> None:
+        single_calls.append(args)
+        Path(args[1]).unlink(missing_ok=True)
+
+    async def record_batch(*args: Any) -> None:
+        batch_calls.append(args)
+        for _, temp_path, _ in args[1]:
+            Path(temp_path).unlink(missing_ok=True)
+
+    monkeypatch.setattr(web_documents, "process_single_file_upload", record_single)
+    monkeypatch.setattr(web_documents, "process_batch_upload", record_batch)
+    monkeypatch.setattr(document_config, "DOCUMENT_CHUNK_SIZE", 350)
+    monkeypatch.setattr(document_config, "DOCUMENT_CHUNK_OVERLAP", 40)
+
+    app = FastAPI()
+    app.include_router(web_documents.router)
+    app.dependency_overrides[web_documents.require_write_access] = lambda: None
+    return TestClient(app), single_calls, batch_calls
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({}, (350, 40)),
+        ({"chunk_size": ""}, (350, 40)),
+        ({"chunk_size": "500"}, (500, 40)),
+        ({"chunk_overlap": "0"}, (350, 0)),
+        ({"chunk_size": "500", "chunk_overlap": "0"}, (500, 0)),
+    ],
+)
+def test_web_upload_multipart_form_parsing(
+    data: Dict[str, str],
+    expected: Tuple[int, int],
+    web_upload_client: _UploadClient,
+) -> None:
+    client, single_calls, _ = web_upload_client
+    response = client.post(
+        "/upload",
+        data=data,
+        files={"file": ("doc.txt", io.BytesIO(b"hello"), "text/plain")},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(single_calls) == 1
+    assert single_calls[0][4:6] == expected
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"chunk_size": "99"},
+        {"chunk_overlap": "1001"},
+        {"chunk_size": "200", "chunk_overlap": "200"},
+        {"chunk_size": "abc"},
+    ],
+)
+def test_web_upload_multipart_rejects_invalid_values(
+    data: Dict[str, str],
+    web_upload_client: _UploadClient,
+) -> None:
+    client, single_calls, _ = web_upload_client
+    response = client.post(
+        "/upload",
+        data=data,
+        files={"file": ("doc.txt", io.BytesIO(b"hello"), "text/plain")},
+    )
+
+    assert response.status_code == 422, response.text
+    assert single_calls == []
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({}, (350, 40)),
+        ({"chunk_size": "500"}, (500, 40)),
+        ({"chunk_overlap": "0"}, (350, 0)),
+        ({"chunk_size": "500", "chunk_overlap": "0"}, (500, 0)),
+    ],
+)
+def test_web_batch_upload_multipart_form_parsing(
+    data: Dict[str, str],
+    expected: Tuple[int, int],
+    web_upload_client: _UploadClient,
+) -> None:
+    client, _, batch_calls = web_upload_client
+    response = client.post(
+        "/batch-upload",
+        data=data,
+        files=[("files", ("doc.txt", io.BytesIO(b"hello"), "text/plain"))],
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(batch_calls) == 1
+    assert batch_calls[0][3:5] == expected
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"chunk_size": "99"},
+        {"chunk_size": "200", "chunk_overlap": "200"},
+        {"chunk_overlap": "abc"},
+    ],
+)
+def test_web_batch_upload_multipart_rejects_invalid_values(
+    data: Dict[str, str],
+    web_upload_client: _UploadClient,
+) -> None:
+    client, _, batch_calls = web_upload_client
+    response = client.post(
+        "/batch-upload",
+        data=data,
+        files=[("files", ("doc.txt", io.BytesIO(b"hello"), "text/plain"))],
+    )
+
+    assert response.status_code == 422, response.text
+    assert batch_calls == []
 
 
 @pytest.mark.asyncio
