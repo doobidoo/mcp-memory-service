@@ -624,6 +624,16 @@ class TestCSVDelimiterDetection:
         content = "a;b;c\n" + ("x;" + "n" * 40000 + ";z\n") * 2
         assert CSVLoader()._detect_delimiter(content) == ";"
 
+    def test_detect_delimiter_keeps_record_at_sample_boundary(self) -> None:
+        sample = "a;b;c\nx;" + "n" * 65525 + ";z\n"
+        assert len(sample) == CSVLoader._DETECTION_SAMPLE_CHARS
+        assert CSVLoader()._detect_delimiter(sample + "q;r;s\n") == ";"
+
+    def test_sample_boundary_inside_multiline_field(self) -> None:
+        rows = "a;b;c\nx;y;z\n"
+        sample = rows + "q;\"first line\n"
+        assert CSVLoader._complete_sample(sample, ";", "\"") == rows
+
     def test_detect_delimiter_preserves_tab_after_quote(self) -> None:
         content = "\"foo\"\t;x,y\n\"bar\"\t;z,w\n"
         assert CSVLoader()._detect_delimiter(content) == "\t"

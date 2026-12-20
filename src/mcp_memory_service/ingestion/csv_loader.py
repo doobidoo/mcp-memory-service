@@ -399,14 +399,21 @@ class CSVLoader(DocumentLoader):
     def _complete_sample(content: str, delimiter: str, quotechar: str) -> str:
         """Exclude the final, potentially incomplete record of a capped sample."""
         stream = io.StringIO(content, newline="")
-        reader = csv.reader(stream, delimiter=delimiter, quotechar=quotechar)
+        exhausted = False
+
+        def lines() -> Iterable[str]:
+            nonlocal exhausted
+            yield from stream
+            # csv.reader accepts unfinished quoted fields at EOF. Remember
+            # whether it needed another physical line to finish this row.
+            exhausted = True
+
+        reader = csv.reader(lines(), delimiter=delimiter, quotechar=quotechar)
         end = 0
         remaining = 5
         try:
             for row in reader:
-                # A physical newline can be inside a quoted field. Only the
-                # start of the next logical record confirms the previous one.
-                if stream.tell() == len(content):
+                if exhausted or content[stream.tell() - 1] not in "\r\n":
                     break
                 end = stream.tell()
                 if any(cell.strip() for cell in row):
