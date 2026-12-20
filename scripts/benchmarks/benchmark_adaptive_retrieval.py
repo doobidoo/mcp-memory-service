@@ -17,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PILOT = ROOT / "docs/rfc/planned/adaptive-retrieval-pilot.json"
+TEN_NOTES = ROOT / "docs/rfc/planned/adaptive-retrieval-ten-notes.json"
 
 
 DEV = Path(__file__).with_name("devbench_dataset.json")
@@ -56,6 +57,18 @@ def fuse(lists: list[list[str]]) -> list[str]:
             scores[key] += 1 / (60 + rank)
             best[key] = min(best.get(key, rank), rank)
     return sorted(scores, key=lambda key: (-scores[key], best[key], key))
+
+
+def reserve_first_hits(lists: list[list[str]], depth: int) -> list[str]:
+    """Reserve each list's first hit, then fill by RRF over the top `depth`."""
+    reserved: list[str] = []
+    for hits in lists:
+        if hits and hits[0] not in reserved:
+            reserved.append(hits[0])
+    for key in fuse([hits[:depth] for hits in lists]):
+        if key not in reserved:
+            reserved.append(key)
+    return reserved
 
 
 def metrics(ids: list[str], gold: list[list[str]]) -> tuple[int, float, float]:
