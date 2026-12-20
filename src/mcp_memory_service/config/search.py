@@ -40,8 +40,11 @@ MCP_HYBRID_SEMANTIC_WEIGHT = safe_get_float_env(
     "MCP_HYBRID_SEMANTIC_WEIGHT", 0.7, min_value=0.0, max_value=1.0
 )
 
-# Mistake Notes configuration
-MCP_MISTAKE_NOTE_DEDUP_THRESHOLD = max(0.0, min(1.0, float(os.getenv('MCP_MISTAKE_NOTE_DEDUP_THRESHOLD', '0.85'))))
+# Mistake Notes configuration. A malformed or non-finite value falls back to
+# the default instead of crashing config import; finite values are clamped.
+MCP_MISTAKE_NOTE_DEDUP_THRESHOLD = max(
+    0.0, min(1.0, safe_get_float_env("MCP_MISTAKE_NOTE_DEDUP_THRESHOLD", 0.85))
+)
 
 # Both weights at zero leave nothing to normalize; fall back to the
 # defaults. A single zero weight is valid (pure semantic / pure keyword
