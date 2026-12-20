@@ -138,6 +138,9 @@ class TextChunker:
     def _chunk_by_paragraphs(self, text: str) -> List[str]:
         """
         Chunk text by paragraph boundaries, respecting size limits.
+
+        A piece below min_chunk_size is still kept as its own chunk when the
+        overlap cannot carry it into the next chunk, so no paragraph is dropped.
         
         Args:
             text: Text to chunk
@@ -159,7 +162,12 @@ class TextChunker:
                 and len(current_chunk) > 0):
                 
                 # Finalize current chunk
-                if len(current_chunk.strip()) >= self.strategy.min_chunk_size:
+                # Keep a short piece the overlap cannot carry in full; otherwise
+                # it would be lost when the next paragraph starts a new chunk.
+                if self._keeps_piece(
+                    current_chunk,
+                    lost_otherwise=len(current_chunk) > self.strategy.chunk_overlap,
+                ):
                     chunks.append(current_chunk.strip())
                 
                 # Start new chunk with overlap
@@ -173,11 +181,27 @@ class TextChunker:
                     current_chunk = paragraph
         
         # Add remaining text
-        if len(current_chunk.strip()) >= self.strategy.min_chunk_size:
+        if self._keeps_piece(current_chunk, lost_otherwise=bool(chunks)):
             chunks.append(current_chunk.strip())
         
         return chunks
     
+    def _keeps_piece(self, piece: str, lost_otherwise: bool) -> bool:
+        """Decide whether a finished paragraph piece becomes a chunk.
+
+        Args:
+            piece: The accumulated paragraph text.
+            lost_otherwise: True when no later chunk would carry this text, so
+                dropping a piece below min_chunk_size would lose it.
+
+        Returns:
+            True if the piece is non-empty and long enough or would be lost.
+        """
+        stripped = piece.strip()
+        return bool(stripped) and (
+            len(stripped) >= self.strategy.min_chunk_size or lost_otherwise
+        )
+
     def _chunk_by_sentences(self, text: str) -> List[str]:
         """
         Chunk text by sentence boundaries, respecting size limits.
