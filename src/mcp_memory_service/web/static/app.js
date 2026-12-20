@@ -8799,7 +8799,15 @@ class MemoryDashboard {
         const data = filteredData || (this.currentGraphData ? this._filterGraphData(this.currentGraphData) : null);
         if (!data) return;
         const visibleEdges = (data.edges || []).filter(edge => this._isGraphEdgeVisible(edge)).length;
-        nodeCount.textContent = `${data.nodes.length} nodes, ${visibleEdges} edges`;
+        let text = `${data.nodes.length} nodes, ${visibleEdges} edges`;
+        // Memories without a memory-to-memory edge are never nodes, so say how
+        // much of the store the graph covers. Absent on backends that cannot count.
+        const meta = (this.currentGraphData && this.currentGraphData.meta) || {};
+        if (Number.isFinite(meta.connected_memories) && Number.isFinite(meta.total_memories)) {
+            text += ' · ' + this.t('analytics.graphConnectedOf', '{connected} of {total} memories connected',
+                { connected: meta.connected_memories, total: meta.total_memories });
+        }
+        nodeCount.textContent = text;
     }
 
     _apply2DEdgeFilterState(isFullscreen, animate = true) {

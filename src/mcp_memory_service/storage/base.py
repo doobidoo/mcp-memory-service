@@ -1253,6 +1253,15 @@ class MemoryStorage(ABC):
         """
         return {}
 
+    async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
+        """Count live memories with at least one drawable memory-to-memory edge.
+
+        Unlike ``get_graph_visualization_data`` this ignores ``limit``, so the
+        dashboard can say how much of the store the graph can show at all.
+        Returns None when the backend cannot tell.
+        """
+        return None
+
     async def get_graph_visualization_data(
         self,
         limit: int = 100,
