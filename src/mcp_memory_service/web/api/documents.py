@@ -25,7 +25,7 @@ import uuid
 import asyncio
 import logging
 import tempfile
-from typing import List, Dict, Any, Optional
+from typing import Annotated, List, Dict, Any, Optional
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse, unquote
@@ -35,6 +35,7 @@ from pydantic import BaseModel
 
 from ..oauth.middleware import require_read_access, require_write_access, AuthenticationResult
 
+from ...config.documents import resolve_document_chunk_settings
 from ...ingestion import get_loader_for_file, SUPPORTED_FORMATS
 from ...models.memory import Memory
 from ...models.ontology import coerce_memory_type
@@ -163,8 +164,8 @@ async def upload_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     tags: str = Form(""),
-    chunk_size: int = Form(1000),
-    chunk_overlap: int = Form(200),
+    chunk_size: Annotated[Optional[int], Form()] = None,
+    chunk_overlap: Annotated[Optional[int], Form()] = None,
     memory_type: str = Form("document"),
     user: AuthenticationResult = Depends(require_write_access),
 ):
@@ -184,6 +185,12 @@ async def upload_document(
     Uses FastAPI BackgroundTasks for proper async processing.
     """
     logger.info("Document upload endpoint called")
+    try:
+        chunk_size, chunk_overlap = resolve_document_chunk_settings(
+            chunk_size, chunk_overlap
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     temp_path = None
     try:
         # Read file content
@@ -263,8 +270,8 @@ async def batch_upload_documents(
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),
     tags: str = Form(""),
-    chunk_size: int = Form(1000),
-    chunk_overlap: int = Form(200),
+    chunk_size: Annotated[Optional[int], Form()] = None,
+    chunk_overlap: Annotated[Optional[int], Form()] = None,
     memory_type: str = Form("document"),
     user: AuthenticationResult = Depends(require_write_access),
 ):
@@ -281,6 +288,12 @@ async def batch_upload_documents(
     Returns:
         Batch upload session information
     """
+    try:
+        chunk_size, chunk_overlap = resolve_document_chunk_settings(
+            chunk_size, chunk_overlap
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     temp_paths = []
     try:
         if not files:
@@ -426,13 +439,11 @@ async def process_single_file_upload(
 
         # Get appropriate loader
         file_path_obj = Path(file_path)
-        loader = get_loader_for_file(file_path_obj)
+        loader = get_loader_for_file(
+            file_path_obj, chunk_size=chunk_size, chunk_overlap=chunk_overlap
+        )
         if loader is None:
             raise ValueError(f"No loader available for file: {filename}")
-
-        # Configure loader
-        loader.chunk_size = chunk_size
-        loader.chunk_overlap = chunk_overlap
 
         chunks_processed = 0
         chunks_stored = 0
@@ -538,15 +549,15 @@ async def process_batch_upload(
             try:
                 # Get appropriate loader
                 file_path_obj = Path(temp_path)
-                loader = get_loader_for_file(file_path_obj)
+                loader = get_loader_for_file(
+                    file_path_obj,
+                    chunk_size=chunk_size,
+                    chunk_overlap=chunk_overlap,
+                )
                 if loader is None:
                     all_errors.append(f"{filename}: No loader available")
                     processed_files += 1
                     continue
-
-                # Configure loader
-                loader.chunk_size = chunk_size
-                loader.chunk_overlap = chunk_overlap
 
                 file_chunks_processed = 0
                 file_chunks_stored = 0
