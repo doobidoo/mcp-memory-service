@@ -307,7 +307,7 @@ class CSVLoader(DocumentLoader):
                 pos += 1  # Escaped quote pair ("") inside quoted field
                 continue
             end = CSVLoader._find_field_end(content, pos, delimiter)
-            trailing_text = content[pos:end].strip()
+            trailing_text = content[pos:end].strip(" ")
             has_text = bool(
                 content[inner_start:quote_idx].strip() or trailing_text
             )
@@ -395,6 +395,28 @@ class CSVLoader(DocumentLoader):
         )
         return counts, broken_quotes, valid_quoted
 
+    @staticmethod
+    def _complete_sample(content: str, delimiter: str, quotechar: str) -> str:
+        """Exclude the final, potentially incomplete record of a capped sample."""
+        stream = io.StringIO(content, newline="")
+        reader = csv.reader(stream, delimiter=delimiter, quotechar=quotechar)
+        end = 0
+        remaining = 5
+        try:
+            for row in reader:
+                # A physical newline can be inside a quoted field. Only the
+                # start of the next logical record confirms the previous one.
+                if stream.tell() == len(content):
+                    break
+                end = stream.tell()
+                if any(cell.strip() for cell in row):
+                    remaining -= 1
+                    if not remaining:
+                        break
+        except csv.Error:
+            return ""
+        return content[:end]
+
     def _detect_delimiter(self, content: str, quotechar: str = '"') -> str:
         """
         Auto-detect CSV delimiter by analyzing sample content.
@@ -405,7 +427,7 @@ class CSVLoader(DocumentLoader):
         Candidates whose delimiters break quoted fields are penalized, while
         candidates with valid quoted fields are preferred over candidates that
         only split across unquoted text. Literal quotes inside unquoted fields
-        (such as inch marks) and trailing whitespace after a closing quote are
+        (such as inch marks) and trailing spaces after a closing quote are
         preserved without penalty. Detection is bounded to a fixed prefix of
         the input to prevent unbounded CPU usage on very wide rows.
 
@@ -421,8 +443,11 @@ class CSVLoader(DocumentLoader):
         delimiter_scores: dict[str, tuple[int, int, int]] = {}
 
         for delimiter in delimiters:
+            candidate = sample
+            if len(sample) < len(content):
+                candidate = self._complete_sample(sample, delimiter, quotechar)
             counts, broken_quotes, valid_quoted = self._sample_field_counts(
-                sample, delimiter, quotechar
+                candidate, delimiter, quotechar
             )
             if len(counts) >= 2 and len(set(counts)) == 1 and counts[0] > 1:
                 # Prefer fewer broken quoted fields, then valid quoted structure,

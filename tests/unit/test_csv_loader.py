@@ -620,6 +620,14 @@ class TestCSVDelimiterDetection:
         assert "col_2: foo" in text
         assert "col_3: x,y" in text
 
+    def test_detect_delimiter_ignores_cut_record(self) -> None:
+        content = "a;b;c\n" + ("x;" + "n" * 40000 + ";z\n") * 2
+        assert CSVLoader()._detect_delimiter(content) == ";"
+
+    def test_detect_delimiter_preserves_tab_after_quote(self) -> None:
+        content = "\"foo\"\t;x,y\n\"bar\"\t;z,w\n"
+        assert CSVLoader()._detect_delimiter(content) == "\t"
+
     def test_detect_delimiter_caps_sample_size_for_wide_records(
         self, monkeypatch
     ):
