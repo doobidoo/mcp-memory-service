@@ -9,6 +9,9 @@ const GRAPH_RELATIONSHIP_TYPES = Object.freeze([
     'causes', 'fixes', 'contradicts', 'supports', 'follows', 'related'
 ]);
 
+// How many of the most connected loaded nodes carry a persistent 3D label (#2294).
+const GRAPH_HUB_LABEL_COUNT = 8;
+
 class MemoryDashboard {
     // Delay between individual file uploads to avoid overwhelming the server (ms)
     static INDIVIDUAL_UPLOAD_DELAY = 500;
@@ -150,6 +153,7 @@ class MemoryDashboard {
         this._graph2dClickTimer = null;
         this.hiddenGraphEdgeTypes = new Set();
         this._loadHiddenGraphEdgeTypes();
+        this.showGraphHubLabels = this._loadGraphHubLabelsSetting();
 
         // Bind methods
         this.handleSearch = this.handleSearch.bind(this);
@@ -875,6 +879,10 @@ class MemoryDashboard {
             button.addEventListener('click', () => this.setGraphLayout(button.dataset.graphLayout));
         });
         document.getElementById('graphRotateBtn')?.addEventListener('click', this.toggleGraphRotation.bind(this));
+        document.querySelectorAll('[data-graph-hub-labels]').forEach(control => {
+            control.checked = this.showGraphHubLabels;
+            control.addEventListener('change', this.handleGraphHubLabelsChange.bind(this));
+        });
         document.getElementById('graphFullscreenRotateBtn')?.addEventListener('click', this.toggleGraphRotation.bind(this));
         document.getElementById('graphFullscreenLegendBtn')?.addEventListener('click', this.toggleGraphLegend.bind(this));
         // Type-filter pills are generated dynamically from the data; see _renderTypeFilterPills()
@@ -4197,7 +4205,7 @@ class MemoryDashboard {
                                 <div class="chunk-header">
                                     <span class="chunk-number">Chunk ${index + 1}</span>
                                     <div class="chunk-meta">
-                                        ${memory.metadata && memory.metadata.page ? `Page ${memory.metadata.page} • ` : ''}
+                                        ${memory.metadata && memory.metadata.page ? `Page ${this.escapeHtml(memory.metadata.page)} • ` : ''}
                                         ${memory.content.length} chars
                                     </div>
                                 </div>
@@ -5139,8 +5147,9 @@ class MemoryDashboard {
                 // Render chunks
                 if (response.memories && response.memories.length > 0) {
                     const chunksHtml = response.memories.map((memory, index) => {
-                        const chunkIndex = memory.chunk_index !== undefined ? memory.chunk_index : index;
-                        const page = memory.page ? ` • Page ${memory.page}` : '';
+                        const chunkIndex = Number.isSafeInteger(memory.chunk_index) && memory.chunk_index >= 0
+                            ? memory.chunk_index : index;
+                        const page = memory.page ? ` • Page ${this.escapeHtml(memory.page)}` : '';
                         const contentPreview = memory.content.length > 300
                             ? memory.content.substring(0, 300) + '...'
                             : memory.content;
@@ -8072,13 +8081,7 @@ class MemoryDashboard {
         // mutates node + link objects (positions, source/target refs), so the
         // main view, fullscreen, and the source currentGraphData must not share
         // object identity.
-        const filtered = this._filterGraphData(data);
-        const nodes = filtered.nodes.map(n => ({ ...n }));
-        const links = filtered.edges.map(e => ({
-            source: e.source,
-            target: e.target,
-            relationship_type: e.relationship_type || 'related'
-        }));
+        const { nodes, links } = this._build3DGraphData(this._filterGraphData(data), data);
 
         let highlightNode = null;
         const linkEndId = (end) => (end && end.id !== undefined) ? end.id : end;
@@ -8110,7 +8113,16 @@ class MemoryDashboard {
                 sprite.scale.set(s, s, 1);
                 node.__mat = mat;
                 node.__baseColor = baseHex;
-                return sprite;
+                if (!node.__hubLabel) return sprite;
+                // Hubs get a persistent label above the glow (#2294).
+                const group = new THREE.Group();
+                group.add(sprite);
+                const label = this._makeGraphHubLabel(THREE, node.__hubLabel, mat);
+                label.position.y = s * 0.4;
+                label.visible = this._isGraphHubLabelShown(node);
+                group.add(label);
+                node.__hubLabelSprite = label;
+                return group;
             })
             // linkOpacity accepts a number, not an accessor. Per-link alpha
             // belongs in linkColor; passing a function produces NaN opacity.
@@ -8415,10 +8427,7 @@ class MemoryDashboard {
             ['_main', '_fs'].forEach(slot => {
                 const g = this['graph3d' + slot];
                 // Each force simulation mutates its own nodes and links.
-                if (g) g.graphData({
-                    nodes: f.nodes.map(n => ({ ...n })),
-                    links: f.edges.map(e => ({ source: e.source, target: e.target, relationship_type: e.relationship_type || 'related' }))
-                });
+                if (g) g.graphData(this._build3DGraphData(f, this.currentGraphData));
             });
         } else {
             this._renderCurrentGraphViews();
@@ -8577,6 +8586,211 @@ class MemoryDashboard {
         graph3d.linkColor(graph3d.linkColor())
                .linkWidth(graph3d.linkWidth())
                .linkDirectionalParticles(graph3d.linkDirectionalParticles());
+        this._syncGraphHubLabels(slot);
+    }
+
+    /**
+     * Copy filtered graph data for 3d-force-graph (it mutates nodes and links)
+     * and mark the hubs among them with their label text (#2294). Hubs are
+     * picked from all loaded data, so the filters hide a hub's label with the
+     * hub but never move the landmarks to other nodes.
+     */
+    _build3DGraphData(filtered, loaded) {
+        const labels = this._graphHubLabels(loaded.nodes, loaded.edges);
+        const nodes = filtered.nodes.map(n => {
+            const copy = { ...n };
+            if (labels.has(n.id)) {
+                copy.__hubLabel = labels.get(n.id);
+                copy.__hubLabelShown = this._graphNodeHasVisibleEdge(n.id, filtered.edges);
+            }
+            return copy;
+        });
+        const links = filtered.edges.map(e => ({
+            source: e.source,
+            target: e.target,
+            relationship_type: e.relationship_type || 'related'
+        }));
+        return { nodes, links };
+    }
+
+    /**
+     * Pick the GRAPH_HUB_LABEL_COUNT nodes with the most connections and name
+     * each one: the most frequent tag of the hub and its
+     * direct neighbours, skipping tags more than half the loaded nodes share
+     * and tags a bigger hub already shows, else the start of the hub's
+     * content. Every label is cut to 24 characters. Returns Map(node id -> text).
+     */
+    _graphHubLabels(nodes, edges) {
+        const labels = new Map();
+        const hubs = [...(nodes || [])]
+            .sort((a, b) => (b.connections || 0) - (a.connections || 0)
+                || String(a.id).localeCompare(String(b.id)))
+            .slice(0, GRAPH_HUB_LABEL_COUNT);
+        if (!hubs.length) return labels;
+        const common = this._graphCommonTags(nodes);
+        const byId = new Map(nodes.map(n => [n.id, n]));
+        // Hub first, then each distinct neighbour once (a symmetric link is
+        // stored as two directed rows).
+        const groups = new Map(hubs.map(h => [h.id, new Map([[h.id, h]])]));
+        const idOf = (x) => (x && typeof x === 'object' && x.id !== undefined) ? x.id : x;
+        (edges || []).forEach(e => {
+            const s = idOf(e.source), t = idOf(e.target);
+            if (groups.has(s) && byId.has(t)) groups.get(s).set(t, byId.get(t));
+            if (groups.has(t) && byId.has(s)) groups.get(t).set(s, byId.get(s));
+        });
+        // Biggest hub first, so it gets its best tag; a smaller hub with the
+        // same best tag takes its next one instead of a duplicate landmark.
+        const used = new Set(common);
+        const shown = new Set();
+        hubs.forEach(hub => {
+            const text = this._graphShortLabel(
+                this._graphHubLabelText([...groups.get(hub.id).values()], used));
+            // A content fallback can match a bigger hub's label too (shared
+            // boilerplate): a second copy names nothing, so leave it out. Only
+            // labels already shown count here, not the skipped common tags.
+            if (!text || shown.has(text)) return;
+            labels.set(hub.id, text);
+            shown.add(text);
+            used.add(text);
+        });
+        return labels;
+    }
+
+    /** Tags carried by more than half of the given nodes. */
+    _graphCommonTags(nodes) {
+        const counts = new Map();
+        nodes.forEach(n => {
+            new Set(Array.isArray(n.tags) ? n.tags : []).forEach(tag => {
+                counts.set(tag, (counts.get(tag) || 0) + 1);
+            });
+        });
+        const common = new Set();
+        counts.forEach((count, tag) => { if (count * 2 > nodes.length) common.add(tag); });
+        return common;
+    }
+
+    /** Label text for a hub; group[0] is the hub, the rest its neighbours. */
+    _graphHubLabelText(group, skipTags) {
+        const counts = new Map();
+        group.forEach(n => {
+            new Set(Array.isArray(n.tags) ? n.tags : []).forEach(tag => {
+                // A tag is skipped when its cut text is taken too: two long
+                // tags with the same start would otherwise read the same.
+                if (tag && !skipTags.has(tag) && !skipTags.has(this._graphShortLabel(tag))) counts.set(tag, (counts.get(tag) || 0) + 1);
+            });
+        });
+        let best = '';
+        let bestCount = 0;
+        counts.forEach((count, tag) => {
+            if (count > bestCount || (count === bestCount && tag < best)) {
+                best = tag;
+                bestCount = count;
+            }
+        });
+        return best || String(group[0].content || '');
+    }
+
+    /** Label text as drawn: whitespace collapsed, cut to 24 characters. */
+    _graphShortLabel(text) {
+        const flat = String(text || '').replace(/\s+/g, ' ').trim();
+        return flat.length > 24 ? flat.substring(0, 24).trimEnd() + '...' : flat;
+    }
+
+    /** True when the node keeps at least one edge under the relationship filter. */
+    _graphNodeHasVisibleEdge(id, links) {
+        const hidden = this.hiddenGraphEdgeTypes;
+        if (!hidden || hidden.size === 0) return true;
+        const idOf = (x) => (x && typeof x === 'object' && x.id !== undefined) ? x.id : x;
+        return (links || []).some(l => (idOf(l.source) === id || idOf(l.target) === id)
+            && this._isGraphEdgeVisible(l));
+    }
+
+    _isGraphHubLabelShown(node) {
+        return Boolean(this.showGraphHubLabels && node.__hubLabelShown);
+    }
+
+    /**
+     * Re-apply the toggle and the relationship filter to the hub labels of a
+     * 3D slot. Their opacity follows the node glow by itself (see
+     * _makeGraphHubLabel), so focus and hover need no call here.
+     */
+    _syncGraphHubLabels(slot) {
+        const graph3d = this['graph3d' + slot];
+        if (!graph3d || typeof graph3d.graphData !== 'function') return;
+        const { nodes, links } = graph3d.graphData();
+        (nodes || []).forEach(n => {
+            if (!n.__hubLabel) return;
+            n.__hubLabelShown = this._graphNodeHasVisibleEdge(n.id, links);
+            if (n.__hubLabelSprite) n.__hubLabelSprite.visible = this._isGraphHubLabelShown(n);
+        });
+    }
+
+    /**
+     * Camera-facing text sprite for a hub label, drawn on a 2D canvas the way
+     * _getNodeGlowTexture builds its texture. Before each render its opacity is
+     * matched to the node's glow material, so a label fades with its node when
+     * another node is focused or hovered.
+     */
+    _makeGraphHubLabel(THREE, text, glowMaterial) {
+        const font = '600 40px system-ui, -apple-system, "Segoe UI", sans-serif';
+        const canvas = document.createElement('canvas');
+        let ctx = canvas.getContext('2d');
+        ctx.font = font;
+        const pad = 16;
+        canvas.width = Math.ceil(ctx.measureText(text).width) + pad * 2;
+        canvas.height = 56;
+        ctx = canvas.getContext('2d'); // resizing resets the context state
+        ctx.font = font;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = 'rgba(226, 232, 255, 0.92)';
+        ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+        const material = new THREE.SpriteMaterial({
+            map: new THREE.CanvasTexture(canvas),
+            transparent: true,
+            depthWrite: false,
+            depthTest: false,
+            // Same size on screen at any zoom, so far hubs stay readable.
+            sizeAttenuation: false
+        });
+        const label = new THREE.Sprite(material);
+        const height = 0.03; // fraction of the view height
+        label.scale.set(height * canvas.width / canvas.height, height, 1);
+        label.center.set(0.5, 0); // anchored at its bottom edge, above the node
+        label.renderOrder = 20;
+        // 0.6 is the glow's resting opacity; dimmed nodes go to 0.1-0.12.
+        label.onBeforeRender = () => {
+            material.opacity = Math.min(1, glowMaterial.opacity / 0.6);
+        };
+        return label;
+    }
+
+    _loadGraphHubLabelsSetting() {
+        try {
+            if (typeof localStorage === 'undefined') return true;
+            return localStorage.getItem('memoryDashboardGraphHubLabels') !== 'off';
+        } catch (_error) {
+            return true;
+        }
+    }
+
+    /** Hub labels checkbox: sync both toolbars, persist, update both 3D views. */
+    handleGraphHubLabelsChange(event) {
+        this.showGraphHubLabels = Boolean(event.target.checked);
+        document.querySelectorAll('[data-graph-hub-labels]').forEach(control => {
+            control.checked = this.showGraphHubLabels;
+        });
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('memoryDashboardGraphHubLabels', this.showGraphHubLabels ? 'on' : 'off');
+            }
+        } catch (_error) {
+            // Storage may be unavailable in private browsing or restricted contexts.
+        }
+        this._syncGraphHubLabels('_main');
+        this._syncGraphHubLabels('_fs');
     }
 
     _updateFullscreenGraphCount(filteredData) {
@@ -8585,7 +8799,15 @@ class MemoryDashboard {
         const data = filteredData || (this.currentGraphData ? this._filterGraphData(this.currentGraphData) : null);
         if (!data) return;
         const visibleEdges = (data.edges || []).filter(edge => this._isGraphEdgeVisible(edge)).length;
-        nodeCount.textContent = `${data.nodes.length} nodes, ${visibleEdges} edges`;
+        let text = `${data.nodes.length} nodes, ${visibleEdges} edges`;
+        // Memories without a memory-to-memory edge are never nodes, so say how
+        // much of the store the graph covers. Absent on backends that cannot count.
+        const meta = (this.currentGraphData && this.currentGraphData.meta) || {};
+        if (Number.isFinite(meta.connected_memories) && Number.isFinite(meta.total_memories)) {
+            text += ' · ' + this.t('analytics.graphConnectedOf', '{connected} of {total} memories connected',
+                { connected: meta.connected_memories, total: meta.total_memories });
+        }
+        nodeCount.textContent = text;
     }
 
     _apply2DEdgeFilterState(isFullscreen, animate = true) {
@@ -9010,9 +9232,7 @@ class MemoryDashboard {
                 n.__mat.opacity = isSelf ? 1.0 : (inFocus ? 0.85 : 0.12);
                 n.__mat.color.set(inFocus ? n.__baseColor : '#223047');
             });
-            graph3d.linkColor(graph3d.linkColor())
-                   .linkWidth(graph3d.linkWidth())
-                   .linkDirectionalParticles(graph3d.linkDirectionalParticles());
+            this._refresh3DGraphLinks(slot);
         }
 
         // Update 2D SVG if 2D graph is active

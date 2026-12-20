@@ -5384,6 +5384,9 @@ body.dark-mode .result-content {
 
 .graph-layout-toggle {
     display: inline-flex;
+    /* The fullscreen header is one flex row; without this a long node count
+       squeezes the toggle and its overflow:hidden cuts the second button. */
+    flex-shrink: 0;
     min-height: 36px;
     overflow: hidden;
     border: 1px solid var(--neutral-300);

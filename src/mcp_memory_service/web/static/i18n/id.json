@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "Tautan waktu saja",
   "analytics.temporalLinksTip": "Tampilkan hubungan umum yang hanya berdasarkan kedekatan waktu",
+  "analytics.hubLabels": "Label hub",
+  "analytics.hubLabelsTip": "Tampilkan topik memori yang paling banyak terhubung di sampingnya (hanya 3D)",
   "meta.title": "MCP Memory Service - Dasbor",
   "meta.language.code": "id",
   "meta.language.nativeName": "Bahasa Indonesia",
@@ -407,6 +409,7 @@
   "analytics.graphCloseFocus": "Tutup Mode Fokus (Esc)",
   "analytics.graphConnectedNeighbors": "Tetangga Terhubung ({count})",
   "analytics.graphNoNeighbors": "Tidak ada tetangga terhubung",
+  "analytics.graphConnectedOf": "{connected} dari {total} memori terhubung",
   "analytics.minimize": "Kecilkan",
   "analytics.expand": "Perluas",
   "analytics.noConnectedMemories": "Tidak ada memori terhubung yang ditemukan. Coba turunkan filter koneksi minimum.",

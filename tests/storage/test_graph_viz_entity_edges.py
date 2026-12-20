@@ -123,3 +123,39 @@ async def test_entity_links_do_not_inflate_the_connection_count(storage, graph_s
         f"expected 1 drawable connection, got {node['connections']} "
         "(entity links counted toward the total)"
     )
+
+
+@pytest.mark.asyncio
+async def test_connected_count_ignores_limit_entities_and_isolated(storage, graph_storage):
+    """The count is what the graph could show, not what one request returned."""
+    hashes = [await _store(storage, f"connected memory {i}") for i in range(4)]
+    await graph_storage.store_association(hashes[0], hashes[1], 0.8, ["semantic"], relationship_type="related")
+    await graph_storage.store_association(hashes[2], hashes[3], 0.8, ["semantic"], relationship_type="related")
+    await _store(storage, "isolated memory")
+    entity_only = await _store(storage, "memory that only names an entity")
+    await graph_storage.store_entity_link(entity_only, "alpha", "concept")
+
+    data = await storage.get_graph_visualization_data(min_connections=1, limit=1)
+
+    assert len(data["nodes"]) == 1
+    assert await storage.count_connected_memories() == 4
+    assert await storage.count_connected_memories(store="elsewhere") == 0
+
+
+@pytest.mark.asyncio
+async def test_target_of_a_directed_edge_is_a_node(storage, graph_storage):
+    """A directed edge is stored once, so its target has no outgoing row.
+
+    Selecting by source_hash alone left such a memory out of the graph and out
+    of the connected count although it has a drawable edge.
+    """
+    cause = await _store(storage, "the cause")
+    effect = await _store(storage, "the effect, never a source itself")
+    await graph_storage.store_association(cause, effect, 0.9, ["causal"], relationship_type="causes")
+
+    data = await storage.get_graph_visualization_data(min_connections=1, limit=50)
+
+    connections = {node["id"]: node["connections"] for node in data["nodes"]}
+    assert connections == {cause: 1, effect: 1}
+    assert len(data["edges"]) == 1
+    assert await storage.count_connected_memories() == 2

@@ -471,6 +471,10 @@ When adding features or making significant changes:
 
 ## Submitting Changes
 
+The [PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md) is a checklist for preparing a PR,
+checking CI and responding to reviews. You can follow it manually or ask your
+coding agent to read it directly. No installation is required.
+
 ### Pull Request Guidelines
 
 1. **PR Title**: Use semantic format (e.g., "feat: add batch memory operations")
@@ -517,9 +521,10 @@ When adding features or making significant changes:
   show green checks and still be blocked.
 - **All review threads must be resolved before a PR can be merged.** The branch
   protection on `main` enforces this. For each thread, Greptile's or a maintainer's,
-  either push a fix or reply explaining why no change is needed, then resolve it.
-  Do not resolve a thread silently without a fix or a reply. Replies to false
-  positives also help Greptile learn the repository's conventions.
+  **reply in the thread before resolving it**. If you pushed a fix, link the
+  commit and describe how you verified it. If you disagree, explain why with
+  evidence from the code or tests. Check that your reply is visible and leave
+  unsettled discussions open.
 - If you work with a coding agent, Greptile's
   [greploop skill](https://github.com/greptileai/skills/blob/main/greploop/SKILL.md)
   automates the review-fix-resolve cycle. Two deviations apply here: reply to every

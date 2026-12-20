@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "Rein zeitliche Verbindungen",
   "analytics.temporalLinksTip": "Allgemeine Verbindungen anzeigen, die nur auf zeitlicher Nähe beruhen",
+  "analytics.hubLabels": "Hub-Beschriftungen",
+  "analytics.hubLabelsTip": "Das Thema der am stärksten verknüpften Erinnerungen neben ihnen anzeigen (nur 3D)",
   "actions.addMemory": "Erinnerung hinzufügen",
   "actions.advancedSearch": "Erweiterte Suche",
   "actions.browseTags": "Tags durchsuchen",
@@ -134,6 +136,7 @@
   "analytics.graphCloseFocus": "Fokusmodus schließen (Esc)",
   "analytics.graphConnectedNeighbors": "Verbundene Nachbarn ({count})",
   "analytics.graphNoNeighbors": "Keine verbundenen Nachbarn",
+  "analytics.graphConnectedOf": "{connected} von {total} Erinnerungen verbunden",
   "analytics.minimize": "Minimieren",
   "analytics.expand": "Erweitern",
   "analytics.noConnectedMemories": "Keine verbundenen Erinnerungen gefunden. Senken Sie den Filter für Min. Verbindungen.",

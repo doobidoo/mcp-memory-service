@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "Enlaces solo temporales",
   "analytics.temporalLinksTip": "Mostrar conexiones genéricas basadas solo en la proximidad temporal",
+  "analytics.hubLabels": "Etiquetas de nodos centrales",
+  "analytics.hubLabelsTip": "Mostrar el tema de las memorias más conectadas junto a ellas (solo 3D)",
   "actions.addMemory": "Agregar Memoria",
   "actions.advancedSearch": "Búsqueda Avanzada",
   "actions.browseTags": "Explorar Etiquetas",
@@ -87,6 +89,7 @@
   "analytics.graphCloseFocus": "Cerrar modo de enfoque (Esc)",
   "analytics.graphConnectedNeighbors": "Vecinos conectados ({count})",
   "analytics.graphNoNeighbors": "Sin vecinos conectados",
+  "analytics.graphConnectedOf": "{connected} de {total} memorias conectadas",
   "analytics.minimize": "Minimizar",
   "analytics.expand": "Expandir",
   "analytics.noConnectedMemories": "No se encontraron memorias conectadas. Pruebe a reducir el filtro de conexiones mínimas.",
