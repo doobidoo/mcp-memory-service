@@ -1,6 +1,8 @@
 {
   "analytics.temporalLinks": "시간 기반 연결",
   "analytics.temporalLinksTip": "시간적 근접성만을 기반으로 하는 일반 연결 표시",
+  "analytics.hubLabels": "허브 라벨",
+  "analytics.hubLabelsTip": "가장 많이 연결된 메모 옆에 주제를 표시합니다 (3D 전용)",
   "actions.addMemory": "메모리 추가",
   "actions.advancedSearch": "고급 검색",
   "actions.browseTags": "태그 탐색",
@@ -138,6 +140,7 @@
   "analytics.graphCloseFocus": "포커스 모드 닫기 (Esc)",
   "analytics.graphConnectedNeighbors": "연결된 이웃 노드 ({count})",
   "analytics.graphNoNeighbors": "연결된 이웃 노드가 없습니다",
+  "analytics.graphConnectedOf": "메모리 {total}개 중 {connected}개 연결됨",
   "analytics.minimize": "최소화",
   "analytics.expand": "확장",
   "analytics.noConnectedMemories": "연결된 메모리가 없습니다. 최소 연결 수 필터를 낮춰 보세요.",

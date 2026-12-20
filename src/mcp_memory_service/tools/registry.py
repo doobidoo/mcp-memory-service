@@ -518,10 +518,11 @@ Examples:
     ),
     ToolDef(
         name="memory_cleanup",
-        description="""Remove duplicates immediately. Takes no arguments and offers no preview.
-Use memory_quality with action=maintain for a broader health check.
-Use memory_consolidate with action=merge to replace selected memories
-with text you supply.""",
+        description="""Remove exact content-hash duplicates from legacy databases immediately.
+Takes no arguments and offers no preview. The current storage schema prevents
+these duplicates, so this tool is usually unnecessary on new installations.
+For similar or overlapping content, use memory_consolidate with action=merge
+or memory_distill to derive new insights while preserving the sources.""",
         input_schema={"type": "object", "properties": {}},
         annotations={"destructiveHint": True},
     ),
@@ -657,13 +658,16 @@ with text you supply.""",
         description="""Run consolidation over a time window or replace selected memories.
 - run and recommend require time_horizon. Use recommend for advice before
   running scoring, association discovery, compression and archival.
+- run with dry_run=true changes nothing and returns JSON: per previewed phase
+  the total and the content_hashes with their action. Only forgetting
+  (archival) is previewed so far; skipped phases are listed in not_previewed.
 - status reports health. scheduler lists jobs. pause and resume control all
   jobs or a single time_horizon.
 - merge stores your merged_content, then deletes the originals identified by
   content_hashes (at least two). Check the result for deletion failures.
 
-For duplicates alone use memory_cleanup. For new insights that preserve the
-sources use memory_distill. For conflicts and stale records use memory_quality.
+For new insights that preserve the sources use memory_distill. For conflicts
+and stale records use memory_quality.
 
 Example: {"action":"recommend","time_horizon":"weekly"}""",
         input_schema={
@@ -691,6 +695,11 @@ Example: {"action":"recommend","time_horizon":"weekly"}""",
                     "type": "boolean",
                     "default": True,
                     "description": "Reserved for compatibility. The run action executes immediately.",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "run only. When true, report which memories the forgetting phase would archive, compress or delete, and write nothing.",
                 },
                 "content_hashes": {
                     "type": "array",
@@ -742,13 +751,21 @@ Example: {"directory_path":"/path/to/docs","recursive":true}""",
                 },
                 "chunk_size": {
                     "type": "integer",
-                    "default": 1000,
-                    "description": "Target chunk size in characters",
+                    "minimum": 100,
+                    "maximum": 10000,
+                    "description": (
+                        "Target chunk size in characters "
+                        "(default: MCP_DOCUMENT_CHUNK_SIZE or 1000)"
+                    ),
                 },
                 "chunk_overlap": {
                     "type": "integer",
-                    "default": 200,
-                    "description": "Overlap between chunks",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "description": (
+                        "Overlap between chunks; must be smaller than "
+                        "chunk_size (default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"
+                    ),
                 },
                 "memory_type": {
                     "type": "string",
@@ -856,13 +873,13 @@ Example: {"sessions":3,"types":["decision","bug"],"dry_run":true}""",
         name="memory_quality",
         description="""Inspect memory quality or check the collection for conflicts and stale records.
 - get and rate use content_hash. analyze reports the quality distribution.
-- maintain previews by default (dry_run=true). With dry_run=false it can remove
-  duplicates and resolve eligible conflicts. maintain_status shows the last run.
+- maintain previews by default (dry_run=true). With dry_run=false it resolves
+  eligible conflicts. maintain_status shows the last run.
 - rebuild_entities rebuilds entity links for all live memories on a graph backend.
   Preview first. Back up and pause other writers before setting dry_run=false.
 
-For duplicates alone use memory_cleanup. For time-based consolidation use
-memory_consolidate. For new insights from stored text use memory_distill.
+For time-based consolidation use memory_consolidate. For new insights from
+stored text use memory_distill.
 
 Example: {"action":"maintain","dry_run":true}""",
         input_schema={

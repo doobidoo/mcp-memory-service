@@ -32,6 +32,21 @@ feature-branches → main (development)
    rule below.
 6. **Verify the artifacts**, not just the run (see below)
 7. **Release notes**: Publish a release object from the tag
+
+   For a security fix, check whether the advisory is public. If disclosure is
+   pending, keep private details out of the notes and track the follow-up in
+   the private advisory. Leave the communication check open until publication.
+
+   Once the advisory is public, put a **Security** section first in the GitHub
+   release notes. Update the existing release if it shipped earlier. Preserve
+   the other notes and the tag. Include the impact, published severity and
+   score if available, affected packages and versions, fixed version, upgrade
+   instructions, advisory link and any public reporter credit.
+
+   Read back the published notes with `gh release view vX.Y.Z --json body,url`.
+   Verify the link opens publicly and compare the package names and version
+   ranges with the advisory before marking the security follow-up complete.
+
 8. **Plugin mirror**: `plugin-mirror.yml` syncs it when the release object is published; check that run (see below)
 9. **Sync**: Release branch deleted, main stays current
 

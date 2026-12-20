@@ -1510,7 +1510,7 @@ wheels = [
 
 [[package]]
 name = "mcp-memory-service"
-version = "13.5.0"
+version = "13.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
@@ -1679,9 +1679,9 @@ requires-dist = [
     { name = "setuptools", marker = "extra == 'milvus'", specifier = "<82" },
     { name = "sqlite-vec", specifier = ">=0.1.6" },
     { name = "sse-starlette", specifier = ">=2.1.0" },
-    { name = "tokenizers", marker = "extra == 'ml'", specifier = ">=0.22.2" },
-    { name = "tokenizers", marker = "extra == 'nli'", specifier = ">=0.22.2" },
-    { name = "tokenizers", marker = "extra == 'sqlite'", specifier = ">=0.22.2" },
+    { name = "tokenizers", marker = "extra == 'ml'", specifier = ">=0.22.2,<1.0" },
+    { name = "tokenizers", marker = "extra == 'nli'", specifier = ">=0.22.2,<1.0" },
+    { name = "tokenizers", marker = "extra == 'sqlite'", specifier = ">=0.22.2,<1.0" },
     { name = "torch", marker = "extra == 'ml'", specifier = ">=2.0.0" },
     { name = "transformers", marker = "extra == 'ml'", specifier = ">=5.5.0,<6.0.0" },
     { name = "transformers", marker = "extra == 'nli'", specifier = ">=5.5.0,<6.0.0" },

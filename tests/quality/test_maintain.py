@@ -11,7 +11,7 @@ Tests for memory_quality(action="maintain") — maintenance orchestrator.
 
 Covers:
 - dry_run=true (default): no mutations, report only
-- dry_run=false: cleanup runs, conflicts resolved
+- dry_run=false: conflicts resolve without duplicate cleanup
 - maintain_status: returns last run or never_run
 - Error handling: individual step failures don't abort the cycle
 """
@@ -62,23 +62,23 @@ async def test_maintain_dry_run_default(mock_server):
 
     assert report["dry_run"] is True
     assert report["success"] is True
-    assert "cleanup" in report["steps"]
-    assert report["steps"]["cleanup"]["skipped_dry_run"] is True
-    # cleanup_duplicates should NOT be called in dry_run
+    assert "cleanup" not in report["steps"]
+    storage.get_stats.assert_not_called()
     storage.cleanup_duplicates.assert_not_called()
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_maintain_runs_cleanup(mock_server):
-    """dry_run=false runs actual cleanup."""
+async def test_maintain_skips_duplicate_cleanup(mock_server):
+    """Live maintenance does not call or report exact-hash cleanup."""
     server, storage = mock_server
     result = await handle_maintain(server, {"dry_run": False})
     report = json.loads(result[0].text)
 
     assert report["dry_run"] is False
-    assert report["steps"]["cleanup"]["duplicates_removed"] == 3
-    storage.cleanup_duplicates.assert_called_once()
+    assert "cleanup" not in report["steps"]
+    storage.cleanup_duplicates.assert_not_called()
+    assert report["steps"]["conflicts"]["total"] == 0
 
 
 @pytest.mark.unit

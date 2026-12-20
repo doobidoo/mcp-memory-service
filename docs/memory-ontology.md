@@ -27,12 +27,12 @@ Defined in [`models/ontology.py`](../src/mcp_memory_service/models/ontology.py).
 
 | Base type       | Common subtypes                                                                                       |
 |-----------------|-------------------------------------------------------------------------------------------------------|
-| `observation`   | `code_edit`, `file_access`, `search`, `command`, `conversation`, `conversation_turn`, `session`, `document`, `note`, `reference` |
-| `decision`      | `architecture`, `tool_choice`, `approach`, `configuration`                                            |
-| `learning`      | `insight`, `best_practice`, `anti_pattern`, `gotcha`                                                  |
+| `observation`   | `code_edit`, `file_access`, `search`, `command`, `conversation`, `conversation_turn`, `session`, `document`, `note`, `reference`, `user_correction`, `tool_outcome`, `preference_signal`, `consolidation-run`, `context`, `test` |
+| `decision`      | `architecture`, `tool_choice`, `approach`, `configuration`, `resolution`                                      |
+| `learning`      | `insight`, `best_practice`, `anti_pattern`, `gotcha`, `discovery`                                          |
 | `error`         | `bug`, `failure`, `exception`, `timeout`, `mistake`                                                   |
 | `pattern`       | `recurring_issue`, `code_smell`, `design_pattern`, `workflow`                                         |
-| `planning`      | `sprint_goal`, `backlog_item`, `story_point_estimate`, `velocity`, `retrospective`, `standup_note`, `acceptance_criteria` |
+| `planning`      | `sprint_goal`, `backlog_item`, `story_point_estimate`, `velocity`, `retrospective`, `standup_note`, `acceptance_criteria`, `task`, `project` |
 | `ceremony`      | `sprint_review`, `sprint_planning`, `daily_standup`, `retrospective_action`, `demo_feedback`          |
 | `milestone`     | `deliverable`, `dependency`, `risk`, `constraint`, `assumption`, `deadline`                           |
 | `stakeholder`   | `requirement`, `feedback`, `escalation`, `approval`, `change_request`, `status_update`                |

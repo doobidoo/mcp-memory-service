@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-memory-service"
-version = "13.5.0"
+version = "13.6.0"
 description = "Semantic memory layer for AI applications. REST API + MCP transport + knowledge graph + autonomous consolidation. Works with 14+ AI clients. Self-host, zero cloud cost."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -82,7 +82,7 @@ dev = [
 # Machine learning dependencies for semantic search and embeddings
 ml = [
     "sentence-transformers>=2.2.2",
-    "tokenizers>=0.22.2",
+    "tokenizers>=0.22.2,<1.0",
     "torch>=2.0.0",
     "transformers>=5.5.0,<6.0.0",
     # torch.onnx.export routes through the dynamo exporter, which imports
@@ -110,7 +110,7 @@ clustering = [
 nli = [
     "transformers>=5.5.0,<6.0.0",
     "onnxruntime>=1.17.0",
-    "tokenizers>=0.22.2",
+    "tokenizers>=0.22.2,<1.0",
     "huggingface_hub>=0.20",
 ]
 # SQLite-vec with lightweight ONNX embeddings (recommended for most users)
@@ -119,7 +119,7 @@ nli = [
 # hash pseudo-vectors (see issue #162).
 sqlite = [
     "onnxruntime>=1.14.1",
-    "tokenizers>=0.22.2",
+    "tokenizers>=0.22.2,<1.0",
     # Needed to fetch pre-exported ONNX models (onnx-community/<model>-ONNX)
     # when a non-default MCP_EMBEDDING_MODEL is requested under USE_ONNX.
     "huggingface_hub>=0.20"

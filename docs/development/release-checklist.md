@@ -224,6 +224,10 @@ This checklist ensures that critical bugs like the HTTP-MCP bridge issues are ca
 
 ### ✅ Communication
 - [ ] Release notes highlight critical fixes
+- [ ] For security fixes, keep this item open until the advisory is public.
+  Verify that the published release starts with a Security section, links to
+  the advisory and gives the correct affected versions and upgrade instructions.
+  Follow [the release notes procedure](../../.claude/directives/version-management.md#release-branch-workflow-adopted-2026-01-27).
 - [ ] Breaking changes clearly documented
 - [ ] Migration guide provided if needed
 - [ ] Users notified of important changes

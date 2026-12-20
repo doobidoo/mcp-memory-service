@@ -91,7 +91,7 @@ RUN python /usr/local/bin/verify_tls_trust.py --require-pip --system
 # image falling back to hash pseudo-vectors (issue #162). Fail the build early
 # instead of shipping a broken image.
 RUN echo "Verifying ONNX embedding dependencies..." && \
-    python -c "import onnxruntime, tokenizers; print('onnxruntime', onnxruntime.__version__, '/ tokenizers', tokenizers.__version__, 'available')"
+    python -c "import onnxruntime, tokenizers; tokenizers.Tokenizer(tokenizers.models.WordLevel({'test': 0})).encode_batch(['test']); print('onnxruntime', onnxruntime.__version__, '/ tokenizers', tokenizers.__version__, 'available')"
 
 # Conditionally pre-download ONNX models for lightweight embedding
 RUN if [ "$SKIP_MODEL_DOWNLOAD" != "true" ]; then \
