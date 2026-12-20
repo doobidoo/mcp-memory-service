@@ -21,8 +21,11 @@ import logging
 import sys
 import time
 from pathlib import Path
+from typing import Optional
+
 import click
 
+from ..config.documents import resolve_document_chunk_settings
 from ..ingestion import get_loader_for_file, is_supported_file, SUPPORTED_FORMATS
 from ..models.memory import Memory
 from ..models.ontology import coerce_memory_type
@@ -41,14 +44,25 @@ def add_ingestion_commands(cli_group):
 @click.command()
 @click.argument('file_path', type=click.Path(exists=True, path_type=Path))
 @click.option('--tags', '-t', multiple=True, help='Tags to apply to all memories (can be used multiple times)')
-@click.option('--chunk-size', '-c', default=1000, help='Target size for text chunks in characters')
-@click.option('--chunk-overlap', '-o', default=200, help='Characters to overlap between chunks')
+@click.option("--chunk-size", "-c", default=None, type=int, help=(
+    "Target size for text chunks in characters "
+    "(100-10000; default: MCP_DOCUMENT_CHUNK_SIZE or 1000)"))
+@click.option("--chunk-overlap", "-o", default=None, type=int, help=(
+    "Characters to overlap between chunks "
+    "(0-1000; default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"))
 @click.option('--memory-type', '-m', default='document', help='Type label for created memories')
 @click.option('--storage-backend', '-s', default='sqlite_vec',
               type=click.Choice(['sqlite_vec', 'sqlite-vec', 'cloudflare', 'hybrid']), help='Storage backend to use')
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose output')
-def ingest_document(file_path: Path, tags: tuple, chunk_size: int, chunk_overlap: int,
-                   memory_type: str, storage_backend: str, verbose: bool):
+def ingest_document(
+    file_path: Path,
+    tags: tuple,
+    chunk_size: Optional[int],
+    chunk_overlap: Optional[int],
+    memory_type: str,
+    storage_backend: str,
+    verbose: bool,
+):
     """
     Ingest a single document file into the memory database.
     
@@ -60,6 +74,13 @@ def ingest_document(file_path: Path, tags: tuple, chunk_size: int, chunk_overlap
         memory ingest-document README.md --chunk-size 500 --verbose
         memory ingest-document data.txt --memory-type reference --tags important
     """
+    try:
+        chunk_size, chunk_overlap = resolve_document_chunk_settings(
+            chunk_size, chunk_overlap
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
     if verbose:
         logging.basicConfig(level=logging.INFO)
         click.echo(f"📄 Processing document: {file_path}")
@@ -72,14 +93,12 @@ def ingest_document(file_path: Path, tags: tuple, chunk_size: int, chunk_overlap
             storage = await get_storage(storage_backend)
             
             # Get appropriate document loader
-            loader = get_loader_for_file(file_path)
+            loader = get_loader_for_file(
+                file_path, chunk_size=chunk_size, chunk_overlap=chunk_overlap
+            )
             if loader is None:
                 click.echo(f"❌ Error: Unsupported file format: {file_path.suffix}", err=True)
                 return False
-            
-            # Configure loader
-            loader.chunk_size = chunk_size
-            loader.chunk_overlap = chunk_overlap
             
             if verbose:
                 click.echo(f"🔧 Using loader: {loader.__class__.__name__}")
@@ -170,14 +189,21 @@ def ingest_document(file_path: Path, tags: tuple, chunk_size: int, chunk_overlap
 @click.option('--tags', '-t', multiple=True, help='Tags to apply to all memories (can be used multiple times)')
 @click.option('--recursive', '-r', is_flag=True, default=True, help='Process subdirectories recursively')
 @click.option('--extensions', '-e', multiple=True, help='File extensions to process (default: all supported)')
-@click.option('--chunk-size', '-c', default=1000, help='Target size for text chunks in characters')
+@click.option("--chunk-size", "-c", default=None, type=int, help=(
+    "Target size for text chunks in characters "
+    "(100-10000; default: MCP_DOCUMENT_CHUNK_SIZE or 1000)"))
+@click.option("--chunk-overlap", "-o", default=None, type=int, help=(
+    "Characters to overlap between chunks "
+    "(0-1000; default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"))
 @click.option('--max-files', default=100, help='Maximum number of files to process')
 @click.option('--storage-backend', '-s', default='sqlite_vec',
               type=click.Choice(['sqlite_vec', 'sqlite-vec', 'cloudflare', 'hybrid']), help='Storage backend to use')
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose output')
 @click.option('--dry-run', is_flag=True, help='Show what would be processed without storing')
 def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensions: tuple,
-                    chunk_size: int, max_files: int, storage_backend: str, verbose: bool, dry_run: bool):
+                    chunk_size: Optional[int],
+                    chunk_overlap: Optional[int],
+                    max_files: int, storage_backend: str, verbose: bool, dry_run: bool):
     """
     Batch ingest all supported documents from a directory.
     
@@ -189,9 +215,17 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
         memory ingest-directory ./manuals --extensions pdf,md --max-files 50
         memory ingest-directory ./content --dry-run --verbose
     """
+    try:
+        chunk_size, chunk_overlap = resolve_document_chunk_settings(
+            chunk_size, chunk_overlap
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
     if verbose:
         logging.basicConfig(level=logging.INFO)
         click.echo(f"📁 Processing directory: {directory_path}")
+        click.echo(f"⚙️  Chunk size: {chunk_size}, Overlap: {chunk_overlap}")
     
     async def run_batch_ingestion():
         from .utils import get_storage
@@ -263,14 +297,15 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                             click.echo(f"\n🔄 Processing: {file_path.name}")
                         
                         # Get appropriate document loader
-                        loader = get_loader_for_file(file_path)
+                        loader = get_loader_for_file(
+                            file_path,
+                            chunk_size=chunk_size,
+                            chunk_overlap=chunk_overlap,
+                        )
                         if loader is None:
                             all_errors.append(f"{file_path.name}: Unsupported format")
                             files_failed += 1
                             continue
-                        
-                        # Configure loader
-                        loader.chunk_size = chunk_size
                         
                         file_chunks_processed = 0
                         file_chunks_stored = 0

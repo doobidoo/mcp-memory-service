@@ -1,10 +1,17 @@
 # Supporting MCP Memory Service
 
 MCP Memory Service is built and maintained by one person, Henry Krupp, in the hours
-left over from a full-time job. It gets about 28,000 downloads a month on PyPI and has
-close to 2,000 stars on GitHub. Nobody sponsors it on a regular basis.
+left over from a full-time job. As of December 20, 2026, the project has over
+2,200 [GitHub stars](https://github.com/doobidoo/mcp-memory-service/stargazers)
+and [PyPI Stats](https://pypistats.org/packages/mcp-memory-service) reports
+9,250 downloads in the past month.
 
-That ratio is normal for open source. The project does not depend on money to exist,
+[Glama](https://glama.ai/mcp/servers/doobidoo/mcp-memory-service) gives the
+project an A for its tool definitions and ranks it third on both December 2026
+lists, [20 Best Memory MCP Servers](https://glama.ai/mcp/best/memory) and
+[20 Best Vector Database MCP Servers](https://glama.ai/mcp/best/vector-database).
+
+Nobody sponsors the project on a regular basis. The project does not depend on money to exist,
 and I am not going to pretend it does. What sponsorship changes is how much time goes
 into it: how fast an issue gets an answer, how often a release ships, whether a
 contributor's PR waits a day or two weeks.

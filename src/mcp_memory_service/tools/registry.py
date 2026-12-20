@@ -751,13 +751,21 @@ Example: {"directory_path":"/path/to/docs","recursive":true}""",
                 },
                 "chunk_size": {
                     "type": "integer",
-                    "default": 1000,
-                    "description": "Target chunk size in characters",
+                    "minimum": 100,
+                    "maximum": 10000,
+                    "description": (
+                        "Target chunk size in characters "
+                        "(default: MCP_DOCUMENT_CHUNK_SIZE or 1000)"
+                    ),
                 },
                 "chunk_overlap": {
                     "type": "integer",
-                    "default": 200,
-                    "description": "Overlap between chunks",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "description": (
+                        "Overlap between chunks; must be smaller than "
+                        "chunk_size (default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"
+                    ),
                 },
                 "memory_type": {
                     "type": "string",
