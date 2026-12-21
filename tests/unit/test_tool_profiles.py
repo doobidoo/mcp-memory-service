@@ -241,6 +241,7 @@ async def test_maintenance_choices_explain_side_effects(monkeypatch, profile):
     for tool in (distill, tools["memory_quality"]):
         assert "dry_run" in tool.description
     assert "conflicts" in tools["memory_quality"].description
+    assert "remove duplicates" not in tools["memory_quality"].description
 
 
 async def test_write_choices_identify_inputs_up_front(monkeypatch):

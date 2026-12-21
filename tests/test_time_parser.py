@@ -836,6 +836,99 @@ class TestTimeParser:
             # Falls back to single-expression parse (January), not March 2027
             assert datetime.fromtimestamp(end_ts).month == 1  # noqa: DTZ006
 
+    def test_yearless_end_month_anchors_to_start_year(self, monkeypatch):
+        """Issue #2304: bare end month after a dated start resolves forward."""
+        _freeze_clock(monkeypatch, date(2026, 12, 21))
+        for query, first, last in (
+            ("between january 2025 and march", date(2025, 1, 1), date(2025, 3, 31)),
+            ("from january 2025 to march", date(2025, 1, 1), date(2025, 3, 31)),
+            (
+                "between november 2024 and february",
+                date(2024, 11, 1),
+                date(2025, 2, 28),
+            ),
+            ("from november 2024 to february", date(2024, 11, 1), date(2025, 2, 28)),
+            ("from november 2023 to february", date(2023, 11, 1), date(2024, 2, 29)),
+            ("between march 2025 and march", date(2025, 3, 1), date(2025, 3, 31)),
+            ("from march 2025 to march", date(2025, 3, 1), date(2025, 3, 31)),
+            ("between jan 2025 and march", date(2025, 1, 1), date(2025, 3, 31)),
+            ("from 15 jan 2025 to march", date(2025, 1, 15), date(2025, 3, 31)),
+            ("between jan 15, 2025 and march", date(2025, 1, 15), date(2025, 3, 31)),
+            ("from 2025-01-15 to march", date(2025, 1, 15), date(2025, 3, 31)),
+            ("between 1/15/2025 and march", date(2025, 1, 15), date(2025, 3, 31)),
+            ("from first quarter of 2025 to may", date(2025, 1, 1), date(2025, 5, 31)),
+            # Mirror and explicit-year ranges keep their existing behavior.
+            ("between march and may 2025", date(2025, 3, 1), date(2025, 5, 31)),
+            (
+                "between january 2025 and march 2026",
+                date(2025, 1, 1),
+                date(2026, 3, 31),
+            ),
+            (
+                "between november 2025 and february",
+                date(2025, 11, 1),
+                date(2026, 2, 28),
+            ),
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts).date() == first, query
+            assert datetime.fromtimestamp(end_ts).date() == last, query
+
+        # Relative start keeps the bare end at its most recent occurrence.
+        rel_start, rel_end = parse_time_expression(
+            "between 18 months ago and november"
+        )
+        assert datetime.fromtimestamp(rel_start).date() == date(2025, 6, 1)
+        assert datetime.fromtimestamp(rel_end).date() == date(2026, 11, 30)
+
+    def test_yearless_end_month_never_creates_future_window(self, monkeypatch):
+        """A yearless end month only shortens; it never jumps past today (#1347)."""
+        _freeze_clock(monkeypatch, date(2026, 2, 15))
+        start_ts, end_ts = parse_time_expression("between january 2024 and march")
+        assert datetime.fromtimestamp(start_ts).date() == date(2024, 1, 1)
+        assert datetime.fromtimestamp(end_ts).date() == date(2024, 3, 31)
+
+        # March 2026 is ahead of 2026-02-15, so bare "march" stays 2025-03;
+        # the inverted range falls back to the explicit start month.
+        for query in (
+            "between january 2026 and march",
+            "from january 2026 to march",
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts).date() == date(2026, 1, 1), query
+            assert datetime.fromtimestamp(end_ts).date() == date(2026, 1, 31), query
+
+        # An explicit future start year also must not drag a bare end month into
+        # the future.
+        _freeze_clock(monkeypatch, date(2026, 12, 21))
+        for query in (
+            "between january 2027 and march",
+            "from january 2027 to march",
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts).date() == date(2027, 1, 1), query
+            assert datetime.fromtimestamp(end_ts).date() == date(2027, 1, 31), query
+
+    def test_extract_yearless_end_month_range(self, monkeypatch):
+        """Recall extraction shares the yearless end-month anchoring."""
+        _freeze_clock(monkeypatch, date(2026, 12, 21))
+        for query, first, last in (
+            (
+                "find notes between january 2025 and march about auth",
+                date(2025, 1, 1),
+                date(2025, 3, 31),
+            ),
+            (
+                "find notes from january 2025 to march about auth",
+                date(2025, 1, 1),
+                date(2025, 3, 31),
+            ),
+        ):
+            cleaned, (start_ts, end_ts) = extract_time_expression(query)
+            assert cleaned == "find notes about auth", query
+            assert datetime.fromtimestamp(start_ts).date() == first, query
+            assert datetime.fromtimestamp(end_ts).date() == last, query
+
     def test_extract_between_month_years(self):
         """Extraction keeps complete month-year endpoints and removes them cleanly (#2086)."""
         cleaned, (start_ts, end_ts) = extract_time_expression(
