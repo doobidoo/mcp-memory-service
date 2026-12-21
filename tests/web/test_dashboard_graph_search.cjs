@@ -584,3 +584,142 @@ test('the search never touches the type filter or _filterGraphData', () => {
     }
     assert.match(searchCode, /second-brain-os \(MIT License\)\s*\n\s*\* by undefined-ui, search\(\)/);
 });
+
+// Ring recenter (650 ms) followed by a search pick. A tiny stand-in for the
+// d3 calls _applyConcentricRingLayout makes: a transition records its target
+// and only moves when the test advances it, and starting another unnamed
+// transition on an element interrupts the running one, as d3 does.
+function ringSelection(items) {
+    const sel = {
+        items,
+        attr(name, value) {
+            items.forEach((item, i) => { item.attrs[name] = typeof value === 'function' ? value(item.datum, i) : value; });
+            return sel;
+        },
+        classed() { return sel; },
+        interrupt() { items.forEach(item => { item.running = null; }); return sel; },
+        each(fn) { items.forEach(item => fn.call(item, item.datum)); return sel; },
+        transition() {
+            items.forEach(item => { item.running = { from: { ...item.attrs }, to: {}, end: [] }; });
+            const t = {
+                attr(name, value) {
+                    items.forEach((item, i) => {
+                        if (item.running) item.running.to[name] = typeof value === 'function' ? value(item.datum, i) : value;
+                    });
+                    return t;
+                },
+                on(type, fn) { items.forEach(item => item.running && item.running.end.push(fn)); return t; },
+                call() { return t; },
+            };
+            return t;
+        },
+    };
+    return sel;
+}
+
+function ringView(app, context) {
+    const drawn = nodes().map(n => ({ ...n }));
+    const nodeById = new Map(drawn.map(n => [n.id, n]));
+    const edges = [
+        { source: 'a', target: 'b' }, { source: 'b', target: 'c' },
+        { source: 'c', target: 'd' }, { source: 'd', target: 'e' },
+    ];
+    const items = data => data.map(datum => ({ datum, attrs: {}, running: null }));
+    const guides = [];
+    const ringLayer = {
+        selectAll: () => ({
+            data(radii) {
+                radii.forEach((datum, i) => {
+                    guides[i] ||= { attrs: {}, running: null };
+                    guides[i].datum = datum;
+                });
+                guides.length = radii.length;
+                return {
+                    exit: () => ({ remove() {} }),
+                    enter: () => ({ append: () => ({ attr() { return this; }, merge: () => ringSelection(guides) }) }),
+                };
+            },
+            interrupt: () => ringSelection(guides).interrupt(),
+        }),
+    };
+    const svg = fakeSvg(1);
+    svg.call = () => svg; // the instant (non-animated) fit
+    const view = {
+        edges, guides, height: 600, width: 800, nodeById, nodes: drawn, ringLayer, svg,
+        zoom: { transform() {}, scaleExtent() { return this; } },
+        node: ringSelection(items(drawn)),
+        label: ringSelection(items(drawn)),
+        link: ringSelection(items(edges)),
+    };
+    context.d3.transition = () => ({ duration() { return this; }, ease() { return this; } });
+    context.d3.easeCubicInOut = t => t;
+    app.ringGraph_main = view;
+    app.graphZoom_main = view;
+    app._applyConcentricRingLayout(view, app._calculateConcentricRingLayout(drawn, edges, 'a', 800, 600), false);
+    return view;
+}
+
+// Move every running transition to `fraction` of the way; at 1 it ends.
+function advanceRing(view, fraction) {
+    for (const list of [view.node.items, view.label.items, view.link.items, view.guides]) {
+        list.forEach(item => {
+            const run = item.running;
+            if (!run) return;
+            for (const [name, to] of Object.entries(run.to)) {
+                item.attrs[name] = run.from[name] + (to - run.from[name]) * fraction;
+            }
+            if (fraction >= 1) {
+                item.running = null;
+                run.end.forEach(fn => fn(item.datum));
+            }
+        });
+    }
+}
+
+function centeredPoint(svg) {
+    const { transform } = svg.calls[svg.calls.length - 1];
+    return { x: (400 - transform.x) / transform.k, y: (300 - transform.y) / transform.k };
+}
+
+test('2D rings: a pick during a recenter finishes the move, so the node is drawn where the camera looks', () => {
+    const { app, context } = dashboard();
+    const view = ringView(app, context);
+    // The focus transitions are unnamed, like the ring move: starting them interrupts it.
+    app.setGraphFocus = () => { view.node.interrupt(); view.label.interrupt(); view.link.interrupt(); };
+    app.recenterConcentricRingGraph('e');
+    advanceRing(view, 0.3); // the user picks a hit 30% into the move
+    assert.equal(app.jumpToGraphNode('c', false), true);
+    advanceRing(view, 1);
+
+    const target = view.nodeById.get('c');
+    const circle = view.node.items.find(item => item.datum.id === 'c');
+    const label = view.label.items.find(item => item.datum.id === 'c');
+    assert.deepEqual([circle.attrs.cx, circle.attrs.cy], [target.x, target.y]);
+    assert.deepEqual([label.attrs.x, label.attrs.y], [target.x, target.y]);
+    const edge = view.link.items.find(item => item.datum.source === 'b' && item.datum.target === 'c');
+    assert.deepEqual([edge.attrs.x2, edge.attrs.y2], [target.x, target.y]);
+    // Every circle and guide ring is at the final layout, not left half-moved.
+    view.node.items.forEach(item => assert.deepEqual([item.attrs.cx, item.attrs.cy], [item.datum.x, item.datum.y]));
+    view.guides.forEach(guide => assert.deepEqual([guide.attrs.r, guide.running], [guide.datum, null]));
+    const point = centeredPoint(view.svg);
+    assert.ok(Math.abs(point.x - circle.attrs.cx) < 1e-9 && Math.abs(point.y - circle.attrs.cy) < 1e-9);
+});
+
+test('2D rings: with no move running, a pick leaves a dragged node where the user put it', () => {
+    const { app, context } = dashboard();
+    const view = ringView(app, context);
+    app.setGraphFocus = () => {};
+    app.recenterConcentricRingGraph('e');
+    advanceRing(view, 1); // the move ran to its end
+    // A drag moves the datum and the drawn circle together.
+    const dragged = view.nodeById.get('c');
+    dragged.x = 37; dragged.y = 41;
+    const circle = view.node.items.find(item => item.datum.id === 'c');
+    circle.attrs.cx = 37; circle.attrs.cy = 41;
+    const other = view.node.items.find(item => item.datum.id === 'a');
+    other.attrs.cx = 5; // anything a settle would rewrite
+    assert.equal(app.jumpToGraphNode('c', false), true);
+    assert.deepEqual([dragged.x, dragged.y, circle.attrs.cx, circle.attrs.cy], [37, 41, 37, 41]);
+    assert.equal(other.attrs.cx, 5);
+    assert.deepEqual(centeredPoint(view.svg), { x: 37, y: 41 });
+});

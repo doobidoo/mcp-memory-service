@@ -7934,9 +7934,19 @@ class MemoryDashboard {
             .attr('r', radius => radius);
 
         view.node.classed('ring-center', node => node.id === layout.centerId);
-        move(view.node)
+        const nodeMove = move(view.node)
             .attr('cx', node => node.x)
             .attr('cy', node => node.y);
+        // node.x/node.y already hold the final layout; remember that the drawn
+        // circles are still on their way there until this move ends.
+        view.ringMove = null;
+        if (transition) {
+            const ringMove = {};
+            view.ringMove = ringMove;
+            nodeMove.on('end.ringMove', () => {
+                if (view.ringMove === ringMove) view.ringMove = null;
+            });
+        }
         move(view.label)
             .attr('x', node => node.x)
             .attr('y', node => node.y);
@@ -7968,6 +7978,7 @@ class MemoryDashboard {
     }
 
     _interruptConcentricRingTransitions(view) {
+        view.ringMove = null;
         view.svg.interrupt();
         view.ringLayer.selectAll('circle').interrupt();
         view.node.interrupt().each(function (node) {
@@ -7977,6 +7988,33 @@ class MemoryDashboard {
             if (Number.isFinite(x)) node.x = x;
             if (Number.isFinite(y)) node.y = y;
         });
+        view.label.interrupt()
+            .attr('x', node => node.x)
+            .attr('y', node => node.y);
+        view.link.interrupt()
+            .attr('x1', edge => view.nodeById.get(edge.source).x)
+            .attr('y1', edge => view.nodeById.get(edge.source).y)
+            .attr('x2', edge => view.nodeById.get(edge.target).x)
+            .attr('y2', edge => view.nodeById.get(edge.target).y);
+    }
+
+    /**
+     * Finish a running ring move at once: guide rings, circles, labels and
+     * links jump to the final layout that node.x/node.y already hold. Without
+     * this, the unnamed focus transitions would cut the move off part-way and
+     * the search camera would center a spot the node never reached. Does
+     * nothing when no move is running, so dragged nodes stay where they are.
+     */
+    _settleConcentricRingMove(view) {
+        if (!view || !view.ringMove) return;
+        view.ringMove = null;
+        view.ringLayer.selectAll('circle').interrupt()
+            .attr('cx', view.width / 2)
+            .attr('cy', view.height / 2)
+            .attr('r', radius => radius);
+        view.node.interrupt()
+            .attr('cx', node => node.x)
+            .attr('cy', node => node.y);
         view.label.interrupt()
             .attr('x', node => node.x)
             .attr('y', node => node.y);
@@ -9425,6 +9463,7 @@ class MemoryDashboard {
     jumpToGraphNode(id, isFullscreen) {
         const node = this._graphSearchNodes(isFullscreen).find(candidate => candidate.id === id);
         if (!node) return false;
+        this._settleConcentricRingMove(this['ringGraph' + (isFullscreen ? '_fs' : '_main')]);
         this.setGraphFocus(node, isFullscreen);
         this._moveGraphCameraTo(node, isFullscreen);
         return true;
