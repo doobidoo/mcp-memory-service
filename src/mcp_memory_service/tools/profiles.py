@@ -58,8 +58,8 @@ _DESCRIPTIONS = {
     "memory_quality": (
         "Rate or inspect by content_hash, analyze scores, list conflicts or "
         "resolve with winner_hash and loser_hash. maintain checks for conflicts "
-        "and stale records. dry_run=false can remove duplicates and resolve "
-        "conflicts. Back up and pause writers before applying rebuild_entities."
+        "and stale records. dry_run=false resolves eligible conflicts. Back up "
+        "and pause writers before applying rebuild_entities."
     ),
     "memory_maintain": (
         "cleanup removes duplicates immediately (no preview). distill extracts "

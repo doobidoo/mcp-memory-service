@@ -301,6 +301,22 @@ def _parse_range_side(expr: str) -> Tuple[Optional[float], Optional[float]]:
     return parse_time_expression(expr)
 
 
+def _has_explicit_year(expr: str) -> bool:
+    """True when ``expr`` names a calendar year (not a relative expression)."""
+    text = expr.strip().lower()
+    if (
+        _MONTH_YEAR.search(text) is not None
+        or PATTERNS["full_date"].search(text) is not None
+        or PATTERNS["half_year"].search(text) is not None
+    ):
+        return True
+    specific = PATTERNS["specific_date"].search(text)
+    if specific is not None and specific.group(3) is not None:
+        return True
+    quarter = PATTERNS["quarter"].search(text)
+    return quarter is not None and quarter.group(2) is not None
+
+
 def _reanchor_bare_month_start(
     start_expr: str, start_ts: float, end_ts: float
 ) -> float:
@@ -322,6 +338,34 @@ def _reanchor_bare_month_start(
         if reanchored_ts <= end_ts:
             return reanchored_ts
     return start_ts
+
+
+def _reanchor_bare_month_end(
+    start_expr: str,
+    end_expr: str,
+    start_ts: Optional[float],
+    end_ts: Optional[float],
+) -> Optional[float]:
+    """Move a bare end month forward from the start's year when shorter.
+
+    A bare month resolves to its most recent occurrence, which stretches a
+    range whose start carries an explicit year ("between january 2025 and
+    march" ending in March 2026). Try the start's year first, then the next
+    year for a cross-year window ("from november 2024 to february"). Only
+    accept a candidate that stays non-inverted and no later than the original
+    end, so no future window is created (#1347).
+    """
+    if start_ts is None or end_ts is None:
+        return end_ts
+    bare_month = _BARE_MONTH.fullmatch(end_expr.strip().lower())
+    if bare_month is None or not _has_explicit_year(start_expr):
+        return end_ts
+    start_year = datetime.fromtimestamp(start_ts).year
+    for year in (start_year, start_year + 1):
+        _, reanchored_end = get_month_range(bare_month.group(1), year)
+        if start_ts <= reanchored_end <= end_ts:
+            return reanchored_end
+    return end_ts
 
 
 def _calculate_season_date_range(
@@ -398,6 +442,9 @@ def parse_time_expression(
                 start_ts, end_ts = _anchor_yearless_range(
                     start_expr, end_expr, start_ts, end_ts
                 )
+                end_ts = _reanchor_bare_month_end(
+                    start_expr, end_expr, start_ts, end_ts
+                )
                 # A cross-year month window ("between november and january")
                 # starts the year before its end, like the yearless M/D case;
                 # left inverted it matches nothing. Only a bare month name moves:
@@ -417,6 +464,9 @@ def parse_time_expression(
             _, end_ts = _parse_range_side(end_expr)
             if start_ts is not None and end_ts is not None:
                 start_ts, end_ts = _anchor_yearless_range(
+                    start_expr, end_expr, start_ts, end_ts
+                )
+                end_ts = _reanchor_bare_month_end(
                     start_expr, end_expr, start_ts, end_ts
                 )
                 # A bare start month takes the end's year when the user gave a
