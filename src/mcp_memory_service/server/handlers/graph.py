@@ -24,7 +24,7 @@ Provides graph database operations including:
 import json
 import logging
 import traceback
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from mcp import types
 from ...scoring import composite_score, score_components
@@ -41,9 +41,6 @@ from ...models.applicability import (
     validate_facts,
 )
 from ...config import SQLITE_VEC_PATH, STORAGE_BACKEND
-
-if TYPE_CHECKING:
-    from ...server_impl import MemoryServer
 
 logger = logging.getLogger(__name__)
 
@@ -878,9 +875,13 @@ def _refused(message: str) -> List[types.TextContent]:
 
 
 async def handle_record_evidence(
-    server: "MemoryServer", arguments: Dict[str, Any]
+    server: Any, arguments: Dict[str, Any]
 ) -> List[types.TextContent]:
     """Record on a ``fixes`` edge that its remedy was tried against its error.
+
+    ``server`` is the ``MemoryServer`` the dispatcher runs on. This handler
+    does not use it, and its type is not named here: ``server_impl`` imports
+    this module, so the import would close a cycle.
 
     A write action. The edge has to be there already and run
     remedy_hash → error_hash; this never creates one. The report is keyed by
