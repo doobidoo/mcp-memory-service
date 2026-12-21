@@ -164,11 +164,10 @@ class TextChunker:
                 # Finalize current chunk
                 # Keep a short piece the overlap cannot carry in full; otherwise
                 # it would be lost when the next paragraph starts a new chunk.
-                if self._keeps_piece(
+                chunks.extend(self._finish_piece(
                     current_chunk,
                     lost_otherwise=len(current_chunk) > self.strategy.chunk_overlap,
-                ):
-                    chunks.append(current_chunk.strip())
+                ))
                 
                 # Start new chunk with overlap
                 overlap = self._get_overlap_text(current_chunk)
@@ -181,13 +180,12 @@ class TextChunker:
                     current_chunk = paragraph
         
         # Add remaining text
-        if self._keeps_piece(current_chunk, lost_otherwise=bool(chunks)):
-            chunks.append(current_chunk.strip())
+        chunks.extend(self._finish_piece(current_chunk, lost_otherwise=bool(chunks)))
         
         return chunks
     
-    def _keeps_piece(self, piece: str, lost_otherwise: bool) -> bool:
-        """Decide whether a finished paragraph piece becomes a chunk.
+    def _finish_piece(self, piece: str, lost_otherwise: bool) -> List[str]:
+        """Turn a finished paragraph piece into the chunks it contributes.
 
         Args:
             piece: The accumulated paragraph text.
@@ -195,12 +193,15 @@ class TextChunker:
                 dropping a piece below min_chunk_size would lose it.
 
         Returns:
-            True if the piece is non-empty and long enough or would be lost.
+            The piece as one chunk if it reaches min_chunk_size. A shorter
+            piece that would be lost is packed up to chunk_size. Otherwise [].
         """
         stripped = piece.strip()
-        return bool(stripped) and (
-            len(stripped) >= self.strategy.min_chunk_size or lost_otherwise
-        )
+        if len(stripped) >= self.strategy.min_chunk_size:
+            return [stripped]
+        if stripped and lost_otherwise:
+            return self._recover_dropped_units(stripped)
+        return []
 
     def _chunk_by_sentences(self, text: str) -> List[str]:
         """

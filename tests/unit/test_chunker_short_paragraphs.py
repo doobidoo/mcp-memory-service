@@ -102,3 +102,22 @@ def test_short_last_paragraph_is_kept_with_default_overlap() -> None:
     chunks = [chunk for chunk, _ in TextChunker(ChunkingStrategy()).chunk_text(text)]
 
     assert any(tail in chunk for chunk in chunks)
+
+
+@pytest.mark.parametrize("overlap", [0, 10])
+def test_kept_short_pieces_respect_a_chunk_size_below_min_chunk_size(
+    overlap: int,
+) -> None:
+    first = "a" * 59 + "."
+    second = "b" * 59 + "."
+    small_chunker = TextChunker(
+        ChunkingStrategy(chunk_size=50, chunk_overlap=overlap, min_chunk_size=100)
+    )
+
+    chunks = [
+        chunk for chunk, _ in small_chunker.chunk_text("\n\n".join([first, second]))
+    ]
+    joined = "".join(chunks)
+
+    assert all(len(chunk) <= 50 for chunk in chunks)
+    assert joined.count("a") >= 59 and joined.count("b") >= 59
