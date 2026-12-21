@@ -6879,3 +6879,86 @@ body.dark-mode .content-toggle-btn:hover {
     font-size: 0.8rem;
     padding: 0.25rem 0;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Graph jump-to-node search (#1855)                                          */
+/* -------------------------------------------------------------------------- */
+.graph-search {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+.graph-search-input {
+    width: 220px;
+    min-width: 0;
+}
+.graph-search-results {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 120;
+    width: max(100%, 340px);
+    max-width: min(420px, 90vw);
+    max-height: 320px;
+    overflow-y: auto;
+    margin: 0;
+    padding: 0.3rem;
+    list-style: none;
+    background: rgba(14, 20, 32, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+    color: #e2e8f0;
+    font-size: 0.85rem;
+    text-align: left;
+}
+.graph-search-results[hidden] {
+    display: none;
+}
+.graph-search-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.4rem 0.55rem;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+}
+.graph-search-item:hover,
+.graph-search-item.active {
+    background: rgba(255, 255, 255, 0.1);
+}
+.graph-search-item.active {
+    outline: 1px solid var(--primary, #3b82f6);
+    outline-offset: -1px;
+}
+.graph-search-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.graph-search-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.graph-search-tag {
+    flex-shrink: 0;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.72rem;
+    padding: 0.1rem 0.45rem;
+    border-radius: 10px;
+    background: rgba(59, 130, 246, 0.22);
+    color: #bfdbfe;
+}
+.graph-search-empty {
+    padding: 0.5rem 0.6rem;
+    color: #94a3b8;
+    font-style: italic;
+}
