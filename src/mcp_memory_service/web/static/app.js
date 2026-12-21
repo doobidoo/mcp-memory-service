@@ -8417,6 +8417,10 @@ class MemoryDashboard {
             this._disposeConcentricRingView(true);
         }
         this.currentGraphData = null;
+        ['_main', '_fs'].forEach(slot => {
+            const search = this['graphSearch' + slot];
+            if (search) this._closeGraphSearch(search);
+        });
         this.minGraphDegree = 1;
         this.graphRingCenterId = null;
         this._syncDegreeSlider(1, 1);
@@ -9280,6 +9284,8 @@ class MemoryDashboard {
      * the 2D simulation. Their positions are what the camera has to reach.
      */
     _graphSearchNodes(isFullscreen) {
+        // A failed or empty reload drops the data but not the renderer behind the message.
+        if (!this.currentGraphData) return [];
         const slot = isFullscreen ? '_fs' : '_main';
         const graph3d = this['graph3d' + slot];
         if (graph3d && typeof graph3d.graphData === 'function') return graph3d.graphData().nodes || [];

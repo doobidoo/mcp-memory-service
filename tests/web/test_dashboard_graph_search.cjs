@@ -188,6 +188,7 @@ function dashboard({ translations = EN } = {}) {
     const app = Object.create(context.Dashboard.prototype);
     app.translations = translations;
     app.fallbackTranslations = EN;
+    app.currentGraphData = { nodes: [], edges: [] }; // a graph is loaded; the slots below draw it
     app._graphFocusNeighbors = new Set();
     app.hiddenGraphEdgeTypes = new Set();
     app.graphTypeColors = { decision: '#E24A4A', note: '#16A085', untyped: '#9B59B6' };
@@ -521,6 +522,46 @@ test('a re-render since the search is handled by looking the node up again', () 
     // Nothing drawn in the slot: nothing to search.
     assert.deepEqual([...app._graphSearchNodes(true)], []);
 });
+
+for (const outcome of ['returns no nodes', 'fails']) {
+    test(`a reload that ${outcome} leaves nothing to search or jump to`, async () => {
+        for (const view of ['3d', 'force', 'rings']) {
+            const { app, context, doc, fields } = dashboard();
+            const container = { innerHTML: '' };
+            doc.byId.set('graphVisualizationContainer', container);
+            // The renderer references outlive the reload; only the loaded data is dropped.
+            if (view === '3d') app.graph3d_main = fake3D(nodes());
+            if (view === 'force') {
+                app.graphSimulation = { nodes };
+                app.graphZoom_main = { svg: fakeSvg(), zoom: { transform() {} }, width: 800, height: 600 };
+            }
+            app._disposeConcentricRingView = () => {};
+            app._syncDegreeSlider = () => {};
+            app._updateEdgeFilterCounts = () => {};
+            if (view === 'rings') app.ringGraph_main = { nodes: nodes() };
+            app.use3DGraph = view === '3d';
+            app.apiCall = async () => {
+                if (outcome === 'fails') throw new Error('offline');
+                return { nodes: [], edges: [] };
+            };
+            context.console = { ...console, error() {} };
+
+            type(doc, fields.main.input, 'kube');
+            assert.ok(hitIds(fields.main.list).length > 0, `${view}: hits before the reload`);
+            await app.loadGraphVisualization();
+
+            // The open dropdown does not keep offering the old graph.
+            assert.equal(fields.main.list.hidden, true, `${view}: dropdown closed`);
+            assert.equal(hitIds(fields.main.list).length, 0, view);
+            // Neither does typing again, and a stale id opens no focus panel.
+            type(doc, fields.main.input, 'kube');
+            assert.equal(hitIds(fields.main.list).length, 0, `${view}: no hits after the reload`);
+            assert.equal(fields.main.list.children[0].className, 'graph-search-empty');
+            assert.equal(app.jumpToGraphNode('b', false), false);
+            assert.equal(app.focusCalls.length, 0, view);
+        }
+    });
+}
 
 test('every render resets the slot zoom reference before the 2D views set it', () => {
     const body = SOURCE.slice(SOURCE.indexOf('    renderGraphVisualizationInContainer('),
