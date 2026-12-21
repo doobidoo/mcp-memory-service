@@ -924,6 +924,10 @@
                                                 <input type="checkbox" data-graph-hub-labels checked>
                                                 <span data-i18n="analytics.hubLabels">Hub labels</span>
                                             </label>
+                                            <div class="graph-search" data-graph-search="main">
+                                                <input type="search" id="graphSearchInput" class="form-control graph-search-input" placeholder="Jump to node..." data-i18n-placeholder="analytics.graphSearchPlaceholder" aria-label="Search graph nodes by content or tag" data-i18n-aria="analytics.graphSearchLabel" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="graphSearchResults" autocomplete="off" spellcheck="false">
+                                                <ul id="graphSearchResults" class="graph-search-results" role="listbox" aria-label="Matching nodes" data-i18n-aria="analytics.graphSearchResults" hidden></ul>
+                                            </div>
                                             <button id="graphFullscreenBtn" class="btn btn-secondary" title="Fullscreen Mode" data-i18n-title="analytics.fullscreenTip">
                                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                                     <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
@@ -1269,6 +1273,10 @@
                     <h3 data-i18n="analytics.graphVisualization">Interactive Graph Visualization</h3>
                     <div class="graph-fullscreen-controls">
                         <span id="graphFullscreenNodeCount" class="graph-node-count"></span>
+                        <div class="graph-search" data-graph-search="fs">
+                            <input type="search" id="graphFullscreenSearchInput" class="form-control graph-search-input" placeholder="Jump to node..." data-i18n-placeholder="analytics.graphSearchPlaceholder" aria-label="Search graph nodes by content or tag" data-i18n-aria="analytics.graphSearchLabel" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="graphFullscreenSearchResults" autocomplete="off" spellcheck="false">
+                            <ul id="graphFullscreenSearchResults" class="graph-search-results" role="listbox" aria-label="Matching nodes" data-i18n-aria="analytics.graphSearchResults" hidden></ul>
+                        </div>
                         <label title="Show generic connections based only on time proximity" data-i18n-title="analytics.temporalLinksTip">
                             <input type="checkbox" data-graph-temporal-links>
                             <span data-i18n="analytics.temporalLinks">Time-only links</span>
