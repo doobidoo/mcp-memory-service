@@ -53,7 +53,8 @@ _DESCRIPTIONS = {
     ),
     "memory_graph": (
         "Follow links by hash, explore entities by query, or manage ontology "
-        "with ontology_* actions. extract_entities writes links."
+        "with ontology_* actions. extract_entities writes links and "
+        "record_evidence records an outcome on a fixes edge."
     ),
     "memory_quality": (
         "Rate or inspect by content_hash, analyze scores, list conflicts or "

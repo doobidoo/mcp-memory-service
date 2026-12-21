@@ -184,6 +184,16 @@ def test_read_tools_allowed_with_read_only_scope(read_only_client):
 V10_WRITE_TOOLS = [
     ("memory_bootstrap_profile", {"agent_ids": ["scope-test"]}),
     ("memory_graph", {"action": "extract_entities", "hash": "deadbeef" * 8}),
+    ("memory_graph", {
+        "action": "record_evidence",
+        "remedy_hash": "deadbeef" * 8,
+        "error_hash": "cafebabe" * 8,
+        "observation_id": "run-7-attempt-1",
+        "outcome": "success",
+        "conditions": {"sqlite.extended_code": 5},
+        "evidence_ref": "logs/run-7.txt",
+        "observed_at": "2026-12-21T02:00:00Z",
+    }),
     ("memory_store", {"content": "should not be stored", "metadata": {"tags": ["poc"]}}),
     ("memory_observe", {"content": "should not be observed", "dry_run": True}),
     ("memory_store_session", {"turns": [{"role": "user", "content": "x"}]}),

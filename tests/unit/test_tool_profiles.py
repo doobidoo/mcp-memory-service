@@ -118,6 +118,47 @@ async def test_remote_scope_and_local_only(monkeypatch):
     assert handler.await_count == 3
 
 
+async def test_core_profile_evidence_write_and_context(monkeypatch):
+    """record_evidence is a write on the grouped tool, and explore's context
+    survives the union schema (#1580)."""
+    server = make_server(monkeypatch, "core")
+    handler = AsyncMock(return_value=[types.TextContent(type="text", text="ok")])
+    seen = []
+
+    def resolve(tool):
+        seen.append(tool)
+        return handler
+
+    monkeypatch.setattr("mcp_memory_service.tools.routing.resolve_handler", resolve)
+    schema = {t.name: t for t in await server.list_tools()}["memory_graph"].inputSchema
+    assert "record_evidence" in schema["properties"]["action"]["enum"]
+    # The union is built with setdefault, so a name an earlier target already
+    # had would be shadowed in discovery. This one is explore's own.
+    assert schema["properties"]["context"]["required"] == ["error_hash"]
+
+    evidence = {
+        "action": "record_evidence", "remedy_hash": "a", "error_hash": "b",
+        "observation_id": "o1", "outcome": "success",
+        "conditions": {"sqlite.extended_code": 5}, "evidence_ref": "logs/run-7",
+        "observed_at": "2026-12-21T02:00:00Z",
+    }
+    monkeypatch.setattr(server, "_caller_scope_str", lambda: "read")
+    with pytest.raises(PermissionError):
+        await server.call_tool("memory_graph", evidence)
+    handler.assert_not_awaited()
+
+    context = {"error_hash": "e", "facts": {"sqlite.extended_code": 517}}
+    await server.call_tool("memory_graph", {
+        "action": "explore", "query": "x", "context": context,
+    })
+    assert seen == ["memory_explore"]
+    handler.assert_awaited_once_with(server, {"query": "x", "context": context})
+
+    monkeypatch.setattr(server, "_caller_scope_str", lambda: "read write")
+    await server.call_tool("memory_graph", evidence)
+    assert seen == ["memory_explore", "memory_graph"]
+
+
 async def test_minimal_hidden_tools_keep_scope_and_validation(monkeypatch):
     server = make_server(monkeypatch, "minimal")
     assert not await server.tool_requires_write("memory_stats")
