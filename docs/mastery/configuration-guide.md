@@ -44,7 +44,7 @@ Search, list, update and delete keep their original arguments. Use
 | Goal | Full | Core | Effect |
 | --- | --- | --- | --- |
 | Remove duplicates only | `memory_cleanup` | `memory_maintain` / `cleanup` | Removes duplicates immediately, with no preview. |
-| Check for conflicts and stale records | `memory_quality` / `maintain` | Same | Defaults to a report. Setting `dry_run=false` can remove duplicates and resolve eligible conflicts. |
+| Check for conflicts and stale records | `memory_quality` / `maintain` | Same | Defaults to a report. Setting `dry_run=false` resolves eligible conflicts. |
 | Consolidate a time window | `memory_consolidate` / `run` | `memory_maintain` / `run` | Supply `time_horizon`. Use `recommend` first for advice. |
 | Replace specific memories | `memory_consolidate` / `merge` | `memory_maintain` / `merge` | Stores your `merged_content`, then deletes the supplied sources. Check the result for failed deletions. |
 | Extract new insights | `memory_distill` | `memory_maintain` / `distill` | Previews candidates by default. With `dry_run=false`, an LLM produces separate insights and the originals remain. |
