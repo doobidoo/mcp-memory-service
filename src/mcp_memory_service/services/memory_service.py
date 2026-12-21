@@ -466,6 +466,7 @@ class MemoryService:
         agent_id: Optional[str] = None,
         store: str = "default",
         restore_deleted: bool = False,
+        created_at: Optional[float] = None,
     ) -> Union[StoreMemorySingleSuccess, StoreMemoryChunkedSuccess, StoreMemoryFailure]:
         """
         Store a new memory with validation and content processing.
@@ -494,6 +495,10 @@ class MemoryService:
                 purges the tombstone and stamps the create as a deliberate re-create
                 (ADR-0012 v2 ``recreate_of``). Direct ``storage.store()`` callers are
                 untouched: they keep ``recreate=None``, today's behaviour.
+            created_at: #2312. Unix timestamp for a memory that carries an earlier
+                memory's date, such as a distill rewrite of a source note. Every chunk
+                of a split memory gets it. ``None`` (the default) means now.
+                ``updated_at`` is the time of the write either way.
 
         Returns:
             Dictionary with operation result
@@ -571,7 +576,8 @@ class MemoryService:
                         content_hash=chunk_hash,
                         tags=final_tags,
                         memory_type=memory_type,
-                        metadata=chunk_metadata
+                        metadata=chunk_metadata,
+                        created_at=created_at,
                     )
 
                     success, message = await self.storage.store(
@@ -629,7 +635,8 @@ class MemoryService:
                     content_hash=content_hash,
                     tags=final_tags,
                     memory_type=memory_type,
-                    metadata=final_metadata
+                    metadata=final_metadata,
+                    created_at=created_at,
                 )
 
                 success, message = await self.storage.store(
