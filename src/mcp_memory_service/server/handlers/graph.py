@@ -24,7 +24,7 @@ Provides graph database operations including:
 import json
 import logging
 import traceback
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from mcp import types
 from ...scoring import composite_score, score_components
@@ -41,6 +41,9 @@ from ...models.applicability import (
     validate_facts,
 )
 from ...config import SQLITE_VEC_PATH, STORAGE_BACKEND
+
+if TYPE_CHECKING:
+    from ...server_impl import MemoryServer
 
 logger = logging.getLogger(__name__)
 
@@ -874,7 +877,9 @@ def _refused(message: str) -> List[types.TextContent]:
     )]
 
 
-async def handle_record_evidence(server, arguments: dict) -> List[types.TextContent]:
+async def handle_record_evidence(
+    server: "MemoryServer", arguments: Dict[str, Any]
+) -> List[types.TextContent]:
     """Record on a ``fixes`` edge that its remedy was tried against its error.
 
     A write action. The edge has to be there already and run
@@ -937,33 +942,90 @@ _APPLICABILITY_ORDER = {MATCHES: 0, UNKNOWN: 1, MISMATCHES: 2}
 _NOT_READ = "applicability evidence is not read on this backend"
 
 
-async def _annotate_applicability(storage, graph, knowledge_map, context, store=None):
-    """Mark the returned chunks that are remedies of one error (#1580).
+async def _context_facts(storage, context, store) -> Tuple[str, Dict[str, str]]:
+    """Check ``context`` and return the error's hash with the caller's facts.
 
-    ``context`` names the error by content hash and gives the facts the
-    caller can see. A chunk that is a remedy of that error, by a ``fixes``
-    edge running chunk → error, gains an ``applicability`` field. Within an
-    entity, matching chunks come first and mismatching ones last. No chunk
-    is added or dropped, and with no facts the order is the retrieval order.
-
-    Returns the knowledge map and the ``context`` report.
+    The error has to be a memory this caller can read. The graph keeps no
+    store of its own, so without this a store-scoped caller could ask about
+    an edge that ends in another partition.
     """
     if not isinstance(context, dict):
         raise ApplicabilityError("context must be an object with error_hash")
     error_hash = context.get("error_hash")
     if not isinstance(error_hash, str) or not error_hash.strip():
         raise ApplicabilityError("context.error_hash is required")
-    error_hash = error_hash.strip()
     facts = validate_facts(context.get("facts", {}), what="context.facts")
-    # The error has to be a memory this caller can read. The graph keeps no
-    # store of its own, so without this a store-scoped caller could ask
-    # about an edge that ends in another partition.
     scoped = None if store == "all" else store
-    memory = await storage.get_by_hash(error_hash, store=scoped)
+    memory = await storage.get_by_hash(error_hash.strip(), store=scoped)
     if memory is None:
         raise ApplicabilityError("context.error_hash is not a memory in this store")
+    return error_hash.strip(), facts
 
-    report = {
+
+async def _remedy_verdict(
+    graph, chunk_hash: str, error_hash: str, facts: Dict[str, str]
+) -> Optional[Dict[str, Any]]:
+    """The applicability of one returned chunk as a remedy of the error.
+
+    None where the chunk is not a remedy of that error by a ``fixes`` edge
+    running chunk → error. On a backend that cannot read the record the
+    verdict is unknown, with a note saying so.
+    """
+    if isinstance(graph, GraphStorage):
+        edge = await graph.get_directed_edge(chunk_hash, error_hash, "fixes")
+        if edge is None:
+            return None
+        record = edge["metadata"].get(NAMESPACE)
+        return evaluate(record, facts, chunk_hash, error_hash)
+    if await graph.has_edge(chunk_hash, error_hash, "fixes"):
+        return {"verdict": UNKNOWN, "observations": [], "note": _NOT_READ}
+    return None
+
+
+async def _mark_remedies(
+    entity: Dict[str, Any],
+    graph,
+    error_hash: str,
+    facts: Dict[str, str],
+    report: Dict[str, Any],
+) -> None:
+    """Mark the remedies among one entity's chunks and count them.
+
+    Matching chunks come first and mismatching ones last; everything else
+    stays where retrieval put it.
+    """
+    order = []
+    for position, chunk in enumerate(entity["top_chunks"]):
+        chunk_hash = chunk.get("hash")
+        verdict = None
+        if chunk_hash and chunk_hash != error_hash:
+            verdict = await _remedy_verdict(graph, chunk_hash, error_hash, facts)
+        if verdict is None:
+            order.append((1, position, chunk))
+            continue
+        chunk["applicability"] = verdict
+        report["remedies"] += 1
+        report[verdict["verdict"]] += 1
+        order.append((_APPLICABILITY_ORDER[verdict["verdict"]], position, chunk))
+    entity["top_chunks"] = [
+        chunk for _, _, chunk in sorted(order, key=lambda item: item[:2])
+    ]
+
+
+async def _annotate_applicability(
+    storage, graph, knowledge_map: List[Dict[str, Any]], context, store=None
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Mark the returned chunks that are remedies of one error (#1580).
+
+    ``context`` names the error by content hash and gives the facts the
+    caller can see. A chunk that is a remedy of that error, by a ``fixes``
+    edge running chunk → error, gains an ``applicability`` field. No chunk
+    is added or dropped, and with no facts the order is the retrieval order.
+
+    Returns the knowledge map and the ``context`` report.
+    """
+    error_hash, facts = await _context_facts(storage, context, store)
+    report: Dict[str, Any] = {
         "error_hash": error_hash,
         "status": "evaluated" if facts else CONTEXT_MISSING,
         "remedies": 0,
@@ -978,32 +1040,7 @@ async def _annotate_applicability(storage, graph, knowledge_map, context, store=
         return knowledge_map, report
 
     for entity in knowledge_map:
-        order = []
-        for position, chunk in enumerate(entity["top_chunks"]):
-            chunk_hash = chunk.get("hash")
-            verdict = None
-            if chunk_hash and chunk_hash != error_hash:
-                if isinstance(graph, GraphStorage):
-                    edge = await graph.get_directed_edge(
-                        chunk_hash, error_hash, "fixes"
-                    )
-                    if edge is not None:
-                        record = edge["metadata"].get(NAMESPACE)
-                        verdict = evaluate(record, facts, chunk_hash, error_hash)
-                elif await graph.has_edge(chunk_hash, error_hash, "fixes"):
-                    verdict = {
-                        "verdict": UNKNOWN, "observations": [], "note": _NOT_READ,
-                    }
-            if verdict is None:
-                order.append((1, position, chunk))
-                continue
-            chunk["applicability"] = verdict
-            report["remedies"] += 1
-            report[verdict["verdict"]] += 1
-            order.append((_APPLICABILITY_ORDER[verdict["verdict"]], position, chunk))
-        entity["top_chunks"] = [
-            chunk for _, _, chunk in sorted(order, key=lambda item: item[:2])
-        ]
+        await _mark_remedies(entity, graph, error_hash, facts, report)
     return knowledge_map, report
 
 

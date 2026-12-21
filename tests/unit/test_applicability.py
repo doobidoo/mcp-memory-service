@@ -116,10 +116,39 @@ def test_a_record_under_other_conditions_is_not_a_failure():
     assert result["observations"] == []
 
 
+CODE_ONLY = {"sqlite.extended_code": "517"}
+
+
 def test_a_fact_the_caller_lacks_leaves_the_record_unevaluated():
-    result = evaluate(namespace((STALE, "success")), {"sqlite.extended_code": "517"})
+    result = evaluate(namespace((STALE, "success")), CODE_ONLY)
     assert result["verdict"] == UNKNOWN
     assert result["note"] == "a recorded condition is missing from the context"
+
+
+def test_a_report_under_fewer_facts_does_not_stand_for_a_narrower_context():
+    # A success recorded with only the code says nothing about a context
+    # that also names the phase: that attempt may have been in the other one.
+    result = evaluate(namespace((CODE_ONLY, "success")), STALE)
+    assert result == {
+        "verdict": UNKNOWN,
+        "observations": [],
+        "note": "no observation under these conditions",
+    }
+
+
+def test_a_broad_report_does_not_stand_against_one_under_the_callers_conditions():
+    # The reports under exactly these conditions are the ones that count,
+    # whichever way the broad one went.
+    assert evaluate(namespace((CODE_ONLY, "success"), (STALE, "failure")), STALE) == {
+        "verdict": MISMATCHES,
+        "observations": [{"id": "o2", "outcome": "failure"}],
+        "note": "recorded as failing under these conditions",
+    }
+    assert evaluate(namespace((CODE_ONLY, "failure"), (STALE, "success")), STALE) == {
+        "verdict": MATCHES,
+        "observations": [{"id": "o2", "outcome": "success"}],
+        "note": "",
+    }
 
 
 @pytest.mark.parametrize(
@@ -247,6 +276,35 @@ def test_the_same_report_is_the_same_content():
     assert report() == report(observed_at="2026-12-21T04:00:00+02:00")
     assert report() != report(observed_at="2026-12-21T02:00:01Z")
     assert report(environment=None)["environment"] == ""
+
+
+def test_two_attempts_in_one_second_are_two_reports():
+    # The time keeps them apart. With the fraction dropped, the second would
+    # read as the first sent again.
+    assert report(observed_at="2026-12-21T02:00:00.100Z")["observed_at"] == (
+        "2026-12-21T02:00:00.100000Z"
+    )
+    assert report(observed_at="2026-12-21T02:00:00.900Z") != report(
+        observed_at="2026-12-21T02:00:00.100Z"
+    )
+    assert report(observed_at="2026-12-21T04:00:00.100+02:00") == report(
+        observed_at="2026-12-21T02:00:00.100Z"
+    )
+
+
+@pytest.mark.parametrize(
+    "observed_at",
+    [
+        "2026-12-21T02:00:00.1000001Z",
+        "2026-12-21T02:00:00.1000000Z",
+        "2026-12-21T02:00:00,1000000Z",
+    ],
+)
+def test_a_time_finer_than_a_microsecond_is_refused(observed_at):
+    # datetime keeps microseconds. A seventh digit would be dropped on the
+    # way in, and two different times would be stored as one.
+    with pytest.raises(ApplicabilityError, match="six fractional digits"):
+        report(observed_at=observed_at)
 
 
 @pytest.mark.parametrize("outcome", OUTCOMES)

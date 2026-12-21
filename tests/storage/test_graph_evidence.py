@@ -114,6 +114,22 @@ async def test_the_same_report_again_writes_nothing(graph):
     assert await edge(graph) == before
 
 
+async def test_another_attempt_in_the_same_second_is_not_a_repeat(graph):
+    assert await graph.record_evidence(
+        REMEDY, ERROR, observation(observed_at="2026-12-21T02:00:00.100Z")
+    ) == "recorded"
+    before = await edge(graph)
+    with pytest.raises(ValueError, match="already recorded with different content"):
+        await graph.record_evidence(
+            REMEDY, ERROR, observation(observed_at="2026-12-21T02:00:00.900Z")
+        )
+    assert await edge(graph) == before
+    # The same instant in another spelling is still the same report.
+    assert await graph.record_evidence(
+        REMEDY, ERROR, observation(observed_at="2026-12-21T04:00:00.100000+02:00")
+    ) == "already recorded"
+
+
 async def test_a_second_observation_is_merged_by_id(graph):
     await graph.record_evidence(REMEDY, ERROR, observation("o1", "success", HELD))
     await graph.record_evidence(REMEDY, ERROR, observation("o2", "failure", STALE))

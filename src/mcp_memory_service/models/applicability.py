@@ -31,7 +31,7 @@ stays an attributed observation: storing it does not verify it.
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, FrozenSet, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 NAMESPACE = "applicability_v1"
 SCHEMA_VERSION = 1
@@ -57,6 +57,7 @@ CONTEXT_MISSING = "context missing"
 MAX_ID_LENGTH = 128
 MAX_TEXT_LENGTH = 1024
 _ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
+_FRACTION = re.compile(r"[.,](\d+)")
 
 
 class ApplicabilityError(ValueError):
@@ -103,6 +104,15 @@ def validate_facts(facts: Any, what: str = "facts") -> Dict[str, str]:
     return checked
 
 
+def _one_line(text: str, field: str) -> str:
+    """The text, if it is one line of bounded length."""
+    if len(text) > MAX_TEXT_LENGTH or "\n" in text or "\r" in text:
+        raise ApplicabilityError(
+            f"{field} must be one line of at most {MAX_TEXT_LENGTH} characters"
+        )
+    return text
+
+
 def _text(value: Any, field: str, *, required: bool) -> str:
     """A single line of bounded length, or an empty string when optional."""
     if value is None and not required:
@@ -114,11 +124,33 @@ def _text(value: Any, field: str, *, required: bool) -> str:
         return ""
     if not text:
         raise ApplicabilityError(f"{field} is required")
-    if len(text) > MAX_TEXT_LENGTH or "\n" in text or "\r" in text:
+    return _one_line(text, field)
+
+
+def _stored_time(observed_at: Any) -> str:
+    """An ISO 8601 time in its stored spelling: UTC, to the microsecond, ``Z``.
+
+    Two attempts in one second are two reports, so the fraction is part of
+    the content. ``datetime`` keeps microseconds and drops a seventh digit
+    on the way in, which would make two times one: such a time is refused.
+    """
+    if not isinstance(observed_at, str):
+        raise ApplicabilityError("observed_at must be an ISO 8601 time")
+    text = observed_at.strip()
+    fraction = _FRACTION.search(text)
+    if fraction is not None and len(fraction.group(1)) > 6:
         raise ApplicabilityError(
-            f"{field} must be one line of at most {MAX_TEXT_LENGTH} characters"
+            "observed_at may have at most six fractional digits; a report is "
+            "kept to the microsecond"
         )
-    return text
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ApplicabilityError("observed_at must be an ISO 8601 time") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    utc = parsed.astimezone(timezone.utc).isoformat()
+    return utc.replace("+00:00", "Z")
 
 
 def build_observation(
@@ -152,18 +184,7 @@ def build_observation(
         raise ApplicabilityError(
             "conditions must name at least one fact that was checked"
         )
-
-    if not isinstance(observed_at, str):
-        raise ApplicabilityError("observed_at must be an ISO 8601 time")
-    try:
-        text = observed_at.strip().replace("Z", "+00:00")
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        raise ApplicabilityError("observed_at must be an ISO 8601 time") from None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    utc = parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
-    stored_at = utc.replace("+00:00", "Z")
+    stored_at = _stored_time(observed_at)
 
     return {
         "id": observation_id,
@@ -210,6 +231,62 @@ def readable_namespace(
     return raw
 
 
+def _result(
+    verdict: str, observations: List[Dict[str, Any]], note: str
+) -> Dict[str, Any]:
+    return {"verdict": verdict, "observations": observations, "note": note}
+
+
+def _conditions_of(observation: Any) -> Optional[Dict[str, Any]]:
+    """The conditions a stored report names, or None where it names none."""
+    if not isinstance(observation, dict):
+        return None
+    conditions = observation.get("conditions")
+    if not isinstance(conditions, dict) or not conditions:
+        return None
+    return conditions
+
+
+def _reports_under(
+    observations: Dict[str, Any], facts: Dict[str, str]
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """The reports made under exactly ``facts``, in id order.
+
+    Also whether some report needs a fact the caller did not give, which is
+    the more useful note when nothing matches. A report under fewer facts
+    matches nothing here: that attempt may have been in a context the extra
+    fact would have told apart.
+    """
+    reports: List[Dict[str, Any]] = []
+    needs_a_fact = False
+    for observation_id in sorted(observations):
+        conditions = _conditions_of(observations[observation_id])
+        if conditions is None:
+            continue
+        if conditions == facts:
+            reports.append({
+                "id": observation_id,
+                "outcome": observations[observation_id].get("outcome"),
+            })
+        elif set(conditions) - set(facts):
+            needs_a_fact = True
+    return reports, needs_a_fact
+
+
+def _verdict(reports: List[Dict[str, Any]]) -> Tuple[str, List[Dict[str, Any]], str]:
+    """The verdict for the reports made under one set of conditions.
+
+    With the reports it rests on and the note. Unknown rests on none: no
+    observation is offered as a success.
+    """
+    outcomes = [report["outcome"] for report in reports]
+    if any(outcome in ("success", "partial") for outcome in outcomes):
+        return MATCHES, reports, "outcomes conflict" if "failure" in outcomes else ""
+    if "failure" in outcomes:
+        return MISMATCHES, reports, "recorded as failing under these conditions"
+    return UNKNOWN, [], "recorded only as uncertain or not attempted"
+
+
 def evaluate(
     raw: Any,
     facts: Dict[str, str],
@@ -219,61 +296,31 @@ def evaluate(
     """Three-state verdict for one edge's record against a caller's facts.
 
     ``matches``: a success or a partial success was recorded under exactly
-    these conditions. ``mismatches``: every report under these conditions
-    that has a result failed. ``unknown``: anything else, which covers no
-    facts, no record, a record this version cannot read or that names
-    another pair, and records that were only made under other conditions,
-    that need a fact the caller did not give, or that have no result.
+    these conditions, the same facts with the same values. ``mismatches``:
+    every report under these conditions that has a result failed.
+    ``unknown``: anything else, which covers no facts, no record, a record
+    this version cannot read or that names another pair, and records made
+    under other conditions. A report under fewer facts is one of those: a
+    success with only the code recorded does not hold for a context that
+    also names the phase.
 
     Returns ``{"verdict", "observations": [{"id", "outcome"}], "note"}``.
     """
-    def result(verdict: str, observations: List[Dict[str, Any]], note: str):
-        return {"verdict": verdict, "observations": observations, "note": note}
-
-    empty: List[Dict[str, Any]] = []
     if not facts:
-        return result(UNKNOWN, empty, CONTEXT_MISSING)
-
+        return _result(UNKNOWN, [], CONTEXT_MISSING)
     namespace = readable_namespace(raw, remedy_hash, error_hash)
     if namespace is None:
-        return result(UNKNOWN, empty, "no readable record")
+        return _result(UNKNOWN, [], "no readable record")
     observations = namespace["observations"]
     if not observations:
-        return result(UNKNOWN, empty, "no observation recorded")
+        return _result(UNKNOWN, [], "no observation recorded")
 
-    matching: List[Dict[str, Any]] = []
-    lacks_a_fact = False
-    for observation_id in sorted(observations):
-        observation = observations[observation_id]
-        if not isinstance(observation, dict):
-            continue
-        conditions = observation.get("conditions")
-        if not isinstance(conditions, dict) or not conditions:
-            continue
-        if any(name not in facts for name in conditions):
-            lacks_a_fact = True
-            continue
-        if all(facts[name] == conditions[name] for name in conditions):
-            matching.append(
-                {"id": observation_id, "outcome": observation.get("outcome")}
-            )
-
-    if not matching:
+    reports, needs_a_fact = _reports_under(observations, facts)
+    if not reports:
         note = (
             "a recorded condition is missing from the context"
-            if lacks_a_fact
+            if needs_a_fact
             else "no observation under these conditions"
         )
-        return result(UNKNOWN, empty, note)
-
-    succeeded = [o for o in matching if o["outcome"] in ("success", "partial")]
-    failed = [o for o in matching if o["outcome"] == "failure"]
-    if succeeded and failed:
-        return result(MATCHES, matching, "outcomes conflict")
-    if succeeded:
-        return result(MATCHES, matching, "")
-    if failed:
-        return result(
-            MISMATCHES, matching, "recorded as failing under these conditions"
-        )
-    return result(UNKNOWN, empty, "recorded only as uncertain or not attempted")
+        return _result(UNKNOWN, [], note)
+    return _result(*_verdict(reports))

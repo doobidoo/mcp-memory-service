@@ -289,6 +289,15 @@ async def test_the_same_id_with_different_content_is_refused(case):
     assert [observation["outcome"] for observation in stored.values()] == ["success"]
 
 
+async def test_another_attempt_in_the_same_second_is_not_a_repeat(case):
+    first = record(case, "success", HELD, "o1", observed_at="2026-12-21T02:00:00.100Z")
+    assert (await record_graph(case, first))["status"] == "recorded"
+    later = record(case, "success", HELD, "o1", observed_at="2026-12-21T02:00:00.900Z")
+    refused = await record_graph(case, later)
+    assert refused["success"] is False
+    assert "already recorded with different content" in refused["error"]
+
+
 async def test_explore_without_context_is_unchanged(case):
     await seeded(case)
     response = await explore(case)
@@ -361,6 +370,31 @@ async def test_each_context_names_the_observation_it_rests_on(case):
     assert under_stale["reread"]["observations"] == [
         {"id": "stale-reread", "outcome": "success"}
     ]
+
+
+async def test_a_report_under_fewer_facts_does_not_move_a_remedy(case):
+    # A success on record with only the code, and a failure under the code
+    # and the phase the caller sees: the failure is what the view answers.
+    for arguments in (
+        record(case, "success", {"sqlite.extended_code": 517}, "code-only"),
+        record(case, "failure", STALE, "stale-wait"),
+        record(case, "success", STALE, "stale-reread", remedy="reread"),
+    ):
+        assert (await record_graph(case, arguments))["status"] == "recorded"
+
+    response = await explore(case, context=context(case, STALE))
+    assert order(case, response) == ["reread", "note", "wait"]
+    assert marked(case, response)["wait"] == {
+        "verdict": "mismatches",
+        "observations": [{"id": "stale-wait", "outcome": "failure"}],
+        "note": "recorded as failing under these conditions",
+    }
+    # The broad report stays on the edge, and a context that names only the
+    # code is the one it answers.
+    only_code = marked(
+        case, await explore(case, context=context(case, {"sqlite.extended_code": 517}))
+    )
+    assert only_code["wait"]["verdict"] == "matches"
 
 
 async def test_the_bare_error_message_is_context_missing(case):

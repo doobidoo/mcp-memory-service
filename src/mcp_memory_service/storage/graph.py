@@ -121,6 +121,103 @@ def _stored_applicability(metadata_json):
     return namespace if isinstance(namespace, dict) else None
 
 
+def _forward_metadata_json(
+    cursor: sqlite3.Cursor,
+    source_hash: str,
+    target_hash: str,
+    metadata: Optional[Dict[str, Any]],
+) -> str:
+    """The metadata the forward row of an edge is written with.
+
+    INSERT OR REPLACE drops the stored metadata with the row. Applicability
+    observations belong to the edge, not to the inference run, so a caller
+    that brings none of its own keeps the ones already there (#1580).
+    """
+    kept = None
+    if not metadata or NAMESPACE not in metadata:
+        cursor.execute(
+            "SELECT metadata FROM memory_graph "
+            "WHERE source_hash = ? AND target_hash = ?",
+            (source_hash, target_hash),
+        )
+        row = cursor.fetchone()
+        kept = _stored_applicability(row["metadata"] if row else None)
+    forward = dict(metadata or {})
+    if kept is not None:
+        forward[NAMESPACE] = kept
+    return json.dumps(forward)
+
+
+def _edge_metadata(metadata_json: Optional[str]) -> Dict[str, Any]:
+    """An edge's metadata as a dict. A column that is not a JSON object
+    reads as empty, as an edge without metadata would."""
+    try:
+        metadata = json.loads(metadata_json) if metadata_json else {}
+    except ValueError:
+        metadata = {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _namespace_to_extend(
+    metadata: Dict[str, Any], source_hash: str, target_hash: str
+) -> Dict[str, Any]:
+    """The edge's applicability namespace that a new observation goes into.
+
+    A record this version cannot read stays as it is and is not extended.
+    """
+    existing = metadata.get(NAMESPACE)
+    if existing is None:
+        return new_namespace(source_hash, target_hash)
+    namespace = readable_namespace(existing, source_hash, target_hash)
+    if namespace is None:
+        raise ValueError(
+            "the edge carries an applicability record this version cannot extend"
+        )
+    return namespace
+
+
+def _check_observation_id(
+    namespace: Dict[str, Any], observation: Dict[str, Any]
+) -> None:
+    """Refuse an id that is already recorded with different content."""
+    previous = namespace["observations"].get(observation["id"])
+    if previous is not None and previous != observation:
+        raise ValueError(
+            f"observation '{observation['id']}' is already recorded "
+            "with different content"
+        )
+
+
+def _fixes_edge_row(
+    cursor: sqlite3.Cursor, source_hash: str, target_hash: str
+) -> sqlite3.Row:
+    """The row of the ``fixes`` edge source → target, or ValueError.
+
+    An edge that runs the other way is a different claim, and the error
+    says so.
+    """
+    cursor.execute(
+        """SELECT metadata, relationship_type FROM memory_graph
+           WHERE source_hash = ? AND target_hash = ?""",
+        (source_hash, target_hash),
+    )
+    row = cursor.fetchone()
+    if row is not None and row["relationship_type"] == "fixes":
+        return row
+    cursor.execute(
+        """SELECT relationship_type FROM memory_graph
+           WHERE source_hash = ? AND target_hash = ?""",
+        (target_hash, source_hash),
+    )
+    reverse = cursor.fetchone()
+    if reverse is not None and reverse["relationship_type"] == "fixes":
+        raise ValueError(
+            "no fixes edge runs from the remedy to the error; one runs "
+            "the other way, which is a different claim"
+        )
+    raise ValueError("no fixes edge runs from the remedy to the error")
+
+
 # SQL query templates for graph traversal
 # These templates use .format() for safe variable substitution (not user input)
 _QUERY_TEMPLATE_FIND_CONNECTED = """
@@ -379,25 +476,12 @@ class GraphStorage:
             async with self._lock:  # Use instance lock for thread safety
                 cursor = conn.cursor()
                 try:
-                    forward_json = metadata_json
-                    # INSERT OR REPLACE drops the stored metadata with the row.
-                    # Applicability observations belong to the edge, not to
-                    # the inference run, so a caller that brings none of its
-                    # own keeps the ones already there (#1580). Only the
-                    # forward row: the namespace carries ordered hashes, and
+                    # Only the forward row keeps the stored applicability
+                    # observations: the namespace holds ordered hashes, and
                     # the reverse row of a symmetric type points the other way.
-                    if not metadata or NAMESPACE not in metadata:
-                        cursor.execute(
-                            "SELECT metadata FROM memory_graph "
-                            "WHERE source_hash = ? AND target_hash = ?",
-                            (source_hash, target_hash),
-                        )
-                        row = cursor.fetchone()
-                        kept = _stored_applicability(row["metadata"] if row else None)
-                        if kept is not None:
-                            forward_json = json.dumps(
-                                {**(metadata or {}), NAMESPACE: kept}
-                            )
+                    forward_json = _forward_metadata_json(
+                        cursor, source_hash, target_hash, metadata
+                    )
 
                     # Always store the forward edge (source → target)
                     cursor.execute("""
@@ -467,54 +551,15 @@ class GraphStorage:
                 # a second process cannot record the same id in between.
                 if began:
                     cursor.execute("BEGIN IMMEDIATE")
-                cursor.execute(
-                    """SELECT metadata, relationship_type FROM memory_graph
-                       WHERE source_hash = ? AND target_hash = ?""",
-                    (source_hash, target_hash),
-                )
-                row = cursor.fetchone()
-                if row is None or row["relationship_type"] != "fixes":
-                    cursor.execute(
-                        """SELECT relationship_type FROM memory_graph
-                           WHERE source_hash = ? AND target_hash = ?""",
-                        (target_hash, source_hash),
-                    )
-                    reverse = cursor.fetchone()
-                    if reverse is not None and reverse["relationship_type"] == "fixes":
-                        raise ValueError(
-                            "no fixes edge runs from the remedy to the error; one runs "
-                            "the other way, which is a different claim"
-                        )
-                    raise ValueError("no fixes edge runs from the remedy to the error")
-
-                try:
-                    metadata = json.loads(row["metadata"]) if row["metadata"] else {}
-                except ValueError:
-                    metadata = {}
-                if not isinstance(metadata, dict):
-                    metadata = {}
-                existing = metadata.get(NAMESPACE)
-                if existing is None:
-                    namespace = new_namespace(source_hash, target_hash)
-                else:
-                    namespace = readable_namespace(existing, source_hash, target_hash)
-                    if namespace is None:
-                        raise ValueError(
-                            "the edge carries an applicability record this version "
-                            "cannot extend"
-                        )
-
+                row = _fixes_edge_row(cursor, source_hash, target_hash)
+                metadata = _edge_metadata(row["metadata"])
+                namespace = _namespace_to_extend(metadata, source_hash, target_hash)
                 observation_id = observation["id"]
-                previous = namespace["observations"].get(observation_id)
-                if previous is not None:
-                    if previous == observation:
-                        if began:
-                            conn.rollback()
-                        return "already recorded"
-                    raise ValueError(
-                        f"observation '{observation_id}' is already recorded "
-                        "with different content"
-                    )
+                if namespace["observations"].get(observation_id) == observation:
+                    if began:
+                        conn.rollback()
+                    return "already recorded"
+                _check_observation_id(namespace, observation)
 
                 namespace["observations"][observation_id] = observation
                 metadata[NAMESPACE] = namespace
