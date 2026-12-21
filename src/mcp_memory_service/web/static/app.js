@@ -9425,7 +9425,12 @@ class MemoryDashboard {
      * Escape, outside the field, clears the graph focus as before.
      */
     _handleGraphSearchKeydown(event, state) {
-        if (event.isComposing || event.keyCode === 229) return; // IME candidate selection
+        if (event.isComposing || event.keyCode === 229) {
+            // The key belongs to the IME. An Escape that cancels a composition
+            // must not reach the graph-focus and fullscreen handlers either.
+            if (event.key === 'Escape') event.stopPropagation();
+            return;
+        }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             if (!state.hits.length && state.input.value.trim()) this._updateGraphSearch(state);
             if (!state.hits.length) return;
@@ -9478,12 +9483,14 @@ class MemoryDashboard {
         const slot = isFullscreen ? '_fs' : '_main';
         const graph3d = this['graph3d' + slot];
         if (graph3d && typeof graph3d.cameraPosition === 'function') {
-            const rotateState = this['graph3dRotate' + slot];
-            if (rotateState && rotateState.active) {
-                rotateState.active = false;
-                this.graphRotationPaused = true;
-                this._updateRotateButton();
-            }
+            // One flag and one label cover both views, so pause both: the inline
+            // graph keeps running behind the fullscreen one.
+            ['_main', '_fs'].forEach(name => {
+                const rotateState = this['graph3dRotate' + name];
+                if (rotateState) rotateState.active = false;
+            });
+            this.graphRotationPaused = true;
+            this._updateRotateButton();
             const x = Number(node.x) || 0;
             const y = Number(node.y) || 0;
             const z = Number(node.z) || 0;

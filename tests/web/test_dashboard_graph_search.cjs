@@ -439,6 +439,42 @@ test('Escape in the fullscreen field does not reach the fullscreen exit handler'
     assert.equal(legend, 1);
 });
 
+test('Escape that cancels an IME composition stays in the field and leaves the search alone', () => {
+    const { app, doc, fields } = dashboard();
+    app.graph3d_main = fake3D(nodes());
+    let reached = 0;
+    doc.addEventListener('keydown', () => { reached += 1; });
+    const { input, list } = fields.main;
+    type(doc, input, 'kube');
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+        const evt = dispatch(doc, input, 'keydown', event('Escape', composing));
+        assert.equal(reached, 0, 'the focus-mode and fullscreen handlers must not see it');
+        assert.equal(evt.defaultPrevented, false, 'the IME still handles the key');
+        assert.equal(input.value, 'kube');
+        assert.equal(list.hidden, false);
+    }
+});
+
+test('3D: a fullscreen pick also pauses the inline graph, which shares the Pause/Play label', () => {
+    const { app, doc, fields } = dashboard();
+    app.graph3d_main = fake3D(nodes());
+    app.graph3d_fs = fake3D(nodes());
+    app.graph3dRotate_main = { active: true, alive: true };
+    app.graph3dRotate_fs = { active: true, alive: true };
+    type(doc, fields.fs.input, 'kubernetes');
+    dispatch(doc, fields.fs.input, 'keydown', event('Enter'));
+    assert.equal(app.graphRotationPaused, true);
+    assert.equal(app.graph3dRotate_fs.active, false);
+    assert.equal(app.graph3dRotate_main.active, false);
+    // Dragging the fullscreen graph sets the shared flag but leaves the inline
+    // one turning; a pick there must still stop it.
+    app.graph3dRotate_main.active = true;
+    type(doc, fields.main.input, 'kubernetes');
+    dispatch(doc, fields.main.input, 'keydown', event('Enter'));
+    assert.equal(app.graphRotationPaused, true);
+    assert.equal(app.graph3dRotate_main.active, false);
+});
+
 test('3D: picking a hit pauses rotation and flies the camera to look at the node', () => {
     const { app, context, doc, fields } = dashboard();
     const drawn = nodes();
