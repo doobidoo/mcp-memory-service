@@ -175,6 +175,37 @@ have nothing to work with, and the fix is one of:
 Graph storage exists for the `sqlite_vec`, `hybrid` and `milvus` backends. Cloudflare has
 none, so these tools are unavailable there.
 
+### Telling a candidate remedy from one that worked under your conditions
+
+A `fixes` edge says that one memory remedies another. It does not say under which
+conditions that held. `memory_graph` with `record_evidence` stores an outcome against an
+edge that is already there, and `memory_explore` with `context` marks the remedies it
+returns:
+
+```json
+{"action": "record_evidence", "remedy_hash": "<remedy hash>", "error_hash": "<error hash>",
+ "observation_id": "run-7-attempt-1", "outcome": "failure",
+ "conditions": {"sqlite.extended_code": 517, "sqlite.transaction_phase": "stale_read_snapshot"},
+ "evidence_ref": "logs/run-7.txt", "observed_at": "2026-12-21T02:00:00Z"}
+```
+
+```json
+{"query": "database is locked",
+ "context": {"error_hash": "<error hash>",
+             "facts": {"sqlite.extended_code": 517, "sqlite.transaction_phase": "stale_read_snapshot"}}}
+```
+
+Each returned chunk that is a remedy of that error gains `applicability`: `matches` when a
+success was recorded under exactly your conditions, `mismatches` when everything recorded
+under them failed, `unknown` otherwise. Within an entity, matching chunks come first and
+mismatching ones last. Nothing is added or removed, and with no facts the report says
+`context missing` and nothing is ordered. Fact names and values come from a fixed
+vocabulary, listed in the tool description.
+
+`record_evidence` needs write scope and the `sqlite_vec` or `hybrid` backend. On `milvus`
+it is refused, and applicability reads as `unknown`. Typed edges are off by default
+(`MCP_TYPED_EDGES_ENABLED`), so a default store has no `fixes` edges to attach evidence to.
+
 ### The scan limit will surprise you on a large store
 
 `maintain` scans at most `MCP_MAINTAIN_SCAN_LIMIT` memories per run, **default 2000**, and

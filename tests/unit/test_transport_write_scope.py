@@ -51,6 +51,18 @@ TOOL_ARGS = {
     "memory_delete": {"content_hash": "h"},
     "memory_search": {"query": "x"},
 }
+# A valid record_evidence call: record_evidence stores an observation on an
+# edge (#1580), so it belongs with the writes.
+RECORD_EVIDENCE_ARGS = {
+    "action": "record_evidence",
+    "remedy_hash": "deadbeef" * 8,
+    "error_hash": "cafebabe" * 8,
+    "observation_id": "run-7-attempt-1",
+    "outcome": "success",
+    "conditions": {"sqlite.extended_code": 5},
+    "evidence_ref": "logs/run-7.txt",
+    "observed_at": "2026-12-21T02:00:00Z",
+}
 
 
 @pytest.fixture
@@ -149,6 +161,16 @@ class TestToolCallScope:
         try:
             result = await server.call_tool("memory_graph", TOOL_ARGS["memory_graph"])
             assert result[0].text == "handled"
+        finally:
+            request_ctx.reset(token)
+
+    @pytest.mark.asyncio
+    async def test_read_token_cannot_record_graph_evidence(self, server):
+        token = _as_caller("read")
+        try:
+            with pytest.raises(PermissionError, match="insufficient_scope"):
+                await server.call_tool("memory_graph", RECORD_EVIDENCE_ARGS)
+            assert server.handled == [], "the handler must not run"
         finally:
             request_ctx.reset(token)
 
