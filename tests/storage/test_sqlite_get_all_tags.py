@@ -105,3 +105,47 @@ async def test_resources_list_offers_one_resource_per_tag(storage):
     uris = {str(resource.uri) for resource in result.resources}
 
     assert {"memory://tag/python", "memory://tag/reference"} <= uris
+
+
+async def _list_resource_uris(server: MemoryServer) -> set:
+    handler = server.server.request_handlers[types.ListResourcesRequest]
+    result = (await handler(types.ListResourcesRequest(method="resources/list"))).root
+    return {str(resource.uri) for resource in result.resources}
+
+
+@pytest.mark.asyncio
+async def test_resources_list_hides_tags_from_a_store_restricted_token(
+    storage, monkeypatch
+):
+    # Tags span every store, and resources/read already refuses a token that
+    # can only read one store, so resources/list must not show it tag names
+    # from other stores either.
+    await _store(storage, "a memory in the work store", ["work-secret"], store="work")
+    server = _server_on(storage)
+
+    monkeypatch.setattr(server, "_caller_scope_str", lambda: "read:default")
+    uris = await _list_resource_uris(server)
+    assert "memory://tags" in uris
+    assert not any(uri.startswith("memory://tag/") for uri in uris)
+
+    monkeypatch.setattr(server, "_caller_scope_str", lambda: "read")
+    assert "memory://tag/work-secret" in await _list_resource_uris(server)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["a%2fb", "50%", "c++ notes"])
+async def test_listed_tag_resource_reads_back_its_own_memories(storage, tag):
+    # resources/read unquotes the tag in memory://tag/<tag>, so resources/list
+    # has to quote it, or "a%2fb" would read back as "a/b". The other two tags
+    # check that quoting keeps "%", "+" and spaces intact.
+    await _store(storage, "the memory under the odd tag", [tag])
+    await _store(storage, "a memory under a look-alike tag", ["a/b"])
+    server = _server_on(storage)
+
+    uris = await _list_resource_uris(server)
+    look_alike = {"memory://tag/a/b", "memory://tag/a%2Fb"}
+    [uri] = [u for u in uris if u.startswith("memory://tag/") and u not in look_alike]
+    body = json.loads(await _read_resource(server, uri))
+
+    assert body["tag"] == tag
+    assert [m["content"] for m in body["memories"]] == ["the memory under the odd tag"]
