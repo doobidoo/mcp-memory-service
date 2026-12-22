@@ -1,5 +1,7 @@
 """The character chunker must not drop a short final piece (#2319)."""
 
+from pathlib import Path
+
 import pytest
 
 from mcp_memory_service.ingestion.chunker import ChunkingStrategy, TextChunker
@@ -23,8 +25,11 @@ from mcp_memory_service.ingestion.json_loader import JSONLoader
     ],
 )
 async def test_loader_keeps_every_value_without_overlap(
-    tmp_path, loader_class, filename, content
-):
+    tmp_path: Path,
+    loader_class: type[CSVLoader] | type[JSONLoader],
+    filename: str,
+    content: str,
+) -> None:
     path = tmp_path / filename
     path.write_text(content)
 
@@ -37,7 +42,7 @@ async def test_loader_keeps_every_value_without_overlap(
 
 
 @pytest.mark.parametrize("overlap", [0, 3])
-def test_short_tail_is_kept(overlap):
+def test_short_tail_is_kept(overlap: int) -> None:
     strategy = ChunkingStrategy(chunk_size=20, min_chunk_size=10, chunk_overlap=overlap)
     text = "a" * 20 + " tail"
 
@@ -47,7 +52,7 @@ def test_short_tail_is_kept(overlap):
 
 
 @pytest.mark.parametrize("overlap", [0, 19])
-def test_short_tail_after_blank_run_is_kept(overlap):
+def test_short_tail_after_blank_run_is_kept(overlap: int) -> None:
     strategy = ChunkingStrategy(chunk_size=20, min_chunk_size=10, chunk_overlap=overlap)
     text = "a" * 20 + " " * 200 + "tail"
 
