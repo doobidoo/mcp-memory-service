@@ -51,10 +51,16 @@ async def _store(storage, content: str, tags, store: str = "default") -> str:
 
 
 def _delete_events(storage):
-    """content_hash -> payload of every delete event in the log."""
+    """content_hash -> payload of every delete event in the log.
+
+    Fails if a hash has more than one delete event, so every caller also checks
+    that a delete is logged exactly once.
+    """
     rows = storage.conn.execute(
         "SELECT content_hash, payload FROM sync_events WHERE op = 'delete'"
     ).fetchall()
+    hashes = [row[0] for row in rows]
+    assert len(hashes) == len(set(hashes)), f"duplicate delete events: {hashes}"
     return {row[0]: json.loads(row[1]) for row in rows}
 
 
@@ -73,9 +79,15 @@ def _events_since(storage, since_seq: int):
     ).fetchall()
     events = [
         {
-            "event_id": r[1], "op": r[2], "content_hash": r[3], "agent_id": r[4],
-            "hlc_physical": r[5], "hlc_logical": r[6], "embedding_model": r[7],
-            "embedding_dim": r[8], "payload": json.loads(r[9]),
+            "event_id": r[1],
+            "op": r[2],
+            "content_hash": r[3],
+            "agent_id": r[4],
+            "hlc_physical": r[5],
+            "hlc_logical": r[6],
+            "embedding_model": r[7],
+            "embedding_dim": r[8],
+            "payload": json.loads(r[9]),
         }
         for r in rows
     ]
@@ -148,9 +160,12 @@ async def test_delete_event_outlives_purge(storage):
     await storage.delete_by_tags(["temp"])
     await storage.purge_deleted(older_than_days=0)
 
-    assert storage.conn.execute(
-        "SELECT COUNT(*) FROM memories WHERE content_hash = ?", (gone,)
-    ).fetchone()[0] == 0
+    assert (
+        storage.conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE content_hash = ?", (gone,)
+        ).fetchone()[0]
+        == 0
+    )
     assert list(_delete_events(storage)) == [gone]
 
 
