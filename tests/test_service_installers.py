@@ -48,6 +48,7 @@ def test_project_root_is_repo_root():
 def test_macos_plist_points_into_checkout(tmp_path, monkeypatch):
     """The generated LaunchAgent plist is valid and uses the repo as its root."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.syspath_prepend(str(ROOT / "scripts" / "service"))
     module = _load(
         ROOT / "scripts" / "installation" / "install_macos_service.py", "install_macos_service"
