@@ -6,8 +6,10 @@ alone, and a later inference run through store_association keeps what is
 there.
 """
 
+import asyncio
 import json
 import os
+import threading
 
 import pytest
 
@@ -16,6 +18,7 @@ from mcp_memory_service.models.applicability import (
     build_observation,
     new_namespace,
 )
+from mcp_memory_service.storage import graph as graph_module
 from mcp_memory_service.storage.graph import GraphStorage
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 
@@ -217,6 +220,100 @@ async def test_the_reverse_row_of_a_symmetric_edge_does_not_inherit_them(temp_db
         assert NAMESPACE not in reverse["metadata"]
     finally:
         await close(graph, storage)
+
+
+async def test_the_reverse_row_keeps_the_observations_that_name_it(temp_db_path):
+    # Re-inference may pass the pair the other way for a type that is stored
+    # both ways. The row it replaces then, remedy → error, is the row the
+    # observations name; the row that points the other way is not.
+    graph, storage = await make_graph(temp_db_path, (REMEDY, ERROR, "fixes"))
+    try:
+        await graph.record_evidence(REMEDY, ERROR, observation())
+        assert await graph.store_association(ERROR, REMEDY, 0.7, ["semantic"], INFERRED)
+        replaced = await edge(graph, relationship_type="related")
+        assert observations(replaced) == {"o1": observation()}
+        other_way = await edge(graph, ERROR, REMEDY, "related")
+        assert NAMESPACE not in other_way["metadata"]
+        # When inference draws the fixes edge again, the observation counts.
+        assert await graph.store_association(
+            REMEDY, ERROR, 0.8, ["semantic"], INFERRED, relationship_type="fixes"
+        )
+        assert observations(await edge(graph)) == {"o1": observation()}
+    finally:
+        await close(graph, storage)
+
+
+async def test_another_type_on_the_row_lends_the_observations_to_no_claim(
+    temp_db_path,
+):
+    # A later run may label the pair otherwise. The observations name the
+    # claim that remedy fixes error: they stay on the row, are read by no
+    # other claim, and count again when the row is fixes once more.
+    graph, storage = await make_graph(temp_db_path, (REMEDY, ERROR, "fixes"))
+    try:
+        await graph.record_evidence(REMEDY, ERROR, observation())
+        assert await graph.store_association(
+            REMEDY, ERROR, 0.7, ["semantic"], INFERRED, relationship_type="causes"
+        )
+        assert observations(await edge(graph, relationship_type="causes")) == {
+            "o1": observation(),
+        }
+        assert await edge(graph) is None
+        with pytest.raises(ValueError, match="no fixes edge runs"):
+            await graph.record_evidence(REMEDY, ERROR, observation("o2"))
+        assert await graph.store_association(
+            REMEDY, ERROR, 0.8, ["semantic"], INFERRED, relationship_type="fixes"
+        )
+        assert observations(await edge(graph)) == {"o1": observation()}
+    finally:
+        await close(graph, storage)
+
+
+async def test_a_record_made_between_the_read_and_the_replace_is_kept(
+    graph, monkeypatch
+):
+    # Two storages on one file, as two processes would be: the lock of the
+    # first does not reach the second.
+    other = GraphStorage(graph.db_path)
+    await other._get_connection()
+    started = threading.Event()
+    outcome = {}
+
+    def record_meanwhile():
+        started.set()
+        try:
+            outcome["status"] = asyncio.run(
+                other.record_evidence(REMEDY, ERROR, observation("o2"))
+            )
+        except Exception as exc:
+            outcome["error"] = exc
+
+    read = graph_module._stored_applicability
+    writer = []
+
+    def read_then_pause(metadata_json):
+        # store_association has read the row and has not replaced it yet.
+        if not writer:
+            writer.append(threading.Thread(target=record_meanwhile))
+            writer[0].start()
+            assert started.wait(5)
+            writer[0].join(0.5)
+            # Still waiting: the row was read under the write lock.
+            assert writer[0].is_alive()
+        return read(metadata_json)
+
+    try:
+        monkeypatch.setattr(graph_module, "_stored_applicability", read_then_pause)
+        await graph.record_evidence(REMEDY, ERROR, observation())
+        assert await graph.store_association(
+            REMEDY, ERROR, 0.9, ["semantic"], INFERRED, relationship_type="fixes"
+        )
+        writer[0].join(10)
+        assert "error" not in outcome, outcome
+        assert outcome["status"] == "recorded"
+        assert sorted(observations(await edge(graph))) == ["o1", "o2"]
+    finally:
+        await other.close()
 
 
 async def test_a_record_of_another_version_is_left_as_it_is(temp_db_path):

@@ -105,7 +105,7 @@ def _compare_entity_names(left, right):
     return (left > right) - (left < right)
 
 
-def _stored_applicability(metadata_json):
+def _stored_applicability(metadata_json: Optional[str]) -> Optional[Dict[str, Any]]:
     """The applicability namespace of a stored metadata column, or None.
 
     Carried as it is, whatever its version: a record this version cannot
@@ -121,19 +121,27 @@ def _stored_applicability(metadata_json):
     return namespace if isinstance(namespace, dict) else None
 
 
-def _forward_metadata_json(
+def _replaced_metadata_json(
     cursor: sqlite3.Cursor,
     source_hash: str,
     target_hash: str,
     metadata: Optional[Dict[str, Any]],
 ) -> str:
-    """The metadata the forward row of an edge is written with.
+    """The metadata a row of an edge is replaced with.
 
     INSERT OR REPLACE drops the stored metadata with the row. Applicability
-    observations belong to the edge, not to the inference run, so a caller
-    that brings none of its own keeps the ones already there (#1580).
+    observations belong to the row, not to the inference run, and not to
+    the type the row carries now: they are read from a ``fixes`` row only,
+    so they wait on the row while it is something else and count again
+    when it is ``fixes`` once more (#1580). The row is asked for its own;
+    the reverse row of a symmetric type does not get the forward row's. A
+    caller that brings a namespace of its own is not overruled.
+
+    Call it in a write transaction, between BEGIN IMMEDIATE and the
+    REPLACE: the row is read here and replaced by the caller, and a record
+    another process writes in between would be lost.
     """
-    kept = None
+    written = dict(metadata or {})
     if not metadata or NAMESPACE not in metadata:
         cursor.execute(
             "SELECT metadata FROM memory_graph "
@@ -142,10 +150,69 @@ def _forward_metadata_json(
         )
         row = cursor.fetchone()
         kept = _stored_applicability(row["metadata"] if row else None)
-    forward = dict(metadata or {})
-    if kept is not None:
-        forward[NAMESPACE] = kept
-    return json.dumps(forward)
+        if kept is not None:
+            written[NAMESPACE] = kept
+    return json.dumps(written)
+
+
+def _replace_edge_rows(
+    conn: sqlite3.Connection,
+    source_hash: str,
+    target_hash: str,
+    similarity: float,
+    connection_types_json: str,
+    metadata: Optional[Dict[str, Any]],
+    created_at: float,
+    relationship_type: str,
+) -> None:
+    """Replace the row of an edge and, for a symmetric type, its reverse row.
+
+    Both are read and replaced under one BEGIN IMMEDIATE. record_evidence
+    writes the same column from another process; the lock of this instance
+    does not reach it, and without the file's lock its commit could fall
+    between the read here and the REPLACE, and be replaced.
+    """
+    cursor = conn.cursor()
+    # A transaction this call opened itself is its own to roll back.
+    began = not conn.in_transaction
+    try:
+        if began:
+            cursor.execute("BEGIN IMMEDIATE")
+        forward_json = _replaced_metadata_json(
+            cursor, source_hash, target_hash, metadata
+        )
+
+        # Always store the forward edge (source → target)
+        cursor.execute("""
+            INSERT OR REPLACE INTO memory_graph
+            (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (source_hash, target_hash, similarity, connection_types_json,
+              forward_json, created_at, relationship_type))
+
+        # Only store reverse edge for symmetric relationships. It keeps the
+        # observations that name it, not the ones of the forward row.
+        if is_symmetric_relationship(relationship_type):
+            reverse_json = _replaced_metadata_json(
+                cursor, target_hash, source_hash, metadata
+            )
+            cursor.execute("""
+                INSERT OR REPLACE INTO memory_graph
+                (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (target_hash, source_hash, similarity, connection_types_json,
+                  reverse_json, created_at, relationship_type))
+            logger.debug(f"Stored bidirectional association: {_sanitize_log_value(source_hash)} ↔ {_sanitize_log_value(target_hash)} (type: {_sanitize_log_value(relationship_type)})")
+        else:
+            logger.debug(f"Stored directed association: {_sanitize_log_value(source_hash)} → {_sanitize_log_value(target_hash)} (type: {_sanitize_log_value(relationship_type)})")
+
+        conn.commit()
+    except Exception:
+        if began:
+            conn.rollback()
+        raise
+    finally:
+        cursor.close()
 
 
 def _edge_metadata(metadata_json: Optional[str]) -> Dict[str, Any]:
@@ -469,43 +536,15 @@ class GraphStorage:
             conn = await self._get_connection()
             if created_at is None:
                 created_at = datetime.now(timezone.utc).timestamp()
-            metadata_json = json.dumps(metadata or {})
             connection_types_json = json.dumps(connection_types)
 
             # Store edges based on relationship symmetry
             async with self._lock:  # Use instance lock for thread safety
-                cursor = conn.cursor()
-                try:
-                    # Only the forward row keeps the stored applicability
-                    # observations: the namespace holds ordered hashes, and
-                    # the reverse row of a symmetric type points the other way.
-                    forward_json = _forward_metadata_json(
-                        cursor, source_hash, target_hash, metadata
-                    )
-
-                    # Always store the forward edge (source → target)
-                    cursor.execute("""
-                        INSERT OR REPLACE INTO memory_graph
-                        (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, (source_hash, target_hash, similarity, connection_types_json,
-                          forward_json, created_at, relationship_type))
-
-                    # Only store reverse edge for symmetric relationships
-                    if is_symmetric_relationship(relationship_type):
-                        cursor.execute("""
-                            INSERT OR REPLACE INTO memory_graph
-                            (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """, (target_hash, source_hash, similarity, connection_types_json,
-                              metadata_json, created_at, relationship_type))
-                        logger.debug(f"Stored bidirectional association: {_sanitize_log_value(source_hash)} ↔ {_sanitize_log_value(target_hash)} (type: {_sanitize_log_value(relationship_type)})")
-                    else:
-                        logger.debug(f"Stored directed association: {_sanitize_log_value(source_hash)} → {_sanitize_log_value(target_hash)} (type: {_sanitize_log_value(relationship_type)})")
-
-                    conn.commit()
-                finally:
-                    cursor.close()
+                _replace_edge_rows(
+                    conn, source_hash, target_hash, similarity,
+                    connection_types_json, metadata, created_at,
+                    relationship_type,
+                )
 
             return True
 
@@ -548,7 +587,9 @@ class GraphStorage:
             try:
                 # The check and the write read, then replace, one JSON column.
                 # BEGIN IMMEDIATE holds the file's write lock across both, so
-                # a second process cannot record the same id in between.
+                # a second process cannot write this column in between: not
+                # another record, and not store_association, which takes the
+                # same lock around its own read and replace (_replace_edge_rows).
                 if began:
                     cursor.execute("BEGIN IMMEDIATE")
                 row = _fixes_edge_row(cursor, source_hash, target_hash)

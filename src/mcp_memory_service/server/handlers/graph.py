@@ -943,7 +943,9 @@ _APPLICABILITY_ORDER = {MATCHES: 0, UNKNOWN: 1, MISMATCHES: 2}
 _NOT_READ = "applicability evidence is not read on this backend"
 
 
-async def _context_facts(storage, context, store) -> Tuple[str, Dict[str, str]]:
+async def _context_facts(
+    storage: Any, context: Any, store: Optional[str]
+) -> Tuple[str, Dict[str, str]]:
     """Check ``context`` and return the error's hash with the caller's facts.
 
     The error has to be a memory this caller can read. The graph keeps no
@@ -964,7 +966,7 @@ async def _context_facts(storage, context, store) -> Tuple[str, Dict[str, str]]:
 
 
 async def _remedy_verdict(
-    graph, chunk_hash: str, error_hash: str, facts: Dict[str, str]
+    graph: Any, chunk_hash: str, error_hash: str, facts: Dict[str, str]
 ) -> Optional[Dict[str, Any]]:
     """The applicability of one returned chunk as a remedy of the error.
 
@@ -985,7 +987,7 @@ async def _remedy_verdict(
 
 async def _mark_remedies(
     entity: Dict[str, Any],
-    graph,
+    graph: Any,
     error_hash: str,
     facts: Dict[str, str],
     report: Dict[str, Any],
@@ -1014,7 +1016,11 @@ async def _mark_remedies(
 
 
 async def _annotate_applicability(
-    storage, graph, knowledge_map: List[Dict[str, Any]], context, store=None
+    storage: Any,
+    graph: Any,
+    knowledge_map: List[Dict[str, Any]],
+    context: Any,
+    store: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Mark the returned chunks that are remedies of one error (#1580).
 
