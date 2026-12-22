@@ -3,6 +3,10 @@
 How to stop `memory_search` from flooding an agent's context, and how to use the
 two-phase `memory_explore` / `memory_detail` pair.
 
+In [core](../migration/v14-tool-profiles.md), call `memory_graph` with
+`{"action":"explore","query":"blue gateway"}` for the first phase.
+Use the returned `entity_id` with `memory_detail` as shown below.
+
 Three independent levers:
 
 1. **Bounding a search response** — works on every backend, no setup. Start here.

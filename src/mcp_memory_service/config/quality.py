@@ -3,7 +3,7 @@ import os
 import logging
 
 from ..compat import _sanitize_log_value
-from .base import safe_get_int_env, safe_get_bool_env
+from .base import safe_get_int_env, safe_get_float_env, safe_get_bool_env
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +24,11 @@ MCP_QUALITY_LOCAL_DEVICE = os.getenv('MCP_QUALITY_LOCAL_DEVICE', 'auto').lower()
 
 # Quality-Boosted Search Configuration
 MCP_QUALITY_BOOST_ENABLED = safe_get_bool_env('MCP_QUALITY_BOOST_ENABLED', False)  # Opt-in by default
-MCP_QUALITY_BOOST_WEIGHT = float(os.getenv('MCP_QUALITY_BOOST_WEIGHT', '0.3'))  # 30% quality, 70% semantic
-
-# Validate quality boost weight
-if not 0.0 <= MCP_QUALITY_BOOST_WEIGHT <= 1.0:
-    logger.warning("Invalid quality boost weight: %s, must be 0.0-1.0. Using default 0.3", MCP_QUALITY_BOOST_WEIGHT)
-    MCP_QUALITY_BOOST_WEIGHT = 0.3
+# 30% quality, 70% semantic; malformed, non-finite or out-of-range
+# (0.0-1.0) values fall back to the default instead of crashing import.
+MCP_QUALITY_BOOST_WEIGHT = safe_get_float_env(
+    'MCP_QUALITY_BOOST_WEIGHT', 0.3, min_value=0.0, max_value=1.0
+)
 
 # Quality-Based Retention Policy (Consolidation)
 MCP_QUALITY_RETENTION_HIGH = safe_get_int_env('MCP_QUALITY_RETENTION_HIGH', 365, min_value=1, max_value=3650)       # days for quality ≥0.7
@@ -56,11 +55,9 @@ MAINTAIN_STALE_DAYS = safe_get_int_env('MCP_MAINTAIN_STALE_DAYS', 30, min_value=
 # WARNING: auto_resolve=true enables automatic conflict resolution — memories above
 # the similarity threshold will be silently merged. Use with caution at scale.
 MAINTAIN_AUTO_RESOLVE = safe_get_bool_env('MCP_MAINTAIN_AUTO_RESOLVE', False)
-try:
-    MAINTAIN_AUTO_RESOLVE_THRESHOLD = float(os.getenv('MCP_MAINTAIN_AUTO_RESOLVE_THRESHOLD', '0.95'))
-except (ValueError, TypeError):
-    logger.error("Invalid value for MCP_MAINTAIN_AUTO_RESOLVE_THRESHOLD, using default 0.95")
-    MAINTAIN_AUTO_RESOLVE_THRESHOLD = 0.95
+MAINTAIN_AUTO_RESOLVE_THRESHOLD = safe_get_float_env(
+    'MCP_MAINTAIN_AUTO_RESOLVE_THRESHOLD', 0.95
+)
 # Two-signal guard: only auto-resolve when both memories share the same type
 # AND their age difference exceeds this threshold (prevents resolving recent updates)
 MAINTAIN_AUTO_RESOLVE_AGE_DAYS = safe_get_int_env('MCP_MAINTAIN_AUTO_RESOLVE_AGE_DAYS', 7, min_value=0, max_value=365)
@@ -86,13 +83,6 @@ MCP_ENTITY_TAG_EXCLUDE = os.environ.get("MCP_ENTITY_TAG_EXCLUDE", "")
 # =============================================================================
 
 MCP_AUTO_EXTRACT_DEFAULT = safe_get_bool_env('MCP_AUTO_EXTRACT_DEFAULT', False)
-try:
-    MCP_AUTO_EXTRACT_MIN_CONFIDENCE = float(os.getenv('MCP_AUTO_EXTRACT_MIN_CONFIDENCE', '0.6'))
-except (TypeError, ValueError):
-    MCP_AUTO_EXTRACT_MIN_CONFIDENCE = 0.6
-if not 0.0 <= MCP_AUTO_EXTRACT_MIN_CONFIDENCE <= 1.0:
-    logger.warning(
-        "Invalid MCP_AUTO_EXTRACT_MIN_CONFIDENCE=%s, using 0.6",
-        MCP_AUTO_EXTRACT_MIN_CONFIDENCE,
-    )
-    MCP_AUTO_EXTRACT_MIN_CONFIDENCE = 0.6
+MCP_AUTO_EXTRACT_MIN_CONFIDENCE = safe_get_float_env(
+    'MCP_AUTO_EXTRACT_MIN_CONFIDENCE', 0.6, min_value=0.0, max_value=1.0
+)

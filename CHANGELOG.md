@@ -17,6 +17,133 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [14.0.0] - 2026-12-22
+
+### Before upgrading
+
+- **The default MCP tool profile is now `core` (#2325).** Local clients see
+  12 tools and remote clients see 11. Related operations share a tool and
+  select the operation with `action`. To keep the previous list of 29 local
+  or 27 remote tools, set `MCP_MEMORY_TOOL_PROFILE=full` before upgrading.
+  Restart the server and reconnect clients that cache tool lists.
+  Existing tool names remain callable with the same permissions. Stored
+  memories need no migration. See the [v14 migration guide](docs/migration/v14-tool-profiles.md).
+  Retrieval descriptions now distinguish matches, pages, entity evidence and graph links.
+
+### Added
+
+- **A `fixes` edge can now carry evidence of when its remedy worked (#1580, Yoel-qin).**
+  A learning that fixes an error says nothing about the conditions, so a caller
+  hitting "database is locked" got the same candidate whether a writer still
+  holds the transaction or its read snapshot has gone stale. `memory_graph` has
+  a new write action, `record_evidence`: against an existing `fixes` edge it
+  stores an outcome under the conditions that were checked. The same
+  `observation_id` with the same content writes nothing, with different content
+  it is refused, and a later inference run keeps what is stored. `memory_explore`
+  takes an opt-in `context` (`error_hash` plus the facts the caller can see);
+  each returned remedy then gains `applicability` (`matches`, `mismatches` or
+  `unknown`) and, per entity, matching chunks come first and mismatching ones
+  last. With no facts the report says `context missing` and nothing is ordered;
+  without `context` the response is unchanged. `record_evidence` needs write
+  scope and the `sqlite_vec` or `hybrid` backend; on `milvus` it is refused and
+  applicability reads as `unknown`. The write actions of `memory_graph` are an
+  explicit set now: the read set used to be every other action, so the next
+  write action would have been callable with a read token.
+- **The 3D knowledge graph had no landmarks (#2294).** At 1,000 nodes it was a
+  cloud of coloured dots that only showed text on hover. The eight most connected
+  loaded memories now carry an always-visible label that faces the camera: the
+  most frequent tag of the hub and its direct neighbours, skipping tags more than
+  half of the loaded memories share and tags a bigger hub already shows, with the
+  content as fallback, cut to 24 characters either way. A hub hidden by the type pills,
+  the degree slider or the relationship filter loses its label, labels fade with
+  their node in focus mode, and a "Hub labels" switch next to Pause (on by default,
+  remembered in the browser) turns them off.
+- **The knowledge graph had no way to find a specific memory (#2307, #1855).** At
+  several hundred nodes the only option was hovering until the right one turned up.
+  A search field above the graph and in the fullscreen header now matches the nodes
+  on screen by content or tag and lists the best eight: exact tag matches first, then
+  prefixes, then substrings. Arrow keys, Enter or a click pick one, which focuses the
+  memory and moves the camera to it in the 3D, 2D force and rings views. Matching runs
+  in the browser and follows the active type and degree filters.
+- **The fullscreen knowledge graph says how many memories it can show at all.**
+  The graph only draws memories that have an edge to another live memory, so "All"
+  on a store of 10,344 memories showed about 2,100 nodes with no hint where the
+  rest went. The node count now ends in "2187 of 10344 memories connected",
+  counted with the node query's own selection but without its limit.
+  `/api/analytics/graph-visualization` carries the two numbers as
+  `meta.connected_memories` and `meta.total_memories`; both are null on backends
+  that cannot count connected memories (Milvus), and the text is left out there.
+  The layout toggle in the fullscreen header no longer shrinks, which the longer
+  count would otherwise have cut off.
+
+### Fixed
+
+- **CSV delimiter auto-detection no longer breaks on quoted fields (#2261, RobinALG87).**
+  `CSVLoader._detect_delimiter` previously split raw lines on newlines and counted
+  candidate delimiters with `str.count()`, so a delimiter or newline inside a quoted
+  field produced uneven counts and caused semicolon-, tab-, or pipe-delimited files
+  to fall back to commas. Detection now samples logical records through `csv.reader`
+  using the active `quotechar` and validates raw quote structure so competing
+  delimiters and escaped quotes are ranked accurately.
+- **Core maintenance guidance no longer advertises duplicate removal (#2272, Maobuchiyugutou).**
+  The core `memory_quality` description and configuration guide now match the maintenance handler: `dry_run=false` resolves eligible conflicts without running the obsolete duplicate-cleanup step.
+- **Hybrid search weight env vars no longer crash startup (#2280, fixes #2278, kimiliu077).**
+  Setting both `MCP_HYBRID_KEYWORD_WEIGHT` and `MCP_HYBRID_SEMANTIC_WEIGHT` to
+  `0` raised `ZeroDivisionError` during config import, and malformed or
+  non-finite values (`abc`, `nan`, `inf`) raised `ValueError` or propagated
+  silently. The weights and `MCP_HYBRID_RRF_CONSENSUS_BOOST` now go through
+  `safe_get_float_env` and fall back to their defaults with a logged error; a
+  zero total falls back to 0.3/0.7, while a single zero weight stays valid
+  and normalizes to 0.0/1.0.
+- **Document chunk size and overlap settings are now honored (#2299, fixes #2276, kimiliu077).**
+  CLI, web upload, and MCP document ingestion previously ignored some explicit
+  values or the `MCP_DOCUMENT_CHUNK_SIZE` / `MCP_DOCUMENT_CHUNK_OVERLAP`
+  defaults because loaders were configured after construction. Each setting now
+  resolves independently—explicit value first, then environment, then 1000/200—
+  including explicit zero overlap; `ingest-directory` also gained
+  `--chunk-overlap`. Explicit values are bounded to size 100–10000 and overlap
+  0–1000, and overlap must be smaller than chunk size.
+- **A bare end month after a dated start now ends in the start's window instead of the most recent occurrence (fixes #2304, Vikin-A1l).**
+  `memory_search(time_expr="between january 2025 and march")` and `from january 2025 to march` previously searched `2025-01-01` through `2026-03-31` because a yearless end month resolved on its own to its latest occurrence. Both range branches now anchor a yearless end month forward from the start's year when the start carries an explicit year (`start_year` first, then `start_year + 1` for cross-year windows such as `from november 2024 to february`), and only when doing so shortens the range so no future window is created.
+- **An invalid `MCP_MISTAKE_NOTE_DEDUP_THRESHOLD` no longer prevents startup (#2305, Sprayer115).**
+  Malformed, empty or non-finite values now fall back to the default of 0.85. Finite
+  values outside 0.0-1.0 are still clamped.
+- **Document ingestion no longer drops short paragraphs at chunk boundaries (#2306, Sprayer115).**
+  A paragraph shorter than `min_chunk_size` was discarded when the overlap could not
+  carry it into the next chunk, for example with `chunk_overlap` 0. It is now kept as
+  its own chunk.
+- **`memory_distill` rewrites carried the date of the run instead of their source's (#2312).**
+  A distilled copy of an old note then read as newer than a note that had replaced the
+  source in the meantime, so anything ordering by `created_at` had the pair the wrong
+  way round. The rewrite now keeps the source's `created_at`, and the time of the run is
+  stored in its metadata as `distilled_at`. `MemoryService.store_memory` takes an
+  optional `created_at` for this, on the single and the chunked path. An `as_of` query
+  for a time before the run now returns the rewrite, since the source was known then.
+  Rewrites stored before this change keep their dates.
+- **The dashboard keeps the version badge when you switch languages (#2314, jay23606).**
+  Changing the language no longer replaces the version or the fallback
+  `v?.?.?` with the translated loading message (#2258).
+- **DBSCAN auto-`eps` k-distance knee detection no longer selects the outlier tail (#2317, TheCaptainUniverse).**
+  `SemanticClusteringEngine._estimate_eps` previously maximized `y - x` instead of
+  `x - y` on the sorted ascending k-distance curve, picking a point in the high-distance
+  outlier tail instead of the lower-right elbow and causing dense clusters and outliers
+  to collapse into a single cluster. Knee detection now maximizes `x - y` (and drops the
+  redundant second `np.sort`), restoring accurate cluster separation.
+- **CSV and JSON ingestion no longer drops the end of a file (#2320, fixes #2319, mrhard9090).**
+  The character chunker threw away any piece shorter than `min_chunk_size`, even
+  when no other chunk held that text. With `chunk_overlap` at 0 or very small,
+  the last value of a file could be lost while the ingest reported success.
+- **A memory that was only the target of a directed edge never appeared in the graph.**
+  `causes`, `fixes`, `follows` and `supports` are stored once, source to target,
+  and the node query selected by `source_hash` alone. A memory with incoming edges
+  only was therefore left out, and the edge pointing at it was dropped with it. Both
+  ends of an edge now make a node, on SQLite and Milvus, and a node's connection
+  count includes its incoming edges.
+
+### Internal
+
+- **Adaptive retrieval ten-note fixture and deterministic replay test (#2301, kimiliu077).** First step of the multi-part query coverage work: the fixture pins both question wordings and the constructed replay rankings, and the replay test checks RRF and reserve-first-hits positions before any live-model comparison.
+
 ## [13.6.0] - 2026-12-19
 
 
