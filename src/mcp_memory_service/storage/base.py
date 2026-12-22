@@ -971,6 +971,7 @@ class MemoryStorage(ABC):
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """
         Update memory metadata without recreating the entire memory entry.
@@ -981,6 +982,13 @@ class MemoryStorage(ABC):
             preserve_timestamps: Whether to preserve original created_at timestamp
             store: Confine the update to this store; a memory in another store
                 is reported as not found. ``None`` or ``"all"`` is unscoped.
+            if_metadata: Apply the update only while each of these metadata
+                keys still equals the given value (``None`` means the key is
+                absent). When the check fails, nothing is written and the
+                message is ``preconditions.failure_message(...)``. Backends
+                that cannot evaluate the check together with the write must
+                refuse with ``preconditions.UNSUPPORTED_MESSAGE`` and never
+                apply the update unconditionally.
 
         Returns:
             Tuple of (success, message)

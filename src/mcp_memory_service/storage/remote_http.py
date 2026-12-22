@@ -26,6 +26,7 @@ import httpx
 from mcp_memory_service.compat import _sanitize_log_value
 from mcp_memory_service.models.memory import Memory, MemoryQueryResult
 from mcp_memory_service.storage.base import MemoryStorage, RecreateRefused
+from mcp_memory_service.storage.preconditions import UNSUPPORTED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -600,8 +601,12 @@ class RemoteHTTPStorage(MemoryStorage):
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """Update memory metadata via HTTP PUT, confined to ``store`` when it names one."""
+        if if_metadata is not None:
+            # Never apply a conditional update unconditionally (#2269).
+            return False, UNSUPPORTED_MESSAGE
         if self._refuses_store(store, "update_memory_metadata"):
             return False, _UNSCOPED_PEER_MESSAGE
         try:

@@ -18,6 +18,12 @@ from ...models.ontology import coerce_memory_type
 from ...utils.hashing import generate_content_hash
 from ...compat import _sanitize_log_value
 from ..base import CONFLICT_CHANGED
+from ..preconditions import (
+    current_values,
+    failure_message,
+    precondition_sql,
+    validate_if_metadata,
+)
 from ..shared import (
     _access_metadata_merge_sql,
     _exclude_versioned_parent,
@@ -157,17 +163,30 @@ class MetadataMixin:
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """Update memory metadata without recreating the entire memory entry.
 
         With ``store`` set (other than ``"all"``), a memory in another store
         is reported as not found and left untouched (#1875).
+
+        With ``if_metadata`` set, the update applies only while each named
+        metadata key still equals the expected value (``None``: key absent).
+        The comparison is part of the UPDATE statement, so of two callers that
+        expect the same state only one is applied. The other gets
+        ``(False, failure_message(...))`` with the current values (#2269).
         """
         try:
             if not self.conn:
                 return False, "Database not initialized"
 
             store_sql, store_params = _store_clause(store)
+            if_sql, if_params = "", []
+            if if_metadata is not None:
+                invalid = validate_if_metadata(if_metadata)
+                if invalid:
+                    return False, invalid
+                if_sql, if_params = precondition_sql(if_metadata)
 
             def _read_current():
                 cursor = self.conn.execute(
@@ -285,6 +304,7 @@ class MetadataMixin:
                     params.extend([new_superseded_by, now])
                 params.append(content_hash)
                 params.extend(store_params)
+                params.extend(if_params)
                 # SAVEPOINT so a failure (UPDATE or event append) rolls back atomically
                 # WITHIN this serialized operation — never with a bare rollback outside the
                 # lock, which could discard another worker's transaction (greptile P1).
@@ -293,7 +313,7 @@ class MetadataMixin:
                 try:
                     cur = self.conn.execute(
                         f"UPDATE memories SET {', '.join(set_clauses)} "
-                        "WHERE content_hash = ? AND deleted_at IS NULL" + store_sql,
+                        "WHERE content_hash = ? AND deleted_at IS NULL" + store_sql + if_sql,
                         tuple(params),
                     )
                     # Only emit an event if a live row was actually updated — if the memory
@@ -329,6 +349,14 @@ class MetadataMixin:
             # Zero rows means the memory was deleted, or left the store, between
             # the read and the write: report not found, not success (#1875).
             if not await self._execute_with_retry(_do_update):
+                if if_metadata is not None:
+                    # Zero rows with a precondition has two causes. Read again to
+                    # tell a lost race from a missing memory, and report what the
+                    # compared keys hold now. No sync event was appended.
+                    still_there = await self._execute_with_retry(_read_current)
+                    if still_there:
+                        stored = self._safe_json_loads(still_there[3], "update_memory_metadata")
+                        return False, failure_message(current_values(if_metadata, stored))
                 return False, f"Memory with hash {content_hash} not found"
 
             updated_fields = []

@@ -54,6 +54,7 @@ logger = logging.getLogger(__name__)
 
 
 from ...compat import _sanitize_log_value, env_is_true
+from ...storage.preconditions import PRECONDITION_FAILED, parse_failure, validate_if_metadata
 
 def _resolve_hostname(client_hostname: Optional[str]) -> Optional[str]:
     """Resolve the hostname to stamp on a stored memory (RFC mcp-hostname-stamping).
@@ -2031,6 +2032,19 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
 
         versioned = arguments.get("versioned", False)
 
+        # Conditional update (#2269): apply only while the named metadata keys
+        # still hold the expected values. Validated before any write.
+        if_metadata = arguments.get("if_metadata")
+        if if_metadata is not None:
+            invalid = validate_if_metadata(if_metadata)
+            if invalid:
+                return [types.TextContent(type="text", text=f"Error: {invalid}")]
+            if versioned:
+                return [types.TextContent(
+                    type="text",
+                    text="Error: if_metadata cannot be combined with versioned=true."
+                )]
+
         if versioned:
             # Check if backend supports versioned updates
             if not hasattr(storage, "update_memory_versioned"):
@@ -2107,13 +2121,36 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
         if note and not updates:
             return [types.TextContent(type="text", text=f"Error: {_CONTENT_NOT_CHANGED}")]
 
+        # Passed only when set, so the call is unchanged for ordinary updates.
+        condition = {} if if_metadata is None else {"if_metadata": if_metadata}
+
         # Call the storage method
         success, message = await storage.update_memory_metadata(
             content_hash=content_hash,
             updates=updates,
             preserve_timestamps=preserve_timestamps,
             **scope,
+            **condition,
         )
+
+        if if_metadata is not None:
+            # A conditional update reports its outcome as JSON on the last line.
+            # Losing the race is an expected result, not a tool error.
+            if success:
+                logger.info("Conditional update applied for memory %s", _sanitize_log_value(content_hash))
+                return [types.TextContent(
+                    type="text",
+                    text=f"Successfully updated memory metadata. {message}\n" + json.dumps({"applied": True}),
+                )]
+            current = parse_failure(message)
+            if current is not None:
+                logger.info("Conditional update not applied for memory %s: precondition failed", _sanitize_log_value(content_hash))
+                return [types.TextContent(
+                    type="text",
+                    text="Update not applied: the memory no longer matches if_metadata.\n" + json.dumps(
+                        {"applied": False, "reason": PRECONDITION_FAILED, "current": current}
+                    ),
+                )]
 
         if success:
             logger.info("Successfully updated metadata for memory %s", _sanitize_log_value(content_hash))

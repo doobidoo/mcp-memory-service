@@ -619,6 +619,16 @@ or memory_distill to derive new insights while preserving the sources.""",
                             "reason": "Fix outdated command"
                         },
                         "versioned": true
+                    }
+
+                    # Claim a job: apply only if job_status is still "pending"
+                    # (sqlite_vec and hybrid). The last line of the result is JSON:
+                    # {"applied": true}, or {"applied": false,
+                    # "reason": "precondition_failed", "current": {...}}.
+                    {
+                        "content_hash": "abc123...",
+                        "updates": {"metadata": {"job_status": "running"}},
+                        "if_metadata": {"job_status": "pending"}
                     }""",
         input_schema={
             "type": "object",
@@ -672,6 +682,11 @@ or memory_distill to derive new insights while preserving the sources.""",
                     "type": "boolean",
                     "default": False,
                     "description": "When true, creates a new memory version instead of overwriting and marks the old one as superseded. Requires content in updates. Supported backends: sqlite_vec, milvus. Unsupported backends return an error.",
+                },
+                "if_metadata": {
+                    "type": "object",
+                    "description": "Apply the update only if each of these metadata keys currently equals the given value (string, number or boolean; null means the key is absent). The check and the write are one step on this server, so of two callers expecting the same state only one is applied. A failed check is not an error: the result ends with JSON {\"applied\": false, \"reason\": \"precondition_failed\", \"current\": {...}}. Supported backends: sqlite_vec, hybrid. Cannot be combined with versioned=true.",
+                    "additionalProperties": {"type": ["string", "number", "boolean", "null"]},
                 },
             },
             "required": ["content_hash", "updates"],
