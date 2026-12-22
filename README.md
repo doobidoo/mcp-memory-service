@@ -2,11 +2,19 @@
 
 ## Persistent Shared Memory for AI Agent Pipelines
 
+<img align="right" src="https://raw.githubusercontent.com/doobidoo/mcp-memory-service/f99e5eabd579346aba04edf1dc1a59a18174080f/docs/mcp-memory-logo.png" width="72" alt="MCP Memory logo">
+
 Open-source memory backend for AI agents — **REST API, MCP, OAuth, CLI, dashboard**. One self-hosted service, every transport.
 Agents store decisions, share causal knowledge graphs, and retrieve
 context in 5ms — without cloud lock-in or API costs.
 
-**Works with LangGraph · CrewAI · AutoGen · any HTTP client · Claude Desktop · OpenCode**
+**AI tools** · Claude Code · Codex CLI · Gemini CLI · OpenCode · Claude Desktop · VS Code · Cursor · [More integrations](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations.md)<br>
+**REST API** · LangGraph · CrewAI · AutoGen · OpenClaw · Nanobot · any HTTP client
+
+The **official repository** is [doobidoo/mcp-memory-service](https://github.com/doobidoo/mcp-memory-service).
+We publish [mcp-memory-service](https://pypi.org/project/mcp-memory-service/) and
+[mcp-memory-service-lite](https://pypi.org/project/mcp-memory-service-lite/) on PyPI
+and container images on [Docker Hub](https://hub.docker.com/r/doobidoo/mcp-memory-service).
 
 ---
 
@@ -23,6 +31,7 @@ context in 5ms — without cloud lock-in or API costs.
 [![OAuth 2.0](https://img.shields.io/badge/Auth-OAuth%202.0%20%2B%20DCR-green)](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/oauth-setup.md)
 [![Ask DeepWiki](https://img.shields.io/badge/DeepWiki-Ask-0969da)](https://deepwiki.com/doobidoo/mcp-memory-service)
 [![Glama score](https://glama.ai/mcp/servers/doobidoo/mcp-memory-service/badges/score.svg)](https://glama.ai/mcp/servers/doobidoo/mcp-memory-service)
+<a href="https://mcpvault.io/servers/doobidoo-mcp-memory-service/health?utm_source=external_badge&amp;utm_medium=referral&amp;utm_campaign=mcp_health_report"><img src="https://mcpvault.io/badge/doobidoo-mcp-memory-service.svg?theme=dark" alt="MCPVault: claimed" height="20"></a>
 
 Getting started: [English](https://mcpmemory.services/) · [Deutsch](https://mcpmemory.services/de/) · [Español](https://mcpmemory.services/es/) · [日本語](https://mcpmemory.services/ja/) · [简体中文](https://mcpmemory.services/zh-cn/) · [繁體中文](https://mcpmemory.services/zh-tw/) · [Français](https://mcpmemory.services/fr/) · [Português (Brasil)](https://mcpmemory.services/pt-br/) · [한국어](https://mcpmemory.services/ko/)
 

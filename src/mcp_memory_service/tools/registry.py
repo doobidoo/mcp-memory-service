@@ -11,11 +11,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 # The single source of truth for memory_graph actions. The schema enum below
-# and the write-scope exemption in server_impl both build on this list, so an
+# and the write-scope gate in server_impl both build on this list, so an
 # action added here is everywhere; tests/web/api/test_transport_consistency.py
-# pins the derivation.
+# pins the lists against each other.
 from ..server.handlers.graph import GRAPH_ACTIONS
 from ..server.handlers.ontology import ONTOLOGY_ACTIONS
+from ..models.applicability import FACT_VOCABULARY, OUTCOMES
+
+
+def _vocabulary() -> str:
+    """The fact vocabulary on one line, for the tool descriptions."""
+    return "; ".join(
+        f"{name} ({', '.join(sorted(values))})"
+        for name, values in FACT_VOCABULARY.items()
+    )
 
 
 @dataclass(frozen=True)
@@ -936,6 +945,7 @@ ACTIONS:
 - path: Find shortest path between two memories
 - subgraph: Get graph structure around a memory for visualization
 - extract_entities: Manually extract and store entities for a memory (write). Params: hash (string)
+- record_evidence: Record that a remedy was tried against an error under conditions you checked (write). A fixes edge must already run remedy_hash → error_hash. Params: remedy_hash, error_hash, observation_id, outcome, conditions, evidence_ref, observed_at (strings)
 - infer: Find transitive relationships (A→B→C implies A→C). Params: rel_type (string), max_hops (int, default 2)
 - suggest: Suggest potential relationships for a memory based on shared neighbors. Params: hash (string)
 - abduct: Find plausible common-cause explanations for a memory's relationships. Params: hash (string)
@@ -948,6 +958,7 @@ Examples:
 {"action": "subgraph", "hash": "abc123", "radius": 2}
 {"action": "infer", "rel_type": "causes", "max_hops": 2}
 {"action": "suggest", "hash": "abc123"}
+{"action": "record_evidence", "remedy_hash": "abc123", "error_hash": "def456", "observation_id": "run-7-attempt-1", "outcome": "failure", "conditions": {"sqlite.extended_code": 517, "sqlite.transaction_phase": "stale_read_snapshot"}, "evidence_ref": "logs/run-7.txt", "observed_at": "2026-12-21T02:00:00Z"}
 """,
         input_schema={
             "type": "object",
@@ -1011,6 +1022,41 @@ Examples:
                         "edges carry valid_from/valid_until; untimed edges are "
                         "always followed). Same formats as memory_search as_of."
                     ),
+                },
+                "remedy_hash": {
+                    "type": "string",
+                    "description": "For 'record_evidence': content hash of the remedy memory. A fixes edge must already run remedy_hash → error_hash",
+                },
+                "error_hash": {
+                    "type": "string",
+                    "description": "For 'record_evidence': content hash of the error memory",
+                },
+                "observation_id": {
+                    "type": "string",
+                    "description": "For 'record_evidence': your id for this attempt (letters, digits, '.', '_', ':', '-'). The same id with the same content writes nothing; with different content the call is refused",
+                },
+                "outcome": {
+                    "type": "string",
+                    "enum": list(OUTCOMES),
+                    "description": "For 'record_evidence': what the attempt showed",
+                },
+                "conditions": {
+                    "type": "object",
+                    "description": f"For 'record_evidence': the facts you checked, as name: value. Names and values come from this vocabulary: {_vocabulary()}",
+                    "additionalProperties": {"type": ["string", "integer"]},
+                    "minProperties": 1,
+                },
+                "evidence_ref": {
+                    "type": "string",
+                    "description": "For 'record_evidence': where the attempt is recorded (log, run id or URL)",
+                },
+                "observed_at": {
+                    "type": "string",
+                    "description": "For 'record_evidence': when the attempt happened, ISO 8601",
+                },
+                "environment": {
+                    "type": "string",
+                    "description": "For 'record_evidence': where it ran (OS, runtime, library versions)",
                 },
             },
             "required": ["action"],
@@ -1324,10 +1370,16 @@ Returns a list of entities. Per entity:
 
 Read-only. Composes with `store` for multi-store scoping.
 
+Optional `context` (#1580): name one error by content hash and give the
+conditions you can see. Returned chunks that are remedies of that error gain
+an applicability field (matches, mismatches or unknown); per entity, matching
+chunks come first and mismatching ones last. Nothing is added or removed.
+
 Examples:
 {"query": "authentication design"}
 {"query": "python", "max_entities": 5, "chunks_per_entity": 2}
 {"query": "database", "tags": ["reference"], "min_score": 0.3}
+{"query": "database is locked", "context": {"error_hash": "abc123", "facts": {"sqlite.extended_code": 517, "sqlite.transaction_phase": "stale_read_snapshot"}}}
 """,
         input_schema={
             "type": "object",
@@ -1370,6 +1422,22 @@ Examples:
                 "store": {
                     "type": "string",
                     "description": "Optional store/namespace to scope retrieval (composes with multi-store support)",
+                },
+                "context": {
+                    "type": "object",
+                    "description": "Opt-in (#1580). Name one error by content hash and give the conditions you can see. Each returned chunk that is a remedy of that error gains an applicability field (matches, mismatches or unknown); per entity, matching chunks come first and mismatching ones last",
+                    "properties": {
+                        "error_hash": {
+                            "type": "string",
+                            "description": "Content hash of the error memory",
+                        },
+                        "facts": {
+                            "type": "object",
+                            "description": f"The conditions you can see, as name: value. Names and values come from this vocabulary: {_vocabulary()}. With none, the report says context missing and nothing is ordered",
+                            "additionalProperties": {"type": ["string", "integer"]},
+                        },
+                    },
+                    "required": ["error_hash"],
                 },
             },
             "required": ["query"],

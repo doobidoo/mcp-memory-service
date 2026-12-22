@@ -12,6 +12,12 @@ const GRAPH_RELATIONSHIP_TYPES = Object.freeze([
 // How many of the most connected loaded nodes carry a persistent 3D label (#2294).
 const GRAPH_HUB_LABEL_COUNT = 8;
 
+// Jump-to-node search over the loaded graph (#1855): hits shown, how far the
+// 3D camera stops from the picked node, and how long the camera/zoom move takes.
+const GRAPH_SEARCH_LIMIT = 8;
+const GRAPH_SEARCH_CAMERA_DISTANCE = 250;
+const GRAPH_SEARCH_TRANSITION_MS = 800;
+
 class MemoryDashboard {
     // Delay between individual file uploads to avoid overwhelming the server (ms)
     static INDIVIDUAL_UPLOAD_DELAY = 500;
@@ -888,6 +894,7 @@ class MemoryDashboard {
         // Type-filter pills are generated dynamically from the data; see _renderTypeFilterPills()
         document.getElementById('graphFullscreenBtn')?.addEventListener('click', this.enterGraphFullscreen.bind(this));
         document.getElementById('graphExitFullscreenBtn')?.addEventListener('click', this.exitGraphFullscreen.bind(this));
+        this._initGraphSearch();
 
         // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
@@ -7485,6 +7492,8 @@ class MemoryDashboard {
      */
     renderGraphVisualizationInContainer(container, data, width, height, isFullscreen) {
         this._disposeConcentricRingView(isFullscreen);
+        // The 2D renderers below record their zoom behavior here for the search jump.
+        this['graphZoom' + (isFullscreen ? '_fs' : '_main')] = null;
 
         // PoC (Orrery-style): tear down any prior 3D instance bound to this slot
         this._disposeGraph3D(isFullscreen);
@@ -7537,6 +7546,7 @@ class MemoryDashboard {
                 g.attr('transform', event.transform);
             });
         svg.call(zoom);
+        this['graphZoom' + (isFullscreen ? '_fs' : '_main')] = { svg, zoom, width, height };
 
         // Color mapping for memory types (dynamic, shared with pills/legend)
         const nodeColors = this.graphTypeColors || { 'untyped': '#9B59B6' };
@@ -7760,6 +7770,8 @@ class MemoryDashboard {
             zoom
         };
         this['ringGraph' + slot] = view;
+        // The ring view keeps its live size on resize, so the search jump reads it here.
+        this['graphZoom' + slot] = view;
         this._applyConcentricRingLayout(view, layout, false);
 
         node
@@ -7926,9 +7938,19 @@ class MemoryDashboard {
             .attr('r', radius => radius);
 
         view.node.classed('ring-center', node => node.id === layout.centerId);
-        move(view.node)
+        const nodeMove = move(view.node)
             .attr('cx', node => node.x)
             .attr('cy', node => node.y);
+        // node.x/node.y already hold the final layout; remember that the drawn
+        // circles are still on their way there until this move ends.
+        view.ringMove = null;
+        if (transition) {
+            const ringMove = {};
+            view.ringMove = ringMove;
+            nodeMove.on('end.ringMove', () => {
+                if (view.ringMove === ringMove) view.ringMove = null;
+            });
+        }
         move(view.label)
             .attr('x', node => node.x)
             .attr('y', node => node.y);
@@ -7960,6 +7982,7 @@ class MemoryDashboard {
     }
 
     _interruptConcentricRingTransitions(view) {
+        view.ringMove = null;
         view.svg.interrupt();
         view.ringLayer.selectAll('circle').interrupt();
         view.node.interrupt().each(function (node) {
@@ -7969,6 +7992,33 @@ class MemoryDashboard {
             if (Number.isFinite(x)) node.x = x;
             if (Number.isFinite(y)) node.y = y;
         });
+        view.label.interrupt()
+            .attr('x', node => node.x)
+            .attr('y', node => node.y);
+        view.link.interrupt()
+            .attr('x1', edge => view.nodeById.get(edge.source).x)
+            .attr('y1', edge => view.nodeById.get(edge.source).y)
+            .attr('x2', edge => view.nodeById.get(edge.target).x)
+            .attr('y2', edge => view.nodeById.get(edge.target).y);
+    }
+
+    /**
+     * Finish a running ring move at once: guide rings, circles, labels and
+     * links jump to the final layout that node.x/node.y already hold. Without
+     * this, the unnamed focus transitions would cut the move off part-way and
+     * the search camera would center a spot the node never reached. Does
+     * nothing when no move is running, so dragged nodes stay where they are.
+     */
+    _settleConcentricRingMove(view) {
+        if (!view || !view.ringMove) return;
+        view.ringMove = null;
+        view.ringLayer.selectAll('circle').interrupt()
+            .attr('cx', view.width / 2)
+            .attr('cy', view.height / 2)
+            .attr('r', radius => radius);
+        view.node.interrupt()
+            .attr('cx', node => node.x)
+            .attr('cy', node => node.y);
         view.label.interrupt()
             .attr('x', node => node.x)
             .attr('y', node => node.y);
@@ -8409,6 +8459,10 @@ class MemoryDashboard {
             this._disposeConcentricRingView(true);
         }
         this.currentGraphData = null;
+        ['_main', '_fs'].forEach(slot => {
+            const search = this['graphSearch' + slot];
+            if (search) this._closeGraphSearch(search);
+        });
         this.minGraphDegree = 1;
         this.graphRingCenterId = null;
         this._syncDegreeSlider(1, 1);
@@ -9175,6 +9229,297 @@ class MemoryDashboard {
     }
 
     /**
+     * Jump-to-node search (#1855). One field above the inline graph and one in
+     * the fullscreen header; both live outside the graph containers, so graph
+     * re-renders never replace them. Matching is client-side over the nodes the
+     * slot currently draws, so the type pills and degree filter apply as is.
+     */
+    _initGraphSearch() {
+        const fields = [
+            ['graphSearchInput', 'graphSearchResults', false],
+            ['graphFullscreenSearchInput', 'graphFullscreenSearchResults', true]
+        ];
+        fields.forEach(([inputId, listId, isFullscreen]) => {
+            const input = document.getElementById(inputId);
+            const list = document.getElementById(listId);
+            if (!input || !list) return;
+            const state = { input, list, isFullscreen, hits: [], active: -1 };
+            this['graphSearch' + (isFullscreen ? '_fs' : '_main')] = state;
+            input.addEventListener('input', () => this._updateGraphSearch(state));
+            input.addEventListener('focus', () => {
+                if (input.value.trim()) this._updateGraphSearch(state);
+            });
+            input.addEventListener('keydown', event => this._handleGraphSearchKeydown(event, state));
+            // Keep focus in the field while a hit is clicked.
+            list.addEventListener('mousedown', event => event.preventDefault());
+            list.addEventListener('click', event => {
+                const item = event.target.closest?.('[data-graph-search-index]');
+                if (item) this._pickGraphSearchHit(state, Number(item.dataset.graphSearchIndex));
+            });
+        });
+        // Capture phase: the focus HUD and the graph canvases stop click propagation.
+        document.addEventListener('pointerdown', event => {
+            ['_main', '_fs'].forEach(slot => {
+                const state = this['graphSearch' + slot];
+                if (!state || state.list.hidden) return;
+                const box = state.input.closest?.('.graph-search') || state.input.parentNode;
+                if (!box || !box.contains(event.target)) this._closeGraphSearch(state);
+            });
+        }, true);
+    }
+
+    /**
+     * Rank nodes for a query, case-insensitively, against the content preview
+     * (or title) and the tags: an exact tag match first, then a label or tag
+     * that starts with the query, then a plain substring match. Ties go to the
+     * better connected node, then to load order. Returns at most `limit` hits,
+     * each with the best matching tag (or null) for the badge.
+     *
+     * Search, ranking and dropdown adapted from second-brain-os (MIT License)
+     * by undefined-ui, search().
+     */
+    _searchGraphNodes(nodes, query, limit = GRAPH_SEARCH_LIMIT) {
+        const q = String(query ?? '').trim().toLowerCase();
+        if (!q) return [];
+        const rankText = (text) => {
+            if (text === q) return 3;
+            if (text.startsWith(q)) return 2;
+            return text.includes(q) ? 1 : 0;
+        };
+        const hits = [];
+        (nodes || []).forEach((node, order) => {
+            if (!node) return;
+            let tagRank = 0;
+            let tag = null;
+            this._graphNodeTags(node).forEach(candidate => {
+                const rank = rankText(candidate.toLowerCase());
+                if (rank > tagRank) {
+                    tagRank = rank;
+                    tag = candidate;
+                }
+            });
+            // A label equal to the query is still a prefix match: only tags rank as exact.
+            const labelRank = Math.min(2, Math.max(0, ...[node.title, node.content]
+                .filter(text => typeof text === 'string' && text)
+                .map(text => rankText(text.toLowerCase()))));
+            const rank = Math.max(tagRank, labelRank);
+            if (rank > 0) hits.push({ node, rank, tag, order, label: this._graphNodeLabel(node) });
+        });
+        hits.sort((a, b) => (b.rank - a.rank)
+            || ((b.node.connections || 0) - (a.node.connections || 0))
+            || (a.order - b.order));
+        return hits.slice(0, limit);
+    }
+
+    _graphNodeTags(node) {
+        const tags = node && node.tags;
+        const list = Array.isArray(tags) ? tags : (typeof tags === 'string' ? tags.split(',') : []);
+        return list.map(tag => String(tag ?? '').trim()).filter(Boolean);
+    }
+
+    _graphNodeLabel(node) {
+        return String(node.title || node.content || node.id || '').replace(/\s+/g, ' ').trim();
+    }
+
+    /**
+     * The nodes the slot draws right now: the live 3D data, the ring view, or
+     * the 2D simulation. Their positions are what the camera has to reach.
+     */
+    _graphSearchNodes(isFullscreen) {
+        // A failed or empty reload drops the data but not the renderer behind the message.
+        if (!this.currentGraphData) return [];
+        const slot = isFullscreen ? '_fs' : '_main';
+        const graph3d = this['graph3d' + slot];
+        if (graph3d && typeof graph3d.graphData === 'function') return graph3d.graphData().nodes || [];
+        const ring = this['ringGraph' + slot];
+        if (ring) return ring.nodes || [];
+        const simulation = isFullscreen ? this.fullscreenSimulation : this.graphSimulation;
+        if (this['graphZoom' + slot] && simulation && typeof simulation.nodes === 'function') {
+            return simulation.nodes();
+        }
+        return [];
+    }
+
+    _updateGraphSearch(state) {
+        const query = state.input.value.trim();
+        if (!query) {
+            this._closeGraphSearch(state);
+            return;
+        }
+        state.hits = this._searchGraphNodes(this._graphSearchNodes(state.isFullscreen), query);
+        state.active = state.hits.length ? 0 : -1;
+        this._renderGraphSearchResults(state);
+    }
+
+    /**
+     * Fill the dropdown with DOM nodes and textContent only, so stored content
+     * and tags can never become markup.
+     */
+    _renderGraphSearchResults(state) {
+        const { input, list } = state;
+        list.replaceChildren();
+        if (!state.hits.length) {
+            const empty = document.createElement('li');
+            empty.className = 'graph-search-empty';
+            empty.setAttribute('role', 'option');
+            empty.setAttribute('aria-disabled', 'true');
+            empty.dataset.i18n = 'analytics.graphSearchNoMatches';
+            empty.textContent = this.t('analytics.graphSearchNoMatches', 'No matching nodes');
+            list.appendChild(empty);
+        }
+        const colors = this.graphTypeColors || { untyped: '#9B59B6' };
+        state.hits.forEach((hit, index) => {
+            const item = document.createElement('li');
+            item.id = `${list.id}-${index}`;
+            item.className = 'graph-search-item';
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', 'false');
+            item.dataset.graphSearchIndex = String(index);
+            item.title = hit.label;
+            const dot = document.createElement('span');
+            dot.className = 'graph-search-dot';
+            dot.style.background = colors[hit.node.type || 'untyped'] || colors.untyped || '#9B59B6';
+            const label = document.createElement('span');
+            label.className = 'graph-search-label';
+            label.textContent = hit.label.length > 80 ? hit.label.slice(0, 80) + '...' : hit.label;
+            item.append(dot, label);
+            if (hit.tag) {
+                const badge = document.createElement('span');
+                badge.className = 'graph-search-tag';
+                badge.textContent = hit.tag;
+                item.appendChild(badge);
+            }
+            list.appendChild(item);
+        });
+        list.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        this._renderGraphSearchActive(state);
+    }
+
+    _renderGraphSearchActive(state) {
+        let activeId = null;
+        Array.from(state.list.children).forEach(item => {
+            if (item.dataset.graphSearchIndex === undefined) return; // the "no matches" row
+            const selected = Number(item.dataset.graphSearchIndex) === state.active;
+            item.classList.toggle('active', selected);
+            item.setAttribute('aria-selected', selected ? 'true' : 'false');
+            if (selected) {
+                activeId = item.id;
+                item.scrollIntoView?.({ block: 'nearest' });
+            }
+        });
+        if (activeId) state.input.setAttribute('aria-activedescendant', activeId);
+        else state.input.removeAttribute('aria-activedescendant');
+    }
+
+    _closeGraphSearch(state, { clear = false } = {}) {
+        state.hits = [];
+        state.active = -1;
+        state.list.replaceChildren();
+        state.list.hidden = true;
+        state.input.setAttribute('aria-expanded', 'false');
+        state.input.removeAttribute('aria-activedescendant');
+        if (clear) state.input.value = '';
+    }
+
+    /**
+     * Arrow keys move through the hits (wrapping), Enter picks the highlighted
+     * one. Escape only closes and leaves the field: it is stopped here so the
+     * graph-focus and fullscreen Escape handlers do not also run. A second
+     * Escape, outside the field, clears the graph focus as before.
+     */
+    _handleGraphSearchKeydown(event, state) {
+        if (event.isComposing || event.keyCode === 229) {
+            // The key belongs to the IME. An Escape that cancels a composition
+            // must not reach the graph-focus and fullscreen handlers either.
+            if (event.key === 'Escape') event.stopPropagation();
+            return;
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (!state.hits.length && state.input.value.trim()) this._updateGraphSearch(state);
+            if (!state.hits.length) return;
+            event.preventDefault();
+            const count = state.hits.length;
+            const step = event.key === 'ArrowDown' ? 1 : -1;
+            state.active = state.active < 0
+                ? (step > 0 ? 0 : count - 1)
+                : (state.active + step + count) % count;
+            this._renderGraphSearchActive(state);
+        } else if (event.key === 'Enter') {
+            if (!state.hits.length) return;
+            event.preventDefault();
+            this._pickGraphSearchHit(state, state.active >= 0 ? state.active : 0);
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            this._closeGraphSearch(state, { clear: true });
+            state.input.blur();
+        }
+    }
+
+    _pickGraphSearchHit(state, index) {
+        const hit = state.hits[index];
+        this._closeGraphSearch(state, { clear: true });
+        state.input.blur();
+        if (hit) this.jumpToGraphNode(hit.node.id, state.isFullscreen);
+    }
+
+    /**
+     * Focus a node by id in the given slot and bring it into view. The id is
+     * looked up again because a re-render since the search replaced the node
+     * objects. Returns false when the node is no longer drawn.
+     */
+    jumpToGraphNode(id, isFullscreen) {
+        const node = this._graphSearchNodes(isFullscreen).find(candidate => candidate.id === id);
+        if (!node) return false;
+        this._settleConcentricRingMove(this['ringGraph' + (isFullscreen ? '_fs' : '_main')]);
+        this.setGraphFocus(node, isFullscreen);
+        this._moveGraphCameraTo(node, isFullscreen);
+        return true;
+    }
+
+    /**
+     * 3D: fly the camera to a point in front of the node and look at it, after
+     * pausing the auto-rotation that would otherwise steer it away. 2D (force
+     * and rings): a d3.zoom transition that centers the node in the SVG.
+     */
+    _moveGraphCameraTo(node, isFullscreen) {
+        const slot = isFullscreen ? '_fs' : '_main';
+        const graph3d = this['graph3d' + slot];
+        if (graph3d && typeof graph3d.cameraPosition === 'function') {
+            // One flag and one label cover both views, so pause both: the inline
+            // graph keeps running behind the fullscreen one.
+            ['_main', '_fs'].forEach(name => {
+                const rotateState = this['graph3dRotate' + name];
+                if (rotateState) rotateState.active = false;
+            });
+            this.graphRotationPaused = true;
+            this._updateRotateButton();
+            const x = Number(node.x) || 0;
+            const y = Number(node.y) || 0;
+            const z = Number(node.z) || 0;
+            const distance = Math.hypot(x, y, z);
+            const ratio = 1 + GRAPH_SEARCH_CAMERA_DISTANCE / (distance || 1);
+            const position = distance > 0
+                ? { x: x * ratio, y: y * ratio, z: z * ratio }
+                : { x: 0, y: 0, z: GRAPH_SEARCH_CAMERA_DISTANCE };
+            graph3d.cameraPosition(position, { x, y, z }, GRAPH_SEARCH_TRANSITION_MS);
+            return true;
+        }
+        const view = this['graphZoom' + slot];
+        if (!view || !view.svg || !view.zoom) return false;
+        if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) return false;
+        const current = d3.zoomTransform(view.svg.node());
+        const scale = Math.min(4, Math.max(current.k, 1.5));
+        const target = d3.zoomIdentity
+            .translate(view.width / 2, view.height / 2)
+            .scale(scale)
+            .translate(-node.x, -node.y);
+        view.svg.transition().duration(GRAPH_SEARCH_TRANSITION_MS).call(view.zoom.transform, target);
+        return true;
+    }
+
+    /**
      * Focus mode on node click: highlight the node and its immediate neighbors,
      * dim background elements, retarget edge tiers, and display a floating HUD.
      *
@@ -9744,7 +10089,8 @@ class MemoryDashboard {
                 }
                 this.exitGraphFullscreen();
             }
-            if (e.key === 'l') {
+            // Typing an "l" into a field (the node search) must not toggle the legend.
+            if (e.key === 'l' && !e.target?.closest?.('input, textarea, select, [contenteditable="true"]')) {
                 e.preventDefault();
                 this.toggleGraphLegend();
             }

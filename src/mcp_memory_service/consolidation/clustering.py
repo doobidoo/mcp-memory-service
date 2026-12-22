@@ -189,15 +189,16 @@ class SemanticClusteringEngine(ConsolidationBase):
 
         # Column 0 is always distance-to-self (0.0); the k-th neighbor
         # distance for each point is the last column.
-        k_distances = np.sort(distances[:, -1])
-        sorted_k_distances = np.sort(k_distances)
+        sorted_k_distances = np.sort(distances[:, -1])
 
-        # Knee = point of maximum distance from the line connecting the
-        # curve's first and last (normalized) points.
+        # Knee = point of maximum deviation below the diagonal connecting the
+        # curve's first and last (normalized) points: an ascending k-distance
+        # curve stays flat for dense clusters (y < x) then rises steeply for
+        # noise/outliers, so the elbow maximizes (x - y).
         x = np.linspace(0.0, 1.0, num=len(sorted_k_distances))
         y_range = sorted_k_distances[-1] - sorted_k_distances[0]
         y = (sorted_k_distances - sorted_k_distances[0]) / y_range if y_range > 1e-12 else x
-        knee_index = int(np.argmax(y - x))
+        knee_index = int(np.argmax(x - y))
 
         return max(float(sorted_k_distances[knee_index]), 0.05)
     
