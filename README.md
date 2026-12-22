@@ -328,6 +328,17 @@ See the [v14 migration guide](docs/migration/v14-tool-profiles.md).
 Backends, embedding models, quality scoring and every environment variable:
 **[Configuration Guide](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/mastery/configuration-guide.md)**
 
+### Optional MCP integrations
+
+- **[MCPlex](https://github.com/ModernOps888/mcplex)** exposes three gateway tools
+  in `metatool` mode and returns matching tool schemas on demand. With the memory
+  server set to `full`, search for “memory cache statistics” with
+  `mcplex_find_tools`, then call `memory_stats` through `mcplex_call_tool`.
+- **[MCP Context Provider](https://github.com/doobidoo/MCP-Context-Provider#context-sync)**
+  can share tool instructions across machines through its optional Memory Bridge.
+  Run `sync_contexts` on your desktop and `restore_contexts` on your laptop
+  to use the same project instructions on both.
+
 ---
 
 ## 📚 Documentation
