@@ -8,6 +8,11 @@ context in 5ms — without cloud lock-in or API costs.
 
 **Works with LangGraph · CrewAI · AutoGen · any HTTP client · Claude Desktop · OpenCode**
 
+The **official repository** is [doobidoo/mcp-memory-service](https://github.com/doobidoo/mcp-memory-service).
+We publish [mcp-memory-service](https://pypi.org/project/mcp-memory-service/) and
+[mcp-memory-service-lite](https://pypi.org/project/mcp-memory-service-lite/) on PyPI
+and container images on [Docker Hub](https://hub.docker.com/r/doobidoo/mcp-memory-service).
+
 ---
 
 [![Website](https://img.shields.io/badge/Website-mcpmemory.services-00e5ff?logo=cloudflare&logoColor=white)](https://mcpmemory.services)
