@@ -271,10 +271,14 @@ class MemoryServer:
         # which is what makes `local_only_tools()` take effect. See
         # `_reject_local_only()`.
         self.remote_transport = False
-        self.tool_profile = os.getenv("MCP_MEMORY_TOOL_PROFILE", "full").strip().lower()
-        if self.tool_profile not in {"full", "core", "minimal"}:
-            logger.warning("Unknown MCP_MEMORY_TOOL_PROFILE, using full")
-            self.tool_profile = "full"
+        # Keep discovery stable on 13.x, including backports of the new schemas.
+        major = __version__.partition(".")[0]
+        default_profile = "core" if major.isdecimal() and int(major) >= 14 else "full"
+        profile = os.getenv("MCP_MEMORY_TOOL_PROFILE", default_profile).strip().lower()
+        if profile not in {"full", "core", "minimal"}:
+            logger.warning("Unknown MCP_MEMORY_TOOL_PROFILE, using %s", default_profile)
+            profile = default_profile
+        self.tool_profile = profile
 
         # Initialize query time tracking
         self.query_times = deque(maxlen=50)  # Keep last 50 query times for averaging

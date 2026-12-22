@@ -161,17 +161,10 @@ Example: {"turns":[{"role":"user","content":"How do I configure Redis?"}]}""",
     ),
     ToolDef(
         name="memory_search",
-        description="""Search memories with flexible modes and filters. Primary tool for finding stored information.
-
-Start here for any question about stored content. Use memory_list to browse or page
-without a query, memory_explore for an entity-level overview of a topic, and
-memory_graph to follow associations from a memory you already have the hash of.
-
-USE THIS WHEN:
-- User asks "what do you remember about X", "recall", "find memories"
-- Looking for past decisions, preferences, context from previous sessions
-- Need semantic, exact, or time-based search
-- User references "last time we discussed", "you should know"
+        description="""Retrieve one memory by content_hash, or find memories by text or time.
+Use query to rank matches, mode=exact for a literal phrase, or time_expr alone to recall a period.
+For pages without a relevance query use memory_list. For a topic grouped
+by entity use memory_explore. To follow links from a known hash use memory_graph.
 
 HASH LOOKUP:
 - Provide content_hash instead of query to retrieve one memory by its exact identifier
@@ -372,15 +365,9 @@ Examples:
     ),
     ToolDef(
         name="memory_list",
-        description="""List and browse memories with pagination and optional filters.
-
-USE THIS WHEN:
-- User wants to browse all memories ("show me my memories", "list everything")
-- Need to paginate through large result sets
-- Filter by tag OR memory type for categorical browsing
-- User asks "what do I have stored", "browse my memories"
-
-Unlike memory_search (semantic search), this does categorical listing/filtering.
+        description="""Browse a page of saved memories by page and page_size.
+Filter by tags, type or stale_days. For a text query, a time window or a
+single content_hash use memory_search.
 
 PAGINATION:
 - page: 1-based page number (default: 1)
@@ -452,7 +439,8 @@ Examples:
     ),
     ToolDef(
         name="memory_delete",
-        description="""Delete memories with flexible filtering. Combine filters for precise targeting.
+        description="""Destructive. Use only when the user explicitly requests deletion.
+To retrieve a memory by content_hash use memory_search.
 
 USE THIS WHEN:
 - User says "delete", "remove", "forget" specific memories
@@ -471,7 +459,7 @@ SAFETY FEATURES:
 - No filters = error (prevents accidental mass deletion)
 
 Examples:
-{"content_hash": "abc123def456"}
+{"content_hash": "abc123def456", "dry_run": true}
 {"tags": ["temporary", "draft"], "tag_match": "any"}
 {"tags": ["archived", "old"], "tag_match": "all"}
 {"before": "2024-01-01"}
@@ -934,11 +922,10 @@ Example: {"action":"maintain","dry_run":true}""",
     ),
     ToolDef(
         name="memory_graph",
-        description="""Memory association graph operations - explore connections between memories.
-
-Works on relationships, starting from a memory hash or an entity name. To find
-memories by content use memory_search; for a topic overview built from entities use
-memory_explore, then memory_detail for one entity.
+        description="""Follow relationships from a known memory hash or entity name.
+Use connected with hash for neighbors, path with hash1 and hash2 for a route.
+For matching text or a single memory use memory_search. For a topic map use
+memory_explore, then memory_detail with the returned entity_id.
 
 ACTIONS:
 - connected: Find memories connected via associations (BFS traversal)
@@ -1293,8 +1280,8 @@ For client setup instructions use memory_onboarding_guide.""",
                     "description": "Token budget",
                 },
                 "budget_tokens": {
-                    "type": "integer",
-                    "description": "Override token budget for this call (takes precedence over max_tokens)",
+                    "type": ["integer", "null"],
+                    "description": "Override the token budget for this call. Omit or pass null to use max_tokens.",
                 },
             },
             "required": ["agent_ids"],
@@ -1348,18 +1335,13 @@ action=merge. To add new text use memory_store.""",
     ),
     ToolDef(
         name="memory_explore",
-        description="""Explore a knowledge map of entities, with query-scoped chunks per entity (LLM-free).
+        description="""Group matches for a topic query by entity, with supporting chunks.
+Pass a returned entity_id to memory_detail for more evidence about one entity.
+Use memory_search for individual memories or memory_graph for links between hashes.
 
-REQUIRES A POPULATED ENTITY GRAPH — returns {"entities": [], "count": 0} otherwise, for
-every query. Check with memory_graph {"action": "list_entities"}; populate with
-memory_quality {"action": "maintain", "dry_run": false} (dry_run defaults to true and
-stores nothing). Unavailable on the Cloudflare backend.
+Requires a populated entity graph. Check memory_graph action=list_entities
+if the result is empty. Unavailable on the Cloudflare backend.
 Guide: docs/guides/token-efficient-retrieval.md
-
-USE THIS WHEN:
-- User wants a high-level overview ("what do I know about X", "map out", "explore")
-- Need entities + their relationships rather than raw memory chunks
-- Building a knowledge graph view or entity dashboard
 
 Returns a list of entities. Per entity:
 - entity_id: canonical slug (NFKD-normalized, hash fallback for non-Latin scripts)

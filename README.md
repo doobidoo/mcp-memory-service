@@ -314,10 +314,11 @@ memory stop                    # Stop server
 These commands are optimized for fast startup and avoid loading heavy ML dependencies
 unless needed.
 
-To reduce the context used by MCP tool definitions, set `MCP_MEMORY_TOOL_PROFILE=core`
-in the server environment and restart it. Local clients discover 12 tools with
-`core`, 5 with `minimal`, or 29 with the default `full`. Existing tool names remain
-callable. See [tool profiles and grouped actions](docs/mastery/configuration-guide.md#mcp-tool-profiles).
+Starting with v14, MCP clients discover 12 local tools by default (`core`).
+To keep the 29 individual tools from v13.5 and v13.6, set
+`MCP_MEMORY_TOOL_PROFILE=full`, restart the server and reconnect your client.
+`minimal` lists five tools. Existing names remain callable in every profile.
+See the [v14 migration guide](docs/migration/v14-tool-profiles.md).
 
 > ⚠️ **Security note:** the server binds to `127.0.0.1` (localhost only) by default.
 > `--host 0.0.0.0` / `MCP_HTTP_HOST=0.0.0.0` exposes the API to your network — do that

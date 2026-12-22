@@ -52,9 +52,11 @@ _DESCRIPTIONS = {
         "task_summary and outcome. For raw turns use memory_store action=session."
     ),
     "memory_graph": (
-        "Follow links by hash, explore entities by query, or manage ontology "
-        "with ontology_* actions. extract_entities writes links and "
-        "record_evidence records an outcome on a fixes edge."
+        "Group a topic query by entity with action=explore. Pass an entity_id "
+        "to memory_detail for its evidence. Use connected with hash for neighbors "
+        "or path with hash1 and hash2 for a route. For matching memories use "
+        "memory_search. ontology_* manages types. extract_entities writes links. "
+        "record_evidence writes the outcome of a remedy to an existing fixes edge."
     ),
     "memory_quality": (
         "Rate or inspect by content_hash, analyze scores, list conflicts or "
@@ -71,15 +73,22 @@ _DESCRIPTIONS = {
     ),
     "memory_health": "Check database health or get cache statistics (stats).",
     "memory_search": (
-        "Search by query, tags, time or exact content_hash. "
-        "Use memory_list to browse without a query."
+        "Find individual memories by query, time window or exact content_hash. "
+        "Use memory_list for pages. Supply content_hash without query."
     ),
-    "memory_detail": "Inspect one entity by entity_id, including related memories.",
+    "memory_detail": (
+        "Get ranked chunks for one entity_id from memory_graph action=explore. "
+        "For one memory by content_hash use memory_search."
+    ),
     "memory_delete": (
-        "Delete by content_hash, tags or date range. Filters combine with AND. "
+        "Destructive. Use only for explicit deletion requests. To retrieve a memory "
+        "by content_hash use memory_search. Hash, tags and dates combine with AND. "
         "Preview bulk deletions with dry_run=true before deleting."
     ),
-    "memory_list": "Browse a page of memories, optionally filtered by type or tags.",
+    "memory_list": (
+        "Browse by page and page_size, optionally filtered by tags, type or "
+        "stale_days. For text, a time window or a hash use memory_search."
+    ),
     "memory_update": (
         "Update metadata by content_hash. To change content, set versioned=true "
         "and provide updates.content."
@@ -111,6 +120,11 @@ def resolve_call(
         return name, arguments
     action = arguments.get("action", _DEFAULTS.get(name))
     if not isinstance(action, str) or action not in _ROUTES[name]:
+        # Native graph actions have per-action permissions. Unknown actions
+        # must pass the write gate before canonical schema validation rejects
+        # them, just as in full mode (including direct SDK dispatch).
+        if name == "memory_graph":
+            return name, arguments
         raise ValueError(f"Invalid or missing action for {name}")
     target, native_action = _ROUTES[name][action]
     params = arguments.copy()
@@ -135,7 +149,8 @@ def validate_call(
         schema = {**schema, "additionalProperties": False}
     error = next(Draft202012Validator(schema).iter_errors(arguments), None)
     if error:
-        raise ValueError(f"Invalid arguments for {name}: {error.message}")
+        field = f"{error.json_path}: " if error.path else ""
+        raise ValueError(f"Invalid arguments for {name}: {field}{error.message}")
 
 
 def requires_write(name: str) -> bool:
@@ -214,7 +229,10 @@ def discover(profile: str, excluded: frozenset[str]) -> list[ToolDef]:
         return [t for t in TOOL_REGISTRY if t.name not in excluded]
     names = _CORE if profile == "core" else _MINIMAL
     tools = []
-    for name in sorted(names - excluded):
+    # Both search and delete accept content_hash. Present lookup first so a
+    # client scanning for a hash argument doesn't encounter deletion first.
+    priority = {"memory_search": -1, "memory_delete": 1}
+    for name in sorted(names - excluded, key=lambda n: (priority.get(n, 0), n)):
         if profile == "core" and name in _GROUPS:
             tools.append(_group(name, excluded))
         else:

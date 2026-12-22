@@ -6,12 +6,13 @@ All configuration is driven via environment variables and sensible defaults reso
 
 Set `MCP_MEMORY_TOOL_PROFILE` in the server environment, restart the server and
 reconnect clients that cache tool lists. The server reads the setting once at
-startup. An unknown value logs a warning and selects `full`.
+startup. An unknown value logs a warning and selects the default for the
+installed version. See [migrating to v14](../migration/v14-tool-profiles.md).
 
 | Profile | Local stdio | Remote | Advertised tools |
 | --- | ---: | ---: | --- |
-| `full` (default) | 29 | 27 | Individual tools, including mistake notes, quarantine and onboarding |
-| `core` | 12 | 11 | Everyday tools and grouped operations below |
+| `full` (v13.5 and v13.6 default) | 29 | 27 | Individual tools, including mistake notes, quarantine and onboarding |
+| `core` (v14 default) | 12 | 11 | Everyday tools and grouped operations below |
 | `minimal` | 5 | 5 | `memory_store`, `memory_search`, `memory_list`, `memory_update`, `memory_delete` |
 
 Profiles control discovery. Existing names remain callable under the same
