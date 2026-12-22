@@ -219,6 +219,10 @@ This checklist ensures that critical bugs like the HTTP-MCP bridge issues are ca
 
 - [ ] **Update Related Documentation**
   - [ ] Wiki pages updated with new features/fixes
+  - [ ] Compare the [Wiki roadmap](https://github.com/doobidoo/mcp-memory-service/wiki/13-Development-Roadmap) with the published release notes. Link the release for each delivered item and retain outstanding acceptance checks.
+  - [ ] Reconcile announced dates with public sources. Mark each target as tentative, confirmed, shipped or awaiting a decision.
+  - [ ] Report the proposed Wiki edits or record "no change" in the release handoff. Request approval before publication.
+  - [ ] On or after 15 March, June, September or December, check whether the next quarter has been reviewed. Flag a missing review without blocking a release.
   - [ ] Troubleshooting guides reflect resolved issues
   - [ ] FAQ updated if new common questions emerged
 
