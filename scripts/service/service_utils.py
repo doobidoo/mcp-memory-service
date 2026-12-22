@@ -82,12 +82,31 @@ def get_service_environment() -> Dict[str, str]:
     return env
 
 
+def open_private(path: Path, mode: str = 'w'):
+    """Open a file that holds a secret, readable by its owner only.
+
+    The file is created with mode 0o600. An older file with wider rights is
+    narrowed before any content is written. On Windows chmod only toggles the
+    read-only flag, so 0o600 keeps the file writable there.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if hasattr(os, 'fchmod'):
+            os.fchmod(fd, 0o600)
+        else:
+            os.chmod(path, 0o600)
+        return os.fdopen(fd, mode)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def save_service_config(config: Dict[str, any]) -> Path:
-    """Save service configuration to file."""
+    """Save service configuration (it holds the API key) to file."""
     paths = get_service_paths()
     config_file = paths['config_dir'] / 'service_config.json'
     
-    with open(config_file, 'w') as f:
+    with open_private(config_file) as f:
         json.dump(config, f, indent=2)
     
     return config_file

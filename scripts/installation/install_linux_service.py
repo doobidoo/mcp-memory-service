@@ -20,7 +20,7 @@ try:
         get_project_root, get_service_paths, get_service_environment,
         generate_api_key, save_service_config, load_service_config,
         check_dependencies, get_service_command, print_service_info,
-        require_admin
+        require_admin, open_private
     )
 except ImportError as e:
     print(f"Error importing service utilities: {e}")
@@ -253,9 +253,9 @@ def install_service(user_level=True):
     
     # Write service file
     if user_level:
-        with open(service_file, 'w') as f:
+        # The unit holds the API key, so owner-only rights
+        with open_private(service_file) as f:
             f.write(service_content)
-        os.chmod(service_file, 0o644)
     else:
         # Use sudo to write system service file
         import tempfile
@@ -263,8 +263,7 @@ def install_service(user_level=True):
             tmp.write(service_content)
             tmp_path = tmp.name
         
-        subprocess.run(['sudo', 'cp', tmp_path, str(service_file)], check=True)
-        subprocess.run(['sudo', 'chmod', '644', str(service_file)], check=True)
+        subprocess.run(['sudo', 'install', '-m', '600', tmp_path, str(service_file)], check=True)
         os.unlink(tmp_path)
     
     print(f"✅ Created service file at: {service_file}")

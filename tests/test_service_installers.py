@@ -60,3 +60,84 @@ def test_macos_plist_points_into_checkout(tmp_path, monkeypatch):
     server = ROOT / "scripts" / "server" / "run_http_server.py"
     assert data["ProgramArguments"][-1] == str(server)
     assert server.exists()
+
+
+needs_posix_modes = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX file modes do not apply on Windows"
+)
+
+
+def _mode(path):
+    return path.stat().st_mode & 0o777
+
+
+def _fake_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.syspath_prepend(str(ROOT / "scripts" / "service"))
+
+
+def _widen(path):
+    """Leave an older file with world-readable rights, as an old install did."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("old")
+    path.chmod(0o644)
+
+
+def _run_install(module, monkeypatch):
+    """Run install_service() with no real launchctl, systemctl or script dir."""
+    ok = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: ok)
+    monkeypatch.setattr(module, "check_dependencies", lambda: (True, "ok"))
+    monkeypatch.setattr(module, "create_shell_scripts", lambda: Path("unused"))
+    assert module.install_service(user_level=True)
+
+
+@needs_posix_modes
+@pytest.mark.parametrize("older_file", [False, True])
+def test_service_config_is_owner_only(tmp_path, monkeypatch, older_file):
+    _fake_home(tmp_path, monkeypatch)
+    module = _load(ROOT / "scripts" / "service" / "service_utils.py", "service_utils")
+    config_file = tmp_path / ".mcp_memory_service" / "service_config.json"
+    if older_file:
+        _widen(config_file)
+    assert module.save_service_config({"api_key": "k"}) == config_file
+    assert _mode(config_file) == 0o600
+    assert '"api_key": "k"' in config_file.read_text()
+
+
+@needs_posix_modes
+@pytest.mark.parametrize("older_file", [False, True])
+def test_macos_install_writes_owner_only_files(tmp_path, monkeypatch, older_file):
+    _fake_home(tmp_path, monkeypatch)
+    module = _load(
+        ROOT / "scripts" / "installation" / "install_macos_service.py", "install_macos_service"
+    )
+    plist = tmp_path / "Library" / "LaunchAgents" / f"{module.SERVICE_LABEL}.plist"
+    config_file = tmp_path / ".mcp_memory_service" / "service_config.json"
+    if older_file:
+        _widen(plist)
+        _widen(config_file)
+    _run_install(module, monkeypatch)
+    assert _mode(plist) == 0o600
+    assert _mode(config_file) == 0o600
+    assert "MCP_API_KEY" in plistlib.loads(plist.read_bytes())["EnvironmentVariables"]
+
+
+@needs_posix_modes
+@pytest.mark.parametrize("older_file", [False, True])
+def test_linux_install_writes_owner_only_files(tmp_path, monkeypatch, older_file):
+    _fake_home(tmp_path, monkeypatch)
+    module = _load(
+        ROOT / "scripts" / "installation" / "install_linux_service.py", "install_linux_service"
+    )
+    _, unit, _ = module.get_systemd_paths(user_level=True)
+    config_file = tmp_path / ".mcp_memory_service" / "service_config.json"
+    assert tmp_path in unit.parents
+    if older_file:
+        _widen(unit)
+        _widen(config_file)
+    _run_install(module, monkeypatch)
+    assert _mode(unit) == 0o600
+    assert _mode(config_file) == 0o600
+    assert "MCP_API_KEY=" in unit.read_text()
