@@ -7,6 +7,7 @@ from .base import (
     BASE_DIR,
     STORAGE_BACKEND,
     safe_get_int_env,
+    safe_get_float_env,
     safe_get_optional_int_env,
     safe_get_bool_env,
 )
@@ -179,9 +180,9 @@ if STORAGE_BACKEND == 'cloudflare' or (
     # Optional Cloudflare settings
     CLOUDFLARE_R2_BUCKET = os.getenv('CLOUDFLARE_R2_BUCKET')  # For large content storage
     CLOUDFLARE_EMBEDDING_MODEL = os.getenv('CLOUDFLARE_EMBEDDING_MODEL', '@cf/baai/bge-base-en-v1.5')
-    CLOUDFLARE_LARGE_CONTENT_THRESHOLD = int(os.getenv('CLOUDFLARE_LARGE_CONTENT_THRESHOLD', '1048576'))  # 1MB
-    CLOUDFLARE_MAX_RETRIES = int(os.getenv('CLOUDFLARE_MAX_RETRIES', '3'))
-    CLOUDFLARE_BASE_DELAY = float(os.getenv('CLOUDFLARE_BASE_DELAY', '1.0'))
+    CLOUDFLARE_LARGE_CONTENT_THRESHOLD = safe_get_int_env('CLOUDFLARE_LARGE_CONTENT_THRESHOLD', 1048576)  # 1MB
+    CLOUDFLARE_MAX_RETRIES = safe_get_int_env('CLOUDFLARE_MAX_RETRIES', 3)
+    CLOUDFLARE_BASE_DELAY = safe_get_float_env('CLOUDFLARE_BASE_DELAY', 1.0)
     
     # Validate required settings
     missing_vars = []
