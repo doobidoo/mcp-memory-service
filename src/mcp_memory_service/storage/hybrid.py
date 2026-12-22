@@ -2819,6 +2819,10 @@ class HybridMemoryStorage(MemoryStorage):
         """
         return await self.primary.get_relationship_type_distribution()
 
+    async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
+        """Delegates to primary storage (SQLite-vec) for graph queries."""
+        return await self.primary.count_connected_memories(store=store)
+
     async def get_graph_visualization_data(
         self,
         limit: int = 100,

@@ -3,6 +3,29 @@
 Retrieval quality benchmarks comparing MCP Memory Service against other memory systems.
 All results use zero LLM API calls (retrieval-only mode) unless noted.
 
+## MCP tool discovery and first-call selection
+
+Run the same twelve requests against `full` and `core` with a fresh SQLite
+fixture for each profile. The control run uses the expected calls directly.
+It checks the tool schemas, routing and SDK results without a model.
+
+```sh
+.venv/bin/python scripts/benchmarks/benchmark_tool_profiles.py --reference --output control.json
+```
+
+For a model run, replace `--reference` with `--model MODEL_ID --port PORT` and
+choose a different output file. This requires a local OpenAI-compatible
+chat completions endpoint with tool support on `127.0.0.1`. Each request gets
+the same instructions and user task, with only the advertised tools changed.
+
+Compare `bytes` for the serialized MCP tool list and `prompt_tokens` for
+the complete model input when the endpoint reports it. A success requires
+one advertised call with valid arguments, the expected operation and exact
+parameters, and the expected evidence from the SDK. Extra optional parameters
+count as `wrong_args`. Only matching calls reach the fixture. There are no
+retries, so this measures the first choice and cannot establish how well an
+agent recovers from an error.
+
 ---
 
 ## LongMemEval
