@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from mcp_memory_service.server.handlers.graph import (
     GRAPH_ACTIONS,
     GRAPH_READ_ACTIONS,
+    GRAPH_WRITE_ACTIONS,
 )
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.tools.registry import TOOL_REGISTRY
@@ -86,9 +87,16 @@ def test_graph_schema_enum_lists_every_handler_action():
         assert action in description, f"{action} missing from the tool description"
 
 
-def test_read_actions_exclude_only_entity_extraction():
-    # extract_entities stores entity links (GHSA-2mw6-h564-86wv)
-    assert set(GRAPH_READ_ACTIONS) == set(GRAPH_ACTIONS) - {"extract_entities"}
+def test_read_and_write_actions_split_every_action():
+    # extract_entities stores entity links (GHSA-2mw6-h564-86wv) and
+    # record_evidence stores an observation on an edge (#1580). Both sets
+    # are spelled out: the read set used to be "every action except
+    # extract_entities", which took each new action by default, so a write
+    # action landed in it by itself. An action in neither set, or in both,
+    # fails here.
+    assert set(GRAPH_READ_ACTIONS) | GRAPH_WRITE_ACTIONS == set(GRAPH_ACTIONS)
+    assert not set(GRAPH_READ_ACTIONS) & GRAPH_WRITE_ACTIONS
+    assert GRAPH_WRITE_ACTIONS == {"extract_entities", "record_evidence"}
 
 
 def test_write_capable_tool_is_not_annotated_read_only():
@@ -115,6 +123,11 @@ async def test_write_scope_follows_the_action_table(initialized_storage):
     assert await server.tool_requires_write(
         "memory_graph", {"action": "extract_entities"}
     )
+    for action in GRAPH_WRITE_ACTIONS:
+        requires_write = await server.tool_requires_write(
+            "memory_graph", {"action": action}
+        )
+        assert requires_write, f"{action} writes but was granted read scope"
     assert await server.tool_requires_write("memory_graph", {"action": "bogus"})
     assert await server.tool_requires_write("memory_graph", None)
 
