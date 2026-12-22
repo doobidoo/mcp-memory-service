@@ -16,7 +16,7 @@ from typing import Dict, Optional, Tuple
 def get_project_root() -> Path:
     """Get the project root directory."""
     current_file = Path(__file__).resolve()
-    return current_file.parent.parent
+    return current_file.parent.parent.parent
 
 
 def get_python_executable() -> str:
@@ -144,8 +144,8 @@ def get_service_command() -> list:
     python_exe = get_python_executable()
     
     # Use HTTP server script if available, otherwise fall back to main server
-    http_server = paths['scripts_dir'] / 'run_http_server.py'
-    main_server = paths['scripts_dir'] / 'run_memory_server.py'
+    http_server = paths['scripts_dir'] / 'server' / 'run_http_server.py'
+    main_server = paths['scripts_dir'] / 'server' / 'run_memory_server.py'
     
     if http_server.exists():
         return [python_exe, str(http_server)]

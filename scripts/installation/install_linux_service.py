@@ -12,11 +12,11 @@ from pathlib import Path
 import pwd
 import grp
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent))
+# service_utils lives in scripts/service/
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "service"))
 
 try:
-    from scripts.service_utils import (
+    from service_utils import (
         get_project_root, get_service_paths, get_service_environment,
         generate_api_key, save_service_config, load_service_config,
         check_dependencies, get_service_command, print_service_info,
