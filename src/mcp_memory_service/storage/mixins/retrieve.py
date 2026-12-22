@@ -1015,6 +1015,15 @@ class RetrieveMixin:
                 raise
             return 0
 
+    async def get_all_tags(self) -> List[str]:
+        """Every tag on a live memory, once each, sorted.
+
+        The MCP resources ``memory://tags`` and ``memory://tag/<tag>`` read
+        this. Without it the base-class stub answered ``[]`` on sqlite-vec and
+        hybrid, so those resources never showed a tag.
+        """
+        return sorted(entry["tag"] for entry in await self.get_all_tags_with_counts())
+
     async def get_all_tags_with_counts(self, store: Optional[str] = None) -> List[Dict[str, Any]]:
         """Get all tags with their usage counts.
 

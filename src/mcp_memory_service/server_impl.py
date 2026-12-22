@@ -1018,12 +1018,23 @@ class MemoryServer:
                 ),
             ]
             
-            # Add tag-specific resources for existing tags
+            # Add tag-specific resources for existing tags. Tags span every
+            # store, so, as in handle_read_resource, a store-restricted caller
+            # (a read:<store> token without global `read`) gets none of them:
+            # listing them would show it tag names from other stores.
+            _scope = self._caller_scope_str()
+            if _scope is not None and "read" not in _scope.split():
+                return resources
+
+            from urllib.parse import quote
+
             try:
                 all_tags = await self.storage.get_all_tags()
                 for tag in all_tags[:5]:  # Limit to first 5 tags for resources
                     resources.append(types.Resource(
-                        uri=f"memory://tag/{tag}",
+                        # handle_read_resource unquotes the tag, so quote it
+                        # here, or a tag like "a%2fb" would read back as "a/b".
+                        uri=f"memory://tag/{quote(tag, safe='')}",
                         name=f"Memories tagged '{tag}'",
                         description=f"All memories with tag '{tag}'",
                         mimeType="application/json"
