@@ -261,6 +261,7 @@ class TextChunker:
         
         chunks = []
         start = 0
+        covered = 0  # end of the text already held by a kept chunk
         
         while start < len(text):
             end = start + self.strategy.chunk_size
@@ -274,8 +275,10 @@ class TextChunker:
                         break
             
             chunk = text[start:end].strip()
-            if len(chunk) >= self.strategy.min_chunk_size:
+            # A short piece still stays when no kept chunk holds some of its text.
+            if len(chunk) >= self.strategy.min_chunk_size or text[covered:end].strip():
                 chunks.append(chunk)
+                covered = end
             
             # This chunk reached the end of the text. Stepping back by the
             # overlap would emit a trailing chunk already contained in this one.
