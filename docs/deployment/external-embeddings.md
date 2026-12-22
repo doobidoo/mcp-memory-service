@@ -99,6 +99,16 @@ export MCP_EXTERNAL_EMBEDDING_MODEL=assetfeed/assetfeed-embed-v1
 export MCP_EXTERNAL_EMBEDDING_API_KEY="YOUR_ASSETFEED_API_KEY"
 ```
 
+### Hopscotch
+
+[Hopscotch](https://docs.hopscotchlabs.ai/integrations/overview) serves embeddings at `/v1/embeddings` in the OpenAI request format. The adapter sends the full URL as given, so include `/embeddings`. Model ids are pinned as `provider/model`, for example `deepinfra/bge-m3` (1024 dimensions); a bare id like `bge-m3` is rejected. The adapter does not send `dimensions`, so vectors keep the model's default size. Get a key at [platform.hopscotchlabs.ai/keys](https://platform.hopscotchlabs.ai/keys).
+
+```bash
+export MCP_EXTERNAL_EMBEDDING_URL=https://api.hopscotchlabs.ai/v1/embeddings
+export MCP_EXTERNAL_EMBEDDING_MODEL=deepinfra/bge-m3
+export MCP_EXTERNAL_EMBEDDING_API_KEY="YOUR_HOPSCOTCH_API_KEY"
+```
+
 ## Embedding Dimension Compatibility
 
 ⚠️ **Important**: The embedding dimension must match your database schema.
@@ -111,6 +121,7 @@ export MCP_EXTERNAL_EMBEDDING_API_KEY="YOUR_ASSETFEED_API_KEY"
 | all-MiniLM-L6-v2 | 384 |
 | all-mpnet-base-v2 | 768 |
 | assetfeed/assetfeed-embed-v1 | 1024 |
+| deepinfra/bge-m3 (Hopscotch) | 1024 |
 
 If you're migrating from a local model to an external API (or vice versa), ensure the dimensions match or you'll need to re-embed your memories.
 
