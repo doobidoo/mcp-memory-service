@@ -2,6 +2,8 @@
 
 ## Persistent Shared Memory for AI Agent Pipelines
 
+<img align="right" src="https://raw.githubusercontent.com/doobidoo/mcp-memory-service/f99e5eabd579346aba04edf1dc1a59a18174080f/docs/mcp-memory-logo.png" width="72" alt="MCP Memory logo">
+
 Open-source memory backend for AI agents — **REST API, MCP, OAuth, CLI, dashboard**. One self-hosted service, every transport.
 Agents store decisions, share causal knowledge graphs, and retrieve
 context in 5ms — without cloud lock-in or API costs.
