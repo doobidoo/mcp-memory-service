@@ -42,3 +42,13 @@ def test_short_tail_is_kept(overlap):
     chunks = TextChunker(strategy)._chunk_by_characters(text)
 
     assert chunks[-1].endswith("tail")
+
+
+@pytest.mark.parametrize("overlap", [0, 19])
+def test_short_tail_after_blank_run_is_kept(overlap):
+    strategy = ChunkingStrategy(chunk_size=20, min_chunk_size=10, chunk_overlap=overlap)
+    text = "a" * 20 + " " * 200 + "tail"
+
+    chunks = TextChunker(strategy)._chunk_by_characters(text)
+
+    assert chunks[-1].endswith("tail")

@@ -276,7 +276,8 @@ class TextChunker:
             
             chunk = text[start:end].strip()
             # A short piece still stays when no kept chunk holds some of its text.
-            if len(chunk) >= self.strategy.min_chunk_size or text[covered:end].strip():
+            # Text before start was already kept or blank, so only look from there.
+            if len(chunk) >= self.strategy.min_chunk_size or text[max(start, covered):end].strip():
                 chunks.append(chunk)
                 covered = end
             
