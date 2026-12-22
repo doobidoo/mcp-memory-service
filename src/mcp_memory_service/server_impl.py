@@ -29,7 +29,7 @@ import platform
 import logging
 from collections import deque
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 # CLI clients (Claude Code, opencode, Codex CLI) sometimes invoke MCP prompts
@@ -2324,6 +2324,7 @@ class MemoryServer:
 
         stored = []
         skipped = 0
+        distilled_at = datetime.now(timezone.utc).isoformat()
         for mem, result in zip(candidates, batch_results):
             if not result:
                 skipped += 1
@@ -2335,11 +2336,14 @@ class MemoryServer:
             if isinstance(original_tags, list):
                 original_tags = ",".join(original_tags)
             new_tags = f"memory-distill,consolidado,{original_tags}".rstrip(",")
+            # #2312: the rewrite says what the source said, so it keeps the source's
+            # date; the time of this run goes into the metadata.
             await self.memory_service.store_memory(
                 content=result.content,
                 tags=new_tags,
                 memory_type=result.memory_type,
-                metadata={"source_hash": mem["content_hash"]},
+                metadata={"source_hash": mem["content_hash"], "distilled_at": distilled_at},
+                created_at=mem.get("created_at"),
             )
             # Mark original as processed
             if isinstance(original_tags, list):
