@@ -47,7 +47,10 @@ class Dashboard {{
     this.fallbackTranslations = {{}};
   }}
   t(key, fallback) {{ return this.translations[key] ?? fallback; }}
-  async apiCall() {{ return {{ version: '13.3.0' }}; }}
+  async apiCall() {{
+    if (process.argv[2] === 'error') throw new Error('health check failed');
+    return {{ version: '13.3.0' }};
+  }}
   updateLanguageSwitcher() {{}}
   {load}
   {apply}
@@ -64,9 +67,16 @@ class Dashboard {{
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
-def test_version_badge_keeps_version_after_language_switch(tmp_path):
+@pytest.mark.parametrize(
+    ("response", "expected"), [("ok", "v13.3.0"), ("error", "v?.?.?")]
+)
+def test_version_badge_keeps_version_after_language_switch(
+    tmp_path: Path, response: str, expected: str,
+) -> None:
     script = tmp_path / "check.js"
     script.write_text(_script(APP_JS.read_text(encoding="utf-8")), encoding="utf-8")
-    out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30)
+    out = subprocess.run(
+        ["node", str(script), response], capture_output=True, text=True, timeout=30,
+    )
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout.strip().splitlines()[-1]) == {"text": "v13.3.0"}
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {"text": expected}
