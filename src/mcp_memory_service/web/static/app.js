@@ -1431,12 +1431,16 @@ class MemoryDashboard {
             const versionBadge = document.getElementById('versionBadge');
             if (versionBadge && healthResponse.version) {
                 versionBadge.textContent = `v${healthResponse.version}`;
+                // A version number is not translated. Drop data-i18n so a later
+                // language switch does not overwrite it with "Loading...".
+                versionBadge.removeAttribute('data-i18n');
             }
         } catch (error) {
             console.error('Error loading version:', error);
             const versionBadge = document.getElementById('versionBadge');
             if (versionBadge) {
                 versionBadge.textContent = 'v?.?.?';
+                versionBadge.removeAttribute('data-i18n');
             }
         }
     }
