@@ -22,7 +22,9 @@ from mcp_memory_service.ingestion.json_loader import JSONLoader
         ),
     ],
 )
-async def test_loader_keeps_every_value_without_overlap(tmp_path, loader_class, filename, content):
+async def test_loader_keeps_every_value_without_overlap(
+    tmp_path, loader_class, filename, content
+):
     path = tmp_path / filename
     path.write_text(content)
 
