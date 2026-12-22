@@ -30,7 +30,7 @@ def make_server(monkeypatch, profile):
 
 
 @pytest.mark.parametrize("profile,expected", [
-    (None, FULL), ("full", FULL), ("typo", FULL),
+    ("full", FULL),
     ("minimal", MINIMAL), (" CORE ", CORE),
 ])
 async def test_discovery(monkeypatch, profile, expected):
@@ -88,6 +88,33 @@ async def test_sdk_routes(monkeypatch, name, action, target, args):
     assert not result.isError, result.content
     assert seen == [target]
     handler.assert_awaited_once_with(server, args)
+
+
+@pytest.mark.parametrize("name,extra", [
+    ("memory_bootstrap_profile", {}),
+    ("memory_session", {"action": "bootstrap"}),
+])
+async def test_core_nullable_bootstrap_budget(monkeypatch, name, extra):
+    """An explicit null uses max_tokens on both bootstrap routes."""
+    monkeypatch.setenv("MCP_BOOTSTRAP_ENABLED", "true")
+    server = make_server(monkeypatch, "core")
+    args = {"agent_ids": ["kiro"], "max_tokens": 500, **extra}
+    result = await sdk_call(server, name, {**args, "budget_tokens": None})
+    assert not result.isError, result.content
+    assert result.content
+    invalid = await sdk_call(server, name, {**args, "budget_tokens": "500"})
+    assert invalid.isError
+
+
+@pytest.mark.parametrize("name", ["memory_list", "memory_search"])
+async def test_core_invalid_tag_match_names_field(monkeypatch, name):
+    """HTTP clients need the field name to correct an invalid enum."""
+    server = make_server(monkeypatch, "core")
+    args = {"tags": ["alpha", "beta"], "tag_match": "ALL"}
+    if name == "memory_search":
+        args["query"] = "tag matching"
+    with pytest.raises(ValueError, match="tag_match"):
+        await server.call_tool(name, args)
 
 
 async def test_remote_scope_and_local_only(monkeypatch):
@@ -336,3 +363,69 @@ async def test_group_schemas_require_fields_for_the_selected_action(monkeypatch)
         for field in required:
             incomplete = {k: v for k, v in args.items() if k != field}
             assert not validator.is_valid(incomplete), (name, action, field)
+
+
+@pytest.mark.parametrize("profile", ["full", "core"])
+async def test_retrieval_descriptions_distinguish_inputs(monkeypatch, profile):
+    server = make_server(monkeypatch, profile)
+    tools = {t.name: t.description for t in await server.list_tools()}
+    explore = "memory_explore" if profile == "full" else "memory_graph"
+    assert "content_hash" in tools["memory_search"]
+    assert "memory_list" in tools["memory_search"]
+    assert "memory_search" in tools["memory_list"]
+    assert "memory_search" in tools["memory_delete"]
+    assert "entity_id" in tools[explore] and "memory_detail" in tools[explore]
+    assert "hash1" in tools["memory_graph"] and "hash2" in tools["memory_graph"]
+    assert "record_evidence" in tools["memory_graph"]
+    assert "content_hash" in tools["memory_detail"]
+
+
+@pytest.mark.parametrize("version,profile,expected", [
+    ("13.5.0", None, FULL),
+    ("13.99.0", "core", CORE),
+    ("13.99.0", "typo", FULL),
+    ("14.0.0rc1", None, CORE),
+    ("14.0.0", "typo", CORE),
+    ("14.0.0", "full", FULL),
+    ("14.0.0", "minimal", MINIMAL),
+    ("15.0.0", None, CORE),
+])
+async def test_versioned_discovery_default(monkeypatch, version, profile, expected):
+    monkeypatch.setattr("mcp_memory_service.server_impl.__version__", version)
+    server = make_server(monkeypatch, profile)
+    assert {tool.name for tool in await server.list_tools()} == expected
+    server.remote_transport = True
+    assert {tool.name for tool in await server.list_tools()} == (
+        expected - {"memory_ingest", "memory_harvest"}
+    )
+
+
+@pytest.mark.parametrize("profile", ["full", "core"])
+async def test_legacy_session_validation_in_sdk(monkeypatch, profile):
+    server = make_server(monkeypatch, profile)
+    result = await sdk_call(server, "memory_commit_session", {"task_summary": "x"})
+    assert result.isError
+    assert "session_id" in result.content[0].text
+
+
+@pytest.mark.parametrize("args", [{}, {"action": "unknown"}, {"action": []}])
+async def test_core_unknown_graph_action_checks_scope_before_dispatch(monkeypatch, args):
+    server = make_server(monkeypatch, "core")
+    server.remote_transport = True
+    monkeypatch.setattr(server, "_caller_scope_str", lambda: "read")
+    with pytest.raises(PermissionError):
+        await server.call_tool("memory_graph", args)
+    monkeypatch.setattr(server, "_caller_scope_str", lambda: "read write")
+    with pytest.raises(ValueError, match="Invalid arguments for memory_graph"):
+        await server.call_tool("memory_graph", args)
+
+
+@pytest.mark.parametrize("profile", ["core", "minimal"])
+@pytest.mark.parametrize("remote", [False, True])
+async def test_compact_discovery_leads_with_search(monkeypatch, profile, remote):
+    server = make_server(monkeypatch, profile)
+    server.remote_transport = remote
+    names = [tool.name for tool in await server.list_tools()]
+    assert names[0] == "memory_search"
+    assert names[-1] == "memory_delete"
+    assert names[1:-1] == sorted(names[1:-1])
