@@ -37,6 +37,9 @@ from urllib.parse import urlparse
 
 DEFAULT_URL = "http://127.0.0.1:11437/v1/chat/completions"
 LABELS = ("updates", "contradiction", "entailment", "neutral")
+# hand labels may use the four head classes; same mapping as export_band_pairs.py
+FOUR2GOLD = {"changes": "updates", "ends": "updates",
+             "repeats": "entailment", "unrelated": "neutral"}
 MAX_CHARS = 3500  # per side of a pair
 SYSTEM = """You label pairs of notes from one person's memory store. OLDER was written before NEWER.
 Decide what NEWER means for OLDER and answer with exactly one label:
@@ -123,9 +126,19 @@ def agreement(rows: list) -> tuple[int, Counter]:
             Counter((r["gold"], r["pred"]) for r in rows))
 
 
+def gold_rows(path: str) -> list:
+    """The hand-labeled rows of a label output, with gold in the four LABELS."""
+    with open(path, encoding="utf-8") as fh:
+        rows = [{**r, "gold": FOUR2GOLD.get(r["gold"], r["gold"])}
+                for r in map(json.loads, fh) if r["gold"]]
+    unknown = sorted({r["gold"] for r in rows} - set(LABELS))
+    if unknown:
+        sys.exit(f"unknown hand labels in {path}: {', '.join(unknown)}")
+    return rows
+
+
 def run_agree(args: argparse.Namespace) -> None:
-    with open(args.labeled, encoding="utf-8") as fh:
-        rows = [r for r in map(json.loads, fh) if r["gold"]]
+    rows = gold_rows(args.labeled)
     agree, counts = agreement(rows)
     columns = list(LABELS) + ["INVALID"]
     print(f"n {len(rows)} agree {agree}")

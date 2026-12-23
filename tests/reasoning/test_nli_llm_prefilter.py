@@ -92,6 +92,26 @@ def test_label_names_each_pair_by_its_hashes(chat_url, tmp_path):
         ("old-a", "new-a", "updates"), ("old-b", "new-b", "updates")]
 
 
+def _proposals(tmp_path, golds):
+    path = tmp_path / "calib.jsonl"
+    path.write_text("".join(
+        json.dumps({"src": "q.jsonl", "rank": n, "gold": gold, "pred": pred}) + "\n"
+        for n, (gold, pred) in enumerate(golds, 1)))
+    return SimpleNamespace(labeled=str(path))
+
+
+def test_agree_reads_hand_labels_in_the_four_head_classes(tmp_path, capsys):
+    prefilter.run_agree(_proposals(tmp_path, [
+        ("changes", "updates"), ("ends", "updates"), ("repeats", "entailment"),
+        ("unrelated", "neutral"), ("contradiction", "neutral")]))
+    assert "n 5 agree 4" in capsys.readouterr().out
+
+
+def test_agree_refuses_a_hand_label_it_does_not_know(tmp_path):
+    with pytest.raises(SystemExit, match="unknown hand labels.*replaces"):
+        prefilter.run_agree(_proposals(tmp_path, [("replaces", "updates")]))
+
+
 def test_agreement_counts_gold_against_pred():
     rows = [{"gold": "updates", "pred": "updates"}, {"gold": "neutral", "pred": "updates"}]
     agree, counts = prefilter.agreement(rows)
