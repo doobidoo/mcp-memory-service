@@ -169,7 +169,7 @@ class TextLoader(DocumentLoader):
             with open(file_path, 'rb') as file:
                 raw_data = file.read()
 
-            def _decode(file_encoding, errors='strict'):
+            def _decode(file_encoding: str, errors: str = 'strict') -> str:
                 # A text wrapper translates newlines like open() in text mode
                 return io.TextIOWrapper(
                     io.BytesIO(raw_data), encoding=file_encoding, errors=errors
