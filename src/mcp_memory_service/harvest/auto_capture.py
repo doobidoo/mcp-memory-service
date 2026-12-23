@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from ..compat import _sanitize_log_value
 from .extractor import PatternExtractor
 from .harvester import SessionHarvester
+from ..models.origin import HARVEST
 from .models import HARVEST_TYPES, HarvestCandidate, HarvestConfig, harvest_config_from_env
 from .parser import ParsedMessage
 
@@ -99,6 +100,7 @@ class AutoCaptureService:
                 "extracted_from": parent_hash,
             },
             conversation_id=conversation_id,
+            origin=HARVEST,
             **store_kw,
         )
 
