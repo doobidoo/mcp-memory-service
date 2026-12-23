@@ -840,7 +840,7 @@ async def _build_knowledge_map(
                 first_hash = top_chunks[0].get("hash")
                 if first_hash:
                     try:
-                        connected = await graph.find_connected(first_hash, max_hops=3)
+                        connected = await graph.find_connected(first_hash, max_hops=3, store=store)
                         proximity_map = {h: d for h, d in connected}
                     except Exception as e:
                         # Proximity is the opt-in composite term; hop=None is
@@ -1196,7 +1196,9 @@ async def _hydrate_chunks(
         proximity_map = {}
         if graph:
             try:
-                connected = await graph.find_connected(chunks[0]["hash"], max_hops=3)
+                connected = await graph.find_connected(
+                    chunks[0]["hash"], max_hops=3, store=store
+                )
                 proximity_map = {h: d for h, d in connected}
             except Exception as e:
                 # No entity name in scope here; the seed hash identifies the

@@ -121,6 +121,7 @@ from .config import (
 )
 # Storage imports will be done conditionally in the server class
 from .models.memory import Memory
+from .server.handlers.resources import read_store_resource, split_store_selector
 from .utils.system_detection import (
     get_system_info,
 )
@@ -1052,27 +1053,35 @@ class MemoryServer:
             """Read a specific memory resource."""
             await self._ensure_storage_initialized()
 
-            # Resources (tags, recent, search, stats) span every store and carry
-            # no store selector, so a store-restricted caller — a token with a
-            # read:<store> scope but no global `read` — can't be confined here
-            # and is refused. A global-read caller, or stdio / a no-auth loopback
-            # (no recorded scope), is unaffected. Per-store resource filtering is
-            # the follow-up issue; until then this fails closed.
-            _scope = self._caller_scope_str()
-            if _scope is not None and "read" not in _scope.split():
-                raise PermissionError(
-                    "insufficient_scope: MCP resources require a global 'read' scope; "
-                    "a store-restricted token cannot read cross-store resources"
-                )
-
-            from urllib.parse import unquote
-
             # Convert AnyUrl to string if necessary (fix for issue #254)
             # MCP SDK may pass Pydantic AnyUrl objects instead of plain strings
             if hasattr(uri, '__str__'):
                 uri = str(uri)
+            uri, store = split_store_selector(uri)
+
+            # Without ?store=<name> a resource (tags, recent, search, stats) spans
+            # every store and needs the global `read`. With it, read:<name> is
+            # enough (#1880). stdio and a no-auth loopback record no scope and
+            # are unaffected.
+            _scope = self._caller_scope_str()
+            if _scope is not None and not self._scope_grants(_scope, "read", store):
+                raise PermissionError(
+                    "insufficient_scope: MCP resources require a global 'read' scope, "
+                    "or '?store=<name>' in the URI and a 'read:<name>' scope"
+                )
+            if store is not None and not getattr(
+                self.storage, "get_by_hash_is_store_scoped", False
+            ):
+                raise PermissionError(
+                    "this storage backend cannot confine a resource to a store"
+                )
+
+            from urllib.parse import unquote
 
             try:
+                if store is not None:
+                    return await read_store_resource(self.storage, uri, store)
+
                 if uri == "memory://stats":
                     # Get memory statistics
                     stats = await self.storage.get_stats()
@@ -1135,21 +1144,33 @@ class MemoryServer:
             """List resource templates for dynamic queries."""
             return [
                 types.ResourceTemplate(
-                    uriTemplate="memory://recent/{n}",
+                    uriTemplate="memory://recent/{n}{?store}",
                     name="Recent Memories",
-                    description="Get N most recent memories",
+                    description="Get N most recent memories, optionally from one store",
                     mimeType="application/json"
                 ),
                 types.ResourceTemplate(
-                    uriTemplate="memory://tag/{tag}",
+                    uriTemplate="memory://tag/{tag}{?store}",
                     name="Memories by Tag",
-                    description="Get all memories with a specific tag",
+                    description="Get all memories with a tag, optionally from one store",
                     mimeType="application/json"
                 ),
                 types.ResourceTemplate(
-                    uriTemplate="memory://search/{query}",
+                    uriTemplate="memory://search/{query}{?store}",
                     name="Search Memories",
-                    description="Search memories by query",
+                    description="Search memories by query, optionally in one store",
+                    mimeType="application/json"
+                ),
+                types.ResourceTemplate(
+                    uriTemplate="memory://tags{?store}",
+                    name="Available Tags",
+                    description="List all tags, optionally of one store",
+                    mimeType="application/json"
+                ),
+                types.ResourceTemplate(
+                    uriTemplate="memory://stats{?store}",
+                    name="Memory Statistics",
+                    description="Database statistics, or the memory count of one store",
                     mimeType="application/json"
                 )
             ]
@@ -1655,8 +1676,8 @@ class MemoryServer:
     # and memory_detail joined once the entity lookups were confined through
     # the store of the memory behind each link (#2118, #2119) and the chunk
     # rows read with ``store`` (#2120). memory_graph stays on the global grant:
-    # its connected/path/subgraph actions walk association edges that take no
-    # ``store`` on either graph backend.
+    # the graph backends can confine a traversal (#1880), but the tool's
+    # connected/path/subgraph actions take no ``store`` argument.
     STORE_CONFINED_TOOLS = frozenset({
         "memory_store", "memory_store_session", "memory_search", "memory_list",
         "memory_delete", "memory_update", "memory_explore", "memory_detail",

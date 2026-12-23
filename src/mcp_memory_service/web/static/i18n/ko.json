@@ -136,6 +136,7 @@
   "analytics.graphNodeHint": "노드를 클릭하면 전체 메모리를 볼 수 있습니다",
   "analytics.graphRingHint": "클릭하면 가운데로 이동, 더블클릭하면 세부 정보 보기",
   "analytics.graphFocusHint": "클릭하여 포커스; 더블 클릭하여 세부정보 확인",
+  "analytics.graphTypeInFocus": "포커스된 메모리가 이 유형입니다. 숨기려면 포커스를 해제하세요.",
   "analytics.graphSearchPlaceholder": "노드로 이동...",
   "analytics.graphSearchLabel": "내용 또는 태그로 그래프 노드 검색",
   "analytics.graphSearchResults": "일치하는 노드",

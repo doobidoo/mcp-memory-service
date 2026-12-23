@@ -10,9 +10,10 @@ const vm = require('node:vm');
 
 function dashboard() {
     const button = { disabled: false, textContent: '' };
+    const label = { textContent: '' };
     const context = vm.createContext({
         console: { log() {}, warn() {}, error() {} },
-        document: { getElementById: (id) => (id === 'uploadBtn' ? button : null), addEventListener() {}, querySelectorAll: () => [] },
+        document: { getElementById: (id) => ({ uploadBtn: button, uploadBtnLabel: label })[id] || null, addEventListener() {}, querySelectorAll: () => [] },
         window: { addEventListener() {} },
         localStorage: { getItem: () => null },
     });
@@ -25,7 +26,7 @@ function dashboard() {
     app.processingMode = 'individual';
     app.loadUploadHistory = async () => {};
     app.setupDocumentsEventListeners = () => {};
-    return { app, island, button };
+    return { app, island, button, label };
 }
 
 test('an upload shows no overlay, disables the button and reports busy to the island', async () => {
@@ -46,6 +47,19 @@ test('an upload shows no overlay, disables the button and reports busy to the is
     await first;
     assert.ok(island.cleared.includes('upload-batch'));
     assert.equal(app._uploading, false);
+});
+
+test('the upload count goes to the label, so the button keeps its icon (#2219)', () => {
+    const { app, button, label } = dashboard();
+    button.textContent = 'icon and label'; // writing this replaces every child, icon included
+    app.updateUploadButton();
+    assert.equal(label.textContent, 'Upload & Ingest 1 file');
+    assert.ok(!button.disabled);
+    app.selectedFiles = [];
+    app.updateUploadButton();
+    assert.equal(label.textContent, 'Upload & Ingest');
+    assert.equal(button.disabled, true);
+    assert.equal(button.textContent, 'icon and label');
 });
 
 test('a failed upload reports the file error and releases the guard', async () => {
