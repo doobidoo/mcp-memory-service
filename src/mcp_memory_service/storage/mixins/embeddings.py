@@ -1,5 +1,6 @@
 """EmbeddingsMixin: embedding model initialization, generation, and fallback."""
 
+import asyncio
 import hashlib
 import importlib.util
 import logging
@@ -288,7 +289,8 @@ class EmbeddingsMixin:
 
             # Loaded before HF_HUB_OFFLINE is set below: huggingface_hub reads it at
             # import, and an incomplete model cache still has to be downloadable.
-            model_class = _load_sentence_transformer(self.embedding_model_name)
+            # In a thread, so that the import blocks neither requests nor the init timeout.
+            model_class = await asyncio.to_thread(_load_sentence_transformer, self.embedding_model_name)
             if model_class is None:
                 if not (_HASH_FALLBACK_WARNED or getattr(self, '_hash_fallback_warned', False)):
                     logger.warning(

@@ -3,14 +3,17 @@
 Subprocesses keep the assertions independent of what other tests have imported.
 """
 
+import asyncio
 import os
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from mcp_memory_service.storage.mixins import embeddings
+from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.utils.system_detection import get_torch_device
 
 HEAVY = ("torch", "transformers", "sentence_transformers")
@@ -43,6 +46,18 @@ def test_starting_the_server_does_not_load_torch():
         "import sys; from mcp_memory_service.server import MemoryServer; "
         "MemoryServer().system_info.accelerator; "
         f"print([m for m in {HEAVY!r} if m in sys.modules])"
+    )
+    assert loaded == "[]"
+
+
+def test_lm_studio_diagnostics_do_not_load_torch():
+    """Printed at startup; with an NVIDIA GPU the batch size used to ask torch."""
+    loaded = _run(
+        "import sys, mcp_memory_service.server; from mcp_memory_service.server_impl import _print_system_diagnostics; "
+        "from mcp_memory_service.utils.system_detection import get_system_info; "
+        "info = get_system_info(); assert info.accelerator == 'cuda'; _print_system_diagnostics(info); "
+        f"print([m for m in {HEAVY!r} if m in sys.modules])",
+        CUDA_HOME="/opt/cuda",
     )
     assert loaded == "[]"
 
@@ -93,3 +108,25 @@ def test_loader_reports_a_broken_install_as_missing(monkeypatch):
     monkeypatch.setattr(embeddings, "SentenceTransformer", None)
 
     assert embeddings._load_sentence_transformer() is None
+
+
+def test_import_runs_off_the_event_loop(monkeypatch, tmp_path):
+    """On the loop it would block requests and keep the init timeout from firing."""
+    threads = []
+
+    def load(model_name):
+        threads.append(threading.current_thread())
+        return None
+
+    monkeypatch.setattr(embeddings, "_load_sentence_transformer", load)
+    monkeypatch.setattr(embeddings, "_MODEL_CACHE", {})
+    monkeypatch.setenv("MCP_MEMORY_USE_ONNX", "0")
+    monkeypatch.delenv("MCP_EXTERNAL_EMBEDDING_URL", raising=False)
+
+    async def initialize():
+        storage = SqliteVecMemoryStorage(str(tmp_path / "test.db"))
+        await storage.initialize()
+        await storage.close()
+
+    asyncio.run(initialize())
+    assert threads and threads[0] is not threading.main_thread()

@@ -197,22 +197,8 @@ class SystemInfo:
             
     def get_optimal_batch_size(self) -> int:
         """Determine optimal batch size based on hardware."""
-        # Start with a base batch size
-        if self.accelerator == AcceleratorType.CUDA:
-            # Scale based on available GPU memory (rough estimate)
-            try:
-                import torch  # inline import: takes seconds (#2242)
-                gpu_memory = torch.cuda.get_device_properties(0).total_memory / (1024**3)  # GB
-                if gpu_memory > 10:
-                    return 32
-                elif gpu_memory > 6:
-                    return 16
-                else:
-                    return 8
-            except Exception:
-                return 8  # Default for CUDA
-        elif self.accelerator == AcceleratorType.MPS:
-            return 8  # Conservative for Apple Silicon
+        if self.accelerator in (AcceleratorType.CUDA, AcceleratorType.MPS):
+            return 8  # Conservative: asking for the GPU's memory would import torch (#2242)
         elif self.memory_gb > 16:
             return 8  # Larger batch for systems with more RAM
         elif self.memory_gb > 8:
