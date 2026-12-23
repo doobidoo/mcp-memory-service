@@ -305,6 +305,7 @@ WITH RECURSIVE connected_memories(hash, distance, path) AS (
         cm.distance < ?  -- Limit recursion depth
         AND instr(cm.path, ',' || {selected_hash} || ',') = 0  -- Prevent cycles (exact match)
         {relationship_filter}
+        {store_filter}
         {temporal_filter}
 )
 SELECT DISTINCT hash, distance
@@ -332,6 +333,7 @@ WITH RECURSIVE path_finder(current_hash, path, depth) AS (
         AND instr(pf.path, ',' || mg.target_hash || ',') = 0  -- Prevent cycles (exact match)
         AND pf.current_hash != ?  -- Stop if target found (handled in outer query)
         {relationship_filter}
+        {store_filter}
 )
 SELECT path
 FROM path_finder
@@ -625,6 +627,7 @@ class GraphStorage:
         relationship_type: Optional[str] = None,
         direction: str = "both",
         as_of: Optional[float] = None,
+        store: Optional[str] = None,
     ) -> List[Tuple[str, int]]:
         """
         Find all memories connected within N hops using recursive CTE.
@@ -642,6 +645,9 @@ class GraphStorage:
                 (see reasoning.temporal.store_temporal_association) are only
                 traversed when valid at as_of; edges without temporal bounds
                 are always traversed.
+            store: Optional store to confine the traversal to (#1880). An edge is
+                walked only when every memory on it lives in that store.
+                ``None`` and ``"all"`` stay global.
 
         Returns:
             List of (memory_hash, distance) tuples, sorted by distance
@@ -674,6 +680,11 @@ class GraphStorage:
                 relationship_filter = "AND mg.relationship_type = ?"
                 params.append(relationship_type)
 
+            store_filter, store_params = self._store_predicate(
+                store, alias="mg", both_endpoints=True
+            )
+            params.extend(store_params)
+
             # Issue #1724: point-in-time traversal. Temporal edges carry
             # valid_from/valid_until in metadata JSON; untimed edges pass.
             temporal_filter = ""
@@ -703,6 +714,7 @@ class GraphStorage:
                 selected_hash=selected_hash,
                 join_condition=join_condition,
                 relationship_filter=relationship_filter,
+                store_filter=store_filter,
                 temporal_filter=temporal_filter,
             )
 
@@ -886,7 +898,8 @@ class GraphStorage:
         hash1: str,
         hash2: str,
         max_depth: int = 5,
-        relationship_types: Optional[List[str]] = None
+        relationship_types: Optional[List[str]] = None,
+        store: Optional[str] = None,
     ) -> Optional[List[str]]:
         """
         Find shortest path between two memories using recursive CTE (BFS).
@@ -902,6 +915,9 @@ class GraphStorage:
             hash2: Target memory content hash
             max_depth: Maximum path length to search (default: 5)
             relationship_types: Optional list of relationship types to filter by
+            store: Optional store to confine the traversal to (#1880). An edge is
+                walked only when every memory on it lives in that store.
+                ``None`` and ``"all"`` stay global.
 
         Returns:
             Ordered list of memory hashes representing path, or None if no path exists
@@ -931,9 +947,14 @@ class GraphStorage:
                 relationship_filter = f"AND mg.relationship_type IN ({placeholders})"
                 params.extend(relationship_types)
 
+            store_filter, store_params = self._store_predicate(
+                store, alias="mg", both_endpoints=True
+            )
+            params.extend(store_params)
             params.append(hash2)
             query = _QUERY_TEMPLATE_SHORTEST_PATH.format(
-                relationship_filter=relationship_filter
+                relationship_filter=relationship_filter,
+                store_filter=store_filter,
             )
 
             cursor = conn.cursor()
@@ -960,7 +981,8 @@ class GraphStorage:
         self,
         memory_hash: str,
         radius: int = 2,
-        relationship_type: Optional[str] = None
+        relationship_type: Optional[str] = None,
+        store: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Extract subgraph centered on given memory for visualization.
@@ -972,6 +994,9 @@ class GraphStorage:
             memory_hash: Center node memory hash
             radius: Number of hops to include (default: 2)
             relationship_type: Optional filter for specific relationship type
+            store: Optional store to confine the traversal to (#1880). An edge is
+                walked only when every memory on it lives in that store.
+                ``None`` and ``"all"`` stay global.
 
         Returns:
             Dict with "nodes" (list of hashes) and "edges" (list of edge objects)
@@ -1000,7 +1025,8 @@ class GraphStorage:
             connected = await self.find_connected(
                 memory_hash,
                 max_hops=radius,
-                relationship_type=relationship_type
+                relationship_type=relationship_type,
+                store=store,
             )
 
             # Build node set (include center node)
