@@ -11,7 +11,9 @@ if TYPE_CHECKING:
     from .onnx_ranker import ONNXRankerModel
 
 
-def get_onnx_ranker_model(*args, **kwargs) -> Optional["ONNXRankerModel"]:
+def get_onnx_ranker_model(
+    model_name: Optional[str] = None, device: str = "auto"
+) -> Optional["ONNXRankerModel"]:
     """Import ``onnx_ranker`` and hand over to its loader."""
     from . import onnx_ranker  # inline import: pulls in torch (#2242)
-    return onnx_ranker.get_onnx_ranker_model(*args, **kwargs)
+    return onnx_ranker.get_onnx_ranker_model(model_name=model_name, device=device)
