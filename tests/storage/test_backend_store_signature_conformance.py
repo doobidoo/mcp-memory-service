@@ -205,6 +205,9 @@ GRAPH_STORAGE_PARITY_METHODS = [
     "get_entity_profile",
     "transitive_closure",
     "common_neighbors",
+    "find_connected",
+    "shortest_path",
+    "get_subgraph",
 ]
 
 # Backend modules to check. Each must be importable WITHOUT its optional heavy

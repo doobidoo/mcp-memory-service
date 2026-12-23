@@ -141,10 +141,17 @@ GUARDED_MODULES = [
     "mcp_memory_service/web/api/configuration.py",
     "mcp_memory_service/web/api/documents.py",
     "mcp_memory_service/storage/sync/orchestrator.py",
+    "mcp_memory_service/services/graph_service.py",
+    "mcp_memory_service/services/memory_service.py",
+    "mcp_memory_service/storage/mixins/hybrid.py",
 ]
 
 # The levels check 6.5 looks at, verbatim.
 GUARDED_LEVELS = ("info", "warning", "error", "debug", "critical")
+
+# What the two structural scans look at. `logger.exception` logs at error level
+# under its own method name, which check 6.5 does not match.
+SCANNED_METHODS = GUARDED_LEVELS + ("exception",)
 
 SANITIZER = "_sanitize_log_value"
 
@@ -268,6 +275,13 @@ EXTERNAL_NAMES = frozenset({
     # load, logged when the file does not exist. No other guarded module logs
     # the name, so listing it decides for nobody else.
     "resolved_path",
+    # The hashes and the depth a caller hands the graph tools
+    # (services/graph_service.py, storage/milvus_graph.py), and the hash of the
+    # near-duplicate services/memory_service.py files a contradiction against.
+    "hash1",
+    "hash2",
+    "max_depth",
+    "contradicted_hash",
 })
 
 # Names that are outside data in one module only, checked on top of
@@ -334,7 +348,7 @@ def _is_guarded_logger_call(node: ast.AST) -> bool:
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
-        and node.func.attr in GUARDED_LEVELS
+        and node.func.attr in SCANNED_METHODS
     ):
         return False
     target = node.func.value
@@ -472,6 +486,22 @@ def test_lazy_scan_flags_caller_controlled_max_hops():
     wrapped = 'logger.debug("within %s hops", _sanitize_log_value(max_hops))\n'
     assert _lazy_findings(bare)
     assert not _lazy_findings(wrapped)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["hash1", "hash2", "max_depth", "contradicted_hash"])
+def test_lazy_scan_flags_graph_tool_arguments(name):
+    """Every module call is wrapped, so only these samples notice a dropped entry."""
+    assert _lazy_findings(f'logger.info("path: %s", {name})\n')
+    assert not _lazy_findings(f'logger.info("path: %s", _sanitize_log_value({name}))\n')
+
+
+@pytest.mark.unit
+def test_structural_scans_read_logger_exception():
+    """It is error level under another method name, so both scans must match it."""
+    assert _ast_findings('logger.exception(' 'f"store failed: {e}")\n')
+    assert _lazy_findings('logger.exception("store failed: %s", e)\n')
+    assert not _lazy_findings('logger.exception("store failed: %s", _sanitize_log_value(e))\n')
 
 
 @pytest.mark.unit
@@ -689,8 +719,8 @@ def test_lazy_scan_flags_milvus_graph_backend_errors():
     """
     assert _lazy_findings('logger.error("Failed to store association: %s", exc)\n')
     assert not _lazy_findings('logger.error("Failed to store association: %s", _sanitize_log_value(exc))\n')
-    assert _lazy_findings('logger.debug("Found path of length %d: %s → %s", len(path), hash1, hash2)\n')
-    assert not _lazy_findings('logger.debug("Found path of length %d: %s → %s", len(hops), hash1, hash2)\n')
+    assert _lazy_findings('logger.debug("Found path of length %d: %s → %s", len(path), _sanitize_log_value(hash1), _sanitize_log_value(hash2))\n')
+    assert not _lazy_findings('logger.debug("Found path of length %d: %s → %s", len(hops), _sanitize_log_value(hash1), _sanitize_log_value(hash2))\n')
 
 
 @pytest.mark.unit
@@ -1024,7 +1054,7 @@ def test_lazy_scan_flags_consolidation_memory_values():
     assert not _lazy_findings(wrapped_inferred, con_extra)
 
     # An f-string in a consolidation logger call is caught by the AST scan.
-    fstring_sample = 'self.logger.info(f"Completed {time_horizon} consolidation in {duration:.2f}s")\n'
+    fstring_sample = 'self.logger.info(' 'f"Completed {time_horizon} consolidation in {duration:.2f}s")\n'
     assert _ast_findings(fstring_sample)
 
 
@@ -1073,7 +1103,7 @@ def test_lazy_scan_flags_handler_and_web_api_values():
     assert not _lazy_findings(named_len)
 
     # An f-string in one of these modules' logger calls is caught by the AST scan.
-    fstring_sample = 'logger.info(f"Extracted subgraph: {len(subgraph[\'nodes\'])} nodes")\n'
+    fstring_sample = 'logger.info(' 'f"Extracted subgraph: {len(subgraph[\'nodes\'])} nodes")\n'
     assert _ast_findings(fstring_sample)
 
 

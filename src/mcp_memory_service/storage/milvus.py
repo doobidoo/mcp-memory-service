@@ -839,7 +839,7 @@ class MilvusMemoryStorage(MemoryStorage):
                     "Milvus Lite reconnect succeeded; %s retried OK", method_name,
                 )
                 return result
-            logger.exception("Milvus RPC failed on %s: %s", method_name, exc)
+            logger.exception("Milvus RPC failed on %s: %s", method_name, _sanitize_log_value(exc))
             raise
 
     @staticmethod

@@ -452,6 +452,8 @@ function uploadDashboard() {
     };
     app.historyLoads = 0;
     app.loadUploadHistory = () => { app.historyLoads += 1; };
+    // Not a poll timer; test_dashboard_live_refresh.cjs covers it.
+    app._scheduleDashboardRefresh = () => {};
     const next = async () => {
         const [run, delay] = timers.shift();
         await run();
