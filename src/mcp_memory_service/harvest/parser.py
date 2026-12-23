@@ -10,8 +10,11 @@ from pathlib import Path
 from typing import List, Optional
 
 from ..compat import _sanitize_log_value
+from .agents import load_agent_profile
 
 logger = logging.getLogger(__name__)
+
+_KIRO = load_agent_profile("kiro")
 
 
 @dataclass
@@ -35,9 +38,9 @@ class TranscriptParser:
     """
 
     RELEVANT_TYPES = {"user", "assistant"}
-    KIRO_KIND_MAP = {"Prompt": "user", "Response": "assistant", "AssistantMessage": "assistant"}
+    KIRO_KIND_MAP = _KIRO["legacy_kind_roles"]
     OPENCLAW_MESSAGE_TYPES = {"prompt.submitted", "model.completed"}
-    PAYLOAD_ROLE_MAP = {"user": "user", "assistant": "assistant"}
+    PAYLOAD_ROLE_MAP = _KIRO["payload_type_roles"]
 
     # --- Phase 0 coverage instrument (#1287) -------------------------------
     # Counts, per block kind/type, how many were seen vs extracted vs dropped,
@@ -159,12 +162,10 @@ class TranscriptParser:
         project_dir = Path(project_dir)
         # Support both .jsonl (Claude/Kiro) and .trajectory.jsonl (OpenClaw)
         all_jsonl = list(project_dir.glob("*.jsonl")) + list(project_dir.glob("*.trajectory.jsonl"))
-        # The flat CLI mirror when the root is ~/.kiro/sessions (not .../cli):
-        # scope to cli/ specifically rather than a wildcard */*.jsonl, so an
-        # unrelated .jsonl in some other subdir is not pulled in.
-        all_jsonl += list(project_dir.glob("cli/*.jsonl"))
-        # Nested Kiro workspace sessions: {hash}/{uuid}/messages.jsonl
-        all_jsonl += list(project_dir.glob("*/*/messages.jsonl"))
+        # Kiro keeps sessions in subdirectories. Its globs name them exactly rather
+        # than using */*.jsonl, so an unrelated .jsonl elsewhere is not pulled in.
+        for pattern in _KIRO["session_globs"]:
+            all_jsonl += list(project_dir.glob(pattern))
         # Deduplicate (*.jsonl already matches *.trajectory.jsonl)
         seen = set()
         unique = []
@@ -338,7 +339,7 @@ class TranscriptParser:
                 # or ToolUse explicitly rather than the first dict key — key order
                 # is not a contract, and an unknown variant should not be mined
                 # for arbitrary .content (avoids capturing non-conversational junk).
-                for variant_key in ("Response", "ToolUse"):
+                for variant_key in _KIRO["history_assistant_variants"]:
                     variant = assistant.get(variant_key)
                     if not isinstance(variant, dict):
                         continue

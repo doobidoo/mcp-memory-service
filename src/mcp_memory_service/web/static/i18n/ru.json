@@ -405,6 +405,7 @@
   "analytics.graphNodeHint": "Нажмите на узел, чтобы просмотреть запись полностью",
   "analytics.graphRingHint": "Нажмите, чтобы центрировать; дважды нажмите для просмотра подробностей",
   "analytics.graphFocusHint": "Нажмите для фокусировки; двойной клик для подробностей",
+  "analytics.graphTypeInFocus": "Выбранное воспоминание относится к этому типу. Снимите фокус, чтобы скрыть его.",
   "analytics.graphSearchPlaceholder": "Перейти к узлу...",
   "analytics.graphSearchLabel": "Поиск узлов графа по содержимому или тегу",
   "analytics.graphSearchResults": "Подходящие узлы",
