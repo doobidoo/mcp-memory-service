@@ -36,6 +36,7 @@ from ..storage.base import MemoryStorage, RecreateRefused, recreate_kwargs
 from ..storage.semantic_dedup import SemanticDedupResult
 from ..models.memory import Memory
 from ..models.ontology import coerce_memory_type
+from ..models.origin import DIRECT, origin_of, with_origin
 from ..plugins import PluginContext, PluginRegistry
 from ..utils.content_splitter import split_content
 from ..utils.hashing import generate_content_hash
@@ -641,6 +642,7 @@ class MemoryService:
         store: str = "default",
         restore_deleted: bool = False,
         created_at: Optional[float] = None,
+        origin: Optional[str] = None,
     ) -> Union[StoreMemorySingleSuccess, StoreMemoryChunkedSuccess, StoreMemoryFailure]:
         """
         Store a new memory with validation and content processing.
@@ -673,6 +675,8 @@ class MemoryService:
                 memory's date, such as a distill rewrite of a source note. Every chunk
                 of a split memory gets it. ``None`` (the default) means now.
                 ``updated_at`` is the time of the write either way.
+            origin: #2333. The path this write took, one of models/origin.py. Set it in
+                code, never from what a client sent. ``None`` shows as "unknown".
 
         Returns:
             Dictionary with operation result
@@ -683,7 +687,7 @@ class MemoryService:
             memory_type = coerce_memory_type(memory_type)
 
             final_tags, final_metadata = self._prepare_tags_and_metadata(
-                tags, metadata, client_hostname, conversation_id, agent_id
+                tags, with_origin(metadata, origin), client_hostname, conversation_id, agent_id
             )
             fields = {"tags": final_tags, "memory_type": memory_type, "created_at": created_at}
             write_options = {
@@ -734,6 +738,7 @@ class MemoryService:
         metadata: Optional[Dict[str, Any]] = None,
         reason: Optional[str] = None,
         store: Optional[str] = None,
+        origin: Optional[str] = None,
     ) -> Tuple[bool, str, Optional[str]]:
         """Versioned update that gets the same post-store steps as store_memory().
 
@@ -742,6 +747,10 @@ class MemoryService:
         store_memory() does after a write: caller metadata and agent identity,
         AI quality scoring, entity linking and ``on_store`` plugins. This is
         the service-level entry point for evolving a memory.
+
+        ``origin`` (#2333) is for a caller that supplies new text itself, such as
+        harvest. Without it the new version keeps the origin of the old one, so
+        editing an imported memory does not make it a direct write.
 
         Returns:
             ``(success, message, new_hash)``, as from update_memory_versioned().
@@ -769,7 +778,7 @@ class MemoryService:
         if not ok or not new_hash:
             return ok, msg, new_hash
 
-        final_metadata = dict(metadata) if metadata else {}
+        final_metadata = with_origin(metadata, origin)
         for key in ("tags", "type"):
             final_metadata.pop(key, None)
         # Same RFC #1100 + spec-agent-id-streamable precedence as store_memory(),
@@ -1297,6 +1306,7 @@ class MemoryService:
                 tags="mistake-note,error-replay",
                 memory_type="mistake",
                 metadata=initial_meta,
+                origin=DIRECT,
             )
 
             if not result.get("success"):
@@ -1454,6 +1464,7 @@ class MemoryService:
                     tags="mistake-note,error-replay",
                     memory_type="mistake",
                     metadata=meta,
+                    origin=origin_of({"metadata": meta}),
                 )
                 if not (isinstance(result, dict) and result.get("success")):
                     return {"status": "error", "message": f"Failed to store updated note: {result}"}

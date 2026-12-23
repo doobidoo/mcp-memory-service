@@ -121,6 +121,7 @@ from .config import (
 )
 # Storage imports will be done conditionally in the server class
 from .models.memory import Memory
+from .models.origin import CONSOLIDATION, DIRECT, HARVEST, with_origin
 from .server.handlers.resources import read_store_resource, split_store_selector
 from .utils.system_detection import (
     get_system_info,
@@ -1510,7 +1511,8 @@ class MemoryServer:
                 content=learning_note,
                 content_hash=content_hash,
                 tags=["learning", topic.lower().replace(" ", "_")],
-                memory_type="learning"
+                memory_type="learning",
+                metadata=with_origin(None, DIRECT),
             )
             success, message = await self.storage.store(memory)
 
@@ -2166,6 +2168,7 @@ class MemoryServer:
                             tags=["harvest-tracker"],
                             memory_type="observation",
                             metadata={"count": len(all_harvested)},
+                            origin=HARVEST,
                         )
                     except Exception as e:
                         logger.warning("Failed to update harvest tracker: %s", _sanitize_log_value(e))
@@ -2380,6 +2383,7 @@ class MemoryServer:
                 memory_type=result.memory_type,
                 metadata={"source_hash": mem["content_hash"], "distilled_at": distilled_at},
                 created_at=mem.get("created_at"),
+                origin=CONSOLIDATION,
             )
             # Mark original as processed
             if isinstance(original_tags, list):
@@ -2504,6 +2508,7 @@ class MemoryServer:
                     "outcome": outcome,
                 },
                 agent_id=agent_id,
+                origin=DIRECT,
             )
             observations_created += 1
 
@@ -2531,6 +2536,7 @@ class MemoryServer:
                         "source": "observation",
                     },
                     agent_id=agent_id,
+                    origin=DIRECT,
                 )
                 observations_created += 1
 
@@ -2548,6 +2554,7 @@ class MemoryServer:
                         "source": "observation",
                     },
                     agent_id=agent_id,
+                    origin=DIRECT,
                 )
                 observations_created += 1
 
@@ -2701,6 +2708,7 @@ class MemoryServer:
                     "source": "observation",
                 },
                 agent_id=agent_id,
+                origin=DIRECT,
             )
         except Exception as e:
             logger.debug("Failed to increment session counter: %s", _sanitize_log_value(e))
@@ -2947,7 +2955,8 @@ class MemoryServer:
             content=content,
             tags=tags,
             memory_type=memory_type,
-            metadata=metadata
+            metadata=metadata,
+            origin=DIRECT,
         )
 
         # Add a 'hash' field for test compatibility

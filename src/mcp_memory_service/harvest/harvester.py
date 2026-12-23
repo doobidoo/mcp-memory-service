@@ -14,6 +14,7 @@ from .extractor import PatternExtractor
 from .patterns import load_filters
 from ..compat import _sanitize_log_value
 from ..config.locale import get_active_locales
+from ..models.origin import HARVEST
 from ..utils.hashing import generate_content_hash
 from ..utils.time_parser import memory_statement_time, statement_time
 
@@ -269,6 +270,7 @@ class SessionHarvester:
                 # A conversation_id skips semantic dedup, which would otherwise
                 # reject it against that same match (#1858).
                 conversation_id=f"harvest:{session_id}" if candidate.older_than_match else None,
+                origin=HARVEST,
             )
         except Exception as e:
             logger.warning("Failed to store harvest candidate: %s", _sanitize_log_value(str(e)))
@@ -399,6 +401,7 @@ class SessionHarvester:
                 memory_type=candidate.memory_type,
                 metadata=metadata if metadata is not None else default_metadata,
                 reason=f"Session harvest: {datetime.now(timezone.utc).isoformat()}",
+                origin=HARVEST,
                 **store_kw,
             )
             if ok:

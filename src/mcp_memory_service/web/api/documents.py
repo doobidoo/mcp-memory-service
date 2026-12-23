@@ -39,6 +39,7 @@ from ...config.documents import resolve_document_chunk_settings
 from ...ingestion import get_loader_for_file, SUPPORTED_FORMATS
 from ...models.memory import Memory
 from ...models.ontology import coerce_memory_type
+from ...models.origin import DOCUMENT, with_origin
 from ...utils import _process_and_store_chunk, generate_content_hash
 from ..dependencies import get_storage
 
@@ -478,7 +479,7 @@ async def process_single_file_upload(
                     content_hash=generate_content_hash(chunk.content),
                     tags=list(set(all_tags)),  # Remove duplicates
                     memory_type=coerce_memory_type(memory_type),
-                    metadata=chunk_metadata
+                    metadata=with_origin(chunk_metadata, DOCUMENT)
                 )
 
                 # Store the memory

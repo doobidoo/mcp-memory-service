@@ -176,8 +176,9 @@ async def test_evolve_stamps_method_tag():
     svc = MagicMock()
     captured = {}
 
-    async def _evolve(existing_hash, content, tags=None, memory_type=None, metadata=None, reason=None):
+    async def _evolve(existing_hash, content, tags=None, memory_type=None, metadata=None, reason=None, origin=None):
         captured["tags"] = tags
+        captured["origin"] = origin
         return True, "ok", "newhash"
 
     svc.storage = MagicMock()
@@ -199,3 +200,4 @@ async def test_evolve_stamps_method_tag():
     assert captured["tags"] is not None
     assert "harvest:method:llm" in captured["tags"], f"R9: evolve missing method tag: {captured['tags']}"
     assert "session-harvest" in captured["tags"]
+    assert captured["origin"] == "harvest"
