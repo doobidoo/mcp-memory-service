@@ -1072,7 +1072,9 @@ class MemoryServer:
             if store is not None and not getattr(
                 self.storage, "get_by_hash_is_store_scoped", False
             ):
-                raise PermissionError("this storage backend cannot confine a resource to a store")
+                raise PermissionError(
+                    "this storage backend cannot confine a resource to a store"
+                )
 
             from urllib.parse import unquote
 
@@ -1150,7 +1152,7 @@ class MemoryServer:
                 types.ResourceTemplate(
                     uriTemplate="memory://tag/{tag}{?store}",
                     name="Memories by Tag",
-                    description="Get all memories with a specific tag, optionally from one store",
+                    description="Get all memories with a tag, optionally from one store",
                     mimeType="application/json"
                 ),
                 types.ResourceTemplate(

@@ -15,7 +15,13 @@ from mcp_memory_service.server import MemoryServer
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
 
-SCOPED = ["memory://stats", "memory://tags", "memory://recent/10", "memory://tag/shared", "memory://search/notes"]
+SCOPED = [
+    "memory://stats",
+    "memory://tags",
+    "memory://recent/10",
+    "memory://tag/shared",
+    "memory://search/notes",
+]
 
 
 @pytest.fixture
@@ -27,7 +33,9 @@ async def server(tmp_path):
         ("beta", "beta notes on gardening", ["shared", "only-beta"]),
         ("beta", "beta notes on cooking", ["shared"]),
     ]:
-        memory = Memory(content=content, content_hash=generate_content_hash(content), tags=tags)
+        memory = Memory(
+            content=content, content_hash=generate_content_hash(content), tags=tags
+        )
         ok, message = await storage.store(memory, store=store)
         assert ok, message
     server = MemoryServer()
@@ -70,7 +78,9 @@ async def test_the_selected_data_is_complete(server, monkeypatch, uri, expected)
 
 @pytest.mark.parametrize("uri", SCOPED)
 @pytest.mark.parametrize("selector", ["", "?store=beta", "?store=all"])
-async def test_a_store_credential_is_refused_anything_else(server, monkeypatch, uri, selector):
+async def test_a_store_credential_is_refused_anything_else(
+    server, monkeypatch, uri, selector
+):
     monkeypatch.setattr(server, "_caller_scope_str", lambda: "read:alpha write:beta")
     with pytest.raises(PermissionError, match="insufficient_scope"):
         await _read(server, uri + selector)
@@ -93,7 +103,8 @@ async def test_a_backend_that_cannot_confine_is_refused(server, monkeypatch):
 async def test_a_global_reader_may_select_a_store_or_none(server, monkeypatch, scope):
     monkeypatch.setattr(server, "_caller_scope_str", lambda: scope)
 
-    assert (await _read(server, "memory://tags?store=alpha"))["tags"] == ["only-alpha", "shared"]
+    selected = await _read(server, "memory://tags?store=alpha")
+    assert selected["tags"] == ["only-alpha", "shared"]
     everything = await _read(server, "memory://tags")
     assert everything == {"tags": ["only-alpha", "only-beta", "shared"], "count": 3}
     assert await _read(server, "memory://tags?store=all") == everything
@@ -101,5 +112,7 @@ async def test_a_global_reader_may_select_a_store_or_none(server, monkeypatch, s
 
 async def test_a_question_mark_in_a_query_is_not_a_selector(server, monkeypatch):
     monkeypatch.setattr(server, "_caller_scope_str", lambda: None)
-    assert (await _read(server, "memory://search/notes?"))["query"].startswith("notes")
-    assert (await _read(server, "memory://search/which%20store%3Fstore=beta"))["query"] == "which store?store=beta"
+    plain = await _read(server, "memory://search/notes?")
+    assert plain["query"].startswith("notes")
+    escaped = await _read(server, "memory://search/which%20store%3Fstore=beta")
+    assert escaped["query"] == "which store?store=beta"

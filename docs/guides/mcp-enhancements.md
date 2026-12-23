@@ -98,7 +98,7 @@ The service provides templates for dynamic resource access:
   {
     "uriTemplate": "memory://tag/{tag}{?store}",
     "name": "Memories by Tag",
-    "description": "Get all memories with a specific tag, optionally from one store"
+    "description": "Get all memories with a tag, optionally from one store"
   },
   {
     "uriTemplate": "memory://search/{query}{?store}",
