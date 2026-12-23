@@ -8,7 +8,7 @@ import math
 import os
 import struct
 import traceback
-from typing import List, NoReturn
+from typing import Any, Callable, List, NoReturn, Optional
 
 from ...compat import _sanitize_log_value
 from ...utils.system_detection import get_torch_device
@@ -22,7 +22,7 @@ SENTENCE_TRANSFORMERS_AVAILABLE = importlib.util.find_spec("sentence_transformer
 SentenceTransformer = None  # tests put a stand-in here; the real class is never stored
 
 
-def _load_sentence_transformer(model_name=None):
+def _load_sentence_transformer(model_name: Optional[str] = None) -> Optional[Callable[..., Any]]:
     """Return the class to build ``model_name`` with, or None if it cannot be imported."""
     if SentenceTransformer is not None or not SENTENCE_TRANSFORMERS_AVAILABLE:
         return SentenceTransformer

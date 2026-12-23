@@ -24,7 +24,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name):
+def __getattr__(name: str) -> type:
     # onnx_ranker imports torch and transformers, so it loads on first access:
     # the server imports this package at startup (#2242).
     if name == 'ONNXRankerModel':
