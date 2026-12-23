@@ -405,6 +405,7 @@
   "analytics.graphNodeHint": "Clique em um nó para ver a memória completa",
   "analytics.graphRingHint": "Clique para centralizar; clique duas vezes para ver detalhes",
   "analytics.graphFocusHint": "Clique para focar; clique duplo para detalhes",
+  "analytics.graphTypeInFocus": "A memória em foco é deste tipo. Remova o foco para ocultá-lo.",
   "analytics.graphSearchPlaceholder": "Ir para o nó...",
   "analytics.graphSearchLabel": "Pesquisar nós do grafo por conteúdo ou tag",
   "analytics.graphSearchResults": "Nós correspondentes",

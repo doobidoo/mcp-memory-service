@@ -405,6 +405,7 @@
   "analytics.graphNodeHint": "Klik node untuk melihat memori lengkap",
   "analytics.graphRingHint": "Klik untuk memusatkan; klik dua kali untuk detail",
   "analytics.graphFocusHint": "Klik untuk fokus; klik dua kali untuk detail",
+  "analytics.graphTypeInFocus": "Memori yang difokuskan memiliki tipe ini. Hapus fokus untuk menyembunyikannya.",
   "analytics.graphSearchPlaceholder": "Lompat ke node...",
   "analytics.graphSearchLabel": "Cari node graf berdasarkan konten atau tag",
   "analytics.graphSearchResults": "Node yang cocok",

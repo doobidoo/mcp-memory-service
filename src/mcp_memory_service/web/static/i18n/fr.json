@@ -89,6 +89,7 @@
   "analytics.graphNodeHint": "Cliquez sur un nœud pour voir la mémoire complète",
   "analytics.graphRingHint": "Cliquez pour centrer ; double-cliquez pour les détails",
   "analytics.graphFocusHint": "Cliquer pour focaliser; double-cliquer pour les détails",
+  "analytics.graphTypeInFocus": "La mémoire ciblée est de ce type. Quittez le focus pour le masquer.",
   "analytics.graphSearchPlaceholder": "Aller au nœud...",
   "analytics.graphSearchLabel": "Rechercher des nœuds du graphe par contenu ou tag",
   "analytics.graphSearchResults": "Nœuds correspondants",

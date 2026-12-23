@@ -405,6 +405,7 @@
   "analytics.graphNodeHint": "पूरी मेमोरी देखने के लिए नोड पर क्लिक करें",
   "analytics.graphRingHint": "केंद्र में लाने के लिए क्लिक करें; विवरण के लिए डबल-क्लिक करें",
   "analytics.graphFocusHint": "फ़ोकस करने के लिए क्लिक करें; विवरण के लिए डबल-क्लिक करें",
+  "analytics.graphTypeInFocus": "फ़ोकस की गई मेमोरी इसी प्रकार की है। इसे छिपाने के लिए फ़ोकस हटाएँ।",
   "analytics.graphSearchPlaceholder": "नोड पर जाएँ...",
   "analytics.graphSearchLabel": "सामग्री या टैग से ग्राफ़ नोड खोजें",
   "analytics.graphSearchResults": "मेल खाने वाले नोड",

@@ -198,25 +198,23 @@ test('a hub hidden by a type pill or the degree slider loses its label to nobody
     // left at a minimum degree of 4.
     for (let i = 0; i < 9; i++) data.edges.push({ source: 'h9', target: `h${i}` });
     const values = render(app, context, data);
-    app.graph3d_main = { graphData(next) { values.graphData = next; } };
-    app.clearGraphFocus = () => {};
+    app.currentGraphData = data;
+    // The renderer draws a node, and with it its label, only while this holds.
+    const drawn = () => values.graphData.nodes.filter(n => values.nodeVisibility(n));
+    const labelled = () => drawn().filter(n => n.__hubLabel).map(n => n.id).sort().join();
 
-    app.hiddenGraphTypes = new Set(['decision']); // h0 is the only decision
-    app.applyGraphTypeFilter();
-    const labels = labelsOf(values);
-    assert.equal(values.graphData.nodes.some(n => n.id === 'h0'), false);
-    assert.equal(Object.keys(labels).sort().join(), 'h1,h2,h3,h4,h5,h6,h7');
-    assert.equal(labels.h8, undefined, 'the ninth hub does not take the free label');
+    app.toggleGraphTypeFilter('decision'); // h0 is the only decision
+    assert.equal(drawn().some(n => n.id === 'h0'), false);
+    assert.equal(labelled(), 'h1,h2,h3,h4,h5,h6,h7', 'the ninth hub does not take the free label');
 
-    app.hiddenGraphTypes = new Set();
-    app.minGraphDegree = 4; // the top-8 hubs have 3 neighbours each
-    app.applyGraphTypeFilter();
-    assert.equal(values.graphData.nodes.map(n => n.id).join(), 'h9');
-    assert.equal(JSON.stringify(labelsOf(values)), '{}');
+    app.toggleGraphTypeFilter('decision');
+    app.handleGraphDegreeChange({ target: { value: '4' } }); // the top-8 hubs have 3 neighbours each
+    assert.equal(drawn().map(n => n.id).join(), 'h9');
+    assert.equal(labelled(), '');
 
-    app.minGraphDegree = 1;
-    app.applyGraphTypeFilter();
+    app.handleGraphDegreeChange({ target: { value: '1' } });
     assert.equal(labelsOf(values).h0, 'topic0');
+    assert.equal(labelled(), 'h0,h1,h2,h3,h4,h5,h6,h7');
 });
 
 test('a hub whose edges are all hidden by the relationship filter loses its label', () => {
