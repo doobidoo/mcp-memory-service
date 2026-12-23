@@ -107,3 +107,30 @@ async def test_oversized_paragraph_survives_text_loader(tmp_path: Path) -> None:
     assert len(chunks) > 1
     assert all(len(chunk) <= 200 for chunk in chunks)
     assert "line 299" in " ".join(chunks)
+
+
+def test_extreme_overlap_does_not_amplify_a_single_line() -> None:
+    # chunk_size=1001, chunk_overlap=1000 passes upload validation; the
+    # window must still advance by at least half a chunk, not one
+    # character, or 20k characters become ~19k stored chunks.
+    text = "".join(f"{i:05d}" for i in range(4000))
+
+    chunks = chunks_of(text, chunk_size=1001, overlap=1000)
+
+    assert all(len(chunk) <= 1001 for chunk in chunks)
+    assert len(chunks) <= 40
+    assert chunks[0].startswith("00000")
+    assert chunks[-1].endswith("03999")
+    assert all(chunk in text for chunk in chunks)
+
+
+def test_extreme_overlap_does_not_amplify_long_lines() -> None:
+    lines = ["".join(f"{i:05d}" for i in range(n, n + 1000)) for n in (0, 1000)]
+    text = "\n".join(lines)
+
+    chunks = chunks_of(text, chunk_size=1001, overlap=1000)
+
+    assert all(len(chunk) <= 1001 for chunk in chunks)
+    assert len(chunks) <= 20
+    assert chunks[0].startswith("00000")
+    assert chunks[-1].endswith("01999")

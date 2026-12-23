@@ -437,7 +437,6 @@ class TextChunker:
             List of non-empty chunks, each at most chunk_size characters
         """
         step = max(1, self.strategy.chunk_size)
-        overlap = max(0, min(self.strategy.chunk_overlap, step - 1))
         chunks: List[str] = []
         start = 0
         length = len(text)
@@ -452,9 +451,20 @@ class TextChunker:
             if end >= length:
                 break
 
-            start = max(start + 1, end - overlap)
+            start = self._next_window_start(start, end)
 
         return chunks or [text]
+
+    def _next_window_start(self, start: int, end: int) -> int:
+        """Start of the next window, advancing at least half a window.
+
+        Overlap is capped at half the window just emitted. Without the
+        cap, chunk_overlap close to chunk_size (both accepted by upload
+        validation, e.g. 1000 of 1001) advances one character per chunk,
+        so one upload becomes nearly one stored chunk per character.
+        """
+        overlap = max(0, min(self.strategy.chunk_overlap, (end - start) // 2))
+        return max(start + 1, end - overlap)
 
     def _window_end(self, text: str, start: int, step: int) -> int:
         """
