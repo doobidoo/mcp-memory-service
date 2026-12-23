@@ -90,9 +90,10 @@ class HybridMixin:
             )
 
             if tags:
-                if len(tags) > _MAX_TAGS_FOR_SEARCH:
+                tags_given = len(tags)
+                if tags_given > _MAX_TAGS_FOR_SEARCH:
                     # Same cap as retrieve(), so both halves see the same tags.
-                    logger.warning("Too many tags provided for search (%s), limiting to %s", len(tags), _MAX_TAGS_FOR_SEARCH)
+                    logger.warning("Too many tags provided for search (%s), limiting to %s", tags_given, _MAX_TAGS_FOR_SEARCH)
                     tags = tags[:_MAX_TAGS_FOR_SEARCH]
                 scope_filter, scope_params = _any_tag_condition(tags)
                 if not scope_filter:

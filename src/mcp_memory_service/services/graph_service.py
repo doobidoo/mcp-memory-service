@@ -24,6 +24,7 @@ MCP server (server_impl.py) and the streamable-http FastMCP server
 import logging
 from typing import Any, Dict, Optional
 
+from ..compat import _sanitize_log_value
 from ..storage.graph import GraphStorage
 
 logger = logging.getLogger(__name__)
@@ -87,21 +88,23 @@ class GraphService:
             connected = await self._graph.find_connected(
                 content_hash, max_hops=max_hops
             )
+            connected_count = len(connected)
             result = {
                 "success": True,
                 "connected": [
                     {"hash": h, "distance": d} for h, d in connected
                 ],
-                "count": len(connected),
+                "count": connected_count,
             }
             logger.info(
-                "Found %d connected memories within %d hops of %s",
-                len(connected), max_hops, content_hash[:12],
+                "Found %d connected memories within %s hops of %s",
+                connected_count, _sanitize_log_value(max_hops),
+                _sanitize_log_value(content_hash[:12]),
             )
             return result
 
         except Exception as e:
-            logger.error("Error finding connected memories: %s", e)
+            logger.error("Error finding connected memories: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": str(e),
@@ -136,15 +139,18 @@ class GraphService:
                 hash1, hash2, max_depth=max_depth
             )
             if path is not None:
+                path_length = len(path)
                 logger.info(
                     "Found path of length %d between %s and %s",
-                    len(path), hash1[:12], hash2[:12],
+                    path_length,
+                    _sanitize_log_value(hash1[:12]), _sanitize_log_value(hash2[:12]),
                 )
-                return {"success": True, "path": path, "length": len(path)}
+                return {"success": True, "path": path, "length": path_length}
 
             logger.info(
-                "No path found between %s and %s within depth %d",
-                hash1[:12], hash2[:12], max_depth,
+                "No path found between %s and %s within depth %s",
+                _sanitize_log_value(hash1[:12]), _sanitize_log_value(hash2[:12]),
+                _sanitize_log_value(max_depth),
             )
             return {
                 "success": True,
@@ -154,7 +160,7 @@ class GraphService:
             }
 
         except Exception as e:
-            logger.error("Error finding shortest path: %s", e)
+            logger.error("Error finding shortest path: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": str(e),
@@ -189,21 +195,23 @@ class GraphService:
             subgraph = await self._graph.get_subgraph(
                 content_hash, radius=radius
             )
+            node_count = len(subgraph["nodes"])
+            edge_count = len(subgraph["edges"])
             result = {
                 "success": True,
                 "nodes": subgraph["nodes"],
                 "edges": subgraph["edges"],
-                "node_count": len(subgraph["nodes"]),
-                "edge_count": len(subgraph["edges"]),
+                "node_count": node_count,
+                "edge_count": edge_count,
             }
             logger.info(
                 "Extracted subgraph: %d nodes, %d edges around %s",
-                result["node_count"], result["edge_count"], content_hash[:12],
+                node_count, edge_count, _sanitize_log_value(content_hash[:12]),
             )
             return result
 
         except Exception as e:
-            logger.error("Error extracting subgraph: %s", e)
+            logger.error("Error extracting subgraph: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": str(e),

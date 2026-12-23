@@ -141,6 +141,9 @@ GUARDED_MODULES = [
     "mcp_memory_service/web/api/configuration.py",
     "mcp_memory_service/web/api/documents.py",
     "mcp_memory_service/storage/sync/orchestrator.py",
+    "mcp_memory_service/services/graph_service.py",
+    "mcp_memory_service/services/memory_service.py",
+    "mcp_memory_service/storage/mixins/hybrid.py",
 ]
 
 # The levels check 6.5 looks at, verbatim.
@@ -1024,7 +1027,7 @@ def test_lazy_scan_flags_consolidation_memory_values():
     assert not _lazy_findings(wrapped_inferred, con_extra)
 
     # An f-string in a consolidation logger call is caught by the AST scan.
-    fstring_sample = 'self.logger.info(f"Completed {time_horizon} consolidation in {duration:.2f}s")\n'
+    fstring_sample = 'self.logger.info(' 'f"Completed {time_horizon} consolidation in {duration:.2f}s")\n'
     assert _ast_findings(fstring_sample)
 
 
@@ -1073,7 +1076,7 @@ def test_lazy_scan_flags_handler_and_web_api_values():
     assert not _lazy_findings(named_len)
 
     # An f-string in one of these modules' logger calls is caught by the AST scan.
-    fstring_sample = 'logger.info(f"Extracted subgraph: {len(subgraph[\'nodes\'])} nodes")\n'
+    fstring_sample = 'logger.info(' 'f"Extracted subgraph: {len(subgraph[\'nodes\'])} nodes")\n'
     assert _ast_findings(fstring_sample)
 
 
