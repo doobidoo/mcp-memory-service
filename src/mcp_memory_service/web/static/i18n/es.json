@@ -85,6 +85,7 @@
   "analytics.graphNodeHint": "Haga clic en un nodo para ver la memoria completa",
   "analytics.graphRingHint": "Clic para centrar; doble clic para ver detalles",
   "analytics.graphFocusHint": "Clic para enfocar; doble clic para detalles",
+  "analytics.graphTypeInFocus": "La memoria enfocada es de este tipo. Quita el enfoque para ocultarlo.",
   "analytics.graphSearchPlaceholder": "Ir a un nodo...",
   "analytics.graphSearchLabel": "Buscar nodos del grafo por contenido o etiqueta",
   "analytics.graphSearchResults": "Nodos coincidentes",

@@ -132,6 +132,7 @@
   "analytics.graphNodeHint": "Knoten anklicken, um die ganze Erinnerung zu sehen",
   "analytics.graphRingHint": "Klicken zum Zentrieren; Doppelklick für Details",
   "analytics.graphFocusHint": "Klicken zum Fokussieren; Doppelklick für Details",
+  "analytics.graphTypeInFocus": "Die fokussierte Erinnerung hat diesen Typ. Hebe den Fokus auf, um ihn auszublenden.",
   "analytics.graphSearchPlaceholder": "Zu Knoten springen...",
   "analytics.graphSearchLabel": "Graph-Knoten nach Inhalt oder Tag durchsuchen",
   "analytics.graphSearchResults": "Passende Knoten",

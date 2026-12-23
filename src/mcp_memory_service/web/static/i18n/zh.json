@@ -406,6 +406,7 @@
   "analytics.graphNodeHint": "点击节点查看完整记忆",
   "analytics.graphRingHint": "点击居中；双击查看详情",
   "analytics.graphFocusHint": "点击以聚焦；双击查看详情",
+  "analytics.graphTypeInFocus": "当前聚焦的记忆属于此类型。请先取消聚焦再隐藏。",
   "analytics.graphSearchPlaceholder": "跳转到节点...",
   "analytics.graphSearchLabel": "按内容或标签搜索图谱节点",
   "analytics.graphSearchResults": "匹配的节点",
