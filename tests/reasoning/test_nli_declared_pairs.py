@@ -34,7 +34,8 @@ NOTES = {
     "new": (f"Open items, evening. Supersedes the morning list {OLD[:8]}.", 3.0, None),
     "mention": (f"See also {OTHER[:8]} for the release.", 4.0, None),
     "far": ("Correction. " + "x " * 200 + f"Details in {OTHER[:8]}.", 5.0, None),
-    "self": (f"This note replaces nothing but names itself {_hash('self')[:8]}.", 6.0, None),
+    "self": (f"This note replaces nothing but names itself {_hash('self')[:8]}.",
+             6.0, None),
     "ghost": (f"Replaces {GONE[:8]} and the unknown deadbeef00.", 7.0, None),
     "deleted": (f"Supersedes {OLD[:8]}.", 8.0, 9.0),
 }

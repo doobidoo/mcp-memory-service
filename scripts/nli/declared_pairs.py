@@ -52,14 +52,16 @@ def declared_pairs(rows: list, after: int = AFTER) -> set:
         for ref in HASH_REF.finditer(content):
             if not any(-BEFORE <= ref.start() - end <= after for end in ends):
                 continue
-            # ponytail: linear scan per reference; index by 8-char prefix if a store gets slow
+            # ponytail: linear scan per reference; index by 8-char prefix
+            # if a store gets slow
             hits = [h for h in hashes if h != own and h.startswith(ref.group(0))]
             if len(hits) == 1:
                 pairs.add((own, hits[0]))
     return pairs
 
 
-def declaration_excerpt(newer: str, older_hash: str, after: int = AFTER, pad: int = 60) -> str:
+def declaration_excerpt(newer: str, older_hash: str, after: int = AFTER,
+                        pad: int = 60) -> str:
     """The text in newer that declares older_hash, from its keyword to the reference.
 
     Every keyword in reach of the reference is inside the excerpt, so cutting
@@ -92,12 +94,14 @@ def queue_rows(pairs: set, by_hash: dict, after: int = AFTER) -> list:
     return rows
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--db", required=True, help="SQLite store, opened read-only; use a copy")
+    parser.add_argument("--db", required=True,
+                        help="SQLite store, opened read-only; use a copy")
     parser.add_argument("--out", required=True, help="output JSONL path")
     parser.add_argument("--after", type=int, default=AFTER,
-                        help=f"characters a reference may follow its keyword (default {AFTER})")
+                        help="characters a reference may follow its keyword "
+                             f"(default {AFTER})")
     args = parser.parse_args()
 
     con = sqlite3.connect(Path(args.db).resolve().as_uri() + "?mode=ro", uri=True)
@@ -116,7 +120,8 @@ def main():
                    if by_hash[n][1] and by_hash[o][1] and by_hash[o][1] < by_hash[n][1])
     print(f"memories: {len(stored)}, live: {len(live)}")
     print(f"declared pairs: {len(pairs)} "
-          f"({len({n for n, _ in pairs})} distinct newer, {len({o for _, o in pairs})} distinct older)")
+          f"({len({n for n, _ in pairs})} distinct newer, "
+          f"{len({o for _, o in pairs})} distinct older)")
     print(f"older note still live: {sum(1 for _, o in pairs if o in live)}, "
           f"older note written first: {in_order}")
     print(f"wrote {len(rows)} rows to {args.out}")

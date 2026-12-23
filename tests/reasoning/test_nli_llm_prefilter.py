@@ -42,7 +42,8 @@ class _Chat(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
-        reply = {"choices": [{"message": {"content": '{"label": "updates", "reason": "r"}'}}]}
+        content = '{"label": "updates", "reason": "r"}'
+        reply = {"choices": [{"message": {"content": content}}]}
         body = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -83,9 +84,9 @@ def test_loopback_request_does_not_go_through_the_proxy(chat_url, monkeypatch):
 
 def test_label_names_each_pair_by_its_hashes(chat_url, tmp_path):
     out = tmp_path / "proposed.jsonl"
+    files = [_queue_file(tmp_path / "a"), _queue_file(tmp_path / "b")]
     args = SimpleNamespace(url=chat_url, allow_remote=False, out=str(out), model="m",
-                           pairs=[_queue_file(tmp_path / "a"), _queue_file(tmp_path / "b")],
-                           all=True, limit=None)
+                           pairs=files, all=True, limit=None)
     prefilter.run_label(args)
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert [(r["older_hash"], r["newer_hash"], r["pred"]) for r in rows] == [
@@ -113,6 +114,7 @@ def test_agree_refuses_a_hand_label_it_does_not_know(tmp_path):
 
 
 def test_agreement_counts_gold_against_pred():
-    rows = [{"gold": "updates", "pred": "updates"}, {"gold": "neutral", "pred": "updates"}]
+    rows = [{"gold": "updates", "pred": "updates"},
+            {"gold": "neutral", "pred": "updates"}]
     agree, counts = prefilter.agreement(rows)
     assert agree == 1 and counts[("neutral", "updates")] == 1

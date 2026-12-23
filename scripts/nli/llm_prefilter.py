@@ -8,11 +8,13 @@ the better of two local models agreed with 120 of 140 hand labels, flagged
 11 of the 13 hand-labeled updates and called 8 neutral pairs updates.
 
     # 1. calibrate on pairs that already carry a hand label
-    python scripts/nli/llm_prefilter.py label --model MODEL --out calib.jsonl labeled.jsonl
+    python scripts/nli/llm_prefilter.py label --model MODEL \\
+        --out calib.jsonl labeled.jsonl
     python scripts/nli/llm_prefilter.py agree calib.jsonl
 
     # 2. propose labels for a queue that has none yet
-    python scripts/nli/llm_prefilter.py label --model MODEL --all --out proposed.jsonl queue.jsonl
+    python scripts/nli/llm_prefilter.py label --model MODEL --all \\
+        --out proposed.jsonl queue.jsonl
 
 The pair texts go to --url, an OpenAI-compatible chat endpoint. Anything but
 a loopback address is refused unless --allow-remote is given, because the
@@ -41,16 +43,39 @@ LABELS = ("updates", "contradiction", "entailment", "neutral")
 FOUR2GOLD = {"changes": "updates", "ends": "updates",
              "repeats": "entailment", "unrelated": "neutral"}
 MAX_CHARS = 3500  # per side of a pair
-SYSTEM = """You label pairs of notes from one person's memory store. OLDER was written before NEWER.
-Decide what NEWER means for OLDER and answer with exactly one label:
-
-updates: NEWER replaces OLDER as a whole. The state, decision or version that OLDER describes is no longer current because of what NEWER says, and nothing in OLDER needs to be kept. Example: a status note followed by a later status note on the same thing; a draft followed by its final version; a claim followed by a note saying the whole claim was wrong.
-contradiction: NEWER corrects or contradicts only a part of OLDER while the rest of OLDER still stands, or the two notes disagree and it is unclear which one is current. A human should look. Example: "correction to finding 3 only, everything else stands"; "replaces parts of".
-entailment: NEWER says the same thing as OLDER and adds nothing that changes it (repeat, translation, shorter restatement, a chunk of the same document).
-neutral: everything else. Different topics, different issues or pull requests, different dates of the same kind of report (two releases, two triage notes, two open-items lists on different subjects), a follow-up that continues the work without making OLDER wrong, a note that only mentions or adds to OLDER, transcript fragments.
-
-Same format or same template does not make an update. If in doubt between updates and neutral, answer neutral.
-Answer with one JSON object and nothing else: {"label": "<one of updates|contradiction|entailment|neutral>", "reason": "<at most 20 words>"}"""
+SYSTEM = (
+    "You label pairs of notes from one person's memory store. OLDER "
+    "was written before NEWER.\n"
+    "Decide what NEWER means for OLDER and answer with exactly one "
+    "label:\n"
+    "\n"
+    "updates: NEWER replaces OLDER as a whole. The state, decision "
+    "or version that OLDER describes is no longer current because of "
+    "what NEWER says, and nothing in OLDER needs to be kept. "
+    "Example: a status note followed by a later status note on the "
+    "same thing; a draft followed by its final version; a claim "
+    "followed by a note saying the whole claim was wrong.\n"
+    "contradiction: NEWER corrects or contradicts only a part of "
+    "OLDER while the rest of OLDER still stands, or the two notes "
+    "disagree and it is unclear which one is current. A human should "
+    "look. Example: \"correction to finding 3 only, everything else "
+    "stands\"; \"replaces parts of\".\n"
+    "entailment: NEWER says the same thing as OLDER and adds nothing "
+    "that changes it (repeat, translation, shorter restatement, a "
+    "chunk of the same document).\n"
+    "neutral: everything else. Different topics, different issues or "
+    "pull requests, different dates of the same kind of report (two "
+    "releases, two triage notes, two open-items lists on different "
+    "subjects), a follow-up that continues the work without making "
+    "OLDER wrong, a note that only mentions or adds to OLDER, "
+    "transcript fragments.\n"
+    "\n"
+    "Same format or same template does not make an update. If in "
+    "doubt between updates and neutral, answer neutral.\n"
+    "Answer with one JSON object and nothing else: {\"label\": \"<one "
+    "of updates|contradiction|entailment|neutral>\", \"reason\": \"<at "
+    "most 20 words>\"}"
+)
 
 
 def is_loopback(url: str) -> bool:
@@ -73,7 +98,8 @@ def parse_answer(text: str) -> tuple[str, str]:
     try:
         answer = json.loads(text[text.find("{"):text.rfind("}") + 1])
         label = answer.get("label", "")
-        return (label if label in LABELS else "INVALID"), str(answer.get("reason", ""))[:200]
+        reason = str(answer.get("reason", ""))[:200]
+        return (label if label in LABELS else "INVALID"), reason
     except (ValueError, AttributeError):
         return "INVALID", text[:200]
 
@@ -85,7 +111,8 @@ def ask(url: str, model: str, older: str, newer: str) -> tuple[str, str]:
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": f"OLDER:\n{older[:MAX_CHARS]}\n\nNEWER:\n{newer[:MAX_CHARS]}"},
+            {"role": "user", "content": f"OLDER:\n{older[:MAX_CHARS]}\n\n"
+                                        f"NEWER:\n{newer[:MAX_CHARS]}"},
         ],
     }
     request = urllib.request.Request(
@@ -144,14 +171,15 @@ def run_agree(args: argparse.Namespace) -> None:
     print(f"n {len(rows)} agree {agree}")
     print("gold x pred".ljust(15) + "".join(c[:7].rjust(9) for c in columns))
     for gold in LABELS:
-        print(gold.ljust(15) + "".join(str(counts[(gold, c)]).rjust(9) for c in columns))
+        cells = (str(counts[(gold, c)]).rjust(9) for c in columns)
+        print(gold.ljust(15) + "".join(cells))
     print("disagreements (src rank gold->pred):")
     for r in rows:
         if r["gold"] != r["pred"]:
             print(f"  {r['src']} {r['rank']} {r['gold']} -> {r['pred']}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_label = sub.add_parser("label", help="propose a label per pair")
@@ -159,14 +187,17 @@ def main():
     p_label.add_argument("--out", required=True, help="output JSONL path")
     p_label.add_argument("--model", required=True, help="model id the endpoint serves")
     p_label.add_argument("--url", default=DEFAULT_URL,
-                         help=f"OpenAI-compatible chat endpoint (default {DEFAULT_URL})")
+                         help="OpenAI-compatible chat endpoint "
+                              f"(default {DEFAULT_URL})")
     p_label.add_argument("--allow-remote", action="store_true",
                          help="send the pair texts to an address that is not loopback")
     p_label.add_argument("--all", action="store_true",
-                         help="also rows without a hand label (default: labeled rows only)")
+                         help="also rows without a hand label "
+                              "(default: labeled rows only)")
     p_label.add_argument("--limit", type=int, default=None, help="stop after N rows")
     p_label.set_defaults(run=run_label)
-    p_agree = sub.add_parser("agree", help="compare proposed labels with the hand labels")
+    p_agree = sub.add_parser(
+        "agree", help="compare proposed labels with the hand labels")
     p_agree.add_argument("labeled", help="output of label, run on hand-labeled rows")
     p_agree.set_defaults(run=run_agree)
     args = parser.parse_args()
