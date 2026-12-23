@@ -88,8 +88,9 @@ class TestSessionLegacy:
         assert data.get("observations_created", 0) >= 1
 
     @pytest.mark.asyncio
-    async def test_commit_session_legacy_missing_required_fields(self):
+    async def test_commit_session_legacy_missing_required_fields(self, monkeypatch):
         """Missing required fields should return error."""
+        monkeypatch.setenv("MCP_MEMORY_TOOL_PROFILE", "full")
         server = MemoryServer()
         result = await server.handle_call_tool("memory_commit_session", {
             "task_summary": "Something",
@@ -99,8 +100,9 @@ class TestSessionLegacy:
         assert "error" in text
 
     @pytest.mark.asyncio
-    async def test_commit_session_legacy_tool_registered(self):
+    async def test_commit_session_legacy_tool_registered(self, monkeypatch):
         """The tool must be listed in available tools."""
+        monkeypatch.setenv("MCP_MEMORY_TOOL_PROFILE", "full")
         server = MemoryServer()
         tools = await server.handle_list_tools()
         tool_names = [t.name for t in tools]

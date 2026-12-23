@@ -57,8 +57,16 @@ class TestLocalOnlyToolsOverRemoteTransports:
         assert server.remote_transport is False
 
     @pytest.mark.asyncio
-    async def test_stdio_lists_local_only_tools(self, server):
-        names = {t.name for t in await server.list_tools()}
+    @pytest.mark.parametrize("profile", ["full", "core"])
+    async def test_stdio_lists_local_only_tools(self, monkeypatch, profile):
+        monkeypatch.setenv("MCP_MEMORY_TOOL_PROFILE", profile)
+        tools = {t.name: t for t in await MemoryServer().list_tools()}
+        if profile == "core":
+            assert "memory_ingest" in tools
+            schema = tools["memory_session"].inputSchema
+            assert "harvest" in schema["properties"]["action"]["enum"]
+            return
+        names = set(tools)
         for tool in LOCAL_ONLY:
             assert tool in names, f"{tool} should be available over stdio"
 

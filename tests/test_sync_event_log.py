@@ -345,10 +345,11 @@ class TestSyncEventLog:
 
     # CA5 (F7): Inventory of operations that generate events
     @pytest.mark.asyncio
-    async def test_delete_by_tag_does_not_generate_events(self, storage, sample_memory):
+    async def test_delete_by_tag_generates_events(self, storage, sample_memory):
         """
-        CA5: delete_by_tag() should NOT generate events (out of scope for Phase 1).
-        Expected to FAIL: sync_events table doesn't exist.
+        delete_by_tag() generates one delete event per hash, like delete().
+        Phase 1 left tag deletes out of the log (CA5); peers then kept every
+        memory deleted by tag. See tests/storage/test_delete_by_tags_sync_events.py.
         """
         with patch.dict(os.environ, {"MCP_SYNC_EVENTLOG": "on"}):
             # Store memory with tag
@@ -358,14 +359,13 @@ class TestSyncEventLog:
             success, message = await storage.delete_by_tag("sync")
             assert success, f"delete_by_tag failed: {message}"
 
-            # Should NOT have generated delete events
             cursor = storage.conn.execute("""
                 SELECT COUNT(*) FROM sync_events
                 WHERE content_hash = ? AND op = 'delete'
             """, (sample_memory.content_hash,))
             delete_event_count = cursor.fetchone()[0]
 
-            assert delete_event_count == 0, "delete_by_tag should not generate sync events"
+            assert delete_event_count == 1, "delete_by_tag should generate one delete event"
 
     @pytest.mark.asyncio
     async def test_delete_by_timeframe_generates_events(self, storage, sample_memory):

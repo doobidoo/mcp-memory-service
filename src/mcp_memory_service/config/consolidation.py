@@ -2,7 +2,7 @@
 import os
 import logging
 
-from .base import BASE_DIR, safe_get_int_env, safe_get_bool_env, validate_and_create_path
+from .base import BASE_DIR, safe_get_int_env, safe_get_float_env, safe_get_bool_env, validate_and_create_path
 from ..compat import _sanitize_log_value
 
 logger = logging.getLogger(__name__)
@@ -55,31 +55,31 @@ CONSOLIDATION_CONFIG = {
     
     # Association settings
     'associations_enabled': os.getenv('MCP_ASSOCIATIONS_ENABLED', 'true').lower() == 'true',
-    'min_similarity': float(os.getenv('MCP_ASSOCIATION_MIN_SIMILARITY', '0.3')),
-    'max_similarity': float(os.getenv('MCP_ASSOCIATION_MAX_SIMILARITY', '0.7')),
-    'max_pairs_per_run': int(os.getenv('MCP_ASSOCIATION_MAX_PAIRS', '1000')),
+    'min_similarity': safe_get_float_env('MCP_ASSOCIATION_MIN_SIMILARITY', 0.3),
+    'max_similarity': safe_get_float_env('MCP_ASSOCIATION_MAX_SIMILARITY', 0.7),
+    'max_pairs_per_run': safe_get_int_env('MCP_ASSOCIATION_MAX_PAIRS', 1000),
     
     # Clustering settings
     'clustering_enabled': os.getenv('MCP_CLUSTERING_ENABLED', 'true').lower() == 'true',
-    'min_cluster_size': int(os.getenv('MCP_CLUSTERING_MIN_SIZE', '5')),
+    'min_cluster_size': safe_get_int_env('MCP_CLUSTERING_MIN_SIZE', 5),
     # 'auto' = dbscan when scikit-learn is installed, simple otherwise. Naming
     # 'dbscan'/'hierarchical' without scikit-learn is a hard error, not a downgrade.
     'clustering_algorithm': os.getenv('MCP_CLUSTERING_ALGORITHM', 'auto'),  # 'auto', 'dbscan', 'hierarchical', 'simple'
     
     # Compression settings
     'compression_enabled': os.getenv('MCP_COMPRESSION_ENABLED', 'true').lower() == 'true',
-    'max_summary_length': int(os.getenv('MCP_COMPRESSION_MAX_LENGTH', '500')),
+    'max_summary_length': safe_get_int_env('MCP_COMPRESSION_MAX_LENGTH', 500),
     'preserve_originals': os.getenv('MCP_COMPRESSION_PRESERVE_ORIGINALS', 'true').lower() == 'true',
     
     # Forgetting settings
     'forgetting_enabled': os.getenv('MCP_FORGETTING_ENABLED', 'true').lower() == 'true',
-    'relevance_threshold': float(os.getenv('MCP_FORGETTING_RELEVANCE_THRESHOLD', '0.1')),
-    'access_threshold_days': int(os.getenv('MCP_FORGETTING_ACCESS_THRESHOLD', '90')),
-    'forgetting_min_age_days': int(os.getenv('MCP_FORGETTING_MIN_AGE_DAYS', '365')),
+    'relevance_threshold': safe_get_float_env('MCP_FORGETTING_RELEVANCE_THRESHOLD', 0.1),
+    'access_threshold_days': safe_get_int_env('MCP_FORGETTING_ACCESS_THRESHOLD', 90),
+    'forgetting_min_age_days': safe_get_int_env('MCP_FORGETTING_MIN_AGE_DAYS', 365),
     'archive_location': CONSOLIDATION_ARCHIVE_PATH,
 
     # Incremental consolidation settings
-    'batch_size': int(os.getenv('MCP_CONSOLIDATION_BATCH_SIZE', '500')),
+    'batch_size': safe_get_int_env('MCP_CONSOLIDATION_BATCH_SIZE', 500),
     'incremental_mode': os.getenv('MCP_CONSOLIDATION_INCREMENTAL', 'true').lower() == 'true',
 
     # Run log settings
@@ -114,21 +114,17 @@ MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED = safe_get_bool_env('MCP_CONSOLIDATION_Q
 # Minimum connection count required to trigger quality boost
 MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST = safe_get_int_env('MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST', 5, min_value=1, max_value=100)
 
-# Quality boost multiplier (e.g., 1.2 = 20% boost)
-MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR = float(os.getenv('MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR', '1.2'))
+# Quality boost multiplier (e.g., 1.2 = 20% boost); malformed, non-finite
+# or out-of-range (1.0-2.0) values fall back to the default.
+MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR = safe_get_float_env(
+    'MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR', 1.2, min_value=1.0, max_value=2.0
+)
 
-# Validate quality boost factor
-if not 1.0 <= MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR <= 2.0:
-    logger.warning("Invalid consolidation quality boost factor: %s, must be 1.0-2.0. Using default 1.2", _sanitize_log_value(f"{MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR}"))
-    MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR = 1.2
-
-# Minimum average quality of connected memories to trigger boost
-MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY = float(os.getenv('MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY', '0.7'))
-
-# Validate minimum connected quality
-if not 0.0 <= MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY <= 1.0:
-    logger.warning("Invalid consolidation minimum connected quality: %s, must be 0.0-1.0. Using default 0.7", _sanitize_log_value(f"{MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY}"))
-    MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY = 0.7
+# Minimum average quality of connected memories to trigger boost;
+# malformed, non-finite or out-of-range (0.0-1.0) values fall back.
+MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY = safe_get_float_env(
+    'MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY', 0.7, min_value=0.0, max_value=1.0
+)
 
 # Log association-based quality boost configuration
 if MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED:

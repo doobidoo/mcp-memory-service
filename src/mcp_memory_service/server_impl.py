@@ -29,7 +29,7 @@ import platform
 import logging
 from collections import deque
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 # CLI clients (Claude Code, opencode, Codex CLI) sometimes invoke MCP prompts
@@ -271,10 +271,14 @@ class MemoryServer:
         # which is what makes `local_only_tools()` take effect. See
         # `_reject_local_only()`.
         self.remote_transport = False
-        self.tool_profile = os.getenv("MCP_MEMORY_TOOL_PROFILE", "full").strip().lower()
-        if self.tool_profile not in {"full", "core", "minimal"}:
-            logger.warning("Unknown MCP_MEMORY_TOOL_PROFILE, using full")
-            self.tool_profile = "full"
+        # Keep discovery stable on 13.x, including backports of the new schemas.
+        major = __version__.partition(".")[0]
+        default_profile = "core" if major.isdecimal() and int(major) >= 14 else "full"
+        profile = os.getenv("MCP_MEMORY_TOOL_PROFILE", default_profile).strip().lower()
+        if profile not in {"full", "core", "minimal"}:
+            logger.warning("Unknown MCP_MEMORY_TOOL_PROFILE, using %s", default_profile)
+            profile = default_profile
+        self.tool_profile = profile
 
         # Initialize query time tracking
         self.query_times = deque(maxlen=50)  # Keep last 50 query times for averaging
@@ -1014,12 +1018,23 @@ class MemoryServer:
                 ),
             ]
             
-            # Add tag-specific resources for existing tags
+            # Add tag-specific resources for existing tags. Tags span every
+            # store, so, as in handle_read_resource, a store-restricted caller
+            # (a read:<store> token without global `read`) gets none of them:
+            # listing them would show it tag names from other stores.
+            _scope = self._caller_scope_str()
+            if _scope is not None and "read" not in _scope.split():
+                return resources
+
+            from urllib.parse import quote
+
             try:
                 all_tags = await self.storage.get_all_tags()
                 for tag in all_tags[:5]:  # Limit to first 5 tags for resources
                     resources.append(types.Resource(
-                        uri=f"memory://tag/{tag}",
+                        # handle_read_resource unquotes the tag, so quote it
+                        # here, or a tag like "a%2fb" would read back as "a/b".
+                        uri=f"memory://tag/{quote(tag, safe='')}",
                         name=f"Memories tagged '{tag}'",
                         description=f"All memories with tag '{tag}'",
                         mimeType="application/json"
@@ -2324,6 +2339,7 @@ class MemoryServer:
 
         stored = []
         skipped = 0
+        distilled_at = datetime.now(timezone.utc).isoformat()
         for mem, result in zip(candidates, batch_results):
             if not result:
                 skipped += 1
@@ -2335,11 +2351,14 @@ class MemoryServer:
             if isinstance(original_tags, list):
                 original_tags = ",".join(original_tags)
             new_tags = f"memory-distill,consolidado,{original_tags}".rstrip(",")
+            # #2312: the rewrite says what the source said, so it keeps the source's
+            # date; the time of this run goes into the metadata.
             await self.memory_service.store_memory(
                 content=result.content,
                 tags=new_tags,
                 memory_type=result.memory_type,
-                metadata={"source_hash": mem["content_hash"]},
+                metadata={"source_hash": mem["content_hash"], "distilled_at": distilled_at},
+                created_at=mem.get("created_at"),
             )
             # Mark original as processed
             if isinstance(original_tags, list):

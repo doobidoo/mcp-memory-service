@@ -6,12 +6,13 @@ All configuration is driven via environment variables and sensible defaults reso
 
 Set `MCP_MEMORY_TOOL_PROFILE` in the server environment, restart the server and
 reconnect clients that cache tool lists. The server reads the setting once at
-startup. An unknown value logs a warning and selects `full`.
+startup. An unknown value logs a warning and selects the default for the
+installed version. See [migrating to v14](../migration/v14-tool-profiles.md).
 
 | Profile | Local stdio | Remote | Advertised tools |
 | --- | ---: | ---: | --- |
-| `full` (default) | 29 | 27 | Individual tools, including mistake notes, quarantine and onboarding |
-| `core` | 12 | 11 | Everyday tools and grouped operations below |
+| `full` (v13.5 and v13.6 default) | 29 | 27 | Individual tools, including mistake notes, quarantine and onboarding |
+| `core` (v14 default) | 12 | 11 | Everyday tools and grouped operations below |
 | `minimal` | 5 | 5 | `memory_store`, `memory_search`, `memory_list`, `memory_update`, `memory_delete` |
 
 Profiles control discovery. Existing names remain callable under the same
@@ -44,7 +45,7 @@ Search, list, update and delete keep their original arguments. Use
 | Goal | Full | Core | Effect |
 | --- | --- | --- | --- |
 | Remove duplicates only | `memory_cleanup` | `memory_maintain` / `cleanup` | Removes duplicates immediately, with no preview. |
-| Check for conflicts and stale records | `memory_quality` / `maintain` | Same | Defaults to a report. Setting `dry_run=false` can remove duplicates and resolve eligible conflicts. |
+| Check for conflicts and stale records | `memory_quality` / `maintain` | Same | Defaults to a report. Setting `dry_run=false` resolves eligible conflicts. |
 | Consolidate a time window | `memory_consolidate` / `run` | `memory_maintain` / `run` | Supply `time_horizon`. Use `recommend` first for advice. |
 | Replace specific memories | `memory_consolidate` / `merge` | `memory_maintain` / `merge` | Stores your `merged_content`, then deletes the supplied sources. Check the result for failed deletions. |
 | Extract new insights | `memory_distill` | `memory_maintain` / `distill` | Previews candidates by default. With `dry_run=false`, an LLM produces separate insights and the originals remain. |

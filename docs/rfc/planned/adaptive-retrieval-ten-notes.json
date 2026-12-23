@@ -1,0 +1,65 @@
+{
+  "description": "Ten-note fixture for issue #2301. Note 3 is the cause of the stale checkout, note 8 is the test plan. Success requires both in the final five unique results. Note texts are verbatim from discussion #2283 (https://github.com/doobidoo/mcp-memory-service/discussions/2283#discussioncomment-20549476). The replay rankings are constructed for deterministic replay, consistent with the positions and reserve-first result reported in #2301; neither discussion comment publishes the three complete lists.",
+  "expected": {
+    "cause": "3",
+    "test_plan": "8"
+  },
+  "notes": {
+    "1": "The baseline commit sets retry_count=0 in settings.txt.",
+    "2": "The reviewer's worktree was added with --detach at HEAD.",
+    "3": "The sender set retry_count to 2 locally and never committed the edit.",
+    "4": "The reviewer reports a clean checkout.",
+    "5": "Both worktrees print the same short commit ID.",
+    "6": "The reviewer's copy of settings.txt still shows retry_count=0.",
+    "7": "The sender's status includes an untracked file.",
+    "8": "test-plan.txt contains one line: check retry cap.",
+    "9": "The loop prints the worktree name before the Git status.",
+    "10": "The only tracked file in the baseline is settings.txt."
+  },
+  "replay_rankings": {
+    "focused_cause": [
+      "3",
+      "6",
+      "1",
+      "4",
+      "9",
+      "8",
+      "10",
+      "5",
+      "2",
+      "7"
+    ],
+    "focused_verify": [
+      "8",
+      "2",
+      "1",
+      "3",
+      "10",
+      "5",
+      "7",
+      "4",
+      "6",
+      "9"
+    ],
+    "reworded": [
+      "6",
+      "4",
+      "5",
+      "9",
+      "10",
+      "3",
+      "2",
+      "1",
+      "8",
+      "7"
+    ]
+  },
+  "questions": {
+    "focused": [
+      "Why is the checkout stale?",
+      "How do I verify the fix?"
+    ],
+    "original": "Why is the checkout stale, and what test should I run?",
+    "reworded": "Why is the checkout stale, and how do I verify the fix?"
+  }
+}
