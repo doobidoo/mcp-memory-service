@@ -1655,8 +1655,8 @@ class MemoryServer:
     # and memory_detail joined once the entity lookups were confined through
     # the store of the memory behind each link (#2118, #2119) and the chunk
     # rows read with ``store`` (#2120). memory_graph stays on the global grant:
-    # its connected/path/subgraph actions walk association edges that take no
-    # ``store`` on either graph backend.
+    # the graph backends can confine a traversal (#1880), but the tool's
+    # connected/path/subgraph actions take no ``store`` argument.
     STORE_CONFINED_TOOLS = frozenset({
         "memory_store", "memory_store_session", "memory_search", "memory_list",
         "memory_delete", "memory_update", "memory_explore", "memory_detail",

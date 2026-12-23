@@ -62,6 +62,7 @@ def _stub_graph():
         collection_name="mem_graph",
         _ready=True,
         captured=[],
+        _scope_filter=lambda base, store: base,
     )
 
     async def _call_client(method_name, *args, **kwargs):
