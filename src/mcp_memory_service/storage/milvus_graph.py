@@ -905,7 +905,10 @@ class MilvusGraphStorage:
             # Check if hash2 was reached
             reached = {h for h, _ in result}
             if hash2 not in reached or parents is None:
-                logger.debug("No path found between %s and %s", hash1, hash2)
+                logger.debug(
+                    "No path found between %s and %s",
+                    _sanitize_log_value(hash1), _sanitize_log_value(hash2),
+                )
                 return None
 
             # Reconstruct path from parents dict
@@ -921,7 +924,8 @@ class MilvusGraphStorage:
             hops.reverse()
 
             logger.debug(
-                "Found path of length %d: %s → %s", len(hops), hash1, hash2,
+                "Found path of length %d: %s → %s", len(hops),
+                _sanitize_log_value(hash1), _sanitize_log_value(hash2),
             )
             return hops
 
