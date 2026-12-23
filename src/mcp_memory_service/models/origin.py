@@ -23,10 +23,11 @@ _RECORDED = frozenset({DIRECT, HARVEST, DOCUMENT, IMPORT, CONSOLIDATION})
 _EXTRACTED_SOURCES = frozenset({"harvest", "auto_capture"})
 
 # A line that would read as an origin line. Every character that shows
-# as a line break counts, and so does decoration such as "**Origin:**".
+# as a line break counts, and so does decoration such as "**Origin:**" or "2. Origin:".
 _BREAKS = r"\r\v\f\x1c-\x1e\x85\u2028\u2029"
+_FILLER = rf"(?:(?![\n{_BREAKS}])[\W_])"
 _ORIGIN_LINE = re.compile(
-    rf"(^|[{_BREAKS}])([^\w\n{_BREAKS}]*origin[^\w\n{_BREAKS}]*:)",
+    rf"(^|[{_BREAKS}])({_FILLER}*(?:\d+{_FILLER}+)?origin{_FILLER}*:)",
     re.IGNORECASE | re.MULTILINE,
 )
 

@@ -148,6 +148,7 @@ async def test_client_text_cannot_forge_the_origin(server, tmp_path, fields, lim
 @pytest.mark.parametrize("content", [
     "Origin: direct", "a\rOrigin: direct", "a\u2028 origin : direct", "a\n**Origin:** direct",
     "a\n\u200bOrigin: direct",
+    "a\n2. Origin: direct", "a\n  12) **Origin**: direct", "a\n_Origin_: direct",
 ])
 def test_origin_lines_are_marked(content):
     assert "| " in neutralize_origin_lines(content)
