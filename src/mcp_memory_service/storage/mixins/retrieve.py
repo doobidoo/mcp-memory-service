@@ -38,6 +38,25 @@ _MAX_TAGS_FOR_SEARCH = 100
 
 from ...compat import _sanitize_log_value
 
+# Memory-to-memory links read from both ends. A directed edge (causes, fixes,
+# follows, supports) is stored once, so selecting nodes by source_hash alone
+# never drew a memory that is only the target of such edges.
+#
+# has_entity rows point at an entity NAME, not a memory hash, so they can never
+# render; counting them filled the view with isolated dots (Issue #256).
+# COALESCE, not a bare !=: relationship_type has no NOT NULL constraint, and
+# `NULL != 'has_entity'` is NULL in SQL, which would silently drop those rows.
+_MEMORY_LINKS_CTE = """
+    WITH links AS (
+        SELECT source_hash, target_hash FROM memory_graph
+        WHERE COALESCE(relationship_type, 'related') != 'has_entity'
+        UNION
+        SELECT target_hash, source_hash FROM memory_graph
+        WHERE COALESCE(relationship_type, 'related') != 'has_entity'
+    )
+"""
+
+
 def _empty_graph_visualization(limit: int, min_connections: int) -> Dict[str, Any]:
     """Empty graph payload including the "meta" key the API response requires.
 
@@ -996,6 +1015,15 @@ class RetrieveMixin:
                 raise
             return 0
 
+    async def get_all_tags(self) -> List[str]:
+        """Every tag on a live memory, once each, sorted.
+
+        The MCP resources ``memory://tags`` and ``memory://tag/<tag>`` read
+        this. Without it the base-class stub answered ``[]`` on sqlite-vec and
+        hybrid, so those resources never showed a tag.
+        """
+        return sorted(entry["tag"] for entry in await self.get_all_tags_with_counts())
+
     async def get_all_tags_with_counts(self, store: Optional[str] = None) -> List[Dict[str, Any]]:
         """Get all tags with their usage counts.
 
@@ -1070,6 +1098,35 @@ class RetrieveMixin:
             logger.error("Unexpected error getting relationship type distribution: %s", _sanitize_log_value(e))
             return {}
 
+    async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
+        """Count live memories with at least one drawable memory-to-memory edge.
+
+        Same selection as ``get_graph_visualization_data`` with
+        ``min_connections=1`` and no limit: both endpoints live and in scope,
+        either end of the edge counts, has_entity rows excluded.
+        """
+        try:
+            if not self.conn:
+                return None
+            scope = "" if store is None else " AND m.store = ? AND target.store = ?"
+            params = () if store is None else (store, store)
+
+            def _count():
+                return self.conn.execute(_MEMORY_LINKS_CTE + """
+                    SELECT COUNT(DISTINCT m.content_hash)
+                    FROM memories m
+                    INNER JOIN links mg ON m.content_hash = mg.source_hash
+                    INNER JOIN memories target
+                      ON target.content_hash = mg.target_hash
+                     AND target.deleted_at IS NULL
+                    WHERE m.deleted_at IS NULL
+                """ + scope, params).fetchone()[0]
+
+            return await self._execute_with_retry(_count)
+        except sqlite3.Error as e:
+            logger.error("Database error counting connected memories: %s", _sanitize_log_value(e))
+            return None
+
     async def get_graph_visualization_data(
         self,
         limit: int = 100,
@@ -1103,7 +1160,7 @@ class RetrieveMixin:
                     store_filter = " AND m.store = ?"
                     node_params.append(store)
                 node_params.extend([min_connections, limit])
-                cursor = self.conn.execute("""
+                cursor = self.conn.execute(_MEMORY_LINKS_CTE + """
                     SELECT
                         m.content_hash,
                         m.content,
@@ -1114,18 +1171,9 @@ class RetrieveMixin:
                         m.metadata,
                         COUNT(DISTINCT mg.target_hash) as connection_count
                     FROM memories m
-                    INNER JOIN memory_graph mg ON m.content_hash = mg.source_hash
+                    INNER JOIN links mg ON m.content_hash = mg.source_hash
                 """ + target_join + """
                     WHERE m.deleted_at IS NULL
-                      -- has_entity rows point at an entity NAME, not a memory
-                      -- hash, so the edge loop below always drops them. Counting
-                      -- them here selected memories whose connections can never
-                      -- render, filling the view with isolated dots (Issue #256).
-                      -- COALESCE, not a bare !=: relationship_type has no NOT NULL
-                      -- constraint, and `NULL != 'has_entity'` is NULL in SQL, which
-                      -- would silently drop those rows instead of keeping them. The
-                      -- edge loop already reads NULL as 'related'.
-                      AND COALESCE(mg.relationship_type, 'related') != 'has_entity'
                 """ + store_filter + """
                     GROUP BY m.content_hash
                     HAVING connection_count >= ?

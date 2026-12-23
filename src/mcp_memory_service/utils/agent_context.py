@@ -5,11 +5,12 @@ authentication or authorization credential: it only names who wrote a memory
 and grants no permission whatsoever. Auth/authz live on a different axis
 (OAuth / API key on ``/mcp``); see ``spec-agent-id-streamable.md`` §3.4.
 
-The ``/mcp`` endpoint binds write attribution and its legacy implicit read
-filter separately. The streamable-http ASGI middleware binds only write
-attribution. Both reset request state in a ``finally`` block, so it cannot leak
-between concurrent requests sharing the same worker. Client-supplied tool
-arguments remain unchanged.
+The ``/mcp`` endpoint and the streamable-http ASGI middleware bind the header
+for write attribution only. Reads are never filtered by it: search and list
+filter by author only when the caller passes ``agent_id`` (#2346). Both reset
+request state in a ``finally`` block, so it cannot leak between concurrent
+requests sharing the same worker. Client-supplied tool arguments remain
+unchanged.
 
 For write attribution, ``services/memory_service.py`` consults this ContextVar
 between the explicit argument and the ``MCP_AGENT_ID`` env var.
@@ -44,26 +45,6 @@ def reset_current_agent_id(token: object) -> None:
 def get_current_agent_id() -> Optional[str]:
     """Return the agent id bound to the current request, or ``None``."""
     return _current_agent_id.get()
-
-
-_current_agent_read_filter: ContextVar[Optional[str]] = ContextVar(
-    "mcp_memory_current_agent_read_filter", default=None
-)
-
-
-def set_current_agent_read_filter(agent_id: Optional[str]) -> object:
-    """Bind the legacy /mcp implicit read filter, returning its reset token."""
-    return _current_agent_read_filter.set(agent_id)
-
-
-def reset_current_agent_read_filter(token: object) -> None:
-    """Restore the previous implicit read filter."""
-    _current_agent_read_filter.reset(token)
-
-
-def get_current_agent_read_filter() -> Optional[str]:
-    """Returns the implicit read filter, or ``None`` outside the /mcp shim."""
-    return _current_agent_read_filter.get()
 
 
 def _normalize_agent_id(value: Any) -> Optional[str]:

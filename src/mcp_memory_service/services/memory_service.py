@@ -123,7 +123,10 @@ def normalize_tags(tags: Union[str, List[str], None]) -> List[str]:
 
         # Enforce maximum tag length to prevent abuse
         if len(tag_stripped) > _MAX_TAG_LENGTH:
-            logger.warning(f"Tag exceeds {_MAX_TAG_LENGTH} characters, truncating: {_sanitize_log_value(tag_stripped[:50])}...")
+            logger.warning(
+                "Tag exceeds %s characters, truncating: %s...",
+                _MAX_TAG_LENGTH, _sanitize_log_value(tag_stripped[:50]),
+            )
             tag_stripped = tag_stripped[:_MAX_TAG_LENGTH]
 
         tag_lower = tag_stripped.lower()
@@ -443,7 +446,7 @@ class MemoryService:
             }
 
         except Exception as e:
-            logger.exception(f"Unexpected error listing memories: {e}")
+            logger.exception("Unexpected error listing memories: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": f"Failed to list memories: {str(e)}",
@@ -466,6 +469,7 @@ class MemoryService:
         agent_id: Optional[str] = None,
         store: str = "default",
         restore_deleted: bool = False,
+        created_at: Optional[float] = None,
     ) -> Union[StoreMemorySingleSuccess, StoreMemoryChunkedSuccess, StoreMemoryFailure]:
         """
         Store a new memory with validation and content processing.
@@ -494,6 +498,10 @@ class MemoryService:
                 purges the tombstone and stamps the create as a deliberate re-create
                 (ADR-0012 v2 ``recreate_of``). Direct ``storage.store()`` callers are
                 untouched: they keep ``recreate=None``, today's behaviour.
+            created_at: #2312. Unix timestamp for a memory that carries an earlier
+                memory's date, such as a distill rewrite of a source note. Every chunk
+                of a split memory gets it. ``None`` (the default) means now.
+                ``updated_at`` is the time of the write either way.
 
         Returns:
             Dictionary with operation result
@@ -571,7 +579,8 @@ class MemoryService:
                         content_hash=chunk_hash,
                         tags=final_tags,
                         memory_type=memory_type,
-                        metadata=chunk_metadata
+                        metadata=chunk_metadata,
+                        created_at=created_at,
                     )
 
                     success, message = await self.storage.store(
@@ -629,7 +638,8 @@ class MemoryService:
                     content_hash=content_hash,
                     tags=final_tags,
                     memory_type=memory_type,
-                    metadata=final_metadata
+                    metadata=final_metadata,
+                    created_at=created_at,
                 )
 
                 success, message = await self.storage.store(
@@ -710,7 +720,7 @@ class MemoryService:
             }
         except Exception as e:
             # Handle unexpected errors
-            logger.exception(f"Unexpected error storing memory: {e}")
+            logger.exception("Unexpected error storing memory: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": f"Failed to store memory: {str(e)}"
@@ -885,9 +895,11 @@ class MemoryService:
         if q.get("status") == "quarantined":
             return True, filing
         logger.warning(
-            f"Memory {content_hash[:8]} was stored past semantic dedup as a contradiction "
-            f"of {contradicted_hash[:8]} but could not be quarantined: "
-            f"{_sanitize_log_value(str(q.get('message', 'unknown error')))}"
+            "Memory %s was stored past semantic dedup as a contradiction "
+            "of %s but could not be quarantined: %s",
+            _sanitize_log_value(content_hash[:8]),
+            _sanitize_log_value(contradicted_hash[:8]),
+            _sanitize_log_value(str(q.get("message", "unknown error"))),
         )
         return False, filing
 

@@ -119,6 +119,7 @@ INCLUDE_SUPERSEDED_CONTRACT_METHODS = [
 # answer rather than a placeholder.
 WEB_API_REQUIRED_METHODS = [
     "count_all_memories",
+    "count_connected_memories",
     "delete",
     "delete_by_tags",
     "get_all_memories",
@@ -146,6 +147,7 @@ WEB_API_REQUIRED_METHODS = [
 # The endpoint then reports "nothing" instead of raising, which is the intended
 # degradation — unlike the methods above, where an empty answer would be wrong.
 BASE_DEFAULT_ALLOWED = {
+    "count_connected_memories",
     "get_conflicts",
     "resolve_conflict",
     "get_graph_visualization_data",
@@ -203,6 +205,9 @@ GRAPH_STORAGE_PARITY_METHODS = [
     "get_entity_profile",
     "transitive_closure",
     "common_neighbors",
+    "find_connected",
+    "shortest_path",
+    "get_subgraph",
 ]
 
 # Backend modules to check. Each must be importable WITHOUT its optional heavy

@@ -90,14 +90,15 @@ The collection is created once by `MilvusMemoryStorage.initialize()` with the fo
 | `content_lower` | VARCHAR (65535) | Lower-cased copy of `content`, written on every insert. Exact-content search filters it with `like`, which is case-sensitive. |
 | `tags` | VARCHAR (8192) | Comma-delimited with leading and trailing commas (`,tag1,tag2,`) for exact `like` matching. |
 | `memory_type` | VARCHAR (128) | Ontology-validated memory type. |
-| `metadata` | VARCHAR (65535) | JSON-serialized metadata dict. |
+| `agent_id` | VARCHAR (65535, nullable) | Materialized `metadata.agent_id` for native author filtering in list, count, and `memory_search`; exact `agent:<id>` tags remain an independent match channel. |
+| `metadata` | VARCHAR (65535) | JSON-serialized metadata dict. This is text, not a native Milvus JSON field. |
 | `created_at` / `updated_at` | DOUBLE | Unix timestamps. |
 | `created_at_iso` / `updated_at_iso` | VARCHAR (64) | ISO-8601 timestamp strings. |
 | `sparse_vector` | SPARSE_FLOAT_VECTOR | Filled from `content` by a server-side BM25 function. Only present when the collection was created with a pymilvus that supports BM25 (2.5+). |
 
 **Indexes**: a vector index on `vector` with `index_type=AUTOINDEX`, `metric_type=COSINE`, which works identically on Milvus Lite, self-hosted Milvus, and Zilliz Cloud. When `sparse_vector` exists, a `SPARSE_INVERTED_INDEX` with `metric_type=BM25` on it, and `memory_search` combines the two with RRF.
 
-Collections created by older versions may lack `content_lower` or `sparse_vector`; the schema is not migrated in place. Without `content_lower`, exact-content search falls back to a client-side scan. Without `sparse_vector`, search is vector-only.
+Collections created by older versions may lack `content_lower`, `agent_id`, or `sparse_vector`; the schema is not migrated in place. Without `content_lower`, exact-content search falls back to a client-side scan. Without `sparse_vector`, search is vector-only. Without `agent_id`, unfiltered reads keep working, but author-filtered search/list/count calls fail closed and ask the user to recreate the collection.
 
 Two side collections sit next to the main one: `{collection}_graph` for associations and entity links, and `{collection}_access` for last-accessed timestamps.
 
@@ -105,6 +106,7 @@ Two side collections sit next to the main one: `{collection}_graph` for associat
 
 - **Primary key = content hash.** Duplicate stores with the same content are rejected at the client before insert. `cleanup_duplicates()` is a no-op for this reason.
 - **Tag matching is exact.** Tags are stored with leading/trailing commas and matched with `tags like "%,<tag>,%"`. Substrings never match — `test` does not match `testing`.
+- **Metadata is text, not a JSON field.** The `metadata` column contains serialized JSON in a `VARCHAR`, so a Milvus server rejects JSON-path filters such as `metadata["key"] == "value"`. Some Milvus Lite versions may appear to accept that expression through their Python filter fallback; a Lite-only test does not prove that it works against a server. Values that need server-side filtering must be materialized in scalar fields.
 - **Hard delete.** Unlike `sqlite_vec`, normal deletions are permanent. Milvus Lite uses the same single-file format as SQLite Vec, so `is_deleted()` and `purge_deleted()` also recognize explicitly stored `metadata.deleted_at` tombstones. If you need first-class soft-delete for multi-device sync, use the `hybrid` backend instead.
 - **Knowledge graph and entity links.** Milvus stores associations, entity links, graph analytics, and reasoning traversal in a dedicated `{collection}_graph` collection. There is no server-side recursive CTE, so transitive closure and common-neighbour queries are evaluated in application code over drained edges.
 - **File-based backup and optimization.** Milvus Lite has a local database file and supports normal file-based backup. Self-hosted Milvus and Zilliz Cloud are remote-only: file backup and database optimization return an explicit unsupported error instead of claiming success. Use the deployment's own snapshot or export tooling for those backends.

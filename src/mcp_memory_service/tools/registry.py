@@ -11,11 +11,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 # The single source of truth for memory_graph actions. The schema enum below
-# and the write-scope exemption in server_impl both build on this list, so an
+# and the write-scope gate in server_impl both build on this list, so an
 # action added here is everywhere; tests/web/api/test_transport_consistency.py
-# pins the derivation.
+# pins the lists against each other.
 from ..server.handlers.graph import GRAPH_ACTIONS
 from ..server.handlers.ontology import ONTOLOGY_ACTIONS
+from ..models.applicability import FACT_VOCABULARY, OUTCOMES
+
+
+def _vocabulary() -> str:
+    """The fact vocabulary on one line, for the tool descriptions."""
+    return "; ".join(
+        f"{name} ({', '.join(sorted(values))})"
+        for name, values in FACT_VOCABULARY.items()
+    )
 
 
 @dataclass(frozen=True)
@@ -152,17 +161,10 @@ Example: {"turns":[{"role":"user","content":"How do I configure Redis?"}]}""",
     ),
     ToolDef(
         name="memory_search",
-        description="""Search memories with flexible modes and filters. Primary tool for finding stored information.
-
-Start here for any question about stored content. Use memory_list to browse or page
-without a query, memory_explore for an entity-level overview of a topic, and
-memory_graph to follow associations from a memory you already have the hash of.
-
-USE THIS WHEN:
-- User asks "what do you remember about X", "recall", "find memories"
-- Looking for past decisions, preferences, context from previous sessions
-- Need semantic, exact, or time-based search
-- User references "last time we discussed", "you should know"
+        description="""Retrieve one memory by content_hash, or find memories by text or time.
+Use query to rank matches, mode=exact for a literal phrase, or time_expr alone to recall a period.
+For pages without a relevance query use memory_list. For a topic grouped
+by entity use memory_explore. To follow links from a known hash use memory_graph.
 
 HASH LOOKUP:
 - Provide content_hash instead of query to retrieve one memory by its exact identifier
@@ -363,15 +365,9 @@ Examples:
     ),
     ToolDef(
         name="memory_list",
-        description="""List and browse memories with pagination and optional filters.
-
-USE THIS WHEN:
-- User wants to browse all memories ("show me my memories", "list everything")
-- Need to paginate through large result sets
-- Filter by tag OR memory type for categorical browsing
-- User asks "what do I have stored", "browse my memories"
-
-Unlike memory_search (semantic search), this does categorical listing/filtering.
+        description="""Browse a page of saved memories by page and page_size.
+Filter by tags, type or stale_days. For a text query, a time window or a
+single content_hash use memory_search.
 
 PAGINATION:
 - page: 1-based page number (default: 1)
@@ -443,7 +439,8 @@ Examples:
     ),
     ToolDef(
         name="memory_delete",
-        description="""Delete memories with flexible filtering. Combine filters for precise targeting.
+        description="""Destructive. Use only when the user explicitly requests deletion.
+To retrieve a memory by content_hash use memory_search.
 
 USE THIS WHEN:
 - User says "delete", "remove", "forget" specific memories
@@ -462,7 +459,7 @@ SAFETY FEATURES:
 - No filters = error (prevents accidental mass deletion)
 
 Examples:
-{"content_hash": "abc123def456"}
+{"content_hash": "abc123def456", "dry_run": true}
 {"tags": ["temporary", "draft"], "tag_match": "any"}
 {"tags": ["archived", "old"], "tag_match": "all"}
 {"before": "2024-01-01"}
@@ -751,13 +748,21 @@ Example: {"directory_path":"/path/to/docs","recursive":true}""",
                 },
                 "chunk_size": {
                     "type": "integer",
-                    "default": 1000,
-                    "description": "Target chunk size in characters",
+                    "minimum": 100,
+                    "maximum": 10000,
+                    "description": (
+                        "Target chunk size in characters "
+                        "(default: MCP_DOCUMENT_CHUNK_SIZE or 1000)"
+                    ),
                 },
                 "chunk_overlap": {
                     "type": "integer",
-                    "default": 200,
-                    "description": "Overlap between chunks",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "description": (
+                        "Overlap between chunks; must be smaller than "
+                        "chunk_size (default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"
+                    ),
                 },
                 "memory_type": {
                     "type": "string",
@@ -917,17 +922,17 @@ Example: {"action":"maintain","dry_run":true}""",
     ),
     ToolDef(
         name="memory_graph",
-        description="""Memory association graph operations - explore connections between memories.
-
-Works on relationships, starting from a memory hash or an entity name. To find
-memories by content use memory_search; for a topic overview built from entities use
-memory_explore, then memory_detail for one entity.
+        description="""Follow relationships from a known memory hash or entity name.
+Use connected with hash for neighbors, path with hash1 and hash2 for a route.
+For matching text or a single memory use memory_search. For a topic map use
+memory_explore, then memory_detail with the returned entity_id.
 
 ACTIONS:
 - connected: Find memories connected via associations (BFS traversal)
 - path: Find shortest path between two memories
 - subgraph: Get graph structure around a memory for visualization
 - extract_entities: Manually extract and store entities for a memory (write). Params: hash (string)
+- record_evidence: Record that a remedy was tried against an error under conditions you checked (write). A fixes edge must already run remedy_hash → error_hash. Params: remedy_hash, error_hash, observation_id, outcome, conditions, evidence_ref, observed_at (strings)
 - infer: Find transitive relationships (A→B→C implies A→C). Params: rel_type (string), max_hops (int, default 2)
 - suggest: Suggest potential relationships for a memory based on shared neighbors. Params: hash (string)
 - abduct: Find plausible common-cause explanations for a memory's relationships. Params: hash (string)
@@ -940,6 +945,7 @@ Examples:
 {"action": "subgraph", "hash": "abc123", "radius": 2}
 {"action": "infer", "rel_type": "causes", "max_hops": 2}
 {"action": "suggest", "hash": "abc123"}
+{"action": "record_evidence", "remedy_hash": "abc123", "error_hash": "def456", "observation_id": "run-7-attempt-1", "outcome": "failure", "conditions": {"sqlite.extended_code": 517, "sqlite.transaction_phase": "stale_read_snapshot"}, "evidence_ref": "logs/run-7.txt", "observed_at": "2026-12-21T02:00:00Z"}
 """,
         input_schema={
             "type": "object",
@@ -1003,6 +1009,41 @@ Examples:
                         "edges carry valid_from/valid_until; untimed edges are "
                         "always followed). Same formats as memory_search as_of."
                     ),
+                },
+                "remedy_hash": {
+                    "type": "string",
+                    "description": "For 'record_evidence': content hash of the remedy memory. A fixes edge must already run remedy_hash → error_hash",
+                },
+                "error_hash": {
+                    "type": "string",
+                    "description": "For 'record_evidence': content hash of the error memory",
+                },
+                "observation_id": {
+                    "type": "string",
+                    "description": "For 'record_evidence': your id for this attempt (letters, digits, '.', '_', ':', '-'). The same id with the same content writes nothing; with different content the call is refused",
+                },
+                "outcome": {
+                    "type": "string",
+                    "enum": list(OUTCOMES),
+                    "description": "For 'record_evidence': what the attempt showed",
+                },
+                "conditions": {
+                    "type": "object",
+                    "description": f"For 'record_evidence': the facts you checked, as name: value. Names and values come from this vocabulary: {_vocabulary()}",
+                    "additionalProperties": {"type": ["string", "integer"]},
+                    "minProperties": 1,
+                },
+                "evidence_ref": {
+                    "type": "string",
+                    "description": "For 'record_evidence': where the attempt is recorded (log, run id or URL)",
+                },
+                "observed_at": {
+                    "type": "string",
+                    "description": "For 'record_evidence': when the attempt happened, ISO 8601",
+                },
+                "environment": {
+                    "type": "string",
+                    "description": "For 'record_evidence': where it ran (OS, runtime, library versions)",
                 },
             },
             "required": ["action"],
@@ -1239,8 +1280,8 @@ For client setup instructions use memory_onboarding_guide.""",
                     "description": "Token budget",
                 },
                 "budget_tokens": {
-                    "type": "integer",
-                    "description": "Override token budget for this call (takes precedence over max_tokens)",
+                    "type": ["integer", "null"],
+                    "description": "Override the token budget for this call. Omit or pass null to use max_tokens.",
                 },
             },
             "required": ["agent_ids"],
@@ -1294,18 +1335,13 @@ action=merge. To add new text use memory_store.""",
     ),
     ToolDef(
         name="memory_explore",
-        description="""Explore a knowledge map of entities, with query-scoped chunks per entity (LLM-free).
+        description="""Group matches for a topic query by entity, with supporting chunks.
+Pass a returned entity_id to memory_detail for more evidence about one entity.
+Use memory_search for individual memories or memory_graph for links between hashes.
 
-REQUIRES A POPULATED ENTITY GRAPH — returns {"entities": [], "count": 0} otherwise, for
-every query. Check with memory_graph {"action": "list_entities"}; populate with
-memory_quality {"action": "maintain", "dry_run": false} (dry_run defaults to true and
-stores nothing). Unavailable on the Cloudflare backend.
+Requires a populated entity graph. Check memory_graph action=list_entities
+if the result is empty. Unavailable on the Cloudflare backend.
 Guide: docs/guides/token-efficient-retrieval.md
-
-USE THIS WHEN:
-- User wants a high-level overview ("what do I know about X", "map out", "explore")
-- Need entities + their relationships rather than raw memory chunks
-- Building a knowledge graph view or entity dashboard
 
 Returns a list of entities. Per entity:
 - entity_id: canonical slug (NFKD-normalized, hash fallback for non-Latin scripts)
@@ -1316,10 +1352,16 @@ Returns a list of entities. Per entity:
 
 Read-only. Composes with `store` for multi-store scoping.
 
+Optional `context` (#1580): name one error by content hash and give the
+conditions you can see. Returned chunks that are remedies of that error gain
+an applicability field (matches, mismatches or unknown); per entity, matching
+chunks come first and mismatching ones last. Nothing is added or removed.
+
 Examples:
 {"query": "authentication design"}
 {"query": "python", "max_entities": 5, "chunks_per_entity": 2}
 {"query": "database", "tags": ["reference"], "min_score": 0.3}
+{"query": "database is locked", "context": {"error_hash": "abc123", "facts": {"sqlite.extended_code": 517, "sqlite.transaction_phase": "stale_read_snapshot"}}}
 """,
         input_schema={
             "type": "object",
@@ -1362,6 +1404,22 @@ Examples:
                 "store": {
                     "type": "string",
                     "description": "Optional store/namespace to scope retrieval (composes with multi-store support)",
+                },
+                "context": {
+                    "type": "object",
+                    "description": "Opt-in (#1580). Name one error by content hash and give the conditions you can see. Each returned chunk that is a remedy of that error gains an applicability field (matches, mismatches or unknown); per entity, matching chunks come first and mismatching ones last",
+                    "properties": {
+                        "error_hash": {
+                            "type": "string",
+                            "description": "Content hash of the error memory",
+                        },
+                        "facts": {
+                            "type": "object",
+                            "description": f"The conditions you can see, as name: value. Names and values come from this vocabulary: {_vocabulary()}. With none, the report says context missing and nothing is ordered",
+                            "additionalProperties": {"type": ["string", "integer"]},
+                        },
+                    },
+                    "required": ["error_hash"],
                 },
             },
             "required": ["query"],

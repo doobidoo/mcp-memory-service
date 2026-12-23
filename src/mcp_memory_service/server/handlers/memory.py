@@ -36,7 +36,6 @@ from typing import Callable, List, Optional
 from mcp import types
 
 from ...config import INCLUDE_HOSTNAME
-from ...utils.agent_context import get_current_agent_read_filter
 
 # Import response limiter for truncation support
 from ..utils.response_limiter import format_truncated_response, truncate_memories
@@ -914,7 +913,7 @@ async def handle_memory_list(server, arguments: dict) -> List[types.TextContent]
             tags = normalize_tags(tags)
 
         # Call memory service list_memories
-        agent_id = arguments.get("agent_id") or get_current_agent_read_filter()
+        agent_id = arguments.get("agent_id") or None
         result = await server.memory_service.list_memories(
             page=page,
             page_size=page_size,
@@ -1367,7 +1366,7 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
             return {"error": message}, None
         return await _retrieve_by_hash(storage, content_hash.strip(), store)
 
-    agent_id = arguments.get("agent_id") or get_current_agent_read_filter()
+    agent_id = arguments.get("agent_id") or None
 
     # Rerank stage (issue #1602): with `rerank=true` on an enabled setup the
     # candidate pool inflates to MCP_RERANK_CANDIDATES (default 40) so the

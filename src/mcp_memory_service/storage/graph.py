@@ -34,6 +34,11 @@ import unicodedata
 from typing import List, Dict, Any, Tuple, Optional
 from datetime import datetime, timezone
 
+from mcp_memory_service.models.applicability import (
+    NAMESPACE,
+    new_namespace,
+    readable_namespace,
+)
 from mcp_memory_service.models.ontology import (
     get_aliases_for_entity,
     get_entity_aliases,
@@ -100,6 +105,186 @@ def _compare_entity_names(left, right):
     return (left > right) - (left < right)
 
 
+def _stored_applicability(metadata_json: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The applicability namespace of a stored metadata column, or None.
+
+    Carried as it is, whatever its version: a record this version cannot
+    read is still not this version's to drop.
+    """
+    if not metadata_json:
+        return None
+    try:
+        metadata = json.loads(metadata_json)
+    except (TypeError, ValueError):
+        return None
+    namespace = metadata.get(NAMESPACE) if isinstance(metadata, dict) else None
+    return namespace if isinstance(namespace, dict) else None
+
+
+def _replaced_metadata_json(
+    cursor: sqlite3.Cursor,
+    source_hash: str,
+    target_hash: str,
+    metadata: Optional[Dict[str, Any]],
+) -> str:
+    """The metadata a row of an edge is replaced with.
+
+    INSERT OR REPLACE drops the stored metadata with the row. Applicability
+    observations belong to the row, not to the inference run, and not to
+    the type the row carries now: they are read from a ``fixes`` row only,
+    so they wait on the row while it is something else and count again
+    when it is ``fixes`` once more (#1580). The row is asked for its own;
+    the reverse row of a symmetric type does not get the forward row's. A
+    caller that brings a namespace of its own is not overruled.
+
+    Call it in a write transaction, between BEGIN IMMEDIATE and the
+    REPLACE: the row is read here and replaced by the caller, and a record
+    another process writes in between would be lost.
+    """
+    written = dict(metadata or {})
+    if not metadata or NAMESPACE not in metadata:
+        cursor.execute(
+            "SELECT metadata FROM memory_graph "
+            "WHERE source_hash = ? AND target_hash = ?",
+            (source_hash, target_hash),
+        )
+        row = cursor.fetchone()
+        kept = _stored_applicability(row["metadata"] if row else None)
+        if kept is not None:
+            written[NAMESPACE] = kept
+    return json.dumps(written)
+
+
+def _replace_edge_rows(
+    conn: sqlite3.Connection,
+    source_hash: str,
+    target_hash: str,
+    similarity: float,
+    connection_types_json: str,
+    metadata: Optional[Dict[str, Any]],
+    created_at: float,
+    relationship_type: str,
+) -> None:
+    """Replace the row of an edge and, for a symmetric type, its reverse row.
+
+    Both are read and replaced under one BEGIN IMMEDIATE. record_evidence
+    writes the same column from another process; the lock of this instance
+    does not reach it, and without the file's lock its commit could fall
+    between the read here and the REPLACE, and be replaced.
+    """
+    cursor = conn.cursor()
+    # A transaction this call opened itself is its own to roll back.
+    began = not conn.in_transaction
+    try:
+        if began:
+            cursor.execute("BEGIN IMMEDIATE")
+        forward_json = _replaced_metadata_json(
+            cursor, source_hash, target_hash, metadata
+        )
+
+        # Always store the forward edge (source → target)
+        cursor.execute("""
+            INSERT OR REPLACE INTO memory_graph
+            (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (source_hash, target_hash, similarity, connection_types_json,
+              forward_json, created_at, relationship_type))
+
+        # Only store reverse edge for symmetric relationships. It keeps the
+        # observations that name it, not the ones of the forward row.
+        if is_symmetric_relationship(relationship_type):
+            reverse_json = _replaced_metadata_json(
+                cursor, target_hash, source_hash, metadata
+            )
+            cursor.execute("""
+                INSERT OR REPLACE INTO memory_graph
+                (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (target_hash, source_hash, similarity, connection_types_json,
+                  reverse_json, created_at, relationship_type))
+            logger.debug(f"Stored bidirectional association: {_sanitize_log_value(source_hash)} ↔ {_sanitize_log_value(target_hash)} (type: {_sanitize_log_value(relationship_type)})")
+        else:
+            logger.debug(f"Stored directed association: {_sanitize_log_value(source_hash)} → {_sanitize_log_value(target_hash)} (type: {_sanitize_log_value(relationship_type)})")
+
+        conn.commit()
+    except Exception:
+        if began:
+            conn.rollback()
+        raise
+    finally:
+        cursor.close()
+
+
+def _edge_metadata(metadata_json: Optional[str]) -> Dict[str, Any]:
+    """An edge's metadata as a dict. A column that is not a JSON object
+    reads as empty, as an edge without metadata would."""
+    try:
+        metadata = json.loads(metadata_json) if metadata_json else {}
+    except ValueError:
+        metadata = {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _namespace_to_extend(
+    metadata: Dict[str, Any], source_hash: str, target_hash: str
+) -> Dict[str, Any]:
+    """The edge's applicability namespace that a new observation goes into.
+
+    A record this version cannot read stays as it is and is not extended.
+    """
+    existing = metadata.get(NAMESPACE)
+    if existing is None:
+        return new_namespace(source_hash, target_hash)
+    namespace = readable_namespace(existing, source_hash, target_hash)
+    if namespace is None:
+        raise ValueError(
+            "the edge carries an applicability record this version cannot extend"
+        )
+    return namespace
+
+
+def _check_observation_id(
+    namespace: Dict[str, Any], observation: Dict[str, Any]
+) -> None:
+    """Refuse an id that is already recorded with different content."""
+    previous = namespace["observations"].get(observation["id"])
+    if previous is not None and previous != observation:
+        raise ValueError(
+            f"observation '{observation['id']}' is already recorded "
+            "with different content"
+        )
+
+
+def _fixes_edge_row(
+    cursor: sqlite3.Cursor, source_hash: str, target_hash: str
+) -> sqlite3.Row:
+    """The row of the ``fixes`` edge source → target, or ValueError.
+
+    An edge that runs the other way is a different claim, and the error
+    says so.
+    """
+    cursor.execute(
+        """SELECT metadata, relationship_type FROM memory_graph
+           WHERE source_hash = ? AND target_hash = ?""",
+        (source_hash, target_hash),
+    )
+    row = cursor.fetchone()
+    if row is not None and row["relationship_type"] == "fixes":
+        return row
+    cursor.execute(
+        """SELECT relationship_type FROM memory_graph
+           WHERE source_hash = ? AND target_hash = ?""",
+        (target_hash, source_hash),
+    )
+    reverse = cursor.fetchone()
+    if reverse is not None and reverse["relationship_type"] == "fixes":
+        raise ValueError(
+            "no fixes edge runs from the remedy to the error; one runs "
+            "the other way, which is a different claim"
+        )
+    raise ValueError("no fixes edge runs from the remedy to the error")
+
+
 # SQL query templates for graph traversal
 # These templates use .format() for safe variable substitution (not user input)
 _QUERY_TEMPLATE_FIND_CONNECTED = """
@@ -120,6 +305,7 @@ WITH RECURSIVE connected_memories(hash, distance, path) AS (
         cm.distance < ?  -- Limit recursion depth
         AND instr(cm.path, ',' || {selected_hash} || ',') = 0  -- Prevent cycles (exact match)
         {relationship_filter}
+        {store_filter}
         {temporal_filter}
 )
 SELECT DISTINCT hash, distance
@@ -147,6 +333,7 @@ WITH RECURSIVE path_finder(current_hash, path, depth) AS (
         AND instr(pf.path, ',' || mg.target_hash || ',') = 0  -- Prevent cycles (exact match)
         AND pf.current_hash != ?  -- Stop if target found (handled in outer query)
         {relationship_filter}
+        {store_filter}
 )
 SELECT path
 FROM path_finder
@@ -351,42 +538,87 @@ class GraphStorage:
             conn = await self._get_connection()
             if created_at is None:
                 created_at = datetime.now(timezone.utc).timestamp()
-            metadata_json = json.dumps(metadata or {})
             connection_types_json = json.dumps(connection_types)
 
             # Store edges based on relationship symmetry
             async with self._lock:  # Use instance lock for thread safety
-                cursor = conn.cursor()
-                try:
-                    # Always store the forward edge (source → target)
-                    cursor.execute("""
-                        INSERT OR REPLACE INTO memory_graph
-                        (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, (source_hash, target_hash, similarity, connection_types_json,
-                          metadata_json, created_at, relationship_type))
-
-                    # Only store reverse edge for symmetric relationships
-                    if is_symmetric_relationship(relationship_type):
-                        cursor.execute("""
-                            INSERT OR REPLACE INTO memory_graph
-                            (source_hash, target_hash, similarity, connection_types, metadata, created_at, relationship_type)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """, (target_hash, source_hash, similarity, connection_types_json,
-                              metadata_json, created_at, relationship_type))
-                        logger.debug(f"Stored bidirectional association: {_sanitize_log_value(source_hash)} ↔ {_sanitize_log_value(target_hash)} (type: {_sanitize_log_value(relationship_type)})")
-                    else:
-                        logger.debug(f"Stored directed association: {_sanitize_log_value(source_hash)} → {_sanitize_log_value(target_hash)} (type: {_sanitize_log_value(relationship_type)})")
-
-                    conn.commit()
-                finally:
-                    cursor.close()
+                _replace_edge_rows(
+                    conn, source_hash, target_hash, similarity,
+                    connection_types_json, metadata, created_at,
+                    relationship_type,
+                )
 
             return True
 
         except sqlite3.Error as e:
             logger.error(f"Failed to store association: {_sanitize_log_value(e)}")
             return False
+
+    async def record_evidence(
+        self,
+        source_hash: str,
+        target_hash: str,
+        observation: Dict[str, Any],
+    ) -> str:
+        """Attach one observation to the directed ``fixes`` edge source → target.
+
+        The observation is already in its stored form (``build_observation``).
+        Observations are keyed by their id and merged into the edge's
+        ``applicability_v1`` namespace; every other metadata field stays as
+        it is (#1580).
+
+        Args:
+            source_hash: The remedy memory's content hash
+            target_hash: The error memory's content hash
+            observation: One validated observation
+
+        Returns:
+            "recorded", or "already recorded" when the same id arrived with
+            the same content and nothing was written.
+
+        Raises:
+            ValueError: If no ``fixes`` edge runs source → target, if the
+                namespace on the edge cannot be extended, or if the id is
+                already there with different content. Nothing is written then.
+        """
+        conn = await self._get_connection()
+        async with self._lock:
+            cursor = conn.cursor()
+            # A transaction this call opened itself is its own to roll back.
+            began = not conn.in_transaction
+            try:
+                # The check and the write read, then replace, one JSON column.
+                # BEGIN IMMEDIATE holds the file's write lock across both, so
+                # a second process cannot write this column in between: not
+                # another record, and not store_association, which takes the
+                # same lock around its own read and replace (_replace_edge_rows).
+                if began:
+                    cursor.execute("BEGIN IMMEDIATE")
+                row = _fixes_edge_row(cursor, source_hash, target_hash)
+                metadata = _edge_metadata(row["metadata"])
+                namespace = _namespace_to_extend(metadata, source_hash, target_hash)
+                observation_id = observation["id"]
+                if namespace["observations"].get(observation_id) == observation:
+                    if began:
+                        conn.rollback()
+                    return "already recorded"
+                _check_observation_id(namespace, observation)
+
+                namespace["observations"][observation_id] = observation
+                metadata[NAMESPACE] = namespace
+                cursor.execute(
+                    """UPDATE memory_graph SET metadata = ?
+                       WHERE source_hash = ? AND target_hash = ?""",
+                    (json.dumps(metadata), source_hash, target_hash),
+                )
+                conn.commit()
+                return "recorded"
+            except Exception:
+                if began:
+                    conn.rollback()
+                raise
+            finally:
+                cursor.close()
 
     async def find_connected(
         self,
@@ -395,6 +627,7 @@ class GraphStorage:
         relationship_type: Optional[str] = None,
         direction: str = "both",
         as_of: Optional[float] = None,
+        store: Optional[str] = None,
     ) -> List[Tuple[str, int]]:
         """
         Find all memories connected within N hops using recursive CTE.
@@ -412,6 +645,9 @@ class GraphStorage:
                 (see reasoning.temporal.store_temporal_association) are only
                 traversed when valid at as_of; edges without temporal bounds
                 are always traversed.
+            store: Optional store to confine the traversal to (#1880). An edge is
+                walked only when every memory on it lives in that store.
+                ``None`` and ``"all"`` stay global.
 
         Returns:
             List of (memory_hash, distance) tuples, sorted by distance
@@ -444,6 +680,11 @@ class GraphStorage:
                 relationship_filter = "AND mg.relationship_type = ?"
                 params.append(relationship_type)
 
+            store_filter, store_params = self._store_predicate(
+                store, alias="mg", both_endpoints=True
+            )
+            params.extend(store_params)
+
             # Issue #1724: point-in-time traversal. Temporal edges carry
             # valid_from/valid_until in metadata JSON; untimed edges pass.
             temporal_filter = ""
@@ -473,6 +714,7 @@ class GraphStorage:
                 selected_hash=selected_hash,
                 join_condition=join_condition,
                 relationship_filter=relationship_filter,
+                store_filter=store_filter,
                 temporal_filter=temporal_filter,
             )
 
@@ -656,7 +898,8 @@ class GraphStorage:
         hash1: str,
         hash2: str,
         max_depth: int = 5,
-        relationship_types: Optional[List[str]] = None
+        relationship_types: Optional[List[str]] = None,
+        store: Optional[str] = None,
     ) -> Optional[List[str]]:
         """
         Find shortest path between two memories using recursive CTE (BFS).
@@ -672,6 +915,9 @@ class GraphStorage:
             hash2: Target memory content hash
             max_depth: Maximum path length to search (default: 5)
             relationship_types: Optional list of relationship types to filter by
+            store: Optional store to confine the traversal to (#1880). An edge is
+                walked only when every memory on it lives in that store.
+                ``None`` and ``"all"`` stay global.
 
         Returns:
             Ordered list of memory hashes representing path, or None if no path exists
@@ -701,9 +947,14 @@ class GraphStorage:
                 relationship_filter = f"AND mg.relationship_type IN ({placeholders})"
                 params.extend(relationship_types)
 
+            store_filter, store_params = self._store_predicate(
+                store, alias="mg", both_endpoints=True
+            )
+            params.extend(store_params)
             params.append(hash2)
             query = _QUERY_TEMPLATE_SHORTEST_PATH.format(
-                relationship_filter=relationship_filter
+                relationship_filter=relationship_filter,
+                store_filter=store_filter,
             )
 
             cursor = conn.cursor()
@@ -730,7 +981,8 @@ class GraphStorage:
         self,
         memory_hash: str,
         radius: int = 2,
-        relationship_type: Optional[str] = None
+        relationship_type: Optional[str] = None,
+        store: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Extract subgraph centered on given memory for visualization.
@@ -742,6 +994,9 @@ class GraphStorage:
             memory_hash: Center node memory hash
             radius: Number of hops to include (default: 2)
             relationship_type: Optional filter for specific relationship type
+            store: Optional store to confine the traversal to (#1880). An edge is
+                walked only when every memory on it lives in that store.
+                ``None`` and ``"all"`` stay global.
 
         Returns:
             Dict with "nodes" (list of hashes) and "edges" (list of edge objects)
@@ -770,7 +1025,8 @@ class GraphStorage:
             connected = await self.find_connected(
                 memory_hash,
                 max_hops=radius,
-                relationship_type=relationship_type
+                relationship_type=relationship_type,
+                store=store,
             )
 
             # Build node set (include center node)
@@ -963,6 +1219,49 @@ class GraphStorage:
         except (sqlite3.Error, OSError) as e:
             logger.error(f"Failed to check association: {_sanitize_log_value(e)}")
             return False
+
+    async def get_directed_edge(
+        self,
+        source_hash: str,
+        target_hash: str,
+        relationship_type: str,
+    ) -> Optional[Dict[str, Any]]:
+        """The exact directed, typed edge with its metadata, or None.
+
+        The query of has_edge() for callers that need the row and not only
+        whether it is there. Applicability is read from the metadata of the
+        edge that runs remedy → error (#1580); get_association() would answer
+        with the reverse row just as soon.
+        """
+        if not source_hash or not target_hash:
+            return None
+
+        try:
+            conn = await self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT source_hash, target_hash, relationship_type, metadata
+                   FROM memory_graph
+                   WHERE source_hash = ? AND target_hash = ? AND relationship_type = ?
+                   LIMIT 1""",
+                (source_hash, target_hash, relationship_type),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            try:
+                metadata = json.loads(row["metadata"]) if row["metadata"] else {}
+            except ValueError:
+                metadata = {}
+            return {
+                "source_hash": row["source_hash"],
+                "target_hash": row["target_hash"],
+                "relationship_type": row["relationship_type"],
+                "metadata": metadata if isinstance(metadata, dict) else {},
+            }
+        except (sqlite3.Error, OSError) as e:
+            logger.error(f"Failed to read association: {_sanitize_log_value(e)}")
+            return None
 
 
 

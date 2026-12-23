@@ -225,6 +225,22 @@ Do **not** hand-bump `pyproject-lite.toml`: the publish workflow force-syncs it 
 `_version.py`, and a manual value there is what left the lite distribution stuck on an
 old version once.
 
+## MCP Registry
+
+`server.json` is the entry for [registry.modelcontextprotocol.io](https://registry.modelcontextprotocol.io).
+It is not one of the version files: set the version when publishing, after the PyPI
+upload. The registry checks the README on PyPI for the `mcp-name` comment, so the first
+release that can be registered is the first one built with that comment. v14.0.0 cannot.
+
+```bash
+V=X.Y.Z   # already live on PyPI
+jq --arg v "$V" '.version=$v | .packages[0].version=$v' server.json > /tmp/server.json
+mcp-publisher validate /tmp/server.json
+mcp-publisher login github
+mcp-publisher publish /tmp/server.json
+curl -s "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.doobidoo/mcp-memory-service"
+```
+
 ## Release Commands
 
 ```bash
