@@ -1873,7 +1873,11 @@ class MemoryDashboard {
 
         if (uploadBtn) {
             uploadBtn.disabled = !hasFiles || this._uploading;
-            uploadBtn.textContent = hasFiles ?
+        }
+        // Only the label: writing to the button would erase its icon (#2219).
+        const uploadLabel = document.getElementById('uploadBtnLabel');
+        if (uploadLabel) {
+            uploadLabel.textContent = hasFiles ?
                 `Upload & Ingest ${this.selectedFiles.length} file${this.selectedFiles.length > 1 ? 's' : ''}` :
                 'Upload & Ingest';
         }
