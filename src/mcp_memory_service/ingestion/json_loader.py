@@ -173,7 +173,8 @@ class JSONLoader(DocumentLoader):
                             content = file.read()
                         data = json.loads(content)
                         return data, encoding
-                    except UnicodeDecodeError:
+                    except UnicodeError:
+                        # Before 3.13 a missing UTF-16 BOM is a plain UnicodeError.
                         continue
                     except json.JSONDecodeError:
                         continue
