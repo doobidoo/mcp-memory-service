@@ -162,6 +162,8 @@ class JSONLoader(DocumentLoader):
             try:
                 with open(file_path, 'r', encoding='utf-8') as file:
                     content = file.read()
+                # Drop the UTF-8 encoding signature before parsing.
+                content = content.removeprefix("\ufeff")
                 data = json.loads(content)
                 return data, 'utf-8'
             except UnicodeDecodeError:
@@ -182,6 +184,7 @@ class JSONLoader(DocumentLoader):
                 # Last resort with error replacement
                 with open(file_path, 'r', encoding='utf-8', errors='replace') as file:
                     content = file.read()
+                content = content.removeprefix("\ufeff")
                 data = json.loads(content)
                 return data, 'utf-8'
 

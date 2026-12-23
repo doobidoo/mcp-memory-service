@@ -207,6 +207,8 @@ class CSVLoader(DocumentLoader):
             # Read full file content
             with open(file_path, 'r', encoding=detected_encoding, errors='replace') as f:
                 content = f.read()
+            # Drop the UTF-8 encoding signature before delimiter detection.
+            content = content.removeprefix("\ufeff")
 
             # Auto-detect delimiter if not specified
             detected_delimiter = delimiter
