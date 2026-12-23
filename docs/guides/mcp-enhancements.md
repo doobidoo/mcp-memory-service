@@ -74,7 +74,7 @@ Example: `memory://search/python%20programming` searches for memories about Pyth
 
 #### Reading one store
 
-Without a selector these resources span every store and need the global `read` scope. Append `?store=<name>` to read a single store. A credential with `read:<name>` may then use them too:
+Without a selector these resources need the global `read` scope. On SQLite, `stats`, `tags` and `tag` then cover every store, while `recent` and `search` read only the `default` store. Append `?store=<name>` to read a single store. A credential with `read:<name>` may then use them too:
 
 ```
 memory://tags?store=work
