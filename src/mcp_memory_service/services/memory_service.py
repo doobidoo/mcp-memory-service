@@ -446,7 +446,7 @@ class MemoryService:
             }
 
         except Exception as e:
-            logger.exception(f"Unexpected error listing memories: {e}")
+            logger.exception("Unexpected error listing memories: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": f"Failed to list memories: {str(e)}",
@@ -720,7 +720,7 @@ class MemoryService:
             }
         except Exception as e:
             # Handle unexpected errors
-            logger.exception(f"Unexpected error storing memory: {e}")
+            logger.exception("Unexpected error storing memory: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": f"Failed to store memory: {str(e)}"
