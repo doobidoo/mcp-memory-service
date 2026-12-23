@@ -166,10 +166,10 @@ class TextLoader(DocumentLoader):
             Tuple of (content, encoding_used)
         """
         def _read_sync():
-            with open(file_path, 'rb') as file:
+            with open(file_path, "rb") as file:
                 raw_data = file.read()
 
-            def _decode(file_encoding: str, errors: str = 'strict') -> str:
+            def _decode(file_encoding: str, errors: str = "strict") -> str:
                 # A text wrapper translates newlines like open() in text mode
                 return io.TextIOWrapper(
                     io.BytesIO(raw_data), encoding=file_encoding, errors=errors
@@ -179,7 +179,7 @@ class TextLoader(DocumentLoader):
             if encoding is None:
                 # For markdown files, default to UTF-8 as it's the standard
                 if (
-                    file_path.suffix.lower() in ['.md', '.markdown']
+                    file_path.suffix.lower() in [".md", ".markdown"]
                     and _is_mostly_utf8(raw_data)
                 ):
                     file_encoding = 'utf-8'
@@ -194,7 +194,7 @@ class TextLoader(DocumentLoader):
                 return _decode(file_encoding), file_encoding
             except UnicodeDecodeError:
                 # Fallback to UTF-8 with error handling
-                return _decode('utf-8', errors='replace'), 'utf-8'
+                return _decode("utf-8", errors="replace"), "utf-8"
         
         # Run file reading in thread pool
         loop = asyncio.get_event_loop()
