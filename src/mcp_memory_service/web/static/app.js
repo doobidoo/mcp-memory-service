@@ -7910,6 +7910,7 @@ class MemoryDashboard {
      * Move both rendered ring views to a new center without another API request.
      */
     recenterConcentricRingGraph(centerId) {
+        if (!this._isGraphNodeVisible(centerId)) return;
         this.graphRingCenterId = centerId;
         ['_main', '_fs'].forEach(slot => {
             const view = this['ringGraph' + slot];
@@ -8986,6 +8987,9 @@ class MemoryDashboard {
     applyGraphEdgeFilter() {
         this._syncEdgeFilterButtons();
         this._updateFullscreenGraphCount();
+        // The fade would cut a running ring move off for the links only.
+        this._settleConcentricRingMove(this.ringGraph_main);
+        this._settleConcentricRingMove(this.ringGraph_fs);
         if (this._graphFocusedNode) {
             const focusSlot = Boolean(this._graphFocusFullscreen);
             this.setGraphFocus(this._graphFocusedNode, focusSlot);
@@ -9623,7 +9627,8 @@ class MemoryDashboard {
      * and floating inspector HUD.
      */
     setGraphFocus(node, isFullscreen) {
-        if (!node) return;
+        // A click waits 250 ms for a double click; a filter may hide the node meanwhile.
+        if (!node || !this._isGraphNodeVisible(node.id)) return;
         this._graphFocusedNode = node;
         this._graphFocusFullscreen = Boolean(isFullscreen);
         const slot = isFullscreen ? '_fs' : '_main';

@@ -857,3 +857,28 @@ test('hidden memory types survive a reload and unusable storage', () => {
     assert.equal(app._loadStoredList(key).length, 0);
     assert.doesNotThrow(() => app.toggleGraphTypeFilter('decision'));
 });
+
+test('a click that is still pending cannot focus or center a memory hidden meanwhile', () => {
+    const { app, values } = fadingGraph();
+    const node = values.graphData.nodes[1];
+    app.toggleGraphTypeFilter('decision');
+    app.setGraphFocus(node, false);
+    assert(!app._graphFocusedNode);
+    app.graphRingCenterId = 'a';
+    app.recenterConcentricRingGraph(node.id);
+    assert.equal(app.graphRingCenterId, 'a');
+});
+
+test('filters finish a running ring move before they fade the links', () => {
+    const { app } = dashboard();
+    const steps = [];
+    app.currentGraphData = typedGraph();
+    app.ringGraph_main = { ringMove: {} };
+    app._settleConcentricRingMove = view => { if (view) steps.push('settle'); };
+    app._apply2DEdgeFilterState = () => { steps.push('fade'); };
+    app.toggleGraphTypeFilter('decision');
+    assert.deepEqual(steps, ['settle', 'fade', 'fade']);
+    steps.length = 0;
+    app.toggleGraphEdgeFilter('fixes');
+    assert.deepEqual(steps, ['settle', 'fade', 'fade']);
+});
