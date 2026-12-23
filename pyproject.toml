@@ -163,6 +163,9 @@ full = [
 
 [project.scripts]
 memory = "mcp_memory_service.cli.main:main"
+# Same name as the distribution, so that `uvx mcp-memory-service server` works.
+# The MCP Registry entry (server.json) starts the server this way.
+mcp-memory-service = "mcp_memory_service.cli.main:main"
 memory-server = "mcp_memory_service.cli.main:memory_server_main"
 mcp-memory-server = "mcp_memory_service.mcp_server:main"
 
