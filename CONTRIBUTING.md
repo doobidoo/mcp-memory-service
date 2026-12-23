@@ -319,7 +319,7 @@ Open a PR from your fork to the main repository with:
 - Follow PEP 8 with these modifications:
   - Line length: 88 characters (Black formatter default)
   - Use double quotes for strings
-- Use type hints for all function signatures
+- Use type hints for all function signatures (test functions, fixtures and test helpers are exempt)
 - Write descriptive variable and function names
 - Add docstrings to all public functions/classes (Google style)
 
