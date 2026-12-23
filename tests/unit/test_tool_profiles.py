@@ -327,6 +327,18 @@ async def test_write_choices_identify_inputs_up_front(monkeypatch):
     assert "chunks" in descriptions["memory_store_session"]
 
 
+async def test_core_descriptions_state_outcomes_and_alternatives(monkeypatch):
+    server = make_server(monkeypatch, "core")
+    tools = {t.name: t.description for t in await server.list_tools()}
+    for name, facts in {
+        "memory_health": ("unhealthy", "action=stats", "memory_quality"),
+        "memory_ingest": ("not both", "skipped", "memory_store"),
+        "memory_list": ("newest first", "memory_search"),
+        "memory_update": ("versioned=true", "superseded", "memory_store"),
+    }.items():
+        assert [f for f in facts if f not in tools[name]] == [], name
+
+
 async def test_http_rejects_non_object_arguments(monkeypatch):
     from mcp_memory_service.web.api import mcp
 

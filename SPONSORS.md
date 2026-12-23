@@ -7,8 +7,8 @@ and [PyPI Stats](https://pypistats.org/packages/mcp-memory-service) reports
 9,250 downloads in the past month.
 
 [Glama](https://glama.ai/mcp/servers/doobidoo/mcp-memory-service) gives the
-project an A for its tool definitions and ranks it third on both December 2026
-lists, [20 Best Memory MCP Servers](https://glama.ai/mcp/best/memory) and
+project an A for its tool definitions. As of December 23, 2026, it ranks fourth on
+[20 Best Memory MCP Servers](https://glama.ai/mcp/best/memory) and third on
 [20 Best Vector Database MCP Servers](https://glama.ai/mcp/best/vector-database).
 
 Nobody sponsors the project on a regular basis. The project does not depend on money to exist,
