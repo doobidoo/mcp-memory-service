@@ -30,6 +30,22 @@ from ..compat import _sanitize_log_value
 logger = logging.getLogger(__name__)
 
 
+def _is_mostly_utf8(raw_data: bytes) -> bool:
+    """Whether the data is UTF-8, allowing for a few damaged bytes.
+
+    One stray byte must not hand a UTF-8 file to charset detection, which would
+    then misread every other accented character in it.
+    """
+    try:
+        raw_data.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        text = raw_data.decode("utf-8", errors="replace")
+    invalid = text.count("\ufffd")
+    non_ascii = len(text) - len(text.encode("ascii", errors="ignore"))
+    return non_ascii - invalid >= invalid
+
+
 class TextLoader(DocumentLoader):
     """
     Document loader for plain text and Markdown files.
@@ -145,12 +161,15 @@ class TextLoader(DocumentLoader):
         def _read_sync():
             # Auto-detect encoding if not specified
             if encoding is None:
+                with open(file_path, 'rb') as file:
+                    raw_data = file.read()
                 # For markdown files, default to UTF-8 as it's the standard
-                if file_path.suffix.lower() in ['.md', '.markdown']:
+                if (
+                    file_path.suffix.lower() in ['.md', '.markdown']
+                    and _is_mostly_utf8(raw_data)
+                ):
                     file_encoding = 'utf-8'
                 else:
-                    with open(file_path, 'rb') as file:
-                        raw_data = file.read()
                     detected = chardet.detect(raw_data)
                     file_encoding = detected['encoding'] or 'utf-8'
             else:
