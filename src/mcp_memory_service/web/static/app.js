@@ -1659,23 +1659,21 @@ class MemoryDashboard {
             return;
         }
 
-        // File selection buttons
-        const fileSelectBtn = document.getElementById('fileSelectBtn');
-        const fileInput = document.getElementById('fileInput');
-
-        if (fileSelectBtn && fileInput) {
-            fileSelectBtn.addEventListener('click', () => {
-                fileInput.click();
-            });
-
-            fileInput.addEventListener('change', (e) => {
-                this.handleFileSelection(e.target.files);
-            });
-        }
-
-        // Drag and drop
         const dropZone = document.getElementById('dropZone');
         if (dropZone) {
+            // Selection and upload replace the button and input inside the drop zone.
+            dropZone.addEventListener('click', (e) => {
+                if (e.target.closest('#fileSelectBtn')) {
+                    dropZone.querySelector('#fileInput')?.click();
+                }
+            });
+
+            dropZone.addEventListener('change', (e) => {
+                if (e.target.id === 'fileInput') {
+                    this.handleFileSelection(e.target.files);
+                }
+            });
+
             dropZone.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 dropZone.classList.add('drag-over');
@@ -1997,8 +1995,6 @@ class MemoryDashboard {
                         <input type="file" id="fileInput" multiple accept=".pdf,.docx,.pptx,.txt,.md,.json" style="display: none;">
                     `;
                 }
-                // Re-setup event listeners for the new elements
-                this.setupDocumentsEventListeners();
             }
 
         } catch (error) {
@@ -4032,17 +4028,17 @@ class MemoryDashboard {
             }
         }).join('');
 
-        // Add click handlers for individual memories
+        // Each selector returns only its own card type, in display order.
+        const singles = groupedMemories.filter(group => group.type === 'single');
+        const documents = groupedMemories.filter(group => group.type === 'document');
         container.querySelectorAll('.memory-card').forEach((card, index) => {
-            const group = groupedMemories[index];
-            if (group.type === 'single') {
-                card.addEventListener('click', () => this.handleMemoryClick(group.memory));
-            }
+            const { memory } = singles[index];
+            card.addEventListener('click', () => this.handleMemoryClick(memory));
         });
 
         // Add click handlers for document groups
         container.querySelectorAll('.document-group').forEach((groupEl, index) => {
-            const group = groupedMemories.filter(g => g.type === 'document')[index];
+            const group = documents[index];
             if (group) {
                 groupEl.addEventListener('click', (e) => {
                     // Don't trigger if clicking on action buttons
@@ -4054,7 +4050,7 @@ class MemoryDashboard {
 
         // Add click handlers for document action buttons
         container.querySelectorAll('.document-group').forEach((groupEl, index) => {
-            const group = groupedMemories.filter(g => g.type === 'document')[index];
+            const group = documents[index];
             if (group) {
                 // View chunks button
                 const viewBtn = groupEl.querySelector('.btn-view-chunks');
@@ -4108,7 +4104,9 @@ class MemoryDashboard {
 
                 const group = documentGroups.get(uploadId);
                 group.memories.push(memory);
-                group.tags.add(...(memory.tags || []));
+                for (const tag of memory.tags || []) {
+                    group.tags.add(tag);
+                }
                 processedHashes.add(memory.content_hash);
             } else if (!processedHashes.has(memory.content_hash)) {
                 // Regular memory
