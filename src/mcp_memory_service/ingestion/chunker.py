@@ -138,6 +138,14 @@ class TextChunker:
     def _chunk_by_paragraphs(self, text: str) -> List[str]:
         """
         Chunk text by paragraph boundaries, respecting size limits.
+
+        A piece below min_chunk_size is still kept as its own chunk when the
+        overlap cannot carry it into the next chunk, so no paragraph is dropped.
+
+        A single paragraph longer than chunk_size is sub-split instead of
+        being stored whole: on line boundaries where it has lines (a log, a
+        Markdown table, a list), otherwise into bounded windows. Without
+        this, lowering chunk_size had no effect on such a paragraph.
         
         Args:
             text: Text to chunk
@@ -153,14 +161,28 @@ class TextChunker:
             paragraph = paragraph.strip()
             if not paragraph:
                 continue
-            
+
+            if len(paragraph) > self.strategy.chunk_size:
+                # Nothing carries the open piece into the sub-split chunks,
+                # so a short piece would be lost unless it is kept here.
+                chunks.extend(
+                    self._finish_piece(current_chunk, lost_otherwise=True)
+                )
+                chunks.extend(self._split_oversized_paragraph(paragraph))
+                current_chunk = ""
+                continue
+
             # If adding this paragraph would exceed chunk size
             if (len(current_chunk) + len(paragraph) + 2 > self.strategy.chunk_size 
                 and len(current_chunk) > 0):
                 
                 # Finalize current chunk
-                if len(current_chunk.strip()) >= self.strategy.min_chunk_size:
-                    chunks.append(current_chunk.strip())
+                # Keep a short piece the overlap cannot carry in full; otherwise
+                # it would be lost when the next paragraph starts a new chunk.
+                chunks.extend(self._finish_piece(
+                    current_chunk,
+                    lost_otherwise=len(current_chunk) > self.strategy.chunk_overlap,
+                ))
                 
                 # Start new chunk with overlap
                 overlap = self._get_overlap_text(current_chunk)
@@ -173,11 +195,48 @@ class TextChunker:
                     current_chunk = paragraph
         
         # Add remaining text
-        if len(current_chunk.strip()) >= self.strategy.min_chunk_size:
-            chunks.append(current_chunk.strip())
+        chunks.extend(self._finish_piece(current_chunk, lost_otherwise=bool(chunks)))
         
         return chunks
     
+    def _finish_piece(self, piece: str, lost_otherwise: bool) -> List[str]:
+        """Turn a finished paragraph piece into the chunks it contributes.
+
+        Args:
+            piece: The accumulated paragraph text.
+            lost_otherwise: True when no later chunk would carry this text, so
+                dropping a piece below min_chunk_size would lose it.
+
+        Returns:
+            The piece as one chunk if it reaches min_chunk_size. A shorter
+            piece that would be lost is packed up to chunk_size. Otherwise [].
+        """
+        stripped = piece.strip()
+        if len(stripped) >= self.strategy.min_chunk_size:
+            return [stripped]
+        if stripped and lost_otherwise:
+            return self._recover_dropped_units(stripped)
+        return []
+
+    def _split_oversized_paragraph(self, paragraph: str) -> List[str]:
+        """Sub-split one paragraph that is longer than chunk_size.
+
+        Lines are packed whole where the paragraph has them, so a table row
+        or log line is never cut in half; a single line longer than the
+        limit falls back to the bounded windows the recovery path uses.
+        min_chunk_size is not applied: a short tail is part of the document.
+
+        Args:
+            paragraph: Stripped paragraph longer than chunk_size
+
+        Returns:
+            Non-empty chunks, each at most chunk_size characters
+        """
+        lines = paragraph.splitlines()
+        if len(lines) > 1:
+            return self._pack_units(lines, "\n")
+        return self._split_into_windows(paragraph)
+
     def _chunk_by_sentences(self, text: str) -> List[str]:
         """
         Chunk text by sentence boundaries, respecting size limits.
@@ -236,6 +295,7 @@ class TextChunker:
         
         chunks = []
         start = 0
+        covered = 0  # end of the text already held by a kept chunk
         
         while start < len(text):
             end = start + self.strategy.chunk_size
@@ -249,8 +309,12 @@ class TextChunker:
                         break
             
             chunk = text[start:end].strip()
-            if len(chunk) >= self.strategy.min_chunk_size:
+            # A short piece still stays when no kept chunk holds some of its text.
+            # Text before start was already kept or blank, so only look from there.
+            new_text = text[max(start, covered):end].strip()
+            if len(chunk) >= self.strategy.min_chunk_size or new_text:
                 chunks.append(chunk)
+                covered = end
             
             # This chunk reached the end of the text. Stepping back by the
             # overlap would emit a trailing chunk already contained in this one.
