@@ -2128,8 +2128,10 @@ class MemoryDashboard {
                 // Only an end state stops the poll: a batch reaches 100% before it is
                 // marked completed, and the island has to see that answer.
                 if (statusResponse.status === 'completed' || statusResponse.status === 'failed') {
-                    // Upload completed, refresh history
+                    // Imports send no memory_stored event, so the dashboard has to be
+                    // told. A failed batch may still have stored some of its files.
                     this.loadUploadHistory();
+                    this._scheduleDashboardRefresh();
                 } else {
                     // Continue polling
                     setTimeout(pollStatus, 2000); // Poll every 2 seconds
@@ -3232,8 +3234,11 @@ class MemoryDashboard {
             case 'apiDocs':
                 // API docs view - static content, no additional loading needed
                 break;
+            case 'dashboard':
+                // Changes made while another view was open are not on the page yet.
+                this._scheduleDashboardRefresh(100);
+                break;
             default:
-                // Dashboard view is loaded in loadDashboardData
                 break;
         }
     }

@@ -208,6 +208,7 @@ const app = {
   async loadUntaggedCount() { this.apiLoads++; },
   async loadOntology() { this.apiLoads++; },
   async loadDashboardData() {},
+  _scheduleDashboardRefresh() {},
   updateActiveFilters() {},
   updateLanguageSwitcher() {},
   showToast() {},
