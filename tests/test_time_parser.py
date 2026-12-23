@@ -1182,7 +1182,9 @@ class TestWeekendExpressions:
             (date(2026, 12, 27), (date(2026, 12, 19), date(2026, 12, 20))),  # Sunday
         ],
     )
-    def test_last_weekend_is_previous_saturday_and_sunday(self, monkeypatch, today, expected):
+    def test_last_weekend_is_previous_saturday_and_sunday(
+        self, monkeypatch, today, expected
+    ):
         _freeze_clock(monkeypatch, today)
         assert self._days(parse_time_expression("last weekend")) == expected
 
@@ -1193,7 +1195,9 @@ class TestWeekendExpressions:
             (date(2026, 12, 27), (date(2026, 12, 26), date(2026, 12, 27))),  # Sunday
         ],
     )
-    def test_this_weekend_is_saturday_and_sunday_of_this_week(self, monkeypatch, today, expected):
+    def test_this_weekend_is_saturday_and_sunday_of_this_week(
+        self, monkeypatch, today, expected
+    ):
         _freeze_clock(monkeypatch, today)
         assert self._days(parse_time_expression("this weekend")) == expected
 
