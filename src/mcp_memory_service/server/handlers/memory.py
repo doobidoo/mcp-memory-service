@@ -1210,7 +1210,7 @@ async def _format_beliefs_section(arguments: dict, storage) -> str:
                 f"   Hash: {b['belief_hash']}\n"
                 f"   Status: {b['status']} | Sources: {len(b.get('derived_from', []))}"
             )
-        return "\n".join(lines)
+        return neutralize_origin_lines("\n".join(lines))
     except Exception:
         return ""
 
@@ -1658,13 +1658,17 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
             if memory.get("superseded_at_iso"):
                 status_info += f" at {memory['superseded_at_iso']}"
         status_info += "\n"
+    # Tags and other fields hold client text too, not only the content (#2333).
+    details = neutralize_origin_lines(
+        f"   Hash: {content_hash}\n"
+        f"   Created: {created_at}{tags_display}{match_info}\n"
+        f"{status_info}".rstrip("\n") + format_related(memory)
+    )
     return (
         f"{index}. {neutralize_origin_lines(memory.get('content', ''))}\n"
         f"   Origin: {origin_label(memory)}\n"
-        f"   Hash: {content_hash}\n"
-        f"   Created: {created_at}{tags_display}{match_info}\n"
-        f"{status_info}".rstrip("\n")
-    ) + format_related(memory)
+        f"{details}"
+    )
 
 
 async def _format_truncated_memory_search(
@@ -1678,7 +1682,7 @@ async def _format_truncated_memory_search(
         {
             # Neighbours from expand_hops ride in the content so the limiter
             # counts them and drops them with their memory (#2162).
-            "content": neutralize_origin_lines(memory.get("content", "")) + format_related(memory),
+            "content": memory.get("content", "") + format_related(memory),
             "origin": origin_label(memory),
             "content_hash": memory.get("content_hash", ""),
             "created_at": memory.get("created_at_iso")

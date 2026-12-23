@@ -22,10 +22,11 @@ _RECORDED = frozenset({DIRECT, HARVEST, DOCUMENT, IMPORT, CONSOLIDATION})
 # metadata.source values that extraction wrote before the origin was recorded.
 _EXTRACTED_SOURCES = frozenset({"harvest", "auto_capture"})
 
-# A content line that would read as an origin line. Every character that shows
+# A line that would read as an origin line. Every character that shows
 # as a line break counts, and so does decoration such as "**Origin:**".
+_BREAKS = r"\r\v\f\x1c-\x1e\x85\u2028\u2029"
 _ORIGIN_LINE = re.compile(
-    r"(^|[\r\v\f\x1c-\x1e\x85\u2028\u2029])([^\w\n]*origin[^\w\n]*:)",
+    rf"(^|[{_BREAKS}])([^\w\n{_BREAKS}]*origin[^\w\n{_BREAKS}]*:)",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -55,9 +56,15 @@ def client_origin(metadata: Optional[Mapping[str, Any]]) -> str:
 
 
 def origin_of(memory: Mapping[str, Any]) -> str:
-    """Origin of a memory dict, whether its metadata is nested or flattened."""
-    metadata = memory.get("metadata")
-    fields = {**memory, **metadata} if isinstance(metadata, Mapping) else memory
+    """Origin of a memory dict, whether its metadata is nested or flattened.
+
+    Memory.to_dict() flattens and always sets ``tags_str`` itself. There a
+    "metadata" key is one the client nested inside its own metadata, so it must
+    not be read. MemoryService returns the metadata nested.
+    """
+    fields = memory if "tags_str" in memory else memory.get("metadata")
+    if not isinstance(fields, Mapping):
+        return UNKNOWN
     origin = fields.get(ORIGIN_KEY)
     if isinstance(origin, str) and origin in _RECORDED:
         return origin
@@ -75,6 +82,6 @@ def origin_label(memory: Mapping[str, Any]) -> str:
     return f"{origin} ({'not recorded' if origin == UNKNOWN else 'not a direct write'})"
 
 
-def neutralize_origin_lines(content: str) -> str:
-    """Mark content lines that would pass for the server's origin line."""
-    return _ORIGIN_LINE.sub(r"\1| \2", content or "")
+def neutralize_origin_lines(text: str) -> str:
+    """Mark lines of client text that would pass for the server's origin line."""
+    return _ORIGIN_LINE.sub(r"\1| \2", text or "")
