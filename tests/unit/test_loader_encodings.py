@@ -81,3 +81,29 @@ async def test_damaged_utf8_markdown_loses_only_the_damaged_byte(tmp_path, befor
     chunks = [chunk async for chunk in TextLoader().extract_chunks(path)]
 
     assert [chunk.content for chunk in chunks] == [f"{before} \ufffd end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+async def test_byte_order_mark_decides_before_the_utf8_check(tmp_path, encoding):
+    """UTF-16 text can hold valid UTF-8 pairs, so its mark comes first (#2369)."""
+    content = "# 胃癌\n\n胃癌 is stomach cancer."
+    path = tmp_path / "notes.md"
+    path.write_bytes(f"\ufeff{content}".encode(encoding))
+
+    chunks = [chunk async for chunk in TextLoader().extract_chunks(path)]
+
+    assert [chunk.content for chunk in chunks] == [content]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", [".md", ".txt"])
+@pytest.mark.parametrize("encoding", [None, "utf-8"])
+async def test_text_newlines_are_normalised(tmp_path, suffix, encoding):
+    """Reading the bytes once keeps newline handling as it was (#2369)."""
+    path = tmp_path / f"notes{suffix}"
+    path.write_bytes(b"one\r\ntwo\rthree\n")
+
+    content, _ = await TextLoader()._read_file_content(path, encoding)
+
+    assert content == "one\ntwo\nthree\n"
