@@ -66,8 +66,12 @@ PATTERNS = {
     "last_n_periods": re.compile(r'last\s+(\d{1,4})\s+(days?|weeks?|months?|years?)'),
     # "weekend" is tried before "week", and the trailing \b keeps "week" from
     # matching the start of "weekend", "weekday" or "weekly".
-    "last_period": re.compile(r'last\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b'),
-    "this_period": re.compile(r'this\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b'),
+    "last_period": re.compile(
+        r'last\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b'
+    ),
+    "this_period": re.compile(
+        r'this\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b'
+    ),
     "month_name": re.compile(r'(january|february|march|april|may|june|july|august|september|october|november|december)'),
     # Use \S[^&]*? instead of .+? to prevent backtracking on whitespace-only strings
     # "date_range": re.compile(r'between\s+(\S[^&]{0,50}?)\s+and\s+(\S[^&]{0,50}?)(?=\s|$)'),
