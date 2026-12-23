@@ -21,10 +21,12 @@ SENTENCE_TRANSFORMERS_AVAILABLE = importlib.util.find_spec("sentence_transformer
 SentenceTransformer = None  # tests put a stand-in here; the real class is never stored
 
 
-def _load_sentence_transformer():
-    """Return the SentenceTransformer class, or None if it cannot be imported."""
+def _load_sentence_transformer(model_name=None):
+    """Return the class to build ``model_name`` with, or None if it cannot be imported."""
     if SentenceTransformer is not None or not SENTENCE_TRANSFORMERS_AVAILABLE:
         return SentenceTransformer
+    if model_name in _MODEL_CACHE:
+        return type(_MODEL_CACHE[model_name])  # already loaded, so nothing to import
     try:
         from sentence_transformers import SentenceTransformer as model_class  # inline import: pulls in torch (#2242)
     except ImportError as e:
@@ -286,10 +288,8 @@ class EmbeddingsMixin:
 
             # Loaded before HF_HUB_OFFLINE is set below: huggingface_hub reads it at
             # import, and an incomplete model cache still has to be downloadable.
-            # A model that is already loaded needs neither.
-            cached = SENTENCE_TRANSFORMERS_AVAILABLE and self.embedding_model_name in _MODEL_CACHE
-            model_class = None if cached else _load_sentence_transformer()
-            if model_class is None and not cached:
+            model_class = _load_sentence_transformer(self.embedding_model_name)
+            if model_class is None:
                 if not (_HASH_FALLBACK_WARNED or getattr(self, '_hash_fallback_warned', False)):
                     logger.warning(
                         "No embedding backend available; using hash embeddings (reduced quality). "
