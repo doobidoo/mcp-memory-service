@@ -356,19 +356,19 @@ class TestSearchMemories:
         assert result["total"] == 1
         assert storage.get_all_memories.call_args.kwargs["agent_id"] == "agent-a"
 
+    @pytest.mark.asyncio
+    async def test_time_filter_pushed_to_milvus(self):
         """Time filters are pushed as Milvus filter expressions."""
         storage = _make_storage()
         storage._run_hybrid_search = AsyncMock(return_value=[
             _make_hit(content_hash="h1", distance=0.85),
         ])
 
-        result = await storage.search_memories(
+        await storage.search_memories(
             query="test", after="2026-01-01", before="2026-06-01"
         )
 
-        # Verify filter expression includes created_at constraints
-        call_args = storage._run_hybrid_search.call_args
-        filter_expr = call_args[0][2]
+        filter_expr = storage._run_hybrid_search.call_args.args[2]
         assert "created_at >=" in filter_expr
         assert "created_at <=" in filter_expr
 
@@ -424,6 +424,8 @@ class TestSearchMemories:
         assert 'agent_id == "agent-a"' in filter_expr
         assert 'tags like "%,agent:agent-a,%"' in filter_expr
 
+    @pytest.mark.asyncio
+    async def test_time_only_search_pushes_as_of_into_the_scan_filter(self):
         """as_of bounds the scan itself (#1782 review).
 
         The result is sliced newest first. If as_of were only applied after the
