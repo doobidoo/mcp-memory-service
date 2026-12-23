@@ -308,9 +308,10 @@ WITH RECURSIVE connected_memories(hash, distance, path) AS (
         {store_filter}
         {temporal_filter}
 )
-SELECT DISTINCT hash, distance
+SELECT hash, MIN(distance) AS distance
 FROM connected_memories
 WHERE distance > 0  -- Exclude starting node
+GROUP BY hash
 ORDER BY distance, hash
 """
 
@@ -650,7 +651,8 @@ class GraphStorage:
                 ``None`` and ``"all"`` stay global.
 
         Returns:
-            List of (memory_hash, distance) tuples, sorted by distance
+            List of (memory_hash, distance) tuples, sorted by distance; each
+            memory appears once, with its shortest distance
 
         Example:
             [(hash1, 1), (hash2, 1), (hash3, 2), ...]
@@ -1574,7 +1576,8 @@ class GraphStorage:
             max_hops: Maximum path length (2-4)
 
         Returns:
-            List of (source, target, distance) tuples
+            List of (source, target, distance) tuples, sorted by distance; each
+            pair appears once, with its shortest distance
         """
         max_hops = min(max(max_hops, 2), 4)
         try:
@@ -1601,7 +1604,7 @@ class GraphStorage:
                             AND p.visited NOT LIKE '%,' || mg.target_hash || ',%'
                     )
                     -- Select only transitive (distance >= 2) pairs that have no direct edge
-                    SELECT DISTINCT p.source, p.current as target, p.depth as distance
+                    SELECT p.source, p.current as target, MIN(p.depth) as distance
                     FROM paths p
                     WHERE p.depth >= 2
                         AND NOT EXISTS (
@@ -1610,7 +1613,8 @@ class GraphStorage:
                                 AND d.target_hash = p.current
                                 AND d.relationship_type = ?
                         )
-                    ORDER BY p.depth
+                    GROUP BY p.source, p.current
+                    ORDER BY distance, p.source, p.current
                 """, (relationship_type, relationship_type, max_hops, relationship_type))
 
                 return [(row['source'], row['target'], row['distance'])
