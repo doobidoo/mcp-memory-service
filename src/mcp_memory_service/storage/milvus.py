@@ -3169,14 +3169,17 @@ class MilvusMemoryStorage(MemoryStorage):
         )
 
     async def _get_by_exact_content_fallback(
-        self, content: str, store: Optional[str] = None
+        self,
+        content: str,
+        store: Optional[str] = None,
+        agent_id: Optional[str] = None,
     ) -> List[Memory]:
         """Client-side scan for collections without ``content_lower`` field.
 
-        ``store`` is forwarded, so the scan stays in the claimed partition
-        instead of reading the default one (#1958 review).
+        ``store`` and ``agent_id`` are forwarded so the scan stays within the
+        caller's partition and author scope (#1958, #2310).
         """
-        memories = await self.get_all_memories(store=store)
+        memories = await self.get_all_memories(store=store, agent_id=agent_id)
         needle = content.lower()
         return [m for m in memories if needle in (m.content or "").lower()]
 
@@ -3972,15 +3975,8 @@ class MilvusMemoryStorage(MemoryStorage):
     # one of those steps; behaviour is unchanged.
 
     @staticmethod
-    def _validate_search_call(
-        agent_id: Optional[str], mode: str, quality_boost: float
-    ) -> Optional[str]:
-        """Reject a call the backend cannot serve, before touching storage."""
-        if agent_id is not None:
-            return (
-                "agent_id filtering is not implemented for the Milvus backend "
-                "(sqlite-vec only in this phase). See PR #1297."
-            )
+    def _validate_search_call(mode: str, quality_boost: float) -> Optional[str]:
+        """Validate mode and ranking inputs before touching storage."""
         if mode not in ("semantic", "exact", "hybrid", "ranked"):
             return (
                 f"Invalid mode: {mode}. Must be 'semantic', 'exact', 'hybrid', "
@@ -4050,6 +4046,7 @@ class MilvusMemoryStorage(MemoryStorage):
         tags: Optional[List[str]],
         tag_match: str,
         store: Optional[str],
+        agent_id: Optional[str],
     ) -> Tuple[str, Optional[str]]:
         """Build the server-side filter, including the store confinement.
 
@@ -4067,6 +4064,13 @@ class MilvusMemoryStorage(MemoryStorage):
             )
             if matched:
                 filter_parts.append(tag_expr)
+
+        try:
+            agent_filter = self._agent_id_filter(agent_id)
+        except NotImplementedError as exc:
+            return "", str(exc)
+        if agent_filter:
+            filter_parts.append(agent_filter)
 
         refused, confine_to = self._store_scope(store)
         if refused:
@@ -4086,6 +4090,7 @@ class MilvusMemoryStorage(MemoryStorage):
         tags: Optional[List[str]],
         tag_match: str,
         store: Optional[str],
+        agent_id: Optional[str],
     ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
         """``mode="exact"``: one pushed-down content query, or a post-filtered fallback.
 
@@ -4111,7 +4116,9 @@ class MilvusMemoryStorage(MemoryStorage):
                 sort_desc_key="created_at",
             )
         else:
-            matched_memories = await self.get_by_exact_content(query, store=store)
+            matched_memories = await self._get_by_exact_content_fallback(
+                query, store=store, agent_id=agent_id
+            )
             if start_time is not None:
                 matched_memories = [
                     m for m in matched_memories
@@ -4284,7 +4291,7 @@ class MilvusMemoryStorage(MemoryStorage):
                     "mode": request["mode"], "error": message}
 
         error = self._validate_search_call(
-            request["agent_id"], request["mode"], request["quality_boost"]
+            request["mode"], request["quality_boost"]
         )
         if error:
             return _error(error)
@@ -4300,7 +4307,12 @@ class MilvusMemoryStorage(MemoryStorage):
         if error:
             return _error(error)
         combined_filter, error = self._search_filter(
-            start_time, end_time, request["tags"], request["tag_match"], request["store"]
+            start_time,
+            end_time,
+            request["tags"],
+            request["tag_match"],
+            request["store"],
+            request["agent_id"],
         )
         if error:
             return _error(error)
@@ -4347,9 +4359,14 @@ class MilvusMemoryStorage(MemoryStorage):
 
         if mode == "exact":
             return await self._search_exact(
-                query, self._combine_filter(combined_filter, visible_filter),
-                start_time, end_time,
-                request["tags"], request["tag_match"], request["store"],
+                query,
+                self._combine_filter(combined_filter, visible_filter),
+                start_time,
+                end_time,
+                request["tags"],
+                request["tag_match"],
+                request["store"],
+                request["agent_id"],
             )
         if mode == "ranked" and not query:
             return [], 0, "query required for ranked mode"
@@ -4380,7 +4397,7 @@ class MilvusMemoryStorage(MemoryStorage):
         include_debug: bool = False,
         include_superseded: bool = False,
         ranking_weights: Optional[Dict[str, float]] = None,
-        store: str = "default",  # interface parity (issue #133); single-collection, not partitioned
+        store: str = "default",
         agent_id: Optional[str] = None,
         as_of: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -4390,9 +4407,9 @@ class MilvusMemoryStorage(MemoryStorage):
         server-side filtering instead of Python-side post-filtering.
         Supports all modes: semantic, exact, hybrid, ranked.
 
-        ``agent_id`` is accepted because the MCP search handler always passes
-        it (issue #1650). Filtering by agent is not implemented for Milvus, so
-        a non-None value returns an error result, like the other failures here.
+        ``agent_id`` is pushed into the Milvus filter before candidate
+        selection, matching native list/count filtering. Collections created
+        before the scalar field fail closed with an explanatory error.
 
         Issue #1724: as_of is a point-in-time bound (same format as the base
         class). It is applied as a best-effort post-filter: Milvus tracks
