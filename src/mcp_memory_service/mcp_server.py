@@ -73,6 +73,7 @@ from .config import (
     HTTP_HOST,
     HTTP_PORT,
 )
+from .models.origin import DIRECT
 from .storage.base import MemoryStorage
 from .services.memory_service import MemoryService
 from .services.graph_service import GraphService
@@ -535,6 +536,7 @@ Examples:
         metadata=metadata,
         client_hostname=_resolve_hostname(client_hostname),
         restore_deleted=restore_deleted,
+        origin=DIRECT,
     )
 
     # Transform MemoryService response to MCP tool format

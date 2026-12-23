@@ -37,6 +37,7 @@ except ImportError:
     APSCHEDULER_AVAILABLE = False
 
 from ..compat import _sanitize_log_value
+from ..models.origin import HARVEST
 from .belief_service import BeliefService
 from .consolidator import DreamInspiredConsolidator
 
@@ -888,6 +889,7 @@ class ConsolidationScheduler:
                 tags=["harvest-tracker"],
                 memory_type="observation",
                 metadata={"count": len(all_ids)},
+                origin=HARVEST,
             )
         except Exception as e:
             self.logger.warning("Failed to update harvest tracker: %s", _sanitize_log_value(e))
