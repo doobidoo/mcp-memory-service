@@ -64,6 +64,8 @@ def declaration_excerpt(newer: str, older_hash: str, after: int = AFTER,
                         pad: int = 60) -> str:
     """The text in newer that declares older_hash, from its keyword to the reference.
 
+    A slice of newer as written, so it can be cut out again by a plain replace.
+
     Every keyword in reach of the reference is inside the excerpt, so cutting
     the excerpt out of newer leaves no declaring keyword behind.
     """
@@ -75,7 +77,7 @@ def declaration_excerpt(newer: str, older_hash: str, after: int = AFTER,
         if near:
             start = min(m.start() for m in near)
             end = max(ref.end(), max(m.end() for m in near))
-            return " ".join(newer[max(0, start - pad):end + pad].split())
+            return newer[max(0, start - pad):end + pad]
     return ""
 
 

@@ -22,7 +22,8 @@ def test_parse_answer_takes_the_json_object_out_of_the_reply():
     assert prefilter.parse_answer(reply) == ("updates", "later status")
 
 
-@pytest.mark.parametrize("reply", ['{"label": "replaces"}', "no json at all", "[1, 2]"])
+@pytest.mark.parametrize(
+    "reply", ['{"label": "replaces"}', "no json at all", "[1, 2]", None])
 def test_parse_answer_marks_anything_else_invalid(reply):
     assert prefilter.parse_answer(reply)[0] == "INVALID"
 
@@ -40,8 +41,11 @@ def test_label_refuses_an_address_that_is_not_loopback(tmp_path):
 class _Chat(BaseHTTPRequestHandler):
     """Answers every chat request with the label updates."""
 
+    requests = []
+
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        length = int(self.headers["Content-Length"])
+        type(self).requests.append(json.loads(self.rfile.read(length)))
         content = '{"label": "updates", "reason": "r"}'
         reply = {"choices": [{"message": {"content": content}}]}
         body = json.dumps(reply).encode()
@@ -80,6 +84,11 @@ def test_loopback_request_does_not_go_through_the_proxy(chat_url, monkeypatch):
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.delenv("NO_PROXY", raising=False)
     assert prefilter.ask(chat_url, "m", "o", "n") == ("updates", "r")
+
+
+def test_request_asks_for_one_reply_and_not_a_stream(chat_url):
+    prefilter.ask(chat_url, "m", "o", "n")
+    assert _Chat.requests[-1]["stream"] is False
 
 
 def test_label_names_each_pair_by_its_hashes(chat_url, tmp_path):

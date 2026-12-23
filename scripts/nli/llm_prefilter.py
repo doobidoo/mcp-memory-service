@@ -101,12 +101,14 @@ def parse_answer(text: str) -> tuple[str, str]:
         reason = str(answer.get("reason", ""))[:200]
         return (label if label in LABELS else "INVALID"), reason
     except (ValueError, AttributeError):
-        return "INVALID", text[:200]
+        return "INVALID", str(text or "")[:200]
 
 
 def ask(url: str, model: str, older: str, newer: str) -> tuple[str, str]:
     body = {
         "model": model, "temperature": 0, "max_tokens": 200,
+        # some local servers stream when the field is absent
+        "stream": False,
         # Qwen on oMLX thinks by default and then runs out of tokens before the answer
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [

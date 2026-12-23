@@ -59,6 +59,14 @@ def test_declared_excerpt_reaches_back_to_the_keyword():
     assert "Supersedes" in rows[0]["declared"] and OLD[:8] in rows[0]["declared"]
 
 
+def test_declared_excerpt_is_cut_from_newer_as_written():
+    newer = f"Status.\nSupersedes\tthe  morning list\n{OLD[:8]} as of today."
+    newer_hash = _hash("multiline")
+    rows = declared.queue_rows({(newer_hash, OLD)},
+                               {newer_hash: (newer, 3.0), OLD: (NOTES["old"][0], 1.0)})
+    assert "Supersedes" in rows[0]["declared"] and rows[0]["declared"] in newer
+
+
 def test_window_reaches_a_far_reference_when_widened():
     pairs = declared.declared_pairs(_rows(), after=1000)
     assert (_hash("far"), OTHER) in pairs
