@@ -469,6 +469,25 @@ When adding features or making significant changes:
 - Include parameter descriptions and examples
 - Note any breaking changes
 
+### Vendor and Provider Entries
+
+This applies when you add a commercial service to the docs (an embeddings
+provider, a hosting platform, a router) and you work for or with that service.
+
+- Say so in the PR description.
+- Test the setup live against the service and paste what you ran and what it
+  returned. Tracing the variables through the code is not a test.
+- Keep the entry to the example block and, where the page has one, the table
+  row, plus the technical notes a user needs to get it working. No signup,
+  pricing or referral links.
+- List MCP Memory Service with a link to this repository in your own docs or
+  integrations page, and link that page in the PR. An entry here is a listing
+  for your service, so it goes both ways.
+
+If you document a service you simply use, with no connection to the vendor,
+there is nothing to disclose and no listing to arrange. The live test and the
+short form still apply.
+
 ## Submitting Changes
 
 The [PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md) is a checklist for preparing a PR,
