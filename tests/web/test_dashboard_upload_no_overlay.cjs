@@ -54,7 +54,7 @@ test('the upload count goes to the label, so the button keeps its icon (#2219)',
     button.textContent = 'icon and label'; // writing this replaces every child, icon included
     app.updateUploadButton();
     assert.equal(label.textContent, 'Upload & Ingest 1 file');
-    assert.equal(button.disabled, false);
+    assert.ok(!button.disabled);
     app.selectedFiles = [];
     app.updateUploadButton();
     assert.equal(label.textContent, 'Upload & Ingest');
