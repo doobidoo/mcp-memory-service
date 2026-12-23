@@ -286,8 +286,10 @@ class EmbeddingsMixin:
 
             # Loaded before HF_HUB_OFFLINE is set below: huggingface_hub reads it at
             # import, and an incomplete model cache still has to be downloadable.
-            model_class = _load_sentence_transformer()
-            if model_class is None:
+            # A model that is already loaded needs neither.
+            cached = SENTENCE_TRANSFORMERS_AVAILABLE and self.embedding_model_name in _MODEL_CACHE
+            model_class = None if cached else _load_sentence_transformer()
+            if model_class is None and not cached:
                 if not (_HASH_FALLBACK_WARNED or getattr(self, '_hash_fallback_warned', False)):
                     logger.warning(
                         "No embedding backend available; using hash embeddings (reduced quality). "
