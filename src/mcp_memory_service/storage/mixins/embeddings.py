@@ -1,26 +1,40 @@
 """EmbeddingsMixin: embedding model initialization, generation, and fallback."""
 
+import asyncio
 import hashlib
+import importlib.util
 import logging
 import math
 import os
 import struct
-import sys
 import traceback
-from typing import List, NoReturn
-
-try:
-    from sentence_transformers import SentenceTransformer
-    SENTENCE_TRANSFORMERS_AVAILABLE = True
-except ImportError:
-    SentenceTransformer = None
-    SENTENCE_TRANSFORMERS_AVAILABLE = False
+from typing import Any, Callable, List, NoReturn, Optional
 
 from ...compat import _sanitize_log_value
 from ...utils.system_detection import get_torch_device
 from ..shared import _embedding_cache_get, _embedding_cache_put, _embedding_cache_size, _embedding_cache_clear
 
 logger = logging.getLogger(__name__)
+
+# Installed or not, answered without importing it: the import pulls in torch and
+# takes seconds, and the ONNX and external backends never need it (#2242).
+SENTENCE_TRANSFORMERS_AVAILABLE = importlib.util.find_spec("sentence_transformers") is not None
+SentenceTransformer = None  # tests put a stand-in here; the real class is never stored
+
+
+def _load_sentence_transformer(model_name: Optional[str] = None) -> Optional[Callable[..., Any]]:
+    """Return the class to build ``model_name`` with, or None if it cannot be imported."""
+    if SentenceTransformer is not None or not SENTENCE_TRANSFORMERS_AVAILABLE:
+        return SentenceTransformer
+    if model_name in _MODEL_CACHE:
+        return type(_MODEL_CACHE[model_name])  # already loaded, so nothing to import
+    try:
+        from sentence_transformers import SentenceTransformer as model_class  # inline import: pulls in torch (#2242)
+    except ImportError as e:
+        logger.warning("sentence-transformers is installed but cannot be imported: %s", _sanitize_log_value(e))
+        return None
+    return model_class
+
 
 # Module-level caches
 _MODEL_CACHE = {}
@@ -273,12 +287,11 @@ class EmbeddingsMixin:
                 except Exception as e:
                     logger.warning("Failed to initialize ONNX embeddings: %s", _sanitize_log_value(e))
 
-            # Check SentenceTransformer availability
-            # Use sys.modules introspection to allow test patches on SENTENCE_TRANSFORMERS_AVAILABLE
-            _st_mod = sys.modules.get(__name__, None)
-            _st_flag = getattr(_st_mod, 'SENTENCE_TRANSFORMERS_AVAILABLE', False) if _st_mod else SENTENCE_TRANSFORMERS_AVAILABLE
-            _st_available = _st_flag or SentenceTransformer is not None
-            if not _st_available:
+            # Loaded before HF_HUB_OFFLINE is set below: huggingface_hub reads it at
+            # import, and an incomplete model cache still has to be downloadable.
+            # In a thread, so that the import blocks neither requests nor the init timeout.
+            model_class = await asyncio.to_thread(_load_sentence_transformer, self.embedding_model_name)
+            if model_class is None:
                 if not (_HASH_FALLBACK_WARNED or getattr(self, '_hash_fallback_warned', False)):
                     logger.warning(
                         "No embedding backend available; using hash embeddings (reduced quality). "
@@ -331,7 +344,7 @@ class EmbeddingsMixin:
                         if snapshot_dirs:
                             model_path = os.path.join(snapshots_path, snapshot_dirs[0])
                             logger.info("Loading model from cache: %s", _sanitize_log_value(model_path))
-                            self.embedding_model = SentenceTransformer(model_path, device=device)
+                            self.embedding_model = model_class(model_path, device=device)
                         else:
                             raise FileNotFoundError("No snapshot found")
                     else:
@@ -342,7 +355,7 @@ class EmbeddingsMixin:
                 logger.warning("Model not in cache: %s", _sanitize_log_value(cache_error))
                 try:
                     logger.info("Attempting to download model from Hugging Face...")
-                    self.embedding_model = SentenceTransformer(self.embedding_model_name, device=device)
+                    self.embedding_model = model_class(self.embedding_model_name, device=device)
                 except OSError as download_error:
                     error_msg = str(download_error)
                     if any(phrase in error_msg.lower() for phrase in ['connection', 'network', 'couldn\'t connect', 'huggingface.co']):
@@ -377,7 +390,7 @@ class EmbeddingsMixin:
             except Exception as cache_error:
                 logger.warning("Failed to load from cache: %s", _sanitize_log_value(cache_error))
                 logger.info("Attempting normal model loading...")
-                self.embedding_model = SentenceTransformer(self.embedding_model_name, device=device)
+                self.embedding_model = model_class(self.embedding_model_name, device=device)
 
             test_embedding = self.embedding_model.encode(["test"], convert_to_numpy=True)
             self.embedding_dimension = test_embedding.shape[1]
