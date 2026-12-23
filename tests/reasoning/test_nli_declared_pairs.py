@@ -49,6 +49,15 @@ def test_reference_near_a_keyword_makes_a_pair():
     assert pairs == {(_hash("new"), OLD), (_hash("ghost"), GONE)}
 
 
+def test_declared_excerpt_reaches_back_to_the_keyword():
+    # the reference sits 231 characters after the keyword, inside the 250 window
+    newer = "Supersedes " + "x " * 115 + OLD[:8] + " as of today."
+    newer_hash = _hash("late-reference")
+    rows = declared.queue_rows({(newer_hash, OLD)},
+                               {newer_hash: (newer, 3.0), OLD: (NOTES["old"][0], 1.0)})
+    assert "Supersedes" in rows[0]["declared"] and OLD[:8] in rows[0]["declared"]
+
+
 def test_window_reaches_a_far_reference_when_widened():
     pairs = declared.declared_pairs(_rows(), after=1000)
     assert (_hash("far"), OTHER) in pairs

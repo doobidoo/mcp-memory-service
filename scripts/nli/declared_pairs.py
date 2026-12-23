@@ -16,9 +16,9 @@ note's text; the queue file holds the texts and stays on the machine.
 A declared pair is a candidate and not a label. On that store 32 of the 90
 were full replacements, 38 corrected one point of a note that otherwise
 stands (labeled contradiction), and the rest only mentioned the other note.
-Each row keeps the sentence around the reference in "declared", because that
-sentence gives the answer away: cut it from "newer" before a head is adapted
-or scored on these pairs.
+Each row keeps the declaration in "declared": the text from the keyword to the
+reference, with some context on both sides. That text gives the answer away:
+cut it from "newer" before a head is adapted or scored on these pairs.
 """
 
 import argparse
@@ -59,18 +59,35 @@ def declared_pairs(rows: list, after: int = AFTER) -> set:
     return pairs
 
 
-def queue_rows(pairs: set, by_hash: dict) -> list:
+def declaration_excerpt(newer: str, older_hash: str, after: int = AFTER, pad: int = 60) -> str:
+    """The text in newer that declares older_hash, from its keyword to the reference.
+
+    Every keyword in reach of the reference is inside the excerpt, so cutting
+    the excerpt out of newer leaves no declaring keyword behind.
+    """
+    for ref in HASH_REF.finditer(newer):
+        if not older_hash.startswith(ref.group(0)):
+            continue
+        near = [m for m in KEYWORD.finditer(newer)
+                if -BEFORE <= ref.start() - m.end() <= after]
+        if near:
+            start = min(m.start() for m in near)
+            end = max(ref.end(), max(m.end() for m in near))
+            return " ".join(newer[max(0, start - pad):end + pad].split())
+    return ""
+
+
+def queue_rows(pairs: set, by_hash: dict, after: int = AFTER) -> list:
     """Queue rows for the pairs; by_hash maps a hash to (content, created_at)."""
     rows = []
     for newer_hash, older_hash in sorted(
             pairs, key=lambda p: (by_hash[p[0]][1] or 0, p[1])):
         newer, older = by_hash[newer_hash][0], by_hash[older_hash][0]
-        at = newer.find(older_hash[:8])
         rows.append({
             "queue_rank": len(rows) + 1, "older": older, "newer": newer,
             "label": "", "similarity": None,
             "older_hash": older_hash, "newer_hash": newer_hash,
-            "declared": " ".join(newer[max(0, at - 220):at + 60].split()),
+            "declared": declaration_excerpt(newer, older_hash, after),
         })
     return rows
 
@@ -90,7 +107,7 @@ def main():
     by_hash = {h: (content, created) for h, content, created, _ in stored}
     live = {h for h, _, _, deleted in stored if deleted is None}
     pairs = declared_pairs([(h, c, d) for h, c, _, d in stored], args.after)
-    rows = queue_rows(pairs, by_hash)
+    rows = queue_rows(pairs, by_hash, args.after)
     with open(args.out, "w", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")

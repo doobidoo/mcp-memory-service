@@ -16,9 +16,12 @@ the better of two local models agreed with 120 of 140 hand labels, flagged
 
 The pair texts go to --url, an OpenAI-compatible chat endpoint. Anything but
 a loopback address is refused unless --allow-remote is given, because the
-texts are a private store. The output keeps the hand label in "gold" (the
+texts are a private store. A loopback address is reached directly, whatever
+proxy the environment names. The output keeps the hand label in "gold" (the
 model never sees it) next to "pred" and the model's "reason"; the reason
-paraphrases the notes, so that file stays on the machine as well.
+paraphrases the notes, so that file stays on the machine as well. Each row
+carries the two content hashes of its pair, so proposals from several queue
+files can be told apart.
 
 The rule for a partial correction is in the prompt: a note that corrects one
 point of an older note that otherwise stands is contradiction, not updates.
@@ -51,6 +54,17 @@ def is_loopback(url: str) -> bool:
     return urlparse(url).hostname in ("127.0.0.1", "localhost", "::1")
 
 
+def opener_for(url: str) -> urllib.request.OpenerDirector:
+    """An opener that ignores proxy settings for a loopback url.
+
+    urllib sends a request to 127.0.0.1 through http_proxy when no_proxy is
+    unset, and the body holds both notes.
+    """
+    if is_loopback(url):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener()
+
+
 def parse_answer(text: str) -> tuple[str, str]:
     """(label, reason) from the model's reply; INVALID when it is not one of LABELS."""
     try:
@@ -73,7 +87,7 @@ def ask(url: str, model: str, older: str, newer: str) -> tuple[str, str]:
     }
     request = urllib.request.Request(
         url, json.dumps(body).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=300) as response:
+    with opener_for(url).open(request, timeout=300) as response:
         return parse_answer(json.load(response)["choices"][0]["message"]["content"])
 
 
@@ -94,6 +108,8 @@ def run_label(args: argparse.Namespace) -> None:
             started = time.time()
             pred, reason = ask(args.url, args.model, row["older"], row["newer"])
             fh.write(json.dumps({"src": src, "rank": row.get("queue_rank"),
+                                 "older_hash": row.get("older_hash"),
+                                 "newer_hash": row.get("newer_hash"),
                                  "gold": row.get("label", ""), "pred": pred,
                                  "reason": reason}, ensure_ascii=False) + "\n")
             fh.flush()
