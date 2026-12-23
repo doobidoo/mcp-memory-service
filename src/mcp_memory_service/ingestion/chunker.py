@@ -141,6 +141,11 @@ class TextChunker:
 
         A piece below min_chunk_size is still kept as its own chunk when the
         overlap cannot carry it into the next chunk, so no paragraph is dropped.
+
+        A single paragraph longer than chunk_size is sub-split instead of
+        being stored whole: on line boundaries where it has lines (a log, a
+        Markdown table, a list), otherwise into bounded windows. Without
+        this, lowering chunk_size had no effect on such a paragraph.
         
         Args:
             text: Text to chunk
@@ -156,7 +161,17 @@ class TextChunker:
             paragraph = paragraph.strip()
             if not paragraph:
                 continue
-            
+
+            if len(paragraph) > self.strategy.chunk_size:
+                # Nothing carries the open piece into the sub-split chunks,
+                # so a short piece would be lost unless it is kept here.
+                chunks.extend(
+                    self._finish_piece(current_chunk, lost_otherwise=True)
+                )
+                chunks.extend(self._split_oversized_paragraph(paragraph))
+                current_chunk = ""
+                continue
+
             # If adding this paragraph would exceed chunk size
             if (len(current_chunk) + len(paragraph) + 2 > self.strategy.chunk_size 
                 and len(current_chunk) > 0):
@@ -202,6 +217,25 @@ class TextChunker:
         if stripped and lost_otherwise:
             return self._recover_dropped_units(stripped)
         return []
+
+    def _split_oversized_paragraph(self, paragraph: str) -> List[str]:
+        """Sub-split one paragraph that is longer than chunk_size.
+
+        Lines are packed whole where the paragraph has them, so a table row
+        or log line is never cut in half; a single line longer than the
+        limit falls back to the bounded windows the recovery path uses.
+        min_chunk_size is not applied: a short tail is part of the document.
+
+        Args:
+            paragraph: Stripped paragraph longer than chunk_size
+
+        Returns:
+            Non-empty chunks, each at most chunk_size characters
+        """
+        lines = paragraph.splitlines()
+        if len(lines) > 1:
+            return self._pack_units(lines, "\n")
+        return self._split_into_windows(paragraph)
 
     def _chunk_by_sentences(self, text: str) -> List[str]:
         """
