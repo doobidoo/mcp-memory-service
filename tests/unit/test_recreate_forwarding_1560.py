@@ -141,6 +141,20 @@ async def test_refusal_after_the_contradiction_retry_is_still_a_refusal(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_split_content_with_every_chunk_refused_is_one_refusal():
+    storage = _RefusingStorage()
+    storage.max_content_length = 100
+    storage.supports_chunking = True
+    with patch("mcp_memory_service.services.memory_service.ENABLE_AUTO_SPLIT", True):
+        result = await MemoryService(storage=storage).store_memory(content="word " * 60)
+
+    assert len(storage.calls) > 1
+    assert result["success"] is False
+    assert result["refused_recreate"]["event_id"] == "evt-1"
+    assert "memories" not in result
+
+
+@pytest.mark.asyncio
 async def test_partial_chunked_write_names_the_refused_chunks():
     storage = AsyncMock(spec=MemoryStorage)
     storage.max_content_length = 100

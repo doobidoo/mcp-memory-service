@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional
 
 from ..compat import _sanitize_log_value
-from .onnx_ranker import get_onnx_ranker_model
+from .ranker_loader import get_onnx_ranker_model
 
 logger = logging.getLogger(__name__)
 

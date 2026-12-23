@@ -14,10 +14,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 import numpy as np
 
-# Setup offline mode before importing transformers
+# Offline mode is already set up: the package __init__ does it (#2242)
 from ..compat import _sanitize_log_value
-from ..offline_mode import setup_offline_mode
-setup_offline_mode()
 
 logger = logging.getLogger(__name__)
 
