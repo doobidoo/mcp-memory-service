@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 from ...compat import _sanitize_log_value
 from ...config.documents import resolve_document_chunk_settings
+from ...models.origin import DOCUMENT, with_origin
 
 async def handle_memory_ingest(server, arguments: dict) -> List[types.TextContent]:
     """Unified handler for document/directory ingestion."""
@@ -131,7 +132,7 @@ async def handle_ingest_document(server, arguments: dict) -> List[types.TextCont
                     content_hash=generate_content_hash(chunk.content),
                     tags=list(set(all_tags)),  # Remove duplicates
                     memory_type=coerce_memory_type(memory_type),
-                    metadata=chunk.metadata
+                    metadata=with_origin(chunk.metadata, DOCUMENT)
                 )
 
                 # Store the memory

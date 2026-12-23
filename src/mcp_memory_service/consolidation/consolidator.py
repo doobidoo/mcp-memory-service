@@ -46,6 +46,7 @@ from .relationship_inference import (
     apply_review_band,
 )
 from ..models.ontology import RUN_LOG_TYPE
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
 from .run_log import build_run_log, store_run_log
 from .run_tracker import RunTracker, read_last_run_at
 from ..compat import _sanitize_log_value
@@ -1225,6 +1226,7 @@ class DreamInspiredConsolidator:
                         "discovery_method": association.discovery_method,
                         "discovery_date": association.discovery_date.isoformat(),
                         **association.metadata,
+                        ORIGIN_KEY: CONSOLIDATION,
                     },
                     created_at=datetime.now().timestamp(),
                     created_at_iso=datetime.now().isoformat() + "Z",

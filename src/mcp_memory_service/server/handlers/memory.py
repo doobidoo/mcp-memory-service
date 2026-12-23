@@ -39,6 +39,13 @@ from ...config import INCLUDE_HOSTNAME
 
 # Import response limiter for truncation support
 from ..utils.response_limiter import format_truncated_response, truncate_memories
+from ...models.origin import (
+    DIRECT,
+    ORIGIN_KEY,
+    neutralize_origin_lines,
+    origin_label,
+    without_origin,
+)
 from .search_expand import attach_related, format_related
 
 logger = logging.getLogger(__name__)
@@ -493,6 +500,7 @@ async def handle_store_memory(server, arguments: dict) -> List[types.TextContent
             agent_id=arguments.get("agent_id"),
             store=store,
             restore_deleted=_restore_deleted_flag(arguments),
+            origin=DIRECT,
         )
 
         # Convert MemoryService result to MCP response format
@@ -541,6 +549,7 @@ async def handle_memory_observe(server, arguments: dict) -> List[types.TextConte
                 memory_type=metadata.get("type", "observation"),
                 metadata=metadata,
                 conversation_id=conversation_id,
+                origin=DIRECT,
             )
             if not store_result.get("success"):
                 return [types.TextContent(
@@ -621,6 +630,7 @@ async def handle_store_session(server, arguments: dict) -> List[types.TextConten
                 metadata=arguments.get("metadata", {}),
                 client_hostname=_resolve_hostname(arguments.get("client_hostname")),
                 store=store,
+                origin=DIRECT,
             )
             if not result.get("success"):
                 # Refused write = failure; raise so the SDK sets isError=True (#1601).
@@ -648,6 +658,7 @@ async def handle_store_session(server, arguments: dict) -> List[types.TextConten
                 metadata=arguments.get("metadata", {}),
                 client_hostname=_resolve_hostname(arguments.get("client_hostname")),
                 store=store,
+                origin=DIRECT,
             )
             if not result.get("success"):
                 error = result.get("error", "Unknown error")
@@ -1648,7 +1659,8 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
                 status_info += f" at {memory['superseded_at_iso']}"
         status_info += "\n"
     return (
-        f"{index}. {memory.get('content', '')}\n"
+        f"{index}. {neutralize_origin_lines(memory.get('content', ''))}\n"
+        f"   Origin: {origin_label(memory)}\n"
         f"   Hash: {content_hash}\n"
         f"   Created: {created_at}{tags_display}{match_info}\n"
         f"{status_info}".rstrip("\n")
@@ -1666,7 +1678,8 @@ async def _format_truncated_memory_search(
         {
             # Neighbours from expand_hops ride in the content so the limiter
             # counts them and drops them with their memory (#2162).
-            "content": memory.get("content", "") + format_related(memory),
+            "content": neutralize_origin_lines(memory.get("content", "")) + format_related(memory),
+            "origin": origin_label(memory),
             "content_hash": memory.get("content_hash", ""),
             "created_at": memory.get("created_at_iso")
             or str(memory.get("created_at", "")),
@@ -1861,7 +1874,7 @@ async def _finish_memory_search(
 
 
 def _normalize_update_fields(updates: dict) -> None:
-    """Normalize the caller's tags and memory_type in place.
+    """Normalize the caller's tags and memory_type in place and drop a claimed origin.
 
     The type gets the ontology coercion a store applies. The in-place update
     used to hand any string to storage as the type (GHSA-6wcg-fr6r-q2m5).
@@ -1874,6 +1887,10 @@ def _normalize_update_fields(updates: dict) -> None:
         updates["tags"] = normalize_tags(updates["tags"])
     if "memory_type" in updates:
         updates["memory_type"] = coerce_memory_type(updates["memory_type"])
+    # The origin is the server's to set, nested or as a top-level field (#2333).
+    updates.pop(ORIGIN_KEY, None)
+    if isinstance(updates.get("metadata"), dict):
+        updates["metadata"] = without_origin(updates["metadata"])
 
 
 async def handle_update_memory_metadata(server, arguments: dict) -> List[types.TextContent]:

@@ -195,6 +195,9 @@ def _format_memory(memory: dict[str, Any], index: int) -> str:
     if created_at:
         memory_lines.append(f"Timestamp: {created_at}")
 
+    if memory.get("origin"):
+        memory_lines.append(f"Origin: {memory['origin']}")
+
     # Add content
     content = memory.get("content", "")
     memory_lines.append(f"Content: {content}")
