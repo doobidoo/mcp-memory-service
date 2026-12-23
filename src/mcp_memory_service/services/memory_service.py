@@ -123,7 +123,10 @@ def normalize_tags(tags: Union[str, List[str], None]) -> List[str]:
 
         # Enforce maximum tag length to prevent abuse
         if len(tag_stripped) > _MAX_TAG_LENGTH:
-            logger.warning(f"Tag exceeds {_MAX_TAG_LENGTH} characters, truncating: {_sanitize_log_value(tag_stripped[:50])}...")
+            logger.warning(
+                "Tag exceeds %s characters, truncating: %s...",
+                _MAX_TAG_LENGTH, _sanitize_log_value(tag_stripped[:50]),
+            )
             tag_stripped = tag_stripped[:_MAX_TAG_LENGTH]
 
         tag_lower = tag_stripped.lower()
@@ -443,7 +446,7 @@ class MemoryService:
             }
 
         except Exception as e:
-            logger.exception(f"Unexpected error listing memories: {e}")
+            logger.exception("Unexpected error listing memories: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": f"Failed to list memories: {str(e)}",
@@ -717,7 +720,7 @@ class MemoryService:
             }
         except Exception as e:
             # Handle unexpected errors
-            logger.exception(f"Unexpected error storing memory: {e}")
+            logger.exception("Unexpected error storing memory: %s", _sanitize_log_value(e))
             return {
                 "success": False,
                 "error": f"Failed to store memory: {str(e)}"
@@ -892,9 +895,11 @@ class MemoryService:
         if q.get("status") == "quarantined":
             return True, filing
         logger.warning(
-            f"Memory {content_hash[:8]} was stored past semantic dedup as a contradiction "
-            f"of {contradicted_hash[:8]} but could not be quarantined: "
-            f"{_sanitize_log_value(str(q.get('message', 'unknown error')))}"
+            "Memory %s was stored past semantic dedup as a contradiction "
+            "of %s but could not be quarantined: %s",
+            _sanitize_log_value(content_hash[:8]),
+            _sanitize_log_value(contradicted_hash[:8]),
+            _sanitize_log_value(str(q.get("message", "unknown error"))),
         )
         return False, filing
 
