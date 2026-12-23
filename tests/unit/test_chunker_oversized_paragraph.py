@@ -124,6 +124,22 @@ def test_extreme_overlap_does_not_amplify_a_single_line() -> None:
     assert all(chunk in text for chunk in chunks)
 
 
+def test_extreme_overlap_at_minimum_chunk_size_does_not_amplify() -> None:
+    # Minimum chunk_size=100 with chunk_overlap=99: the half-window cap
+    # advances at least 50 characters per window, so 4k characters stay
+    # on the order of 2x the chunk count of chunk_overlap=0 (~40),
+    # not ~3.9k chunks advancing one character at a time.
+    text = "".join(f"{i:05d}" for i in range(800))
+
+    chunks = chunks_of(text, chunk_size=100, overlap=99)
+
+    assert all(len(chunk) <= 100 for chunk in chunks)
+    assert len(chunks) <= 80
+    assert chunks[0].startswith("00000")
+    assert chunks[-1].endswith("00799")
+    assert all(chunk in text for chunk in chunks)
+
+
 def test_extreme_overlap_does_not_amplify_long_lines() -> None:
     lines = ["".join(f"{i:05d}" for i in range(n, n + 1000)) for n in (0, 1000)]
     text = "\n".join(lines)
