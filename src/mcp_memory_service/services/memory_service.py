@@ -258,6 +258,19 @@ def _refused_recreate_failure(message: RecreateRefused) -> StoreMemoryFailure:
     }
 
 
+def _all_chunks_failed(messages: list, dedup_decisions: List[Dict[str, Any]]) -> StoreMemoryFailure:
+    """The answer when no chunk of a split memory was stored."""
+    if all(isinstance(message, RecreateRefused) for message in messages):
+        # #1560: every chunk met a delete on record — one refusal, not
+        # a generic failure, so REST can answer 409 for the whole write.
+        return _refused_recreate_failure(messages[0])
+    reasons = ", ".join(set(str(message) for message in messages))
+    return _with_chunk_dedup({
+        "success": False,
+        "error": f"Failed to store all {len(messages)} chunks: {reasons}"
+    }, dedup_decisions)
+
+
 # List Memories Return Types
 class ListMemoriesSuccess(TypedDict):
     """Return type for successful memory listing."""
@@ -458,6 +471,164 @@ class MemoryService:
                 "has_more": False
             }
 
+    def _needs_split(self, content: str) -> bool:
+        """Whether auto-splitting is on and the content exceeds the backend's limit."""
+        max_length = self.storage.max_content_length
+        return bool(ENABLE_AUTO_SPLIT and max_length and len(content) > max_length)
+
+    async def _store_split_content(
+        self,
+        content: str,
+        metadata: Dict[str, Any],
+        fields: Dict[str, Any],
+        write_options: Dict[str, Any],
+    ) -> Union[StoreMemoryChunkedSuccess, StoreMemoryFailure]:
+        """Split content that exceeds the backend's limit and store each chunk.
+
+        ``fields`` are the Memory fields every chunk shares, ``write_options`` the
+        keyword arguments for ``storage.store()``.
+        """
+        content_hash = generate_content_hash(content)
+        chunks = split_content(
+            content,
+            max_length=self.storage.max_content_length,
+            preserve_boundaries=CONTENT_PRESERVE_BOUNDARIES,
+            overlap=CONTENT_SPLIT_OVERLAP
+        )
+        stored_memories = []
+        failures = []
+        dedup_decisions = []
+
+        for i, chunk in enumerate(chunks):
+            chunk_hash = generate_content_hash(chunk)
+            memory = Memory(
+                content=chunk,
+                content_hash=chunk_hash,
+                metadata=_chunk_metadata(metadata, i, len(chunks), content_hash, chunk_hash),
+                **fields,
+            )
+            success, message = await self.storage.store(memory, **write_options)
+            decision = _chunk_dedup_decision(i, message)
+            if decision is not None:
+                dedup_decisions.append(decision)
+            if success:
+                stored_memories.append(self._format_memory_response(memory))
+                await self._queue_quality_scoring(memory)
+            else:
+                failures.append((i, message))
+
+        if not stored_memories:
+            return _all_chunks_failed([message for _, message in failures], dedup_decisions)
+
+        for mem_dict in stored_memories:
+            await self._plugin_registry.fire('on_store', mem_dict)
+
+        return _with_chunk_dedup({
+            "success": True,
+            "memories": stored_memories,
+            "total_chunks": len(chunks),
+            "original_hash": content_hash,
+            "failed_chunks": len(failures),
+            # #1560: a partial write that skipped deleted chunks must say so — the
+            # stored chunks alone would read as the whole content.
+            "refused_chunks": [
+                {"index": i, **message.as_dict()}
+                for i, message in failures if isinstance(message, RecreateRefused)
+            ],
+        }, dedup_decisions)
+
+    def _prepare_tags_and_metadata(
+        self,
+        tags: Union[str, List[str], None],
+        metadata: Optional[Dict[str, Any]],
+        client_hostname: Optional[str],
+        conversation_id: Optional[str],
+        agent_id: Optional[str],
+    ) -> Tuple[List[str], Dict[str, Any]]:
+        """Build the tags and metadata store_memory() writes from what the caller sent."""
+        # Normalize tags from parameter (handles all formats)
+        final_tags = normalize_tags(tags)
+
+        # Extract and normalize metadata.tags if present
+        final_metadata = dict(metadata) if metadata else {}
+        if metadata and "tags" in metadata:
+            metadata_tags = normalize_tags(metadata.get("tags"))
+            # Merge with parameter tags (normalize_tags already deduplicates)
+            final_tags = normalize_tags(final_tags + metadata_tags)  # Re-normalize after merge
+
+        # Strip keys that have dedicated Memory fields to prevent
+        # them leaking through **self.metadata in to_dict()
+        for key in ("tags", "type"):
+            final_metadata.pop(key, None)
+
+        # Apply hostname tagging if provided (for consistent source tracking)
+        if client_hostname:
+            source_tag = f"source:{client_hostname}"
+            if source_tag not in final_tags:
+                final_tags.append(source_tag)
+            final_metadata["hostname"] = client_hostname
+
+        # Store conversation_id in metadata for future grouping/retrieval
+        if conversation_id:
+            final_metadata["conversation_id"] = conversation_id
+
+        # RFC #1100 + spec-agent-id-streamable: author identity. This is the
+        # SINGLE resolution point; no tool duplicates this logic. The header
+        # ATTRIBUTES authorship — it is not authentication (the ContextVar is
+        # populated by the streamable-http ASGI middleware from X-Agent-ID and
+        # grants no permission). Precedence lives in resolve_agent_id():
+        #   explicit arg > request header (ContextVar) > MCP_AGENT_ID env >
+        #   agent_id already present in the caller's metadata
+        #   (harvest/bootstrap/commit_session path) > unset (null = unknown).
+        resolution = resolve_agent_id(explicit=agent_id, metadata=final_metadata)
+        log_agent_id_resolution(resolution, context="store_memory")
+        if resolution.agent_id:
+            final_metadata["agent_id"] = resolution.agent_id
+        return final_tags, final_metadata
+
+    async def _store_single_memory(
+        self, memory: Memory, write_options: Dict[str, Any]
+    ) -> Union[StoreMemorySingleSuccess, StoreMemoryFailure]:
+        """Store one memory and run the steps that follow a successful write."""
+        contradicted_hash = None
+        success, message = await self.storage.store(memory, **write_options)
+        # #1560: a refused re-create is not a duplicate — nothing to re-examine.
+        if not success and not isinstance(message, RecreateRefused):
+            # Issue #1216 (1b): a value-swap ("X is A" then "X is B") is
+            # near-identical text to what it contradicts, so semantic dedup
+            # rejects it before any contradiction check runs and it is
+            # silently dropped. When on-store NLI is enabled, re-examine that
+            # rejection: if the new content CONTRADICTS the memory it collided
+            # with, it is not a duplicate — store it (bypassing dedup) and file
+            # it as a contradiction, instead of dropping it.
+            contradicted_hash = await self._contradiction_behind_duplicate(memory, message)
+            if contradicted_hash:
+                success, message = await self.storage.store(
+                    memory, **{**write_options, "skip_semantic_dedup": True}
+                )
+
+        if not success:
+            # #1560: semantic dedup runs before the delete-record check, so the
+            # refusal can also surface only on the retry above.
+            if isinstance(message, RecreateRefused):
+                return _refused_recreate_failure(message)
+            return _attach_dedup_outcome({"success": False, "error": message}, message)
+
+        await self._run_post_store_steps(memory)
+        response = {
+            "success": True,
+            "memory": self._format_memory_response(memory)
+        }
+        if contradicted_hash:
+            filed_ok, filing = await self._file_contradiction(
+                memory.content_hash, contradicted_hash
+            )
+            # Never report a filing that did not happen: a failed
+            # quarantine leaves the memory stored *and* active.
+            key = "filed_as_contradiction" if filed_ok else "contradiction_filing_failed"
+            response[key] = filing
+        return _attach_dedup_outcome(response, message)
+
     async def store_memory(
         self,
         content: str,
@@ -506,203 +677,31 @@ class MemoryService:
         Returns:
             Dictionary with operation result
         """
-        recreate = True if restore_deleted else False
         try:
             # A new write is where an unknown type becomes `observation`; Memory()
             # keeps whatever it is given so stored rows survive hydration.
             memory_type = coerce_memory_type(memory_type)
 
-            # Normalize tags from parameter (handles all formats)
-            final_tags = normalize_tags(tags)
+            final_tags, final_metadata = self._prepare_tags_and_metadata(
+                tags, metadata, client_hostname, conversation_id, agent_id
+            )
+            fields = {"tags": final_tags, "memory_type": memory_type, "created_at": created_at}
+            write_options = {
+                "skip_semantic_dedup": bool(conversation_id) or (memory_type == "session"),
+                "store": store,
+                **recreate_kwargs(self.storage, bool(restore_deleted)),
+            }
 
-            # Extract and normalize metadata.tags if present
-            final_metadata = dict(metadata) if metadata else {}
-            if metadata and "tags" in metadata:
-                metadata_tags = normalize_tags(metadata.get("tags"))
-                # Merge with parameter tags (normalize_tags already deduplicates)
-                final_tags = normalize_tags(final_tags + metadata_tags)  # Re-normalize after merge
+            if self._needs_split(content):
+                return await self._store_split_content(content, final_metadata, fields, write_options)
 
-            # Strip keys that have dedicated Memory fields to prevent
-            # them leaking through **self.metadata in to_dict()
-            for key in ("tags", "type"):
-                final_metadata.pop(key, None)
-
-            # Apply hostname tagging if provided (for consistent source tracking)
-            if client_hostname:
-                source_tag = f"source:{client_hostname}"
-                if source_tag not in final_tags:
-                    final_tags.append(source_tag)
-                final_metadata["hostname"] = client_hostname
-
-            # Store conversation_id in metadata for future grouping/retrieval
-            skip_dedup = bool(conversation_id) or (memory_type == "session")
-            if conversation_id:
-                final_metadata["conversation_id"] = conversation_id
-
-            # RFC #1100 + spec-agent-id-streamable: author identity. This is the
-            # SINGLE resolution point; no tool duplicates this logic. The header
-            # ATTRIBUTES authorship — it is not authentication (the ContextVar is
-            # populated by the streamable-http ASGI middleware from X-Agent-ID and
-            # grants no permission). Precedence lives in resolve_agent_id():
-            #   explicit arg > request header (ContextVar) > MCP_AGENT_ID env >
-            #   agent_id already present in the caller's metadata
-            #   (harvest/bootstrap/commit_session path) > unset (null = unknown).
-            resolution = resolve_agent_id(explicit=agent_id, metadata=final_metadata)
-            log_agent_id_resolution(resolution, context="store_memory")
-            if resolution.agent_id:
-                final_metadata["agent_id"] = resolution.agent_id
-
-            # Generate content hash for deduplication
-            content_hash = generate_content_hash(content)
-
-            # Process content if auto-splitting is enabled and content exceeds max length
-            max_length = self.storage.max_content_length
-            if ENABLE_AUTO_SPLIT and max_length and len(content) > max_length:
-                # Split content into chunks
-                chunks = split_content(
-                    content,
-                    max_length=max_length,
-                    preserve_boundaries=CONTENT_PRESERVE_BOUNDARIES,
-                    overlap=CONTENT_SPLIT_OVERLAP
-                )
-                stored_memories = []
-                failed_chunks = []
-                refused_chunks = []  # #1560: chunks that met a delete on record
-                dedup_decisions = []
-
-                for i, chunk in enumerate(chunks):
-                    chunk_hash = generate_content_hash(chunk)
-                    chunk_metadata = _chunk_metadata(final_metadata, i, len(chunks), content_hash, chunk_hash)
-
-                    memory = Memory(
-                        content=chunk,
-                        content_hash=chunk_hash,
-                        tags=final_tags,
-                        memory_type=memory_type,
-                        metadata=chunk_metadata,
-                        created_at=created_at,
-                    )
-
-                    success, message = await self.storage.store(
-                        memory, skip_semantic_dedup=skip_dedup, store=store,
-                        **recreate_kwargs(self.storage, recreate)
-                    )
-                    decision = _chunk_dedup_decision(i, message)
-                    if decision is not None:
-                        dedup_decisions.append(decision)
-                    if success:
-                        stored_memories.append(self._format_memory_response(memory))
-                        # Queue chunk for AI quality scoring if enabled
-                        if MCP_QUALITY_BOOST_ENABLED:
-                            try:
-                                await async_scorer.score_memory(memory, query="", storage=self.storage)
-                            except Exception as e:
-                                logger.debug("Background quality scoring for chunk failed silently: %s", _sanitize_log_value(str(e)))
-                    else:
-                        failed_chunks.append({"index": i, "reason": message})
-                        if isinstance(message, RecreateRefused):
-                            refused_chunks.append({"index": i, **message.as_dict()})
-
-                # If NO chunks were stored, return failure
-                if not stored_memories:
-                    refusals = [fc["reason"] for fc in failed_chunks
-                                if isinstance(fc["reason"], RecreateRefused)]
-                    if len(refusals) == len(failed_chunks):
-                        # #1560: every chunk met a delete on record — one refusal, not
-                        # a generic failure, so REST can answer 409 for the whole write.
-                        return _refused_recreate_failure(refusals[0])
-                    reasons = ", ".join(set(str(fc["reason"]) for fc in failed_chunks))
-                    return _with_chunk_dedup({
-                        "success": False,
-                        "error": f"Failed to store all {len(chunks)} chunks: {reasons}"
-                    }, dedup_decisions)
-
-                # If SOME chunks were stored, return partial success
-                for mem_dict in stored_memories:
-                    await self._plugin_registry.fire('on_store', mem_dict)
-
-                return _with_chunk_dedup({
-                    "success": True,
-                    "memories": stored_memories,
-                    "total_chunks": len(chunks),
-                    "original_hash": content_hash,
-                    "failed_chunks": len(failed_chunks),
-                    # #1560: a partial write that skipped deleted chunks must say so — the
-                    # stored chunks alone would read as the whole content.
-                    "refused_chunks": refused_chunks,
-                }, dedup_decisions)
-            else:
-                # Store as single memory
-                memory = Memory(
-                    content=content,
-                    content_hash=content_hash,
-                    tags=final_tags,
-                    memory_type=memory_type,
-                    metadata=final_metadata,
-                    created_at=created_at,
-                )
-
-                success, message = await self.storage.store(
-                    memory, skip_semantic_dedup=skip_dedup, store=store,
-                    **recreate_kwargs(self.storage, recreate)
-                )
-
-                # #1560: a refused re-create is not a duplicate — nothing to re-examine.
-                if not success and isinstance(message, RecreateRefused):
-                    return _refused_recreate_failure(message)
-
-                # Issue #1216 (1b): a value-swap ("X is A" then "X is B") is
-                # near-identical text to what it contradicts, so semantic dedup
-                # rejects it before any contradiction check runs and it is
-                # silently dropped. When on-store NLI is enabled, re-examine that
-                # rejection: if the new content CONTRADICTS the memory it collided
-                # with, it is not a duplicate — store it (bypassing dedup) and file
-                # it as a contradiction, instead of dropping it.
-                contradicted_hash = None
-                if not success:
-                    contradicted_hash = await self._contradiction_behind_duplicate(memory, message)
-                    if contradicted_hash:
-                        success, message = await self.storage.store(
-                            memory, skip_semantic_dedup=True, store=store,
-                            **recreate_kwargs(self.storage, recreate)
-                        )
-                        # #1560: semantic dedup runs before the delete-record check, so
-                        # the refusal can surface only on this retry.
-                        if not success and isinstance(message, RecreateRefused):
-                            return _refused_recreate_failure(message)
-                        if not success:
-                            contradicted_hash = None
-
-                if success:
-                    # Queue for AI quality scoring if enabled
-                    if MCP_QUALITY_BOOST_ENABLED:
-                        try:
-                            await async_scorer.score_memory(memory, query="", storage=self.storage)
-                        except Exception as e:
-                            logger.debug("Background quality scoring queued (or failed silently): %s", _sanitize_log_value(str(e)))
-
-                    # Entity linking: extract entities and create shares_entity edges
-                    await self._maybe_link_entities(memory)
-
-                    await self._plugin_registry.fire('on_store', self._format_memory_response(memory))
-
-                    response = {
-                        "success": True,
-                        "memory": self._format_memory_response(memory)
-                    }
-                    if contradicted_hash:
-                        filed_ok, filing = await self._file_contradiction(
-                            memory.content_hash, contradicted_hash
-                        )
-                        # Never report a filing that did not happen: a failed
-                        # quarantine leaves the memory stored *and* active.
-                        key = "filed_as_contradiction" if filed_ok else "contradiction_filing_failed"
-                        response[key] = filing
-                    return _attach_dedup_outcome(response, message)
-                else:
-                    return _attach_dedup_outcome(
-                        {"success": False, "error": message}, message
-                    )
+            memory = Memory(
+                content=content,
+                content_hash=generate_content_hash(content),
+                metadata=final_metadata,
+                **fields,
+            )
+            return await self._store_single_memory(memory, write_options)
 
         except ValueError as e:
             # Handle validation errors specifically
@@ -817,13 +816,17 @@ class MemoryService:
             metadata=metadata,
         )
 
-    async def _run_post_store_steps(self, memory: Memory) -> None:
-        """Quality scoring, entity linking and on_store plugins for a new memory."""
+    async def _queue_quality_scoring(self, memory: Memory) -> None:
+        """Queue a new memory for AI quality scoring, if that is enabled."""
         if MCP_QUALITY_BOOST_ENABLED:
             try:
                 await async_scorer.score_memory(memory, query="", storage=self.storage)
             except Exception as e:
                 logger.debug("Background quality scoring failed silently: %s", _sanitize_log_value(str(e)))
+
+    async def _run_post_store_steps(self, memory: Memory) -> None:
+        """Quality scoring, entity linking and on_store plugins for a new memory."""
+        await self._queue_quality_scoring(memory)
         await self._maybe_link_entities(memory)
         await self._plugin_registry.fire('on_store', self._format_memory_response(memory))
 
