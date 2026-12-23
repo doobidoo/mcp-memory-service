@@ -134,3 +134,30 @@ async def test_agent_id_field_filters_metadata_and_tags_before_paging(storage):
 
     assert await storage.get_all_memories(agent_id="missing") == []
     assert other not in {memory.content_hash for memory in all_agent_a}
+
+
+@pytest.mark.asyncio
+async def test_agent_id_search_filters_semantic_and_exact_paths(storage):
+    metadata_author = await _store(
+        storage, "alpha semantic author record", agent_id="agent-a"
+    )
+    tag_author = await _store(
+        storage, "tag-only exact author record", tags=["agent:tag-agent"]
+    )
+    await _store(storage, "other semantic author record", agent_id="agent-b")
+
+    semantic = await storage.search_memories(
+        query="semantic author", agent_id="agent-a", limit=10
+    )
+    assert "error" not in semantic
+    assert [memory["content_hash"] for memory in semantic["memories"]] == [
+        metadata_author
+    ]
+
+    exact = await storage.search_memories(
+        query="tag-only", mode="exact", agent_id="tag-agent", limit=10
+    )
+    assert "error" not in exact
+    assert [memory["content_hash"] for memory in exact["memories"]] == [
+        tag_author
+    ]
