@@ -123,7 +123,7 @@ class CSVLoader(DocumentLoader):
             # Prepare headers
             headers = detected_header if detected_header else [f"col_{i+1}" for i in range(len(rows[0]))]
             # Rows can be longer than the first one, for example below a title line
-            column_count = max(len(headers), *map(self._used_width, rows))
+            column_count = max(len(headers), max(map(self._used_width, rows)))
 
             # Convert rows to text chunks
             text_content = self._rows_to_text(
