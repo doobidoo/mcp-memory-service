@@ -59,18 +59,17 @@ class DirectoryFileDiscovery:
 
         # List files once and match extensions ignoring case, as the loaders do
         # (glob's case_sensitive parameter needs Python 3.12)
-        if self.recursive:
-            candidates = list(self.directory_path.rglob("*"))
-        else:
-            candidates = list(self.directory_path.glob("*"))
+        entries = self.directory_path.rglob("*") if self.recursive else self.directory_path.glob("*")
+        patterns = [f"*.{ext.lstrip('.')}".lower() for ext in self.file_extensions]
 
-        all_files = []
-        for ext in self.file_extensions:
-            ext_pattern = f"*.{ext.lstrip('.')}".lower()
-            all_files.extend(
-                path for path in candidates
-                if fnmatchcase(path.name.lower(), ext_pattern)
-            )
+        # Keep only matches, one list per extension to preserve their order
+        matches: List[List[Path]] = [[] for _ in patterns]
+        for path in entries:
+            name = path.name.lower()
+            for pattern, found in zip(patterns, matches):
+                if fnmatchcase(name, pattern):
+                    found.append(path)
+        all_files = [path for found in matches for path in found]
 
         # Remove duplicates and filter supported files
         unique_files = []
