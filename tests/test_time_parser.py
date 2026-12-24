@@ -1199,6 +1199,25 @@ class TestBareSeasonAndMonthContext:
         )
 
     @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            (
+                "plugin spring boot config in spring",
+                "plugin spring boot config",
+                "spring",
+            ),
+            ("login march notes in march", "login march notes", "march"),
+            ("notes in spring and plugin spring", "notes and plugin spring", "spring"),
+        ],
+    )
+    def test_only_the_matched_span_leaves_the_search_text(self, query, cleaned, period):
+        """The accepted "in spring" also ends "plugin spring": cut by position, not by text."""
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
         "query", ["january", "January", "spring", "Autumn", "  march  "]
     )
     def test_a_query_that_is_only_the_word_still_filters(self, query):

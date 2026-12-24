@@ -1116,6 +1116,10 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     # "last march") or when it is the whole query. Anywhere else it is search
     # text: "Spring Boot config", "what may happen".
     time_expressions = []
+    # Character spans of the accepted expressions, in order and not
+    # overlapping. Only these leave the search text: removing the expression's
+    # text would also cut other copies of it ("in spring" ends "plugin spring").
+    spans = []
     previous_end = 0
     for match in matches:
         start, end = match.span()
@@ -1127,11 +1131,13 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
             if lead is not None:
                 # The context word is part of the expression, so it leaves
                 # the search text with the date.
-                expression = query[lead.start():end]
+                start = lead.start()
+                expression = query[start:end]
             elif re.search(r"\w", query[:start] + query[end:]):
                 previous_end = end
                 continue
         time_expressions.append(expression)
+        spans.append((start, end))
         previous_end = end
 
     if not time_expressions:
@@ -1141,10 +1147,14 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     full_time_expression = ' '.join(time_expressions)
     start_ts, end_ts = parse_time_expression(full_time_expression)
     
-    # Remove time expressions from the query
-    cleaned_query = query
-    for expr in time_expressions:
-        cleaned_query = cleaned_query.replace(expr, '')
+    # Remove only the accepted spans from the query, by position.
+    remaining = []
+    position = 0
+    for span_start, span_end in spans:
+        remaining.append(query[position:span_start])
+        position = span_end
+    remaining.append(query[position:])
+    cleaned_query = ''.join(remaining)
     
     # Clean up multiple spaces
     cleaned_query = re.sub(r'\s+', ' ', cleaned_query).strip()
