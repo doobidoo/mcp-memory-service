@@ -20,6 +20,7 @@ handle_ingest_directory complexity.
 """
 
 import logging
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import List, Set, Any
 
@@ -56,16 +57,20 @@ class DirectoryFileDiscovery:
         """
         from ..ingestion import is_supported_file
 
-        all_files = []
+        # List files once and match extensions ignoring case, as the loaders do
+        # (glob's case_sensitive parameter needs Python 3.12)
+        if self.recursive:
+            candidates = list(self.directory_path.rglob("*"))
+        else:
+            candidates = list(self.directory_path.glob("*"))
 
-        # Find files by extension
+        all_files = []
         for ext in self.file_extensions:
-            ext_pattern = f"*.{ext.lstrip('.')}"
-            if self.recursive:
-                files = list(self.directory_path.rglob(ext_pattern))
-            else:
-                files = list(self.directory_path.glob(ext_pattern))
-            all_files.extend(files)
+            ext_pattern = f"*.{ext.lstrip('.')}".lower()
+            all_files.extend(
+                path for path in candidates
+                if fnmatchcase(path.name.lower(), ext_pattern)
+            )
 
         # Remove duplicates and filter supported files
         unique_files = []
