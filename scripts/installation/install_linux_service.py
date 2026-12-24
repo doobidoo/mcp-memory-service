@@ -8,6 +8,7 @@ import sys
 import json
 import argparse
 import subprocess
+import tempfile
 from pathlib import Path
 import pwd
 import grp
@@ -49,6 +50,12 @@ def get_systemd_paths(user_level=True):
     return service_dir, service_file, systemctl_cmd
 
 
+def _quote_unit_value(value: str) -> str:
+    """Quote one ExecStart argument or Environment assignment for a unit file."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
+
+
 def create_systemd_service(api_key, user_level=True):
     """Create the systemd service unit file."""
     paths = get_service_paths()
@@ -64,8 +71,15 @@ def create_systemd_service(api_key, user_level=True):
     # Build environment lines
     env_lines = []
     for key, value in environment.items():
-        env_lines.append(f'Environment={key}={value}')
+        env_lines.append(f"Environment={_quote_unit_value(f'{key}={value}')}")
     
+    # A "$" would start a variable in ExecStart, but not in Environment
+    exec_start = " ".join(
+        _quote_unit_value(arg).replace("$", "$$") for arg in command
+    )
+    # WorkingDirectory takes the rest of the line, so it is not quoted
+    working_dir = str(paths["project_root"]).replace("%", "%%")
+
     # Create service content
     service_content = f'''[Unit]
 Description={SERVICE_DESCRIPTION}
@@ -83,8 +97,8 @@ Type=simple
 Group={groupname}
 '''
     
-    service_content += f'''WorkingDirectory={paths['project_root']}
-ExecStart={' '.join(command)}
+    service_content += f'''WorkingDirectory={working_dir}
+ExecStart={exec_start}
 {chr(10).join(env_lines)}
 Restart=always
 RestartSec=10
@@ -258,7 +272,6 @@ def install_service(user_level=True):
             f.write(service_content)
     else:
         # Use sudo to write system service file
-        import tempfile
         with tempfile.NamedTemporaryFile(mode='w', delete=False) as tmp:
             tmp.write(service_content)
             tmp_path = tmp.name

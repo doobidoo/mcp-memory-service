@@ -57,9 +57,42 @@ def test_macos_plist_points_into_checkout(tmp_path, monkeypatch):
     assert data["WorkingDirectory"] == str(ROOT)
     assert data["EnvironmentVariables"]["PYTHONPATH"] == str(ROOT / "src")
     assert data["EnvironmentVariables"]["MCP_HTTP_ENABLED"] == "true"
+    assert data["EnvironmentVariables"]["MCP_HTTP_HOST"] == "127.0.0.1"
     server = ROOT / "scripts" / "server" / "run_http_server.py"
     assert data["ProgramArguments"][-1] == str(server)
     assert server.exists()
+
+
+def test_dependency_check_accepts_a_base_install(monkeypatch):
+    """Only packages the project installs by default may be required."""
+    module = _load(ROOT / "scripts" / "service" / "service_utils.py", "service_utils")
+    for optional in ("chromadb", "sentence_transformers"):
+        monkeypatch.setitem(sys.modules, optional, None)
+    ok, message = module.check_dependencies()
+    assert ok, message
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs pwd and grp")
+def test_linux_unit_quotes_paths_with_spaces(tmp_path, monkeypatch):
+    _fake_home(tmp_path, monkeypatch)
+    module = _load(
+        ROOT / "scripts" / "installation" / "install_linux_service.py", "install_linux_service"
+    )
+    root = Path("/home/alice/My Projects/100% $mine")
+    command = ["/opt/my venv/bin/python", str(root / "run_http_server.py")]
+    monkeypatch.setattr(module, "get_service_paths", lambda: {"project_root": root})
+    monkeypatch.setattr(module, "get_service_command", lambda: command)
+    monkeypatch.setattr(
+        module, "get_service_environment", lambda: {"PYTHONPATH": str(root / "src")}
+    )
+    lines = module.create_systemd_service("test-key").splitlines()
+    assert "WorkingDirectory=/home/alice/My Projects/100%% $mine" in lines
+    assert (
+        'ExecStart="/opt/my venv/bin/python"'
+        ' "/home/alice/My Projects/100%% $$mine/run_http_server.py"'
+    ) in lines
+    assert 'Environment="PYTHONPATH=/home/alice/My Projects/100%% $mine/src"' in lines
+    assert 'Environment="MCP_API_KEY=test-key"' in lines
 
 
 needs_posix_modes = pytest.mark.skipif(

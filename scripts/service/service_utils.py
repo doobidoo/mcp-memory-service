@@ -10,7 +10,7 @@ import secrets
 import platform
 import subprocess
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import IO, Any, Dict, Optional, Tuple
 
 
 def get_project_root() -> Path:
@@ -65,7 +65,8 @@ def get_service_environment() -> Dict[str, str]:
         'PYTHONPATH': str(paths['src_dir']),
         'MCP_MEMORY_STORAGE_BACKEND': os.getenv('MCP_MEMORY_STORAGE_BACKEND', 'sqlite_vec'),
         'MCP_HTTP_ENABLED': 'true',
-        'MCP_HTTP_HOST': '0.0.0.0',
+        # Loopback only; reaching the service from the network is opt-in
+        "MCP_HTTP_HOST": "127.0.0.1",
         'MCP_HTTP_PORT': '8000',
         'MCP_HTTPS_ENABLED': 'true',
         'MCP_MDNS_ENABLED': 'true',
@@ -82,7 +83,7 @@ def get_service_environment() -> Dict[str, str]:
     return env
 
 
-def open_private(path: Path, mode: str = 'w'):
+def open_private(path: Path, mode: str = "w") -> IO[Any]:
     """Open a file that holds a secret, readable by its owner only.
 
     The file is created with mode 0o600. An older file with wider rights is
@@ -136,9 +137,10 @@ def check_dependencies() -> Tuple[bool, str]:
         
         # Check core dependencies
         required_modules = [
-            'mcp',
-            'chromadb',
-            'sentence_transformers',
+            "mcp",
+            "fastapi",
+            "uvicorn",
+            "sqlite_vec",
         ]
         
         missing = []
