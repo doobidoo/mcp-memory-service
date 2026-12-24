@@ -1047,12 +1047,22 @@ _MONTH_OR_SEASON_NAMES = frozenset(
     "november december spring summer winter fall autumn".split()
 )
 # Words that, right before a month or season name, make it a time reference:
-# "in spring", "last march", "since january".
+# "in spring", "last march", "since january", "early march", "next spring".
+# An article may follow the word ("in the spring"); "mid" also takes a hyphen
+# ("mid-march").
 _TIME_CONTEXT_LEAD = re.compile(
-    r"\b(?:in|during|since|until|till|before|after|by|from|last|this)\s+$",
+    r"\b(?:(?:in|during|since|until|till|before|after|by|from|last|this"
+    r"|of|early|late|next|past)\s+|mid(?:\s+|-))(?:the\s+)?$",
     re.IGNORECASE,
 )
 _TIME_CONTEXT_LOOKBACK = 32  # characters searched before a match for a context word
+# What may follow a month or season name that has a context word: the end of the
+# query, punctuation that is not glued to the next word ("spring.io" and
+# "spring-boot" are names), or "and"/"or". Anything else makes it a name:
+# "in Spring Boot".
+_TIME_CONTEXT_TRAIL = re.compile(
+    r"\s*(?:$|[^\w\s]+(?:\s|$)|(?:and|or)\b)", re.IGNORECASE
+)
 
 
 # Helper function to detect time expressions in a general query
@@ -1114,7 +1124,8 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     # Extract the time expressions. A bare month or season name ("spring",
     # "march") is a date only with a time word right before it ("in spring",
     # "last march") or when it is the whole query. Anywhere else it is search
-    # text: "Spring Boot config", "what may happen".
+    # text: "Spring Boot config", "what may happen". With a time word, what
+    # follows has to fit too: "in Spring Boot" is a name, "in spring" is a date.
     time_expressions = []
     # Character spans of the accepted expressions, in order and not
     # overlapping. Only these leave the search text: removing the expression's
@@ -1128,7 +1139,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
             lead = _TIME_CONTEXT_LEAD.search(
                 query, max(previous_end, start - _TIME_CONTEXT_LOOKBACK), start
             )
-            if lead is not None:
+            if lead is not None and _TIME_CONTEXT_TRAIL.match(query, end):
                 # The context word is part of the expression, so it leaves
                 # the search text with the date.
                 start = lead.start()
