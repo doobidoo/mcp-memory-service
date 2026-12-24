@@ -337,6 +337,66 @@ Jane,30"""
         assert chunks[0].metadata["headers"] == ["name", "notes", "age"]
         assert "notes: first; second" in chunks[0].content
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content, has_header, headers, column_count, expected",
+        [
+            pytest.param(
+                "Quarterly sales report\n\nregion,product,amount\nNorth,Widget,1200\n",
+                None,
+                ["col_1"],
+                3,
+                "Row 1:\n  col_1: Quarterly sales report\n\n"
+                "Row 2:\n  col_1: region\n  col_2: product\n  col_3: amount\n\n"
+                "Row 3:\n  col_1: North\n  col_2: Widget\n  col_3: 1200",
+                id="title line",
+            ),
+            pytest.param(
+                "name,city\nJohn,New York,,late\nJane,Boston\n",
+                None,
+                ["name", "city"],
+                4,
+                "Row 1:\n  name: John\n  city: New York\n  col_3: \n  col_4: late\n\n"
+                "Row 2:\n  name: Jane\n  city: Boston",
+                id="row longer than the header",
+            ),
+            pytest.param(
+                "name\nJohn,25\n",
+                True,
+                ["name"],
+                2,
+                "Row 1:\n  name: John\n  col_2: 25",
+                id="explicit header",
+            ),
+            pytest.param(
+                "name,city\nJohn,New York,,\nJane,Boston, \n",
+                None,
+                ["name", "city"],
+                2,
+                "Row 1:\n  name: John\n  city: New York\n\n"
+                "Row 2:\n  name: Jane\n  city: Boston",
+                id="blank trailing cells",
+            ),
+        ],
+    )
+    async def test_extract_chunks_keeps_cells_beyond_the_first_row(
+        self, tmp_path, content, has_header, headers, column_count, expected
+    ):
+        """Cells beyond the width of the first row are kept under a numbered name."""
+        csv_file = tmp_path / "test.csv"
+        csv_file.write_text(content, encoding="utf-8")
+
+        loader = CSVLoader(chunk_size=1000, chunk_overlap=200)
+        chunks = [
+            chunk
+            async for chunk in loader.extract_chunks(csv_file, has_header=has_header)
+        ]
+
+        assert len(chunks) == 1
+        assert chunks[0].content.strip() == expected
+        assert chunks[0].metadata["headers"] == headers
+        assert chunks[0].metadata["column_count"] == column_count
+
 
 class TestCSVLoaderRegistry:
     """Test CSV loader registration."""
