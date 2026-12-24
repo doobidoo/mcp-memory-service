@@ -16,6 +16,8 @@
 Text document loader for plain text and Markdown files.
 """
 
+import codecs
+import io
 import logging
 import re
 import chardet
@@ -28,6 +30,27 @@ from .chunker import TextChunker, ChunkingStrategy
 from ..compat import _sanitize_log_value
 
 logger = logging.getLogger(__name__)
+
+# The UTF-32-LE mark starts with the UTF-16-LE one.
+_UTF16_32_BOMS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_BE)
+
+
+def _is_mostly_utf8(raw_data: bytes) -> bool:
+    """Whether the data is UTF-8, allowing for a few damaged bytes.
+
+    One stray byte must not hand a UTF-8 file to charset detection, which would
+    then misread every other accented character in it.
+    """
+    if raw_data.startswith(_UTF16_32_BOMS):
+        return False
+    try:
+        raw_data.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        text = raw_data.decode("utf-8", errors="replace")
+    invalid = text.count("\ufffd")
+    non_ascii = len(text) - len(text.encode("ascii", errors="ignore"))
+    return non_ascii - invalid >= invalid
 
 
 class TextLoader(DocumentLoader):
@@ -143,14 +166,24 @@ class TextLoader(DocumentLoader):
             Tuple of (content, encoding_used)
         """
         def _read_sync():
+            with open(file_path, "rb") as file:
+                raw_data = file.read()
+
+            def _decode(file_encoding: str, errors: str = "strict") -> str:
+                # A text wrapper translates newlines like open() in text mode
+                return io.TextIOWrapper(
+                    io.BytesIO(raw_data), encoding=file_encoding, errors=errors
+                ).read()
+
             # Auto-detect encoding if not specified
             if encoding is None:
                 # For markdown files, default to UTF-8 as it's the standard
-                if file_path.suffix.lower() in ['.md', '.markdown']:
+                if (
+                    file_path.suffix.lower() in [".md", ".markdown"]
+                    and _is_mostly_utf8(raw_data)
+                ):
                     file_encoding = 'utf-8'
                 else:
-                    with open(file_path, 'rb') as file:
-                        raw_data = file.read()
                     detected = chardet.detect(raw_data)
                     file_encoding = detected['encoding'] or 'utf-8'
             else:
@@ -158,14 +191,10 @@ class TextLoader(DocumentLoader):
             
             # Read with detected/specified encoding
             try:
-                with open(file_path, 'r', encoding=file_encoding) as file:
-                    content = file.read()
-                return content, file_encoding
+                return _decode(file_encoding), file_encoding
             except UnicodeDecodeError:
                 # Fallback to UTF-8 with error handling
-                with open(file_path, 'r', encoding='utf-8', errors='replace') as file:
-                    content = file.read()
-                return content, 'utf-8'
+                return _decode("utf-8", errors="replace"), "utf-8"
         
         # Run file reading in thread pool
         loop = asyncio.get_event_loop()
