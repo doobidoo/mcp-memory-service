@@ -68,8 +68,34 @@ def test_dependency_check_accepts_a_base_install(monkeypatch):
     module = _load(ROOT / "scripts" / "service" / "service_utils.py", "service_utils")
     for optional in ("chromadb", "sentence_transformers"):
         monkeypatch.setitem(sys.modules, optional, None)
+    monkeypatch.setattr(module.shutil, "which", lambda *a, **k: "openssl")
     ok, message = module.check_dependencies()
     assert ok, message
+
+
+def test_install_needs_openssl_or_a_certificate(tmp_path, monkeypatch):
+    """Without either, the installed service would exit at every start."""
+    _fake_home(tmp_path, monkeypatch)
+    module = _load(ROOT / "scripts" / "service" / "service_utils.py", "service_utils")
+    for name in module.TLS_FILE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(module.shutil, "which", lambda *a, **k: None)
+    ok, message = module.check_dependencies()
+    assert not ok
+    assert "openssl" in message
+
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    cert.touch()
+    monkeypatch.setenv("MCP_SSL_CERT_FILE", str(cert))
+    assert "both" in module.check_dependencies()[1]
+    monkeypatch.setenv("MCP_SSL_KEY_FILE", str(key))
+    assert "key.pem" in module.check_dependencies()[1]
+    key.touch()
+    ok, message = module.check_dependencies()
+    assert ok, message
+    env = module.get_service_environment()
+    assert env["MCP_SSL_CERT_FILE"] == str(cert.resolve())
+    assert env["MCP_SSL_KEY_FILE"] == str(key.resolve())
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs pwd and grp")
