@@ -1041,6 +1041,20 @@ def get_named_period_range(period_name: str) -> Tuple[Optional[float], Optional[
     # If no match found
     return None, None
 
+# A bare month or season name is only a date when something around it says so.
+_MONTH_OR_SEASON_NAMES = frozenset(
+    "january february march april may june july august september october "
+    "november december spring summer winter fall autumn".split()
+)
+# Words that, right before a month or season name, make it a time reference:
+# "in spring", "last march", "since january".
+_TIME_CONTEXT_LEAD = re.compile(
+    r"\b(?:in|during|since|until|till|before|after|by|from|last|this)\s+$",
+    re.IGNORECASE,
+)
+_TIME_CONTEXT_LOOKBACK = 32  # characters searched before a match for a context word
+
+
 # Helper function to detect time expressions in a general query
 def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Optional[float]]]:
     """
@@ -1097,12 +1111,31 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     if not matches:
         return query, (None, None)
     
-    # Extract the time expressions
+    # Extract the time expressions. A bare month or season name ("spring",
+    # "march") is a date only with a time word right before it ("in spring",
+    # "last march") or when it is the whole query. Anywhere else it is search
+    # text: "Spring Boot config", "what may happen".
     time_expressions = []
+    previous_end = 0
     for match in matches:
-        span = match.span()
-        expression = query[span[0]:span[1]]
+        start, end = match.span()
+        expression = query[start:end]
+        if expression.lower() in _MONTH_OR_SEASON_NAMES:
+            lead = _TIME_CONTEXT_LEAD.search(
+                query, max(previous_end, start - _TIME_CONTEXT_LOOKBACK), start
+            )
+            if lead is not None:
+                # The context word is part of the expression, so it leaves
+                # the search text with the date.
+                expression = query[lead.start():end]
+            elif re.search(r"\w", query[:start] + query[end:]):
+                previous_end = end
+                continue
         time_expressions.append(expression)
+        previous_end = end
+
+    if not time_expressions:
+        return query, (None, None)
     
     # Parse time expressions to get timestamps
     full_time_expression = ' '.join(time_expressions)

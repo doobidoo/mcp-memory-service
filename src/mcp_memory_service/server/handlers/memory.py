@@ -2187,7 +2187,7 @@ async def handle_recall_memory(server, arguments: dict) -> List[types.TextConten
     - "last Monday"
     - "from January to March"
     """
-    from ...utils.time_parser import extract_time_expression, parse_time_expression
+    from ...utils.time_parser import extract_time_expression
 
     query = arguments.get("query", "")
     n_results = arguments.get("n_results", 5)
@@ -2216,11 +2216,10 @@ async def handle_recall_memory(server, arguments: dict) -> List[types.TextConten
             end_dt = datetime.fromtimestamp(end_timestamp)
             logger.info("End timestamp: %s (%s)", end_timestamp, end_dt.strftime('%Y-%m-%d %H:%M:%S'))
 
-        if start_timestamp is None and end_timestamp is None:
-            # No time expression found, try direct parsing
-            logger.info("No time expression found in query, trying direct parsing")
-            start_timestamp, end_timestamp = parse_time_expression(query)
-            logger.info("Direct parse result: %s to %s", start_timestamp, end_timestamp)
+        # No fallback re-parse of the raw query: extract_time_expression already
+        # matched every time expression with word boundaries, while
+        # parse_time_expression has none, so re-parsing "Spring Boot config" or
+        # "fallback config" turned "spring" / "fall" into a season filter.
 
         # Format human-readable time range for response
         time_range_str = ""

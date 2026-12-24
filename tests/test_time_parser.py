@@ -1068,10 +1068,10 @@ class TestTimeParser:
         two_weeks = parse_time_expression("last 2 weeks")
         assert datetime.fromtimestamp(two_weeks[0]) == datetime(2026, 10, 26)  # noqa: DTZ006
 
-        # "recent" alone is 7 days, "summer" alone the season.
+        # "recent" alone is 7 days, "during summer" the season.
         for query, search_text in (
             ("recent auth notes from the last 2 weeks", "auth notes from the"),
-            ("summer project progress in the last 2 weeks", "project progress in the"),
+            ("project progress during summer in the last 2 weeks", "project progress in the"),
         ):
             cleaned, window = extract_time_expression(query)
             assert window == two_weeks, query
@@ -1161,6 +1161,60 @@ class TestTimeParser:
         # Should default to last 7 days
         days_diff = (end_ts - start_ts) / (24 * 3600)
         assert 6 <= days_diff <= 8  # Allow for some time variance
+
+
+class TestBareSeasonAndMonthContext:
+    """A bare season or month name is a date filter only with time context."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "Spring Boot config",
+            "fallback config",
+            "March of the Penguins notes",
+            "what may happen next",
+            "notes on fall protection",
+        ],
+    )
+    def test_without_context_it_is_search_text(self, query):
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("notes in spring", "notes", "spring"),
+            ("Notes DURING summer", "Notes", "summer"),
+            ("notes since march", "notes", "march"),
+            ("notes last march", "notes", "march"),
+            ("Notes Last March", "Notes", "march"),
+            ("notes until june", "notes", "june"),
+            ("notes this march", "notes", "march"),
+            ("Spring Boot config in spring", "Spring Boot config", "spring"),
+        ],
+    )
+    def test_time_context_keeps_the_filter(self, query, cleaned, period):
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query", ["january", "January", "spring", "Autumn", "  march  "]
+    )
+    def test_a_query_that_is_only_the_word_still_filters(self, query):
+        cleaned, window = extract_time_expression(query)
+        assert cleaned == ""
+        assert window[0] is not None and window[1] is not None
+        assert window == parse_time_expression(query)
+
+    def test_explicit_dates_need_no_context(self):
+        cleaned, window = extract_time_expression("notes march 2024")
+        assert cleaned == "notes"
+        assert window == parse_time_expression("march 2024")
+
+        cleaned, window = extract_time_expression("notes from january to march")
+        assert cleaned == "notes"
+        assert window == parse_time_expression("from january to march")
 
 
 if __name__ == "__main__":
