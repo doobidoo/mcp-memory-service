@@ -4,12 +4,19 @@ Enhanced document parsing with optional semtools integration for superior qualit
 
 ## Supported Formats
 
-| Format | Native Parser | With Semtools | Quality |
-|--------|--------------|---------------|---------|
+| Format | Native Parser | With Semtools | Notes |
+|--------|--------------|---------------|-------|
 | PDF | PyPDF2/pdfplumber | LlamaParse | Excellent (OCR, tables) |
 | DOCX | Not supported | LlamaParse | Excellent |
 | PPTX | Not supported | LlamaParse | Excellent |
 | TXT/MD | Built-in | N/A | Perfect |
+| CSV | Built-in (v8.11.0+) | N/A | Rows with labeled fields |
+| JSON | Built-in (v8.11.0+) | N/A | Nested keys flattened into paths such as `team.name` |
+
+For a single file, run `memory ingest-document data.csv` or `memory ingest-document data.json`.
+
+In directory mode, the MCP tool `memory_ingest` includes JSON by default.
+To include CSV as well, set `file_extensions` to `["pdf", "txt", "md", "json", "csv"]`.
 
 ## Semtools Integration (Optional)
 
