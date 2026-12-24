@@ -122,6 +122,8 @@ class CSVLoader(DocumentLoader):
 
             # Prepare headers
             headers = detected_header if detected_header else [f"col_{i+1}" for i in range(len(rows[0]))]
+            # Rows can be longer than the first one, for example below a title line
+            column_count = max(len(headers), max(map(self._used_width, rows)))
 
             # Convert rows to text chunks
             text_content = self._rows_to_text(
@@ -136,7 +138,7 @@ class CSVLoader(DocumentLoader):
                 'delimiter': detected_delimiter,
                 'quotechar': quotechar,
                 'has_header': bool(detected_header),
-                'column_count': len(headers),
+                'column_count': column_count,
                 'row_count': len(rows),
                 'headers': headers,
                 'max_rows_per_chunk': max_rows_per_chunk,
@@ -489,6 +491,14 @@ class CSVLoader(DocumentLoader):
         except ValueError:
             return False
 
+    @staticmethod
+    def _used_width(row: List[str]) -> int:
+        """Return the number of cells up to the last one that is not blank."""
+        width = len(row)
+        while width and not row[width - 1].strip():
+            width -= 1
+        return width
+
     def _rows_to_text(
         self,
         rows: List[List[str]],
@@ -525,14 +535,17 @@ class CSVLoader(DocumentLoader):
                 else:
                     text_parts.append("Row:\n")
 
-                # Ensure row has same number of columns as headers
+                # Ensure row has at least as many columns as headers
                 while len(row) < len(headers):
                     row.append("")
-                row = row[:len(headers)]  # Truncate if too many columns
 
                 # Format each column
-                for col_idx, (header, value) in enumerate(zip(headers, row)):
+                for header, value in zip(headers, row):
                     text_parts.append(f"  {header}: {value}\n")
+
+                # Keep the cells beyond the headers under a numbered name
+                for col_idx in range(len(headers), self._used_width(row)):
+                    text_parts.append(f"  col_{col_idx+1}: {row[col_idx]}\n")
 
                 text_parts.append("\n")  # Blank line between rows
 
