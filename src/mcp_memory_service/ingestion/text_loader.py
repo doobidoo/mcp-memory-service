@@ -109,6 +109,8 @@ class TextLoader(DocumentLoader):
         try:
             # Read file content
             content, detected_encoding = await self._read_file_content(file_path, encoding)
+            # Drop the UTF-8 encoding signature before inspecting the content.
+            content = content.removeprefix("\ufeff")
             
             # Determine file type
             is_markdown = file_path.suffix.lower() in ['.md', '.markdown']

@@ -19,9 +19,7 @@ from ..._version import __version__
 from ...compat import _sanitize_log_value
 from ...utils.agent_context import (
     reset_current_agent_id,
-    reset_current_agent_read_filter,
     set_current_agent_id,
-    set_current_agent_read_filter,
 )
 from ...utils.tool_rate_limit import resolve_caller_identity
 from ..oauth.middleware import require_read_access, get_current_user, AuthenticationResult
@@ -249,7 +247,6 @@ async def _invoke_tool(
     header_agent_id = http_request.headers.get("X-Agent-ID")
     agent_id = header_agent_id.strip() if header_agent_id else None
     agent_context_token = set_current_agent_id(agent_id)
-    read_filter_token = set_current_agent_read_filter(agent_id)
 
     # This path bypasses the SDK wrapper, so a tool exception would surface
     # as JSON-RPC -32603 (a request error) instead of the tool result with
@@ -271,7 +268,6 @@ async def _invoke_tool(
         )
         return JSONResponse(content=response.model_dump(exclude_none=True))
     finally:
-        reset_current_agent_read_filter(read_filter_token)
         reset_current_agent_id(agent_context_token)
 
     response = MCPResponse(

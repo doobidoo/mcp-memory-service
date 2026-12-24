@@ -71,7 +71,15 @@ _DESCRIPTIONS = {
         "recommend with time_horizon for consolidation. For conflicts and stale "
         "records use memory_quality action=maintain."
     ),
-    "memory_health": "Check database health or get cache statistics (stats).",
+    "memory_health": (
+        "Check whether the memory database works, or inspect server caches. Use "
+        "it when storing or searching fails or feels slow. action=health "
+        "(default) tests the storage backend and returns healthy or unhealthy "
+        "with backend statistics and query timings. If storage cannot start it "
+        "reports unhealthy instead of failing. action=stats returns cache hit "
+        "rates and initialization times. To rate or audit memories use "
+        "memory_quality."
+    ),
     "memory_search": (
         "Find individual memories by query, time window or exact content_hash. "
         "Use memory_list for pages. Supply content_hash without query."
@@ -86,14 +94,27 @@ _DESCRIPTIONS = {
         "Preview bulk deletions with dry_run=true before deleting."
     ),
     "memory_list": (
-        "Browse by page and page_size, optionally filtered by tags, type or "
-        "stale_days. For text, a time window or a hash use memory_search."
+        "Browse stored memories by page and page_size, newest first, optionally "
+        "filtered by tags, type or stale_days. Use it to review what exists "
+        "without a search term. For text, a time window or a hash use "
+        "memory_search."
     ),
     "memory_update": (
-        "Update metadata by content_hash. To change content, set versioned=true "
-        "and provide updates.content."
+        "Change tags, type or metadata of one memory by content_hash; its content "
+        "stays as it is. New tags replace the old list, metadata is merged. To "
+        "change content, set versioned=true and provide updates.content, which "
+        "saves a new version and marks the old one superseded. For a new note "
+        "use memory_store."
     ),
-    "memory_ingest": "Import chunks from a local file_path or directory_path.",
+    "memory_ingest": (
+        "Split a local file (file_path) or folder (directory_path, not both) into "
+        "chunks and save each chunk as its own memory. Source files stay "
+        "unchanged. A chunk that cannot be stored, such as an exact duplicate, is "
+        "reported and skipped; the rest are kept. Returns processed and stored "
+        "chunk counts plus the first errors. For text already in hand use "
+        "memory_store; for lessons from session transcripts use memory_session "
+        "action=harvest."
+    ),
 }
 
 

@@ -5,14 +5,17 @@ Coordinates between local SLM, Groq, Gemini, and implicit signals.
 
 import asyncio
 import logging
-from typing import List, Optional
+from typing import List, Optional, TYPE_CHECKING
 import httpx
 import re
 from .config import QualityConfig
-from .onnx_ranker import get_onnx_ranker_model, ONNXRankerModel
 from .implicit_signals import ImplicitSignalsEvaluator
+from .ranker_loader import get_onnx_ranker_model
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+
+if TYPE_CHECKING:
+    from .onnx_ranker import ONNXRankerModel
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +85,7 @@ def _parse_score_response(response_text: str) -> float:
     return score
 
 
-def _ranker_lacks_its_query(ranker: ONNXRankerModel, query: str) -> bool:
+def _ranker_lacks_its_query(ranker: "ONNXRankerModel", query: str) -> bool:
     """True when ``ranker`` scores query relevance and there is no query to score.
 
     A cross-encoder (ms-marco-MiniLM-L-6-v2, the default local model) rates how
@@ -120,7 +123,7 @@ class QualityEvaluator:
         self.config.validate()
 
         # Initialize tier components
-        self._onnx_ranker: Optional[ONNXRankerModel] = None
+        self._onnx_ranker: Optional["ONNXRankerModel"] = None
         self._onnx_models: dict = {}  # For fallback mode (multiple models)
         self._implicit_evaluator = ImplicitSignalsEvaluator()
         self._groq_bridge = None

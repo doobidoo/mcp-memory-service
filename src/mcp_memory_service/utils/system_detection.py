@@ -21,6 +21,7 @@ import os
 import sys
 import platform
 import logging
+import shutil
 import subprocess
 from typing import Dict, Any
 import json
@@ -85,7 +86,7 @@ class SystemInfo:
                 return round(memory_bytes / (1024**3), 2)  # Convert to GB
                 
             elif self.os_name == "windows":
-                import ctypes
+                import ctypes  # inline import: Windows only
                 kernel32 = ctypes.windll.kernel32
                 c_ulonglong = ctypes.c_ulonglong
                 class MEMORYSTATUSEX(ctypes.Structure):
@@ -118,10 +119,9 @@ class SystemInfo:
         if self._check_cuda_available():
             return AcceleratorType.CUDA
             
-        # Check for Apple MPS (Metal Performance Shaders)
+        # Every Apple Silicon Mac has Metal, so MPS needs no probe
         if self.os_name == "darwin" and self.architecture == Architecture.ARM64:
-            if self._check_mps_available():
-                return AcceleratorType.MPS
+            return AcceleratorType.MPS
                 
         # Check for ROCm on Linux
         if self.os_name == "linux" and self._check_rocm_available():
@@ -135,42 +135,17 @@ class SystemInfo:
         return AcceleratorType.CPU
         
     def _check_cuda_available(self) -> bool:
-        """Check if CUDA is available."""
-        try:
-            # Try to import torch and check for CUDA
-            import torch
-            # Check if torch is properly installed with CUDA support
-            if hasattr(torch, 'cuda'):
-                return torch.cuda.is_available()
-            else:
-                logger.warning("PyTorch installed but appears broken (no cuda attribute)")
-                return False
-        except (ImportError, AttributeError, OSError) as e:
-            logger.debug("CUDA check failed: %s", _sanitize_log_value(e))
-            # If torch is not installed or broken, try to check for CUDA using environment
-            return 'CUDA_HOME' in os.environ or 'CUDA_PATH' in os.environ
-            
-    def _check_mps_available(self) -> bool:
-        """Check if Apple MPS is available."""
-        try:
-            import torch
-            if hasattr(torch, 'backends') and hasattr(torch.backends, 'mps'):
-                return torch.backends.mps.is_available()
-            else:
-                logger.warning("PyTorch installed but appears broken (no backends attribute)")
-                return False
-        except (ImportError, AttributeError, OSError) as e:
-            logger.debug("MPS check failed: %s", _sanitize_log_value(e))
-            # Check for Metal support using system profiler
-            try:
-                output = subprocess.check_output(
-                    ['system_profiler', 'SPDisplaysDataType'], 
-                    stderr=subprocess.DEVNULL
-                ).decode('utf-8')
-                return 'Metal' in output
-            except (subprocess.SubprocessError, FileNotFoundError):
-                return False
-                
+        """Check for an NVIDIA GPU without importing torch, which takes seconds.
+
+        This describes the hardware. Whether torch can use it is a separate
+        question that get_torch_device() asks torch itself (#2242).
+        """
+        return (
+            'CUDA_HOME' in os.environ
+            or 'CUDA_PATH' in os.environ
+            or shutil.which('nvidia-smi') is not None
+        )
+
     def _check_rocm_available(self) -> bool:
         """Check if AMD ROCm is available."""
         try:
@@ -195,7 +170,7 @@ class SystemInfo:
         """Check if DirectML is available on Windows."""
         try:
             # Check if DirectML package is installed
-            import pkg_resources
+            import pkg_resources  # inline import: optional
             pkg_resources.get_distribution('torch-directml')
             return True
         except ImportError:
@@ -222,22 +197,8 @@ class SystemInfo:
             
     def get_optimal_batch_size(self) -> int:
         """Determine optimal batch size based on hardware."""
-        # Start with a base batch size
-        if self.accelerator == AcceleratorType.CUDA:
-            # Scale based on available GPU memory (rough estimate)
-            try:
-                import torch
-                gpu_memory = torch.cuda.get_device_properties(0).total_memory / (1024**3)  # GB
-                if gpu_memory > 10:
-                    return 32
-                elif gpu_memory > 6:
-                    return 16
-                else:
-                    return 8
-            except Exception:
-                return 8  # Default for CUDA
-        elif self.accelerator == AcceleratorType.MPS:
-            return 8  # Conservative for Apple Silicon
+        if self.accelerator in (AcceleratorType.CUDA, AcceleratorType.MPS):
+            return 8  # Conservative: asking for the GPU's memory would import torch (#2242)
         elif self.memory_gb > 16:
             return 8  # Larger batch for systems with more RAM
         elif self.memory_gb > 8:
@@ -296,80 +257,14 @@ def get_system_info() -> SystemInfo:
 
 
 def get_torch_device() -> str:
-    """Get the optimal PyTorch device based on system capabilities."""
-    system_info = get_system_info()
-    
+    """Get the best device the installed PyTorch can use."""
     try:
-        import torch
-        
-        if system_info.accelerator == AcceleratorType.CUDA and torch.cuda.is_available():
-            return "cuda"
-        elif (system_info.accelerator == AcceleratorType.MPS and 
-              hasattr(torch.backends, 'mps') and 
-              torch.backends.mps.is_available()):
-            return "mps"
-        else:
-            return "cpu"
-    except (ImportError, OSError):
-        return "cpu"
+        import torch  # inline import: takes seconds (#2242)
 
-
-def get_optimal_embedding_settings() -> Dict[str, Any]:
-    """Get optimal settings for embedding operations."""
-    system_info = get_system_info()
-    
-    return {
-        "model_name": system_info.get_optimal_model(),
-        "batch_size": system_info.get_optimal_batch_size(),
-        "device": get_torch_device(),
-        "threads": system_info.get_optimal_thread_count()
-    }
-
-
-def print_system_diagnostics(client_type: str = 'lm_studio'):
-    """Print detailed system diagnostics for troubleshooting, conditionally based on client."""
-    # Only print for LM Studio to avoid JSON parsing errors in Claude Desktop
-    if client_type != 'lm_studio':
-        return
-        
-    system_info = get_system_info()
-    
-    print("\n=== System Diagnostics ===")
-    print(f"OS: {system_info.os_name} {system_info.os_version}")
-    print(f"Architecture: {system_info.architecture}")
-    print(f"Python: {system_info.python_version}")
-    print(f"CPU Cores: {system_info.cpu_count}")
-    print(f"Memory: {system_info.memory_gb:.2f} GB")
-    print(f"Accelerator: {system_info.accelerator}")
-    
-    if system_info.is_rosetta:
-        print("⚠️ Running under Rosetta 2 translation")
-        
-    print("\n=== Optimal Settings ===")
-    print(f"Embedding Model: {system_info.get_optimal_model()}")
-    print(f"Batch Size: {system_info.get_optimal_batch_size()}")
-    print(f"Thread Count: {system_info.get_optimal_thread_count()}")
-    print(f"PyTorch Device: {get_torch_device()}")
-    
-    # Additional PyTorch diagnostics if available
-    try:
-        import torch
-        print("\n=== PyTorch Diagnostics ===")
-        print(f"PyTorch Version: {torch.__version__}")
-        print(f"CUDA Available: {torch.cuda.is_available()}")
-        
         if torch.cuda.is_available():
-            print(f"CUDA Version: {torch.version.cuda}")
-            print(f"GPU Device: {torch.cuda.get_device_name(0)}")
-            print(f"GPU Memory: {torch.cuda.get_device_properties(0).total_memory / (1024**3):.2f} GB")
-            
-        if hasattr(torch.backends, 'mps'):
-            print(f"MPS Available: {torch.backends.mps.is_available()}")
-            
-    except (ImportError, OSError):
-        print("\nPyTorch not installed, skipping PyTorch diagnostics")
-        
-    print("\n=== Environment Variables ===")
-    for var in ['CUDA_HOME', 'CUDA_PATH', 'ROCM_HOME', 'PYTORCH_ENABLE_MPS_FALLBACK']:
-        if var in os.environ:
-            print(f"{var}: {os.environ[var]}")
+            return "cuda"
+        if torch.backends.mps.is_available():
+            return "mps"
+    except (ImportError, AttributeError, OSError) as e:
+        logger.debug("PyTorch device check failed: %s", _sanitize_log_value(e))
+    return "cpu"

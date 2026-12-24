@@ -72,6 +72,18 @@ Returns: Search results matching the query
 
 Example: `memory://search/python%20programming` searches for memories about Python programming.
 
+#### Reading one store
+
+Without a selector these resources need the global `read` scope. On SQLite, `stats`, `tags` and `tag` then cover every store, while `recent` and `search` read only the `default` store. Append `?store=<name>` to read a single store. A credential with `read:<name>` may then use them too:
+
+```
+memory://tags?store=work
+memory://recent/10?store=work
+memory://search/python%20programming?store=work
+```
+
+The response names the store. `memory://stats?store=<name>` returns the memory count of that store only. `?store=all` is the same as no selector. The onboarding guide and bootstrap profiles take no store.
+
 ### Resource Templates
 
 The service provides templates for dynamic resource access:
@@ -79,19 +91,29 @@ The service provides templates for dynamic resource access:
 ```json
 [
   {
-    "uriTemplate": "memory://recent/{n}",
+    "uriTemplate": "memory://recent/{n}{?store}",
     "name": "Recent Memories",
-    "description": "Get N most recent memories"
+    "description": "Get N most recent memories, optionally from one store"
   },
   {
-    "uriTemplate": "memory://tag/{tag}",
+    "uriTemplate": "memory://tag/{tag}{?store}",
     "name": "Memories by Tag",
-    "description": "Get all memories with a specific tag"
+    "description": "Get all memories with a tag, optionally from one store"
   },
   {
-    "uriTemplate": "memory://search/{query}",
+    "uriTemplate": "memory://search/{query}{?store}",
     "name": "Search Memories",
-    "description": "Search memories by query"
+    "description": "Search memories by query, optionally in one store"
+  },
+  {
+    "uriTemplate": "memory://tags{?store}",
+    "name": "Available Tags",
+    "description": "List all tags, optionally of one store"
+  },
+  {
+    "uriTemplate": "memory://stats{?store}",
+    "name": "Memory Statistics",
+    "description": "Database statistics, or the memory count of one store"
   }
 ]
 ```

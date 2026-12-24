@@ -13,7 +13,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 from ...models.ontology import is_symmetric_relationship
-from ...utils.agent_context import get_current_agent_read_filter
 from ...utils.time_parser import parse_as_of
 
 if TYPE_CHECKING:
@@ -75,7 +74,7 @@ async def _build_scope(
         storage=storage,
         graph=graph,
         store=store,
-        agent_id=arguments.get("agent_id") or get_current_agent_read_filter(),
+        agent_id=arguments.get("agent_id") or None,
         as_of=parse_as_of(as_of) if as_of is not None else None,
         include_superseded=bool(arguments.get("include_superseded", False)),
     ), None

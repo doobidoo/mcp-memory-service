@@ -31,6 +31,8 @@ Follow PEP 8 with four-space indentation, 88-character lines, and double
 quotes. The tree is not Black- or Ruff-clean, so do not run a formatter over
 files you touch; keep the diff to your change. Use `snake_case` for functions/modules and `PascalCase` for classes.
 Add type hints to function signatures and Google-style docstrings to public APIs.
+Test functions, fixtures and test helpers are exempt from the type hints: the
+suite is written without them.
 Follow neighboring code and use specific exceptions.
 
 ## Testing Guidelines

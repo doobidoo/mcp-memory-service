@@ -158,6 +158,28 @@ class CSVLoader(DocumentLoader):
             logger.error("Error extracting from CSV file %s: %s - %s", _sanitize_log_value(file_path), _sanitize_log_value(type(e).__name__), _sanitize_log_value(e))
             raise ValueError(f"Failed to extract CSV content: {str(e)}") from e
 
+    @staticmethod
+    def _detect_encoding(file_path: Path) -> str:
+        """Return the first encoding that decodes the whole file.
+
+        Args:
+            file_path: Path to the CSV file
+
+        Returns:
+            Name of the encoding to read the file with
+        """
+        # UTF-32 goes before UTF-16, whose byte order mark is a prefix of its own.
+        for candidate in ("utf-8", "utf-32", "utf-16", "cp1252"):
+            try:
+                with open(file_path, "r", encoding=candidate) as f:
+                    f.read()
+                return candidate
+            except UnicodeError:
+                # Before 3.13 a missing UTF-16/32 byte order mark is a plain
+                # UnicodeError, not a UnicodeDecodeError.
+                continue
+        return "latin-1"  # Maps every byte, so it cannot fail.
+
     async def _read_csv_file(
         self,
         file_path: Path,
@@ -180,32 +202,13 @@ class CSVLoader(DocumentLoader):
             Tuple of (rows, headers, detected_delimiter, detected_encoding)
         """
         def _read_sync():
-            # Auto-detect encoding
-            detected_encoding = encoding
-            if detected_encoding is None:
-                try:
-                    # Try UTF-8 first
-                    with open(file_path, 'r', encoding='utf-8') as f:
-                        f.read(1024)
-                    detected_encoding = 'utf-8'
-                except UnicodeDecodeError:
-                    # Fallback to other encodings
-                    encodings_to_try = ['utf-16', 'utf-32', 'latin-1', 'cp1252']
-                    for enc in encodings_to_try:
-                        try:
-                            with open(file_path, 'r', encoding=enc) as f:
-                                f.read(1024)
-                            detected_encoding = enc
-                            break
-                        except UnicodeDecodeError:
-                            continue
-                    else:
-                        # Last resort
-                        detected_encoding = 'utf-8'
+            detected_encoding = encoding or self._detect_encoding(file_path)
 
             # Read full file content
             with open(file_path, 'r', encoding=detected_encoding, errors='replace') as f:
                 content = f.read()
+            # Drop the UTF-8 encoding signature before delimiter detection.
+            content = content.removeprefix("\ufeff")
 
             # Auto-detect delimiter if not specified
             detected_delimiter = delimiter

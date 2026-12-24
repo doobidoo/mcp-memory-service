@@ -1165,3 +1165,44 @@ class TestTimeParser:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestWeekendExpressions:
+    """'weekend' must not be read as 'week' (Mon-Sun)."""
+
+    @staticmethod
+    def _days(result):
+        start, end = result
+        return datetime.fromtimestamp(start).date(), datetime.fromtimestamp(end).date()
+
+    @pytest.mark.parametrize(
+        "today, expected",
+        [
+            (date(2026, 12, 23), (date(2026, 12, 19), date(2026, 12, 20))),  # Wednesday
+            (date(2026, 12, 27), (date(2026, 12, 19), date(2026, 12, 20))),  # Sunday
+        ],
+    )
+    def test_last_weekend_is_previous_saturday_and_sunday(
+        self, monkeypatch, today, expected
+    ):
+        _freeze_clock(monkeypatch, today)
+        assert self._days(parse_time_expression("last weekend")) == expected
+
+    @pytest.mark.parametrize(
+        "today, expected",
+        [
+            (date(2026, 12, 23), (date(2026, 12, 26), date(2026, 12, 27))),  # Wednesday
+            (date(2026, 12, 27), (date(2026, 12, 26), date(2026, 12, 27))),  # Sunday
+        ],
+    )
+    def test_this_weekend_is_saturday_and_sunday_of_this_week(
+        self, monkeypatch, today, expected
+    ):
+        _freeze_clock(monkeypatch, today)
+        assert self._days(parse_time_expression("this weekend")) == expected
+
+    def test_extract_removes_weekend_from_search_text(self, monkeypatch):
+        _freeze_clock(monkeypatch, date(2026, 12, 23))
+        cleaned, result = extract_time_expression("notes from last weekend")
+        assert cleaned == "notes from"
+        assert self._days(result) == (date(2026, 12, 19), date(2026, 12, 20))
