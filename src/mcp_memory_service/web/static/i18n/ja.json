@@ -136,6 +136,7 @@
   "analytics.graphNodeHint": "ノードをクリックするとメモリ全体を表示します",
   "analytics.graphRingHint": "クリックで中央に表示、ダブルクリックで詳細を表示",
   "analytics.graphFocusHint": "クリックでフォーカス、ダブルクリックで詳細を表示",
+  "analytics.graphTypeInFocus": "フォーカス中のメモリはこのタイプです。非表示にするにはフォーカスを解除してください。",
   "analytics.graphSearchPlaceholder": "ノードへ移動...",
   "analytics.graphSearchLabel": "内容またはタグでグラフのノードを検索",
   "analytics.graphSearchResults": "一致するノード",

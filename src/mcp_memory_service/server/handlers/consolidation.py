@@ -27,6 +27,7 @@ from typing import Any, List, Optional
 from mcp import types
 from ...config import CONSOLIDATION_ENABLED
 from ...models.ontology import coerce_memory_type
+from ...models.origin import CONSOLIDATION, with_origin
 
 logger = logging.getLogger(__name__)
 
@@ -629,6 +630,7 @@ async def handle_memory_consolidate(server, arguments: dict) -> List[types.TextC
                 content_hash=new_hash,
                 tags=tags if isinstance(tags, list) else [],
                 memory_type=memory_type,
+                metadata=with_origin(None, CONSOLIDATION),
             )
 
             # Store merged content FIRST (safety: store before delete).

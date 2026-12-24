@@ -64,8 +64,14 @@ PATTERNS = {
     "relative_months": re.compile(r'(\d{1,4})\s+months?\s+ago'),
     "relative_years": re.compile(r'(\d{1,4})\s+years?\s+ago'),
     "last_n_periods": re.compile(r'last\s+(\d{1,4})\s+(days?|weeks?|months?|years?)'),
-    "last_period": re.compile(r'last\s+(day|week|month|year|summer|spring|winter|fall|autumn)'),
-    "this_period": re.compile(r'this\s+(day|week|month|year|summer|spring|winter|fall|autumn)'),
+    # "weekend" is tried before "week", and the trailing \b keeps "week" from
+    # matching the start of "weekend", "weekday" or "weekly".
+    "last_period": re.compile(
+        r'last\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b'
+    ),
+    "this_period": re.compile(
+        r'this\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b'
+    ),
     "month_name": re.compile(r'(january|february|march|april|may|june|july|august|september|october|november|december)'),
     # Use \S[^&]*? instead of .+? to prevent backtracking on whitespace-only strings
     # "date_range": re.compile(r'between\s+(\S[^&]{0,50}?)\s+and\s+(\S[^&]{0,50}?)(?=\s|$)'),
@@ -754,6 +760,11 @@ def get_last_period_range(period: str) -> Tuple[float, float]:
         last_sunday = last_monday + timedelta(days=6)
         start_dt = datetime.combine(last_monday, time.min)
         end_dt = datetime.combine(last_sunday, time.max)
+    elif period == "weekend":
+        # Last weekend = Saturday and Sunday of the previous calendar week
+        last_saturday = today - timedelta(days=today.weekday() + 2)
+        start_dt = datetime.combine(last_saturday, time.min)
+        end_dt = datetime.combine(last_saturday + timedelta(days=1), time.max)
     elif period == "month":
         # Last month = previous calendar month
         first_of_this_month = date(today.year, today.month, 1)
@@ -856,6 +867,11 @@ def get_this_period_range(period: str) -> Tuple[float, float]:
         sunday = monday + timedelta(days=6)
         start_dt = datetime.combine(monday, time.min)
         end_dt = datetime.combine(sunday, time.max)
+    elif period == "weekend":
+        # This weekend = Saturday and Sunday of the current calendar week
+        saturday = today + timedelta(days=5 - today.weekday())
+        start_dt = datetime.combine(saturday, time.min)
+        end_dt = datetime.combine(saturday + timedelta(days=1), time.max)
     elif period == "month":
         # This month = current calendar month
         first_of_month = date(today.year, today.month, 1)
@@ -1053,8 +1069,8 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         # "last 2 weeks": unmatched, a word such as "recent" or "summer"
         # elsewhere in the query set the window instead.
         r"\blast\s+\d{1,4}\s+(?:days?|weeks?|months?|years?)\b",
-        r'\blast\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
-        r'\bthis\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
+        r'\blast\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b',
+        r'\bthis\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b',
         # The span comes first, so "1 to 10 november 2025" is not cut
         # down to the end day and "1 to" is not left as search text.
         (

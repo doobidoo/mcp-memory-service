@@ -405,6 +405,7 @@
   "analytics.graphNodeHint": "Click node to view full memory",
   "analytics.graphRingHint": "Click to center; double-click for details",
   "analytics.graphFocusHint": "Click to focus; double-click for details",
+  "analytics.graphTypeInFocus": "The focused memory has this type. Clear the focus to hide it.",
   "analytics.graphSearchPlaceholder": "Jump to node...",
   "analytics.graphSearchLabel": "Search graph nodes by content or tag",
   "analytics.graphSearchResults": "Matching nodes",

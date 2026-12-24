@@ -200,32 +200,26 @@ async def memories_by_agent(storage):
 
 
 @pytest.mark.integration
-def test_agent_header_still_filters_text_search_and_list(make_client, memories_by_agent):
+@pytest.mark.parametrize("tool, arguments", [
+    ("memory_search", {"query": "author filter probe", "mode": "exact"}),
+    ("memory_list", {"page_size": 50}),
+])
+def test_agent_header_does_not_filter_reads(make_client, memories_by_agent, tool, arguments):
+    """X-Agent-ID attributes writes; only an explicit agent_id filters reads (#2346)."""
     client = make_client("read")
     headers = {"X-Agent-ID": "transport-agent"}
 
-    search = _call(client, "memory_search", {
-        "query": "author filter probe", "mode": "exact",
-    }, headers=headers)
-    search_text = "".join(
-        c.get("text", "") for c in search.json()["result"]["content"]
-    )
-    assert "author filter probe transport-agent" in search_text
-    assert "author filter probe other-agent" not in search_text
+    def read(**extra):
+        response = _call(client, tool, {**arguments, **extra}, headers=headers)
+        return "".join(c.get("text", "") for c in response.json()["result"]["content"])
 
-    listed = _call(client, "memory_list", {"page_size": 50}, headers=headers)
-    list_text = listed.json()["result"]["content"][0]["text"]
-    assert "author filter probe transport-agent" in list_text
-    assert "author filter probe other-agent" not in list_text
+    unfiltered = read()
+    assert "author filter probe transport-agent" in unfiltered
+    assert "author filter probe other-agent" in unfiltered
 
-    unfiltered = _call(client, "memory_search", {
-        "query": "author filter probe", "mode": "exact",
-    })
-    unfiltered_text = "".join(
-        c.get("text", "") for c in unfiltered.json()["result"]["content"]
-    )
-    assert "author filter probe transport-agent" in unfiltered_text
-    assert "author filter probe other-agent" in unfiltered_text
+    filtered = read(agent_id="other-agent")
+    assert "author filter probe other-agent" in filtered
+    assert "author filter probe transport-agent" not in filtered
 
 
 @pytest_asyncio.fixture
