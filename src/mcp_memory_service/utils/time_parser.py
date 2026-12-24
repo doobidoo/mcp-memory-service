@@ -1041,6 +1041,33 @@ def get_named_period_range(period_name: str) -> Tuple[Optional[float], Optional[
     # If no match found
     return None, None
 
+# A bare month or season name is only a date when something around it says so.
+_MONTH_OR_SEASON_NAMES = frozenset(
+    "january february march april may june july august september october "
+    "november december spring summer winter fall autumn".split()
+)
+# Words that, right before a month or season name, make it a time reference:
+# "in spring", "last march", "since january", "early march", "past spring".
+# An article may follow the word ("in the spring"); "mid" also takes a hyphen
+# ("mid-march"). "next" is left out on purpose: a bare month or season means
+# the most recent one, so "next march" would select last March.
+_TIME_CONTEXT_LEAD = re.compile(
+    r"\b(?:(?:in|during|since|until|till|before|after|by|from|last|this"
+    r"|of|early|late|past)\s+|mid(?:\s+|-))(?:the\s+)?$",
+    re.IGNORECASE,
+)
+_TIME_CONTEXT_LOOKBACK = 32  # characters searched before a match for a context word
+# What may follow a month or season name that has a context word: the end of the
+# query, punctuation that is not glued to the next word ("spring.io" and
+# "spring-boot" are names), or a whole word that carries the request on: "and",
+# "or", "about", "for", "with", "on", "we", "I" ("notes in march about docker",
+# "in march we chose sqlite"). Anything else makes it a name: "in Spring Boot".
+_TIME_CONTEXT_TRAIL = re.compile(
+    r"\s*(?:$|[^\w\s]+(?:\s|$)|(?:and|or|about|for|with|on|we|i)\b)",
+    re.IGNORECASE,
+)
+
+
 # Helper function to detect time expressions in a general query
 def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Optional[float]]]:
     """
@@ -1097,21 +1124,51 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     if not matches:
         return query, (None, None)
     
-    # Extract the time expressions
+    # Extract the time expressions. A bare month or season name ("spring",
+    # "march") is a date only with a time word right before it ("in spring",
+    # "last march") or when it is the whole query. Anywhere else it is search
+    # text: "Spring Boot config", "what may happen". With a time word, what
+    # follows has to fit too: "in Spring Boot" is a name, "in spring" is a date.
     time_expressions = []
+    # Character spans of the accepted expressions, in order and not
+    # overlapping. Only these leave the search text: removing the expression's
+    # text would also cut other copies of it ("in spring" ends "plugin spring").
+    spans = []
+    previous_end = 0
     for match in matches:
-        span = match.span()
-        expression = query[span[0]:span[1]]
+        start, end = match.span()
+        expression = query[start:end]
+        if expression.lower() in _MONTH_OR_SEASON_NAMES:
+            lead = _TIME_CONTEXT_LEAD.search(
+                query, max(previous_end, start - _TIME_CONTEXT_LOOKBACK), start
+            )
+            if lead is not None and _TIME_CONTEXT_TRAIL.match(query, end):
+                # The context word is part of the expression, so it leaves
+                # the search text with the date.
+                start = lead.start()
+                expression = query[start:end]
+            elif re.search(r"\w", query[:start] + query[end:]):
+                previous_end = end
+                continue
         time_expressions.append(expression)
+        spans.append((start, end))
+        previous_end = end
+
+    if not time_expressions:
+        return query, (None, None)
     
     # Parse time expressions to get timestamps
     full_time_expression = ' '.join(time_expressions)
     start_ts, end_ts = parse_time_expression(full_time_expression)
     
-    # Remove time expressions from the query
-    cleaned_query = query
-    for expr in time_expressions:
-        cleaned_query = cleaned_query.replace(expr, '')
+    # Remove only the accepted spans from the query, by position.
+    remaining = []
+    position = 0
+    for span_start, span_end in spans:
+        remaining.append(query[position:span_start])
+        position = span_end
+    remaining.append(query[position:])
+    cleaned_query = ''.join(remaining)
     
     # Clean up multiple spaces
     cleaned_query = re.sub(r'\s+', ' ', cleaned_query).strip()

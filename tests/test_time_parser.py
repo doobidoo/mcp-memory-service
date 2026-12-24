@@ -1068,10 +1068,10 @@ class TestTimeParser:
         two_weeks = parse_time_expression("last 2 weeks")
         assert datetime.fromtimestamp(two_weeks[0]) == datetime(2026, 10, 26)  # noqa: DTZ006
 
-        # "recent" alone is 7 days, "summer" alone the season.
+        # "recent" alone is 7 days, "during summer" the season.
         for query, search_text in (
             ("recent auth notes from the last 2 weeks", "auth notes from the"),
-            ("summer project progress in the last 2 weeks", "project progress in the"),
+            ("project progress in the last 2 weeks during summer", "project progress in the"),
         ):
             cleaned, window = extract_time_expression(query)
             assert window == two_weeks, query
@@ -1161,6 +1161,190 @@ class TestTimeParser:
         # Should default to last 7 days
         days_diff = (end_ts - start_ts) / (24 * 3600)
         assert 6 <= days_diff <= 8  # Allow for some time variance
+
+
+class TestBareSeasonAndMonthContext:
+    """A bare season or month name is a date filter only with time context."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "Spring Boot config",
+            "fallback config",
+            "March of the Penguins notes",
+            "what may happen next",
+            "notes on fall protection",
+            "notes next spring",
+            "next march",
+        ],
+    )
+    def test_without_context_it_is_search_text(self, query):
+        """No context word, or only next before it, leaves the query as search text."""
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("notes in spring", "notes", "spring"),
+            ("Notes DURING summer", "Notes", "summer"),
+            ("notes since march", "notes", "march"),
+            ("notes last march", "notes", "march"),
+            ("Notes Last March", "Notes", "march"),
+            ("notes until june", "notes", "june"),
+            ("notes this march", "notes", "march"),
+            ("Spring Boot config in spring", "Spring Boot config", "spring"),
+        ],
+    )
+    def test_time_context_keeps_the_filter(self, query, cleaned, period):
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            (
+                "plugin spring boot config in spring",
+                "plugin spring boot config",
+                "spring",
+            ),
+            ("login march notes in march", "login march notes", "march"),
+            ("notes in spring and plugin spring", "notes and plugin spring", "spring"),
+        ],
+    )
+    def test_only_the_matched_span_leaves_the_search_text(self, query, cleaned, period):
+        """The accepted "in spring" also ends "plugin spring": cut by position, not by text."""
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query", ["january", "January", "spring", "Autumn", "  march  "]
+    )
+    def test_a_query_that_is_only_the_word_still_filters(self, query):
+        cleaned, window = extract_time_expression(query)
+        assert cleaned == ""
+        assert window[0] is not None and window[1] is not None
+        assert window == parse_time_expression(query)
+
+    def test_explicit_dates_need_no_context(self):
+        cleaned, window = extract_time_expression("notes march 2024")
+        assert cleaned == "notes"
+        assert window == parse_time_expression("march 2024")
+
+        cleaned, window = extract_time_expression("notes from january to march")
+        assert cleaned == "notes"
+        assert window == parse_time_expression("from january to march")
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "changes in spring boot config",
+            "bug in Spring Boot",
+            "migrate from Spring Boot 2",
+            "changes in the spring boot docs",
+            "history of the spring boot project",
+            "docs in spring.io",
+            "config in spring-boot",
+            "notes in spring android build",
+            "config in spring order",
+            "the spring release notes",
+            "notes about the summer sale",
+        ],
+    )
+    def test_a_name_after_the_context_word_is_search_text(self, query):
+        """A context word before "Spring Boot" does not make it a date."""
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("notes in spring", "notes", "spring"),
+            ("notes in spring and auth", "notes and auth", "spring"),
+            ("notes in spring or auth", "notes or auth", "spring"),
+            ("notes in SPRING AND auth", "notes AND auth", "spring"),
+        ],
+    )
+    def test_end_of_query_and_or_after_the_word_is_a_date(self, query, cleaned, period):
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query, period",
+        [
+            ("what did we ship in march?", "march"),
+            ("notes in spring, auth", "spring"),
+            ("notes in spring.", "spring"),
+            ("notes (in spring)", "spring"),
+        ],
+    )
+    def test_punctuation_after_the_word_is_a_date(self, query, period):
+        cleaned, window = extract_time_expression(query)
+        assert window == parse_time_expression(period)
+        assert period not in cleaned.lower()
+        assert cleaned.startswith(("notes", "what did we ship"))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("notes in march about docker", "notes about docker", "march"),
+            ("in march we chose sqlite", "we chose sqlite", "march"),
+            ("notes in june for auth", "notes for auth", "june"),
+            ("notes during summer with docker", "notes with docker", "summer"),
+            ("notes in march on auth", "notes on auth", "march"),
+            ("since march I have used sqlite", "I have used sqlite", "march"),
+            ("notes in march i chose sqlite", "notes i chose sqlite", "march"),
+            ("Notes IN MARCH ABOUT docker", "Notes ABOUT docker", "march"),
+        ],
+    )
+    def test_a_word_that_carries_the_request_on_keeps_the_filter(
+        self, query, cleaned, period
+    ):
+        """about, for, with, on, we and I after the word continue the request."""
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "in Spring Boot",
+            "after fall detection",
+            "notes in Spring Boot about docker",
+            "from Spring Web docs",
+            "before fall onboarding",
+            "after fall injury report",
+        ],
+    )
+    def test_a_name_stays_search_text_when_nothing_continues_the_request(self, query):
+        """Only whole words continue the request: Web, onboarding and injury do not."""
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("what happened in the spring", "what happened", "spring"),
+            ("notes during the summer", "notes", "summer"),
+            ("notes end of march", "notes end", "march"),
+            ("notes early march", "notes", "march"),
+            ("notes mid march", "notes", "march"),
+            ("notes mid-march", "notes", "march"),
+            ("notes late march", "notes", "march"),
+            ("notes past spring", "notes", "spring"),
+            ("Notes EARLY March", "Notes", "march"),
+        ],
+    )
+    def test_article_and_period_words_keep_the_filter(self, query, cleaned, period):
+        """"in the spring", "end of march", "early march", "past spring" are dates."""
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
 
 
 if __name__ == "__main__":
