@@ -68,6 +68,8 @@ def test_dependency_check_accepts_a_base_install(monkeypatch):
     module = _load(ROOT / "scripts" / "service" / "service_utils.py", "service_utils")
     for optional in ("chromadb", "sentence_transformers"):
         monkeypatch.setitem(sys.modules, optional, None)
+    for name in module.TLS_FILE_VARS:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(module.shutil, "which", lambda *a, **k: "openssl")
     ok, message = module.check_dependencies()
     assert ok, message
