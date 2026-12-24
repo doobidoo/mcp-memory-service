@@ -41,7 +41,14 @@ async def _recall_call(query):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "query", ["Spring Boot config", "fallback config", "maybe config"]
+    "query",
+    [
+        "Spring Boot config",
+        "fallback config",
+        "maybe config",
+        "in Spring Boot",
+        "after fall detection",
+    ],
 )
 async def test_query_without_time_context_has_no_date_filter(query):
     call = await _recall_call(query)
@@ -57,6 +64,8 @@ async def test_query_without_time_context_has_no_date_filter(query):
         ("in spring", None, "spring"),
         ("last march", None, "march"),
         ("config in spring", "config", "spring"),
+        ("notes in march about docker", "notes about docker", "march"),
+        ("in march we chose sqlite", "we chose sqlite", "march"),
     ],
 )
 async def test_time_context_still_filters(query, semantic_query, period):

@@ -1047,21 +1047,24 @@ _MONTH_OR_SEASON_NAMES = frozenset(
     "november december spring summer winter fall autumn".split()
 )
 # Words that, right before a month or season name, make it a time reference:
-# "in spring", "last march", "since january", "early march", "next spring".
+# "in spring", "last march", "since january", "early march", "past spring".
 # An article may follow the word ("in the spring"); "mid" also takes a hyphen
-# ("mid-march").
+# ("mid-march"). "next" is left out on purpose: a bare month or season means
+# the most recent one, so "next march" would select last March.
 _TIME_CONTEXT_LEAD = re.compile(
     r"\b(?:(?:in|during|since|until|till|before|after|by|from|last|this"
-    r"|of|early|late|next|past)\s+|mid(?:\s+|-))(?:the\s+)?$",
+    r"|of|early|late|past)\s+|mid(?:\s+|-))(?:the\s+)?$",
     re.IGNORECASE,
 )
 _TIME_CONTEXT_LOOKBACK = 32  # characters searched before a match for a context word
 # What may follow a month or season name that has a context word: the end of the
 # query, punctuation that is not glued to the next word ("spring.io" and
-# "spring-boot" are names), or "and"/"or". Anything else makes it a name:
-# "in Spring Boot".
+# "spring-boot" are names), or a whole word that carries the request on: "and",
+# "or", "about", "for", "with", "on", "we", "I" ("notes in march about docker",
+# "in march we chose sqlite"). Anything else makes it a name: "in Spring Boot".
 _TIME_CONTEXT_TRAIL = re.compile(
-    r"\s*(?:$|[^\w\s]+(?:\s|$)|(?:and|or)\b)", re.IGNORECASE
+    r"\s*(?:$|[^\w\s]+(?:\s|$)|(?:and|or|about|for|with|on|we|i)\b)",
+    re.IGNORECASE,
 )
 
 

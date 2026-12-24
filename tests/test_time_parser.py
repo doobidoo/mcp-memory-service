@@ -1174,9 +1174,12 @@ class TestBareSeasonAndMonthContext:
             "March of the Penguins notes",
             "what may happen next",
             "notes on fall protection",
+            "notes next spring",
+            "next march",
         ],
     )
     def test_without_context_it_is_search_text(self, query):
+        """No context word, or only next before it, leaves the query as search text."""
         assert extract_time_expression(query) == (query, (None, None))
 
     @pytest.mark.parametrize(
@@ -1288,6 +1291,43 @@ class TestBareSeasonAndMonthContext:
     @pytest.mark.parametrize(
         "query, cleaned, period",
         [
+            ("notes in march about docker", "notes about docker", "march"),
+            ("in march we chose sqlite", "we chose sqlite", "march"),
+            ("notes in june for auth", "notes for auth", "june"),
+            ("notes during summer with docker", "notes with docker", "summer"),
+            ("notes in march on auth", "notes on auth", "march"),
+            ("since march I have used sqlite", "I have used sqlite", "march"),
+            ("notes in march i chose sqlite", "notes i chose sqlite", "march"),
+            ("Notes IN MARCH ABOUT docker", "Notes ABOUT docker", "march"),
+        ],
+    )
+    def test_a_word_that_carries_the_request_on_keeps_the_filter(
+        self, query, cleaned, period
+    ):
+        """about, for, with, on, we and I after the word continue the request."""
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "in Spring Boot",
+            "after fall detection",
+            "notes in Spring Boot about docker",
+            "from Spring Web docs",
+            "before fall onboarding",
+            "after fall injury report",
+        ],
+    )
+    def test_a_name_stays_search_text_when_nothing_continues_the_request(self, query):
+        """Only whole words continue the request: Web, onboarding and injury do not."""
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
             ("what happened in the spring", "what happened", "spring"),
             ("notes during the summer", "notes", "summer"),
             ("notes end of march", "notes end", "march"),
@@ -1295,13 +1335,12 @@ class TestBareSeasonAndMonthContext:
             ("notes mid march", "notes", "march"),
             ("notes mid-march", "notes", "march"),
             ("notes late march", "notes", "march"),
-            ("notes next spring", "notes", "spring"),
             ("notes past spring", "notes", "spring"),
             ("Notes EARLY March", "Notes", "march"),
         ],
     )
     def test_article_and_period_words_keep_the_filter(self, query, cleaned, period):
-        """"in the spring", "end of march", "early march", "next spring" are dates."""
+        """"in the spring", "end of march", "early march", "past spring" are dates."""
         assert extract_time_expression(query) == (
             cleaned,
             parse_time_expression(period),
