@@ -52,6 +52,9 @@ class SSEEvent:
     # concrete store name (e.g. "default") is delivered only to connections
     # subscribed to that store or to the firehose (no subscription).
     store: Optional[str] = None
+    # An id on the wire replaces the client's last event ID, so only events a
+    # client may resume from are resumable.
+    resumable: bool = False
 
     def __post_init__(self):
         """Set default values after initialization."""
@@ -141,6 +144,9 @@ class SSEManager:
         surfaced in the welcome event so clients can detect it and fall back
         to their own catch-up strategy.
 
+        The welcome carries the ID the stream starts from: the requested ID
+        after a resume, otherwise the newest buffered event ID.
+
         ``stores`` is the set of store partitions this connection subscribes
         to. ``None`` (the default) means the firehose — every store, matching
         the pre-subscription behaviour. A non-empty set limits delivery (and
@@ -175,7 +181,8 @@ class SSEManager:
         }
         if replay_meta is not None:
             welcome_data["replay"] = replay_meta
-        await queue.put(SSEEvent(event_type="connection_established", data=welcome_data))
+        welcome = self._create_welcome(welcome_data, replay_meta)
+        await queue.put(welcome)
 
         # Replay AFTER the welcome so the welcome stays the first event a
         # client sees (preserves the existing connection-established protocol).
@@ -190,6 +197,30 @@ class SSEManager:
             )
 
         return queue
+
+    def _create_welcome(
+        self,
+        welcome_data: Dict[str, Any],
+        replay_meta: Optional[Dict[str, Any]],
+    ) -> SSEEvent:
+        """Create a welcome carrying the position the stream starts from.
+
+        A resumed welcome echoes the requested ID. The newest one would skip
+        events still to be replayed, and none at all would erase the position:
+        a client's last event ID buffer starts empty on every new stream. With an
+        empty replay buffer the generated ID makes the next reconnect report
+        ``id_not_in_buffer``.
+        """
+        if replay_meta is not None and replay_meta["status"] == "resumed":
+            event_id = replay_meta["requested_last_event_id"]
+        else:
+            event_id = self._replay_buffer[-1].event_id if self._replay_buffer else None
+        return SSEEvent(
+            event_type="connection_established",
+            data=welcome_data,
+            event_id=event_id,
+            resumable=True,
+        )
 
     def _resolve_replay(
         self,
@@ -263,12 +294,10 @@ class SSEManager:
         #   client and would dominate the buffer during quiet periods (every
         #   SSE_HEARTBEAT_INTERVAL seconds; at 30s a 1000-slot buffer fills
         #   with heartbeats in ~8h of no real traffic).
-        if (
-            connection_filter is None
-            and event.event_type != "heartbeat"
-            and self._replay_buffer.maxlen
-        ):
-            self._replay_buffer.append(event)
+        if connection_filter is None and event.event_type != "heartbeat":
+            event.resumable = True
+            if self._replay_buffer.maxlen:
+                self._replay_buffer.append(event)
 
         if not self.connections:
             return
@@ -411,13 +440,14 @@ async def create_event_stream(request: Request):
                     
                     # Format the SSE event
                     event_data = {
-                        "id": event.event_id,
                         "event": event.event_type,
                         "data": json.dumps({
                             "timestamp": event.timestamp,
                             **event.data
                         }),
                     }
+                    if event.resumable:
+                        event_data["id"] = event.event_id
                     
                     if event.retry:
                         event_data["retry"] = event.retry
