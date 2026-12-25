@@ -26,11 +26,12 @@ from typing import Optional
 import click
 
 from ..config.documents import resolve_document_chunk_settings
-from ..ingestion import get_loader_for_file, is_supported_file, SUPPORTED_FORMATS
+from ..ingestion import get_loader_for_file, SUPPORTED_FORMATS
 from ..models.memory import Memory
 from ..models.ontology import coerce_memory_type
 from ..models.origin import DOCUMENT, with_origin
 from ..utils import _process_and_store_chunk, generate_content_hash
+from ..utils.directory_ingestion import DirectoryFileDiscovery
 
 logger = logging.getLogger(__name__)
 
@@ -251,25 +252,12 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                 click.echo(f"📊 Max files: {max_files}, Recursive: {recursive}")
             
             # Find all supported files
-            all_files = []
-            for ext in file_extensions:
-                ext_pattern = f"*.{ext.lstrip('.')}"
-                if recursive:
-                    files = list(directory_path.rglob(ext_pattern))
-                else:
-                    files = list(directory_path.glob(ext_pattern))
-                all_files.extend(files)
-            
-            # Remove duplicates and filter supported files
-            unique_files = []
-            seen = set()
-            for file_path in all_files:
-                if file_path not in seen and is_supported_file(file_path):
-                    unique_files.append(file_path)
-                    seen.add(file_path)
-            
-            # Limit number of files
-            files_to_process = unique_files[:max_files]
+            files_to_process = DirectoryFileDiscovery(
+                directory_path=directory_path,
+                file_extensions=file_extensions,
+                recursive=recursive,
+                max_files=max_files,
+            ).discover_files()
             
             if not files_to_process:
                 click.echo(f"❌ No supported files found in directory: {directory_path}")
