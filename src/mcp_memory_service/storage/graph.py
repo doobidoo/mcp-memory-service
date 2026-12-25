@@ -57,8 +57,11 @@ def normalize_entity_id(name: str) -> str:
     NFKD-decomposes the surface form, strips combining marks, then slugifies to
     ``[a-z0-9-]``. Scripts with no ASCII decomposition (CJK, Cyrillic, Greek,
     Arabic, ...) fall back to a stable ``e-<sha1[:8]>`` hash so every entity
-    still gets a usable id. Two distinct surface forms that slugify identically
-    are disambiguated by callers appending the same short hash suffix.
+    still gets a usable id. A name that only partly survives ("Проект 2") keeps
+    its ASCII part plus a hash suffix for the letters the slug lost, so it does
+    not share an id with "Задача 2" or "2". Two distinct surface forms that
+    slugify identically are disambiguated by callers appending the same short
+    hash suffix.
 
     This is the single source of truth shared by the graph layer and the
     explore/detail handlers — do not duplicate the logic elsewhere.
@@ -68,6 +71,10 @@ def normalize_entity_id(name: str) -> str:
     slug = re.sub(r'[^a-z0-9]+', '-', ascii_ish.lower().strip()).strip('-')
     if not slug:
         return 'e-' + hashlib.sha1((name or '').encode('utf-8')).hexdigest()[:8]
+    if any(c.isalnum() and not c.isascii() for c in ascii_ish):
+        # Hash the case- and space-folded form: those differences never change a slug.
+        folded = ' '.join(nfkd.lower().split())
+        return f"{slug}-{hashlib.sha1(folded.encode('utf-8')).hexdigest()[:8]}"
     return slug
 
 
