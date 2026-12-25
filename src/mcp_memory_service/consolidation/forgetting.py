@@ -649,40 +649,54 @@ class ControlledForgettingEngine(ConsolidationBase):
             'newest_archive': None
         }
         
-        # Count files in archive directories
-        for archive_dir in [self.daily_archive, self.compressed_archive]:
-            if archive_dir.exists():
-                files = list(archive_dir.glob("*.json"))
-                stats['total_archived'] += len(files)
-                
-                for file in files:
-                    stats['archive_size_bytes'] += file.stat().st_size
-        
-        # Read forgetting log for detailed stats
+        # Sum archive sizes on disk; count files only as a fallback when no log can be read.
+        daily_files = 0
+        compressed_files = 0
+        if self.daily_archive.exists():
+            files = list(self.daily_archive.glob("*.json"))
+            daily_files = len(files)
+            stats['archive_size_bytes'] += sum(file.stat().st_size for file in files)
+        if self.compressed_archive.exists():
+            files = list(self.compressed_archive.glob("*.json"))
+            compressed_files = len(files)
+            stats['archive_size_bytes'] += sum(file.stat().st_size for file in files)
+
+        # Read forgetting log for detailed stats without double-counting archive files.
         log_file = self.metadata_archive / "forgetting_log.jsonl"
+        log_read = False
         if log_file.exists():
             try:
+                log_counts = {'archived': 0, 'compressed': 0, 'deleted': 0}
+                oldest = None
+                newest = None
                 with open(log_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        entry = json.loads(line.strip())
+                    for raw_line in f:
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        entry = json.loads(line)
                         action = entry.get('action', 'unknown')
-                        
-                        if action == 'archived':
-                            stats['total_archived'] += 1
-                        elif action == 'compressed':
-                            stats['total_compressed'] += 1
-                        elif action == 'deleted':
-                            stats['total_deleted'] += 1
-                        
-                        # Track date range
+                        if action in log_counts:
+                            log_counts[action] += 1
+
                         timestamp = entry.get('timestamp')
                         if timestamp:
-                            if not stats['oldest_archive'] or timestamp < stats['oldest_archive']:
-                                stats['oldest_archive'] = timestamp
-                            if not stats['newest_archive'] or timestamp > stats['newest_archive']:
-                                stats['newest_archive'] = timestamp
-                                
+                            if not oldest or timestamp < oldest:
+                                oldest = timestamp
+                            if not newest or timestamp > newest:
+                                newest = timestamp
+
+                stats['total_archived'] = log_counts['archived']
+                stats['total_compressed'] = log_counts['compressed']
+                stats['total_deleted'] = log_counts['deleted']
+                stats['oldest_archive'] = oldest
+                stats['newest_archive'] = newest
+                log_read = True
             except Exception as e:
                 self.logger.warning("Error reading forgetting log: %s", _sanitize_log_value(e))
+
+        if not log_read:
+            stats['total_archived'] = daily_files
+            stats['total_compressed'] = compressed_files
         
         return stats

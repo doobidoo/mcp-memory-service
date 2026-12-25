@@ -555,6 +555,54 @@ class TestControlledForgettingEngine:
         assert stats["total_compressed"] >= 0
         assert stats["total_deleted"] >= 0
         assert stats["archive_size_bytes"] >= 0
+
+    @pytest.mark.asyncio
+    async def test_forgetting_statistics_does_not_double_count_log_and_files(self, forgetting_engine):
+        """Archive stats must not count both archive files and forgetting_log.jsonl entries."""
+        score = RelevanceScore(
+            memory_hash="stats_test_hash",
+            total_score=0.2,
+            base_importance=1.0,
+            decay_factor=0.5,
+            connection_boost=1.0,
+            access_boost=1.0,
+            metadata={},
+        )
+        archived_memory = Memory(
+            content="Archived memory for stats verification.",
+            content_hash="stats_archived_hash",
+            tags=["stats"],
+            created_at=datetime.now().timestamp(),
+        )
+        compressed_memory = Memory(
+            content="Compressed memory for stats verification.",
+            content_hash="stats_compressed_hash",
+            tags=["stats"],
+            created_at=datetime.now().timestamp(),
+        )
+        await forgetting_engine._archive_memory(
+            ForgettingCandidate(
+                memory=archived_memory,
+                relevance_score=score,
+                forgetting_reasons=["low_relevance"],
+                archive_priority=1,
+                can_be_deleted=False,
+            )
+        )
+        await forgetting_engine._compress_memory(
+            ForgettingCandidate(
+                memory=compressed_memory,
+                relevance_score=score,
+                forgetting_reasons=["low_relevance"],
+                archive_priority=3,
+                can_be_deleted=False,
+            )
+        )
+
+        stats = await forgetting_engine.get_forgetting_statistics()
+        assert stats["total_archived"] == 1
+        assert stats["total_compressed"] == 1
+        assert stats["archive_size_bytes"] > 0
     
     @pytest.mark.asyncio
     async def test_create_compressed_content(self, forgetting_engine):
