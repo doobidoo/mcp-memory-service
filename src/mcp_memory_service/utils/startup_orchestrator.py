@@ -81,8 +81,8 @@ def _assert_bind_is_authenticated(host: str, port: int) -> None:
 
 def _auth_configured() -> bool:
     """True when the HTTP transports check a credential on every MCP request."""
-    from ..config import OAUTH_ENABLED, API_KEY
-    return bool(OAUTH_ENABLED or API_KEY)
+    from ..config import OAUTH_ENABLED, API_KEY, API_KEYS
+    return bool(OAUTH_ENABLED or API_KEY or API_KEYS)
 
 
 def _configured_cors_origins() -> list:
@@ -281,7 +281,7 @@ async def _credentials_authenticate(scope) -> bool:
     so `MemoryServer` can refuse write tools to a read-only token on this
     message (GHSA-9x7v-2vjj-xghg). Authenticating alone did not do that.
     """
-    from ..config import OAUTH_ENABLED, API_KEY
+    from ..config import OAUTH_ENABLED, API_KEY, API_KEYS
     from ..web.oauth.middleware import (
         authenticate_bearer_token,
         authenticate_api_key,
@@ -297,9 +297,9 @@ async def _credentials_authenticate(scope) -> bool:
     result = None
     if is_bearer and OAUTH_ENABLED:
         result = await authenticate_bearer_token(token)
-    if not (result and result.authenticated) and api_key_header and API_KEY:
+    if not (result and result.authenticated) and api_key_header and (API_KEY or API_KEYS):
         result = authenticate_api_key(api_key_header)
-    if not (result and result.authenticated) and is_bearer and API_KEY:
+    if not (result and result.authenticated) and is_bearer and (API_KEY or API_KEYS):
         result = authenticate_api_key(token)
     if not (result and result.authenticated):
         return False
