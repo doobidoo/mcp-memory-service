@@ -112,3 +112,87 @@ async def test_search_by_tags_matches_case_insensitively_and_deduplicates_and_co
     )
     assert [m.content_hash for m in and_results] == [atlas.content_hash]
     assert only_ops.content_hash not in {m.content_hash for m in and_results}
+
+
+async def test_repeated_requested_tags_deduplicate_in_all_and_queries(
+    cloudflare_storage, d1
+):
+    await cloudflare_storage._initialize_d1_schema()
+    only_ops = await _seed(cloudflare_storage, "single ops tag", ["Ops"])
+
+    all_memories = await cloudflare_storage.get_all_memories(
+        tags=["ops", "OPS"], tag_match="all"
+    )
+    assert [m.content_hash for m in all_memories] == [only_ops.content_hash]
+    assert (
+        await cloudflare_storage.count_all_memories(
+            tags=["ops", "OPS"], tag_match="all"
+        )
+        == 1
+    )
+
+    and_results = await cloudflare_storage.search_by_tags(
+        ["ops", "OPS"], operation="AND"
+    )
+    assert [m.content_hash for m in and_results] == [only_ops.content_hash]
+
+
+async def test_non_ascii_tags_still_match_across_read_paths(cloudflare_storage, d1):
+    await cloudflare_storage._initialize_d1_schema()
+    non_ascii = await _seed(cloudflare_storage, "non-ascii tag doc", ["Ärger", "ÄrgerTest"])
+
+    rows = await cloudflare_storage._load_rows_by_vector_id(
+        [non_ascii.content_hash],
+        tags=["Ärger"],
+    )
+    assert rows[non_ascii.content_hash]["tag_match"] == 1
+
+    rows_mixed = await cloudflare_storage._load_rows_by_vector_id(
+        [non_ascii.content_hash],
+        tags=["Ärgertest"],
+    )
+    assert rows_mixed[non_ascii.content_hash]["tag_match"] == 1
+
+    all_memories = await cloudflare_storage.get_all_memories(
+        tags=["Ärger"], tag_match="any"
+    )
+    assert [m.content_hash for m in all_memories] == [non_ascii.content_hash]
+    assert (
+        await cloudflare_storage.count_all_memories(tags=["Ärger"], tag_match="any")
+        == 1
+    )
+
+    search_results = await cloudflare_storage.search_by_tags(
+        ["Ärger", "Ärgertest"], operation="AND"
+    )
+    assert [m.content_hash for m in search_results] == [non_ascii.content_hash]
+
+
+async def test_delete_by_tag_preserves_exact_case_matching(cloudflare_storage, d1):
+    await cloudflare_storage._initialize_d1_schema()
+    upper = await _seed(cloudflare_storage, "upper ops memory", ["Ops"])
+    lower = await _seed(cloudflare_storage, "lower ops memory", ["ops"])
+
+    deleted_count, _ = await cloudflare_storage.delete_by_tag("ops")
+    assert deleted_count == 1
+
+    remaining = await cloudflare_storage.get_all_memories()
+    assert [m.content_hash for m in remaining] == [upper.content_hash]
+    assert lower.content_hash not in {m.content_hash for m in remaining}
+
+
+async def test_search_by_tags_excludes_soft_deleted_memories(cloudflare_storage, d1):
+    await cloudflare_storage._initialize_d1_schema()
+    live = await _seed(cloudflare_storage, "live memory", ["ProjectAtlas"])
+    deleted = await _seed(cloudflare_storage, "secret memory", ["ProjectAtlas"])
+
+    ok, _ = await cloudflare_storage.delete(deleted.content_hash)
+    assert ok
+
+    or_results = await cloudflare_storage.search_by_tags(
+        ["projectatlas"], operation="OR"
+    )
+    assert [m.content_hash for m in or_results] == [live.content_hash]
+
+    legacy_results = await cloudflare_storage.search_by_tag(["projectatlas"])
+    assert [m.content_hash for m in legacy_results] == [live.content_hash]

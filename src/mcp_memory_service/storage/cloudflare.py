@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import math
+import string
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -166,9 +167,18 @@ def normalize_operation(operation: Optional[str]) -> str:
     return normalized
 
 
+_ASCII_LOWER_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _normalize_tags_ascii_lower(tags: List[str]) -> List[str]:
+    """Lowercase ASCII letters (matching SQLite/D1 LOWER()) and deduplicate."""
+    return list(dict.fromkeys(tag.translate(_ASCII_LOWER_TABLE) for tag in tags))
+
+
 def build_tag_search_query(tags: List[str], operation: str,
                           time_start: Optional[float] = None,
-                          time_end: Optional[float] = None) -> Tuple[str, List[Any]]:
+                          time_end: Optional[float] = None,
+                          case_insensitive: bool = True) -> Tuple[str, List[Any]]:
     """Build SQL query for tag-based search with time filtering.
 
     Args:
@@ -176,11 +186,19 @@ def build_tag_search_query(tags: List[str], operation: str,
         operation: Search operation ("AND" or "OR")
         time_start: Optional start timestamp filter
         time_end: Optional end timestamp filter
+        case_insensitive: Match tags ASCII-case-insensitively when True (read paths)
+            or literally when False (e.g. exact-match tag deletion)
 
     Returns:
         Tuple of (sql_query, parameters_list)
     """
-    normalized_tags = list(dict.fromkeys(tag.lower() for tag in tags))
+    if case_insensitive:
+        normalized_tags = _normalize_tags_ascii_lower(tags)
+        tag_expr = "LOWER(t.name)"
+    else:
+        normalized_tags = list(dict.fromkeys(tags))
+        tag_expr = "t.name"
+
     placeholders = ",".join(["?"] * len(normalized_tags))
     params: List[Any] = list(normalized_tags)
 
@@ -188,7 +206,7 @@ def build_tag_search_query(tags: List[str], operation: str,
         "SELECT m.* FROM memories m "
         "JOIN memory_tags mt ON m.id = mt.memory_id "
         "JOIN tags t ON mt.tag_id = t.id "
-        f"WHERE LOWER(t.name) IN ({placeholders})"
+        f"WHERE {tag_expr} IN ({placeholders}) AND m.deleted_at IS NULL"
     )
 
     if time_start is not None:
@@ -202,7 +220,7 @@ def build_tag_search_query(tags: List[str], operation: str,
     sql += " GROUP BY m.id"
 
     if operation == "AND":
-        sql += " HAVING COUNT(DISTINCT LOWER(t.name)) = ?"
+        sql += f" HAVING COUNT(DISTINCT {tag_expr}) = ?"
         params.append(len(normalized_tags))
 
     sql += " ORDER BY m.created_at DESC"
@@ -1406,7 +1424,7 @@ class CloudflareStorage(MemoryStorage):
         params.extend([json.dumps(ids), *store_params])
         tag_match_sql = "1"
         if tags:
-            normalized_tags = list(dict.fromkeys(tag.lower() for tag in tags))
+            normalized_tags = _normalize_tags_ascii_lower(tags)
             tag_match_sql = (
                 "EXISTS (SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id "
                 "WHERE mt.memory_id = page.id AND LOWER(t.name) IN (SELECT value FROM json_each(?)))"
@@ -1484,7 +1502,8 @@ class CloudflareStorage(MemoryStorage):
         tags: List[str],
         operation: Optional[str] = None,
         time_start: Optional[float] = None,
-        time_end: Optional[float] = None
+        time_end: Optional[float] = None,
+        case_insensitive: bool = True,
     ) -> List[Memory]:
         """Shared implementation for tag-based queries with optional time filtering."""
         try:
@@ -1496,8 +1515,13 @@ class CloudflareStorage(MemoryStorage):
                 return []
 
             normalized_operation = normalize_operation(operation)
-            sql, params = build_tag_search_query(deduped_tags, normalized_operation,
-                                                time_start, time_end)
+            sql, params = build_tag_search_query(
+                deduped_tags,
+                normalized_operation,
+                time_start,
+                time_end,
+                case_insensitive=case_insensitive,
+            )
 
             payload = {"sql": sql, "params": params}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
@@ -1785,8 +1809,10 @@ class CloudflareStorage(MemoryStorage):
     async def delete_by_tag(self, tag: str) -> Tuple[int, str]:
         """Delete memories by tag."""
         try:
-            # Find memories with the tag
-            memories = await self.search_by_tag([tag])
+            # Find memories with the exact tag (preserve case-sensitive deletion scope)
+            memories = await self._search_by_tags_internal(
+                [tag], operation="OR", case_insensitive=False
+            )
             
             deleted_count = 0
             for memory in memories:
@@ -2740,7 +2766,7 @@ class CloudflareStorage(MemoryStorage):
 
             tag_count = 0
             if tags:
-                normalized_tags = list(dict.fromkeys(tag.lower() for tag in tags))
+                normalized_tags = _normalize_tags_ascii_lower(tags)
                 tag_count = len(normalized_tags)
                 placeholders = ",".join(["?"] * tag_count)
                 joins += " " + """
@@ -3106,7 +3132,7 @@ class CloudflareStorage(MemoryStorage):
 
             tag_count = 0
             if tags:
-                normalized_tags = list(dict.fromkeys(tag.lower() for tag in tags))
+                normalized_tags = _normalize_tags_ascii_lower(tags)
                 tag_count = len(normalized_tags)
                 placeholders = ','.join(['?'] * tag_count)
                 joins += " " + """
