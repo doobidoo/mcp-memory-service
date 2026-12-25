@@ -359,12 +359,15 @@ class ConsolidationHealthMonitor:
         from .clustering import SKLEARN_AVAILABLE, resolve_clustering_algorithm
 
         configured = self.config.clustering_algorithm
+        status = HealthStatus.HEALTHY
         try:
             algorithm = resolve_clustering_algorithm(configured)
         except ConsolidationError:
             algorithm = f"unsatisfiable: '{configured}' needs scikit-learn"
+            status = HealthStatus.UNHEALTHY
 
         return {
+            'status': status.value,
             'checks': {
                 'clustering_algorithm': algorithm,
                 'sklearn': 'available' if SKLEARN_AVAILABLE else 'unavailable',
