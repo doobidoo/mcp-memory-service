@@ -24,9 +24,10 @@ Provides graph database operations including:
 import json
 import logging
 import traceback
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from mcp import types
+from ...models.ontology import SEARCH_HIDDEN_TYPES
 from ...scoring import composite_score, score_components
 from ...storage.graph import GraphStorage, normalize_entity_id
 from ...models.applicability import (
@@ -941,6 +942,14 @@ async def handle_record_evidence(
 # mismatching ones last, everything else where retrieval put it.
 _APPLICABILITY_ORDER = {MATCHES: 0, UNKNOWN: 1, MISMATCHES: 2}
 _NOT_READ = "applicability evidence is not read on this backend"
+_NOT_JOINED = "remedies that retrieval did not return are not read on this backend"
+
+# Edges that claim no remedy. They are left out in SQL, so an error that sits
+# on many auto-linked pairs does not have them all fetched.
+_UNTYPED_EDGES = ("related", "shares_entity")
+# Remedies of the error to look at per call. Each costs three reads, and an
+# error many notes claim to fix must not turn one call into thousands of them.
+_MAX_JOINED_CANDIDATES = 50
 
 
 async def _context_facts(
@@ -968,7 +977,7 @@ async def _context_facts(
 async def _remedy_verdict(
     graph: Any, chunk_hash: str, error_hash: str, facts: Dict[str, str]
 ) -> Optional[Dict[str, Any]]:
-    """The applicability of one returned chunk as a remedy of the error.
+    """The applicability of one chunk as a remedy of the error.
 
     None where the chunk is not a remedy of that error by a ``fixes`` edge
     running chunk → error. On a backend that cannot read the record the
@@ -1015,19 +1024,131 @@ async def _mark_remedies(
     ]
 
 
+def _in_view(knowledge_map: List[Dict[str, Any]]) -> Set[str]:
+    """The hashes the entities' lists hold."""
+    return {
+        chunk.get("hash")
+        for entity in knowledge_map
+        for chunk in entity["top_chunks"]
+    }
+
+
+async def _unreturned_remedies(
+    graph: Any, error_hash: str, in_view: Set[str]
+) -> List[str]:
+    """Hashes on a ``fixes`` edge that ends at the error, less those in view.
+
+    An edge with a memory still waiting for its embedding is not read at all:
+    get_incident_edges leaves it out, as it does for every search.
+    """
+    edges = await graph.get_incident_edges(
+        [error_hash], exclude_types=_UNTYPED_EDGES
+    )
+    return list(dict.fromkeys(
+        edge["source"] for edge in edges
+        if edge["relationship_type"] == "fixes"
+        and edge["target"] == error_hash
+        and edge["source"] != error_hash
+        and edge["source"] not in in_view
+    ))
+
+
+async def _visible_remedy(
+    storage: Any, remedy_hash: str, tags: Optional[List[str]], store: Optional[str]
+) -> Any:
+    """The remedy as retrieval could have returned it, or None.
+
+    Same store, carrying one of ``tags`` when there are any, not a type the
+    search hides when there are none, and not superseded. These are the rules
+    retrieve() applies, and a remedy is joined only where they let it through
+    (#2162 reads the neighbours of a search the same way).
+    """
+    memory = await storage.get_by_hash(remedy_hash, store=store)
+    if memory is None:
+        return None
+    if tags:
+        if not any(tag in memory.tags for tag in tags):
+            return None
+    elif memory.memory_type in SEARCH_HIDDEN_TYPES:
+        return None
+    lineage = await storage._get_supersession_map([remedy_hash], store=store)
+    return None if lineage.get(remedy_hash, (None, None))[0] else memory
+
+
+def _joined_first(entry: Dict[str, Any]) -> Tuple[int, str]:
+    """Matching remedies first and mismatching ones last, then by hash: the
+    list has no retrieval order to keep."""
+    applicability = entry["applicability"]["verdict"]
+    return _APPLICABILITY_ORDER[applicability], entry["hash"]
+
+
+async def _join_remedies(
+    storage: Any,
+    graph: Any,
+    knowledge_map: List[Dict[str, Any]],
+    error_hash: str,
+    facts: Dict[str, str],
+    report: Dict[str, Any],
+    limit: int,
+    tags: Optional[List[str]],
+    store: Optional[str],
+) -> None:
+    """List under ``joined`` the remedies of the error that no entity returned.
+
+    Retrieval ranks and ``chunks_per_entity`` cuts, so a remedy of the named
+    error can be left out of the view. Each one no entity's list holds is
+    listed with its applicability, marked as a returned one is. The list is
+    as long as an entity's; what does not fit, and what was not looked at, is
+    counted under ``held_back``.
+    """
+    if not hasattr(graph, "get_incident_edges"):
+        report["note"] = _NOT_JOINED
+        return
+    candidates = await _unreturned_remedies(
+        graph, error_hash, _in_view(knowledge_map)
+    )
+    looked_at = candidates[:_MAX_JOINED_CANDIDATES]
+    joined = []
+    for remedy_hash in looked_at:
+        memory = await _visible_remedy(storage, remedy_hash, tags, store)
+        verdict = (
+            None if memory is None
+            else await _remedy_verdict(graph, remedy_hash, error_hash, facts)
+        )
+        if verdict is None:
+            continue
+        joined.append({
+            "hash": remedy_hash,
+            "content": (memory.content or "")[:500],
+            "applicability": verdict,
+        })
+    joined.sort(key=_joined_first)
+    shown = joined[:limit]
+    report["joined"] = shown
+    # What was not looked at, and what did not fit.
+    report["held_back"] = len(candidates) - len(looked_at) + len(joined) - len(shown)
+    for entry in shown:
+        report["remedies"] += 1
+        report[entry["applicability"]["verdict"]] += 1
+
+
 async def _annotate_applicability(
     storage: Any,
     graph: Any,
     knowledge_map: List[Dict[str, Any]],
     context: Any,
     store: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    chunks_per_entity: int = 3,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Mark the returned chunks that are remedies of one error (#1580).
 
     ``context`` names the error by content hash and gives the facts the
     caller can see. A chunk that is a remedy of that error, by a ``fixes``
     edge running chunk → error, gains an ``applicability`` field. No chunk
-    is added or dropped, and with no facts the order is the retrieval order.
+    is added to an entity's list or dropped from it, and with no facts the
+    order is the retrieval order. A remedy that no entity's list holds is
+    listed in the report under ``joined`` instead.
 
     Returns the knowledge map and the ``context`` report.
     """
@@ -1039,6 +1160,8 @@ async def _annotate_applicability(
         "matches": 0,
         "mismatches": 0,
         "unknown": 0,
+        "joined": [],
+        "held_back": 0,
     }
     if graph is None:
         report["note"] = (
@@ -1048,6 +1171,10 @@ async def _annotate_applicability(
 
     for entity in knowledge_map:
         await _mark_remedies(entity, graph, error_hash, facts, report)
+    await _join_remedies(
+        storage, graph, knowledge_map, error_hash, facts, report,
+        chunks_per_entity, tags, None if store == "all" else store,
+    )
     return knowledge_map, report
 
 
@@ -1063,7 +1190,9 @@ async def handle_memory_explore(server, arguments: dict) -> List[types.TextConte
 
     With the opt-in ``context`` argument (#1580) each returned chunk that is
     a remedy of the named error gains an ``applicability`` field, and the
-    response gains a ``context`` report. Without the argument nothing changes.
+    response gains a ``context`` report. A remedy of that error that no
+    entity returned is listed in the report under ``joined``. Without the
+    argument nothing changes.
     """
     query = arguments.get("query", "")
     if not query:
@@ -1118,7 +1247,8 @@ async def handle_memory_explore(server, arguments: dict) -> List[types.TextConte
         payload = {"entities": knowledge_map, "count": len(knowledge_map)}
         if context is not None:
             knowledge_map, payload["context"] = await _annotate_applicability(
-                server.storage, graph, knowledge_map, context, store=store
+                server.storage, graph, knowledge_map, context, store=store,
+                tags=tags, chunks_per_entity=chunks_per_entity,
             )
 
         logger.info(
