@@ -31,7 +31,7 @@ import asyncio
 import re
 import hashlib
 import unicodedata
-from typing import List, Dict, Any, Tuple, Optional
+from typing import Collection, List, Dict, Any, Tuple, Optional
 from datetime import datetime, timezone
 
 from mcp_memory_service.models.applicability import (
@@ -815,6 +815,58 @@ class GraphStorage:
             "relationship_type": row["relationship_type"] or "related",
             "similarity": row["similarity"],
         }
+
+    async def get_incoming_sources(
+        self,
+        target_hash: str,
+        relationship_type: str,
+        exclude: Collection[str] = (),
+        limit: Optional[int] = None,
+        store: Optional[str] = None,
+    ) -> Tuple[List[str], int]:
+        """Sources of the ``relationship_type`` edges that end at one memory.
+
+        Returns the first ``limit`` of them, in hash order, and how many there
+        are, so a caller can say how much it left out without reading it all
+        (#1580). ``exclude`` drops hashes the caller already holds. An edge
+        with a memory still waiting for its embedding is left out, as
+        get_incident_edges leaves it out. ``store`` confines the page and the
+        count to one store, so another store's edges neither fill the page nor
+        show up in the count (see _store_predicate).
+
+        Lets sqlite3.Error propagate, for the same reason.
+        """
+        store_filter, store_params = self._store_predicate(store, both_endpoints=True)
+        where = (
+            "FROM memory_graph "
+            "WHERE target_hash = ? AND COALESCE(relationship_type, 'related') = ? "
+            "AND source_hash NOT IN (SELECT value FROM json_each(?)) "
+            "AND NOT EXISTS (SELECT 1 FROM memories p "
+            "WHERE p.content_hash IN "
+            "(memory_graph.source_hash, memory_graph.target_hash)"
+            f" AND p.embedding_pending = 1 AND p.deleted_at IS NULL) {store_filter}"
+        )
+        params: List[Any] = [
+            target_hash, relationship_type, json.dumps(sorted(set(exclude))),
+            *store_params,
+        ]
+        conn = await self._get_connection()
+        cursor = conn.cursor()
+        try:
+            page = f"SELECT DISTINCT source_hash {where} ORDER BY source_hash"
+            if limit is None:
+                cursor.execute(page, params)
+            else:
+                cursor.execute(page + " LIMIT ?", [*params, limit])
+            sources = [row[0] for row in cursor.fetchall()]
+            # A full page says nothing about what is behind it.
+            total = len(sources)
+            if limit is not None and len(sources) == limit:
+                cursor.execute(f"SELECT COUNT(DISTINCT source_hash) {where}", params)
+                total = cursor.fetchone()[0]
+        finally:
+            cursor.close()
+        return sources, total
 
     async def get_temporal_edges(
         self,

@@ -1360,7 +1360,9 @@ Read-only. Composes with `store` for multi-store scoping.
 Optional `context` (#1580): name one error by content hash and give the
 conditions you can see. Returned chunks that are remedies of that error gain
 an applicability field (matches, mismatches or unknown); per entity, matching
-chunks come first and mismatching ones last. Nothing is added or removed.
+chunks come first and mismatching ones last. A remedy of that error that no
+entity returned is listed under context.joined with the same field, at most
+chunks_per_entity of them. Nothing is added to or removed from an entity's own list.
 
 Examples:
 {"query": "authentication design"}
@@ -1412,7 +1414,7 @@ Examples:
                 },
                 "context": {
                     "type": "object",
-                    "description": "Opt-in (#1580). Name one error by content hash and give the conditions you can see. Each returned chunk that is a remedy of that error gains an applicability field (matches, mismatches or unknown); per entity, matching chunks come first and mismatching ones last",
+                    "description": "Opt-in (#1580). Name one error by content hash and give the conditions you can see. Each returned chunk that is a remedy of that error gains an applicability field (matches, mismatches or unknown); per entity, matching chunks come first and mismatching ones last. A remedy of that error that no entity returned is listed under context.joined with the same field",
                     "properties": {
                         "error_hash": {
                             "type": "string",

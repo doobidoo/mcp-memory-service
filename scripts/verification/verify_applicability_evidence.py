@@ -10,7 +10,8 @@ order the RFC asks for:
 3. runs the two SQLite schedules in a sandbox and records each outcome
    through ``memory_graph`` ``record_evidence``;
 4. evaluates the view under each context and compares it with the baseline,
-   at the default three chunks per entity and at ten;
+   at the default three chunks per entity and at ten; a remedy that
+   retrieval left out of the view is reported as joined;
 5. runs the controls, the later-version record and the re-inference case.
 
 Usage:
@@ -219,9 +220,21 @@ class Seeded:
         context = response.get("context", {})
         return {
             key: context[key]
-            for key in ("remedies", "matches", "mismatches", "unknown")
+            for key in (
+                "remedies", "matches", "mismatches", "unknown",
+                "held_back", "unexamined",
+            )
             if key in context
         }
+
+    def joined(self, response: Dict[str, Any]) -> List[str]:
+        """The remedies of the error that no entity returned, name and verdict."""
+        by_hash = self.names()
+        return [
+            by_hash.get(entry["hash"], entry["hash"])
+            + " [" + entry["applicability"]["verdict"] + "]"
+            for entry in response.get("context", {}).get("joined", [])
+        ]
 
     def remedy_order(self, response: Dict[str, Any]) -> List[str]:
         """The remedies among the returned chunks, in the returned order."""
@@ -315,6 +328,7 @@ class Seeded:
             "before": self.before(base, entity),
             "after": self.after(response, entity),
             "marks": self.marks(entity),
+            "joined": self.joined(response),
         }
 
     async def control(
@@ -336,6 +350,7 @@ class Seeded:
             "remedies_in_order_without_context": self.remedy_order(plain),
             "remedies_in_order_with_context": self.remedy_order(marked),
             "context_counts": self.counts(marked),
+            "joined": self.joined(marked),
             "view_with_context": self.view(marked),
         }
 
@@ -607,8 +622,9 @@ async def views(
 ) -> Dict[str, Any]:
     """Step 4: the view under each context.
 
-    Twice: at the default three chunks per entity, and at ten, where the
-    fourth chunk retrieval ranked for the entity is kept.
+    Twice: at the default three chunks per entity, where the fourth chunk
+    retrieval ranked for the entity is cut from the list and joined from the
+    graph instead, and at ten, where the list keeps it.
     """
     views = {}
     for label, arguments in (
