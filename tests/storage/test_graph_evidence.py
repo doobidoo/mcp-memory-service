@@ -364,3 +364,29 @@ async def test_get_directed_edge_reads_one_direction_and_one_type(temp_db_path):
         assert reverse_side["relationship_type"] == "related"
     finally:
         await close(graph, storage)
+
+
+async def test_get_incoming_sources_reads_one_direction_and_one_type(temp_db_path):
+    remedies = ["1" * 64, "2" * 64, "3" * 64]
+    graph, storage = await make_graph(
+        temp_db_path,
+        *[(remedy, ERROR, "fixes") for remedy in remedies],
+        (ERROR, OTHER, "fixes"),  # out of the error: not a remedy of it
+        (OTHER, ERROR, "causes"),  # another claim on the error
+    )
+    try:
+        # In hash order, and how many there are behind the page.
+        assert await graph.get_incoming_sources(ERROR, "fixes", limit=2) == (
+            remedies[:2], 3,
+        )
+        assert await graph.get_incoming_sources(ERROR, "fixes", limit=0) == ([], 3)
+        # Without a limit the count is what was read.
+        assert await graph.get_incoming_sources(ERROR, "fixes") == (remedies, 3)
+        # Hashes the caller holds are left out, on the page and in the count.
+        assert await graph.get_incoming_sources(
+            ERROR, "fixes", exclude=remedies[:1]
+        ) == (remedies[1:], 2)
+        assert await graph.get_incoming_sources(ERROR, "causes") == ([OTHER], 1)
+        assert await graph.get_incoming_sources(OTHER, "fixes") == ([ERROR], 1)
+    finally:
+        await close(graph, storage)

@@ -220,7 +220,10 @@ class Seeded:
         context = response.get("context", {})
         return {
             key: context[key]
-            for key in ("remedies", "matches", "mismatches", "unknown", "held_back")
+            for key in (
+                "remedies", "matches", "mismatches", "unknown",
+                "held_back", "unexamined",
+            )
             if key in context
         }
 

@@ -191,7 +191,9 @@ def counts(response):
     """The counts of a context report."""
     return {
         key: response["context"][key]
-        for key in ("remedies", "matches", "mismatches", "unknown", "held_back")
+        for key in (
+            "remedies", "matches", "mismatches", "unknown", "held_back", "unexamined"
+        )
     }
 
 
@@ -403,7 +405,7 @@ async def test_explore_prefers_the_remedy_recorded_under_the_callers_conditions(
     # Nothing was left out of the view, so nothing is joined.
     assert response["context"] == {
         "error_hash": case.hashes["error"], "status": "evaluated", **counts,
-        "joined": [], "held_back": 0,
+        "joined": [], "held_back": 0, "unexamined": 0,
     }
     # Reading the view writes nothing: no contradiction, no supersession.
     assert await fixes_edges() == edges_before
@@ -567,6 +569,7 @@ async def test_milvus_refuses_the_write_and_reads_unknown(case, monkeypatch):
     # Nothing is joined there either: this graph has no reader for the edges
     # into one memory, and the report says so.
     assert report["joined"] == []
+    assert (report["held_back"], report["unexamined"]) == (0, 0)
     assert report["note"] == graph_handlers._NOT_JOINED
 
 
@@ -602,7 +605,8 @@ async def test_a_remedy_retrieval_did_not_return_is_joined(case, monkeypatch):
         "note": "",
     }
     assert counts(response) == {
-        "remedies": 2, "matches": 1, "mismatches": 1, "unknown": 0, "held_back": 0,
+        "remedies": 2, "matches": 1, "mismatches": 1, "unknown": 0,
+        "held_back": 0, "unexamined": 0,
     }
     # Reading it wrote nothing.
     assert await case.graph.get_directed_edge(
@@ -628,7 +632,8 @@ async def test_a_remedy_cut_by_chunks_per_entity_is_joined(case, monkeypatch):
     assert order(case, response) == ["note", "error", "wait"]
     assert joined(case, response) == ["reread [matches]"]
     assert counts(response) == {
-        "remedies": 2, "matches": 1, "mismatches": 1, "unknown": 0, "held_back": 0,
+        "remedies": 2, "matches": 1, "mismatches": 1, "unknown": 0,
+        "held_back": 0, "unexamined": 0,
     }
 
 
@@ -638,6 +643,42 @@ async def test_a_remedy_the_view_holds_is_not_listed_twice(case):
     assert order(case, response) == ["reread", "note", "wait"]
     assert response["context"]["joined"] == []
     assert response["context"]["held_back"] == 0
+
+
+async def test_with_no_store_given_only_the_default_store_is_read(case, monkeypatch):
+    await seeded(case)
+    foreign = await add_remedy(
+        case, "foreign", "A remedy kept in another store.", store="other"
+    )
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    # Retrieval with no store searches the default one. The join reads under
+    # the same store, so the other partition's remedy is not in the report.
+    response = await explore(case, context=context(case, STALE))
+    assert joined(case, response) == ["reread [matches]", "wait [mismatches]"]
+    assert "A remedy kept in another store" not in json.dumps(response)
+
+    # The error is read under it too: one kept in another store is refused.
+    their_error = Memory(
+        content="An error kept in another store.",
+        content_hash=generate_content_hash("An error kept in another store."),
+        tags=["__test__"],
+        memory_type="error",
+        created_at=time.time(),
+    )
+    ok, message = await case.storage.store(their_error, store="other")
+    assert ok, message
+    assert await case.graph.store_association(
+        foreign.content_hash, their_error.content_hash, 0.8, ["semantic"], INFERRED,
+        relationship_type="fixes",
+    )
+    named = {"error_hash": their_error.content_hash, "facts": STALE}
+    refused = await explore(case, context=named)
+    assert refused["success"] is False
+    assert "not a memory in this store" in refused["error"]
+    # Only an explicit "all" reads it, with the remedy of its own store.
+    everywhere = await explore(case, store="all", context=named)
+    assert joined(case, everywhere) == ["foreign [unknown]"]
 
 
 async def test_only_a_fixes_edge_into_the_error_makes_a_remedy(case, monkeypatch):
@@ -705,6 +746,10 @@ async def test_a_remedy_still_waiting_for_its_embedding_is_not_joined(
 
     response = await explore(case, context=context(case, STALE))
     assert joined(case, response) == ["reread [matches]", "wait [mismatches]"]
+    # Not counted either: its edge is left out before anything is read.
+    assert (response["context"]["held_back"], response["context"]["unexamined"]) == (
+        0, 0,
+    )
 
 
 async def test_a_type_the_search_hides_is_joined_only_under_a_tag_filter(
@@ -740,11 +785,23 @@ async def test_a_tag_filter_applies_to_joined_remedies(case, monkeypatch):
     nothing = await explore(case, tags=["no-such-tag"], context=context(case, STALE))
     assert nothing["context"]["joined"] == []
     assert counts(nothing) == {
-        "remedies": 0, "matches": 0, "mismatches": 0, "unknown": 0, "held_back": 0,
+        "remedies": 0, "matches": 0, "mismatches": 0, "unknown": 0,
+        "held_back": 0, "unexamined": 0,
     }
 
     response = await explore(case, tags=["project-x"], context=context(case, STALE))
     assert joined(case, response) == ["tagged [unknown]"]
+
+
+async def test_a_tag_is_read_as_retrieval_reads_it(case, monkeypatch):
+    await seeded(case)
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    # retrieve() strips the tag asked for, so a tag with space around it
+    # matches a memory tagged without it. The join reads the filter the same
+    # way.
+    response = await explore(case, tags=[" __test__ "], context=context(case, STALE))
+    assert joined(case, response) == ["reread [matches]", "wait [mismatches]"]
 
 
 async def test_the_joined_list_is_as_long_as_an_entity_list(case, monkeypatch):
@@ -765,21 +822,75 @@ async def test_the_joined_list_is_as_long_as_an_entity_list(case, monkeypatch):
     two = await explore(case, chunks_per_entity=2, context=context(case, STALE))
     assert verdicts_of(two) == ["matches", "matches"]
     assert counts(two) == {
-        "remedies": 2, "matches": 2, "mismatches": 0, "unknown": 0, "held_back": 4,
+        "remedies": 2, "matches": 2, "mismatches": 0, "unknown": 0,
+        "held_back": 4, "unexamined": 0,
     }
 
     ten = await explore(case, chunks_per_entity=10, context=context(case, STALE))
     assert verdicts_of(ten) == ["matches"] * 5 + ["mismatches"]
     assert counts(ten) == {
-        "remedies": 6, "matches": 5, "mismatches": 1, "unknown": 0, "held_back": 0,
+        "remedies": 6, "matches": 5, "mismatches": 1, "unknown": 0,
+        "held_back": 0, "unexamined": 0,
     }
 
-    # An error many notes claim to fix: a bounded number is looked at, and
+    # An error many notes claim to fix: a bounded number of edges is read, and
     # the rest is counted, not read.
     monkeypatch.setattr(graph_handlers, "_MAX_JOINED_CANDIDATES", 3)
     capped = await explore(case, chunks_per_entity=10, context=context(case, STALE))
     assert len(capped["context"]["joined"]) == 3
-    assert capped["context"]["held_back"] == 3
+    assert capped["context"]["held_back"] == 0
+    assert capped["context"]["unexamined"] == 3
+
+
+async def test_what_was_not_looked_at_is_not_held_back(case, monkeypatch):
+    await seeded(case)
+    for index in range(4):
+        await add_remedy(case, f"extra{index}", f"Remedy {index} of it.")
+    monkeypatch.setattr(graph_handlers, "_MAX_JOINED_CANDIDATES", 3)
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    # Six remedies, none carrying the tag asked for. The three looked at are
+    # filtered out, and the three behind them are not held back either:
+    # nothing says whether they could be shown.
+    response = await explore(case, tags=["no-such-tag"], context=context(case, STALE))
+    assert response["context"]["joined"] == []
+    assert counts(response) == {
+        "remedies": 0, "matches": 0, "mismatches": 0, "unknown": 0,
+        "held_back": 0, "unexamined": 3,
+    }
+
+
+async def test_the_join_reads_only_the_fixes_edges_into_the_error(case, monkeypatch):
+    await seeded(case)
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    # The reader of every edge touching a memory, as memory_search uses it
+    # for expand_hops: it reads everything before anything is cut.
+    every_edge = AsyncMock(side_effect=AssertionError("read every edge"))
+    monkeypatch.setattr(case.graph, "get_incident_edges", every_edge)
+    reads = []
+    original = getattr(case.graph, "get_incoming_sources", None)
+
+    async def counted(target_hash, relationship_type, **keywords):
+        reads.append((target_hash, relationship_type, keywords))
+        return await original(target_hash, relationship_type, **keywords)
+
+    monkeypatch.setattr(case.graph, "get_incoming_sources", counted, raising=False)
+
+    response = await explore(case, context=context(case, STALE))
+
+    every_edge.assert_not_called()
+    assert joined(case, response) == ["reread [matches]", "wait [mismatches]"]
+    # The fixes edges into the error, less the view and the error itself, and
+    # a limit on how many are read.
+    assert reads == [(
+        case.hashes["error"],
+        "fixes",
+        {
+            "exclude": {case.hashes["note"], case.hashes["error"]},
+            "limit": graph_handlers._MAX_JOINED_CANDIDATES,
+        },
+    )]
 
 
 async def test_the_bare_error_message_joins_remedies_as_unknown(case, monkeypatch):

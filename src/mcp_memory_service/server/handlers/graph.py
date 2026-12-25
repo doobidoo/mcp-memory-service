@@ -944,11 +944,8 @@ _APPLICABILITY_ORDER = {MATCHES: 0, UNKNOWN: 1, MISMATCHES: 2}
 _NOT_READ = "applicability evidence is not read on this backend"
 _NOT_JOINED = "remedies that retrieval did not return are not read on this backend"
 
-# Edges that claim no remedy. They are left out in SQL, so an error that sits
-# on many auto-linked pairs does not have them all fetched.
-_UNTYPED_EDGES = ("related", "shares_entity")
-# Remedies of the error to look at per call. Each costs three reads, and an
-# error many notes claim to fix must not turn one call into thousands of them.
+# Fixes edges into the error to look at per call. Each costs three reads, and
+# an error many notes claim to fix must not turn one call into thousands of them.
 _MAX_JOINED_CANDIDATES = 50
 
 
@@ -1027,49 +1024,42 @@ async def _mark_remedies(
 def _in_view(knowledge_map: List[Dict[str, Any]]) -> Set[str]:
     """The hashes the entities' lists hold."""
     return {
-        chunk.get("hash")
+        chunk["hash"]
         for entity in knowledge_map
         for chunk in entity["top_chunks"]
+        if chunk.get("hash")
     }
 
 
-async def _unreturned_remedies(
-    graph: Any, error_hash: str, in_view: Set[str]
-) -> List[str]:
-    """Hashes on a ``fixes`` edge that ends at the error, less those in view.
+def _asked_tags(tags: Optional[List[str]]) -> Optional[Set[str]]:
+    """The tags the call asked for, stripped as retrieve() strips them.
 
-    An edge with a memory still waiting for its embedding is not read at all:
-    get_incident_edges leaves it out, as it does for every search.
+    None where there is no filter. An empty set is a filter nothing can match.
     """
-    edges = await graph.get_incident_edges(
-        [error_hash], exclude_types=_UNTYPED_EDGES
-    )
-    return list(dict.fromkeys(
-        edge["source"] for edge in edges
-        if edge["relationship_type"] == "fixes"
-        and edge["target"] == error_hash
-        and edge["source"] != error_hash
-        and edge["source"] not in in_view
-    ))
+    if not tags:
+        return None
+    return {
+        tag.strip() for tag in tags if isinstance(tag, str) and tag.strip()
+    }
 
 
 async def _visible_remedy(
-    storage: Any, remedy_hash: str, tags: Optional[List[str]], store: Optional[str]
+    storage: Any, remedy_hash: str, wanted: Optional[Set[str]], store: Optional[str]
 ) -> Any:
     """The remedy as retrieval could have returned it, or None.
 
-    Same store, carrying one of ``tags`` when there are any, not a type the
-    search hides when there are none, and not superseded. These are the rules
-    retrieve() applies, and a remedy is joined only where they let it through
-    (#2162 reads the neighbours of a search the same way).
+    Same store, carrying one of the asked tags when there are any, not a type
+    the search hides when there are none, and not superseded. These are the
+    rules retrieve() applies, and a remedy is joined only where they let it
+    through (#2162 reads the neighbours of a search the same way).
     """
     memory = await storage.get_by_hash(remedy_hash, store=store)
     if memory is None:
         return None
-    if tags:
-        if not any(tag in memory.tags for tag in tags):
-            return None
-    elif memory.memory_type in SEARCH_HIDDEN_TYPES:
+    # A tag filter is the ask for the types the search hides, as in retrieve().
+    if wanted is None and memory.memory_type in SEARCH_HIDDEN_TYPES:
+        return None
+    if wanted is not None and not wanted.intersection(memory.tags):
         return None
     lineage = await storage._get_supersession_map([remedy_hash], store=store)
     return None if lineage.get(remedy_hash, (None, None))[0] else memory
@@ -1098,19 +1088,22 @@ async def _join_remedies(
     Retrieval ranks and ``chunks_per_entity`` cuts, so a remedy of the named
     error can be left out of the view. Each one no entity's list holds is
     listed with its applicability, marked as a returned one is. The list is
-    as long as an entity's; what does not fit, and what was not looked at, is
-    counted under ``held_back``.
+    as long as an entity's; the eligible remedies that did not fit are
+    counted under ``held_back``. The ``fixes`` edges not looked at, because
+    there are more of them than the call reads, are counted under
+    ``unexamined``: whether they hold a remedy the caller may see is not known.
     """
-    if not hasattr(graph, "get_incident_edges"):
+    if not hasattr(graph, "get_incoming_sources"):
         report["note"] = _NOT_JOINED
         return
-    candidates = await _unreturned_remedies(
-        graph, error_hash, _in_view(knowledge_map)
+    looked_at, candidates = await graph.get_incoming_sources(
+        error_hash, "fixes", exclude=_in_view(knowledge_map) | {error_hash},
+        limit=_MAX_JOINED_CANDIDATES,
     )
-    looked_at = candidates[:_MAX_JOINED_CANDIDATES]
+    wanted = _asked_tags(tags)
     joined = []
     for remedy_hash in looked_at:
-        memory = await _visible_remedy(storage, remedy_hash, tags, store)
+        memory = await _visible_remedy(storage, remedy_hash, wanted, store)
         verdict = (
             None if memory is None
             else await _remedy_verdict(graph, remedy_hash, error_hash, facts)
@@ -1125,8 +1118,8 @@ async def _join_remedies(
     joined.sort(key=_joined_first)
     shown = joined[:limit]
     report["joined"] = shown
-    # What was not looked at, and what did not fit.
-    report["held_back"] = len(candidates) - len(looked_at) + len(joined) - len(shown)
+    report["held_back"] = len(joined) - len(shown)
+    report["unexamined"] = candidates - len(looked_at)
     for entry in shown:
         report["remedies"] += 1
         report[entry["applicability"]["verdict"]] += 1
@@ -1152,7 +1145,10 @@ async def _annotate_applicability(
 
     Returns the knowledge map and the ``context`` report.
     """
-    error_hash, facts = await _context_facts(storage, context, store)
+    # The store retrieval reads: none means the default one, and only "all"
+    # reads every store. The error and the remedies are read under it.
+    scoped = None if store == "all" else ("default" if store is None else store)
+    error_hash, facts = await _context_facts(storage, context, scoped)
     report: Dict[str, Any] = {
         "error_hash": error_hash,
         "status": "evaluated" if facts else CONTEXT_MISSING,
@@ -1162,6 +1158,7 @@ async def _annotate_applicability(
         "unknown": 0,
         "joined": [],
         "held_back": 0,
+        "unexamined": 0,
     }
     if graph is None:
         report["note"] = (
@@ -1173,7 +1170,7 @@ async def _annotate_applicability(
         await _mark_remedies(entity, graph, error_hash, facts, report)
     await _join_remedies(
         storage, graph, knowledge_map, error_hash, facts, report,
-        chunks_per_entity, tags, None if store == "all" else store,
+        chunks_per_entity, tags, scoped,
     )
     return knowledge_map, report
 

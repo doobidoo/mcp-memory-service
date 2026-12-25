@@ -209,7 +209,9 @@ cut it, is listed in the report under `context.joined`, marked the same way: mat
 first, at most `chunks_per_entity` of them, the rest counted under `held_back`. An
 entity's own list is not added to. A joined remedy has to be one the search could have
 returned: in the same store, not superseded, not still waiting for its embedding, and
-carrying one of `tags` when you gave any. With no facts the report says `context missing`
+carrying one of `tags` when you gave any. At most 50 `fixes` edges into the error are
+read, in hash order; the rest is counted under `unexamined`, since nothing says whether
+they hold a remedy you could see. With no facts the report says `context missing`
 and nothing is ordered. Fact names and values come from a fixed vocabulary, listed in the
 tool description.
 
