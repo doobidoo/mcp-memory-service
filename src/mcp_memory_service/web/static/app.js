@@ -5,6 +5,19 @@
 
 console.log('⚡ app.js loading - TOP OF FILE');
 
+const GRAPH_RELATIONSHIP_TYPES = Object.freeze([
+    'causes', 'fixes', 'contradicts', 'supports', 'follows', 'related'
+]);
+
+// How many of the most connected loaded nodes carry a persistent 3D label (#2294).
+const GRAPH_HUB_LABEL_COUNT = 8;
+
+// Jump-to-node search over the loaded graph (#1855): hits shown, how far the
+// 3D camera stops from the picked node, and how long the camera/zoom move takes.
+const GRAPH_SEARCH_LIMIT = 8;
+const GRAPH_SEARCH_CAMERA_DISTANCE = 250;
+const GRAPH_SEARCH_TRANSITION_MS = 800;
+
 class MemoryDashboard {
     // Delay between individual file uploads to avoid overwhelming the server (ms)
     static INDIVIDUAL_UPLOAD_DELAY = 500;
@@ -141,8 +154,13 @@ class MemoryDashboard {
         this.graphRingCenterId = null;
         this._graphFocusedNode = null;
         this._graphFocusNeighbors = new Set();
+        this._graphFocusFullscreen = false;
         this._graphClickTimer = null;
         this._graph2dClickTimer = null;
+        this.hiddenGraphEdgeTypes = new Set();
+        this._loadHiddenGraphEdgeTypes();
+        this.hiddenGraphTypes = new Set(this._loadStoredList('memoryDashboardGraphHiddenTypes'));
+        this.showGraphHubLabels = this._loadGraphHubLabelsSetting();
 
         // Bind methods
         this.handleSearch = this.handleSearch.bind(this);
@@ -868,17 +886,22 @@ class MemoryDashboard {
             button.addEventListener('click', () => this.setGraphLayout(button.dataset.graphLayout));
         });
         document.getElementById('graphRotateBtn')?.addEventListener('click', this.toggleGraphRotation.bind(this));
+        document.querySelectorAll('[data-graph-hub-labels]').forEach(control => {
+            control.checked = this.showGraphHubLabels;
+            control.addEventListener('change', this.handleGraphHubLabelsChange.bind(this));
+        });
         document.getElementById('graphFullscreenRotateBtn')?.addEventListener('click', this.toggleGraphRotation.bind(this));
         document.getElementById('graphFullscreenLegendBtn')?.addEventListener('click', this.toggleGraphLegend.bind(this));
         // Type-filter pills are generated dynamically from the data; see _renderTypeFilterPills()
         document.getElementById('graphFullscreenBtn')?.addEventListener('click', this.enterGraphFullscreen.bind(this));
         document.getElementById('graphExitFullscreenBtn')?.addEventListener('click', this.exitGraphFullscreen.bind(this));
+        this._initGraphSearch();
 
         // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+            if (quickSearch && (e.ctrlKey || e.metaKey) && e.key === 'k') {
                 e.preventDefault();
-                document.getElementById('searchInput').focus();
+                quickSearch.focus();
             }
             if ((e.ctrlKey || e.metaKey) && e.key === 'm') {
                 e.preventDefault();
@@ -1409,12 +1432,16 @@ class MemoryDashboard {
             const versionBadge = document.getElementById('versionBadge');
             if (versionBadge && healthResponse.version) {
                 versionBadge.textContent = `v${healthResponse.version}`;
+                // A version number is not translated. Drop data-i18n so a later
+                // language switch does not overwrite it with "Loading...".
+                versionBadge.removeAttribute('data-i18n');
             }
         } catch (error) {
             console.error('Error loading version:', error);
             const versionBadge = document.getElementById('versionBadge');
             if (versionBadge) {
                 versionBadge.textContent = 'v?.?.?';
+                versionBadge.removeAttribute('data-i18n');
             }
         }
     }
@@ -1633,23 +1660,21 @@ class MemoryDashboard {
             return;
         }
 
-        // File selection buttons
-        const fileSelectBtn = document.getElementById('fileSelectBtn');
-        const fileInput = document.getElementById('fileInput');
-
-        if (fileSelectBtn && fileInput) {
-            fileSelectBtn.addEventListener('click', () => {
-                fileInput.click();
-            });
-
-            fileInput.addEventListener('change', (e) => {
-                this.handleFileSelection(e.target.files);
-            });
-        }
-
-        // Drag and drop
         const dropZone = document.getElementById('dropZone');
         if (dropZone) {
+            // Selection and upload replace the button and input inside the drop zone.
+            dropZone.addEventListener('click', (e) => {
+                if (e.target.closest('#fileSelectBtn')) {
+                    dropZone.querySelector('#fileInput')?.click();
+                }
+            });
+
+            dropZone.addEventListener('change', (e) => {
+                if (e.target.id === 'fileInput') {
+                    this.handleFileSelection(e.target.files);
+                }
+            });
+
             dropZone.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 dropZone.classList.add('drag-over');
@@ -1847,7 +1872,11 @@ class MemoryDashboard {
 
         if (uploadBtn) {
             uploadBtn.disabled = !hasFiles || this._uploading;
-            uploadBtn.textContent = hasFiles ?
+        }
+        // Only the label: writing to the button would erase its icon (#2219).
+        const uploadLabel = document.getElementById('uploadBtnLabel');
+        if (uploadLabel) {
+            uploadLabel.textContent = hasFiles ?
                 `Upload & Ingest ${this.selectedFiles.length} file${this.selectedFiles.length > 1 ? 's' : ''}` :
                 'Upload & Ingest';
         }
@@ -1971,8 +2000,6 @@ class MemoryDashboard {
                         <input type="file" id="fileInput" multiple accept=".pdf,.docx,.pptx,.txt,.md,.json" style="display: none;">
                     `;
                 }
-                // Re-setup event listeners for the new elements
-                this.setupDocumentsEventListeners();
             }
 
         } catch (error) {
@@ -2102,8 +2129,10 @@ class MemoryDashboard {
                 // Only an end state stops the poll: a batch reaches 100% before it is
                 // marked completed, and the island has to see that answer.
                 if (statusResponse.status === 'completed' || statusResponse.status === 'failed') {
-                    // Upload completed, refresh history
+                    // Imports send no memory_stored event, so the dashboard has to be
+                    // told. A failed batch may still have stored some of its files.
                     this.loadUploadHistory();
+                    this._scheduleDashboardRefresh();
                 } else {
                     // Continue polling
                     setTimeout(pollStatus, 2000); // Poll every 2 seconds
@@ -3206,8 +3235,11 @@ class MemoryDashboard {
             case 'apiDocs':
                 // API docs view - static content, no additional loading needed
                 break;
+            case 'dashboard':
+                // Changes made while another view was open are not on the page yet.
+                this._scheduleDashboardRefresh(100);
+                break;
             default:
-                // Dashboard view is loaded in loadDashboardData
                 break;
         }
     }
@@ -3233,17 +3265,9 @@ class MemoryDashboard {
     async handleSearch(query) {
         if (!query.trim()) return;
 
+        if (this.debounceTimer) clearTimeout(this.debounceTimer);
         this.switchView('search');
-
-        try {
-            const results = await this.searchMemories(query);
-            this.searchResults = results;
-            this.renderSearchResults(results);
-            this.updateResultsCount(results.length);
-        } catch (error) {
-            console.error('Search error:', error);
-            this.showToast(this.t('toast.searchFailed', 'Search failed'), 'error');
-        }
+        return this._runSearch({ source: 'header', query });
     }
 
     /**
@@ -3286,22 +3310,33 @@ class MemoryDashboard {
      * Handle filter changes in search view
      */
     async handleFilterChange() {
-        const tagFilter = document.getElementById('tagFilter')?.value;
-        const dateFilter = document.getElementById('dateFilter')?.value;
-        const typeFilter = document.getElementById('typeFilter')?.value;
-        const query = document.getElementById('quickSearch')?.value?.trim() || '';
+        return this._runSearch({
+            source: 'filters',
+            query: document.getElementById('quickSearch')?.value?.trim() || '',
+            tagFilter: document.getElementById('tagFilter')?.value,
+            dateFilter: document.getElementById('dateFilter')?.value,
+            typeFilter: document.getElementById('typeFilter')?.value,
+        });
+    }
 
-        // A newer filter search or Clear All makes this one outdated: it must
-        // stop paging and must not replace what the newer one shows.
-        const searchId = this.filterSearchId = (this.filterSearchId || 0) + 1;
-        const isCurrent = () => searchId === this.filterSearchId;
+    _setFilterLoading(loading) {
+        const button = document.getElementById('applyFiltersBtn');
+        if (!button) return;
+        if (loading) button.classList.add('loading');
+        else button.classList.remove('loading');
+        button.disabled = loading;
+    }
 
-        // Add loading state
-        const applyBtn = document.getElementById('applyFiltersBtn');
-        if (applyBtn) {
-            applyBtn.classList.add('loading');
-            applyBtn.disabled = true;
-        }
+    /**
+     * Header searches, filters and save refreshes share one results list.
+     * Give even a replay of the same criteria its own request identity.
+     */
+    async _runSearch(criteria) {
+        const request = { ...criteria };
+        const { query, tagFilter, dateFilter, typeFilter } = request;
+        this.pendingSearch = request;
+        const isCurrent = () => this.pendingSearch === request;
+        this._setFilterLoading(request.source === 'filters');
 
         try {
             let results = [];
@@ -3391,6 +3426,7 @@ class MemoryDashboard {
             }
 
             if (!isCurrent()) return;
+            this.activeSearch = request;
             this.searchResults = results;
             this.renderSearchResults(results);
             this.updateResultsCount(results.length);
@@ -3398,14 +3434,15 @@ class MemoryDashboard {
 
         } catch (error) {
             if (!isCurrent()) return;
-            console.error('Filter search error:', error);
-            this.showToast(this.t('toast.filterSearchFailed', 'Filter search failed'), 'error');
+            console.error('Search error:', error);
+            const message = request.source === 'filters'
+                ? this.t('toast.filterSearchFailed', 'Filter search failed')
+                : this.t('toast.searchFailed', 'Search failed');
+            this.showToast(message, 'error');
         } finally {
-            // Remove loading state, unless a newer search owns it now
-            const applyBtn = document.getElementById('applyFiltersBtn');
-            if (applyBtn && isCurrent()) {
-                applyBtn.classList.remove('loading');
-                applyBtn.disabled = false;
+            if (isCurrent()) {
+                this.pendingSearch = null;
+                this._setFilterLoading(false);
             }
         }
     }
@@ -3537,26 +3574,24 @@ class MemoryDashboard {
             // Reset editing state
             this.editingMemory = null;
             this.resetAddMemoryModal();
-
-            // Refresh current view if needed
-            if (this.currentView === 'dashboard') {
-                this.loadDashboardData();
-            } else if (this.currentView === 'search') {
-                // Refresh search results
-                const query = document.getElementById('searchInput').value.trim();
-                if (query) {
-                    this.handleSearch(query);
-                }
-            } else if (this.currentView === 'browse') {
-                // Refresh browse view (tags cloud)
-                this.loadBrowseData();
-            }
         } catch (error) {
             console.error('Error saving memory:', error);
             this.showToast(
                 this.t('toast.saveMemoryFailed', 'Failed to save memory: {reason}', { reason: error.message }),
                 'error'
             );
+            return;
+        }
+
+        // A refresh failure must not be reported as a failed save.
+        if (this.currentView === 'dashboard') {
+            this.loadDashboardData();
+        } else if (this.currentView === 'search') {
+            // The inputs may contain edits the user hasn't submitted yet.
+            const search = this.pendingSearch || this.activeSearch;
+            if (search) await this._runSearch(search);
+        } else if (this.currentView === 'browse') {
+            this.loadBrowseData();
         }
     }
 
@@ -4003,17 +4038,17 @@ class MemoryDashboard {
             }
         }).join('');
 
-        // Add click handlers for individual memories
+        // Each selector returns only its own card type, in display order.
+        const singles = groupedMemories.filter(group => group.type === 'single');
+        const documents = groupedMemories.filter(group => group.type === 'document');
         container.querySelectorAll('.memory-card').forEach((card, index) => {
-            const group = groupedMemories[index];
-            if (group.type === 'single') {
-                card.addEventListener('click', () => this.handleMemoryClick(group.memory));
-            }
+            const { memory } = singles[index];
+            card.addEventListener('click', () => this.handleMemoryClick(memory));
         });
 
         // Add click handlers for document groups
         container.querySelectorAll('.document-group').forEach((groupEl, index) => {
-            const group = groupedMemories.filter(g => g.type === 'document')[index];
+            const group = documents[index];
             if (group) {
                 groupEl.addEventListener('click', (e) => {
                     // Don't trigger if clicking on action buttons
@@ -4025,7 +4060,7 @@ class MemoryDashboard {
 
         // Add click handlers for document action buttons
         container.querySelectorAll('.document-group').forEach((groupEl, index) => {
-            const group = groupedMemories.filter(g => g.type === 'document')[index];
+            const group = documents[index];
             if (group) {
                 // View chunks button
                 const viewBtn = groupEl.querySelector('.btn-view-chunks');
@@ -4079,7 +4114,9 @@ class MemoryDashboard {
 
                 const group = documentGroups.get(uploadId);
                 group.memories.push(memory);
-                group.tags.add(...(memory.tags || []));
+                for (const tag of memory.tags || []) {
+                    group.tags.add(tag);
+                }
                 processedHashes.add(memory.content_hash);
             } else if (!processedHashes.has(memory.content_hash)) {
                 // Regular memory
@@ -4187,7 +4224,7 @@ class MemoryDashboard {
                                 <div class="chunk-header">
                                     <span class="chunk-number">Chunk ${index + 1}</span>
                                     <div class="chunk-meta">
-                                        ${memory.metadata && memory.metadata.page ? `Page ${memory.metadata.page} • ` : ''}
+                                        ${memory.metadata && memory.metadata.page ? `Page ${this.escapeHtml(memory.metadata.page)} • ` : ''}
                                         ${memory.content.length} chars
                                     </div>
                                 </div>
@@ -4364,9 +4401,11 @@ class MemoryDashboard {
 
         if (!activeFiltersContainer || !filtersList) return;
 
-        const tagFilter = document.getElementById('tagFilter')?.value?.trim();
-        const dateFilter = document.getElementById('dateFilter')?.value;
-        const typeFilter = document.getElementById('typeFilter')?.value;
+        const { tagFilter, dateFilter, typeFilter } = this.activeSearch ?? {
+            tagFilter: document.getElementById('tagFilter')?.value,
+            dateFilter: document.getElementById('dateFilter')?.value,
+            typeFilter: document.getElementById('typeFilter')?.value,
+        };
 
         const filters = [];
 
@@ -4478,13 +4517,10 @@ class MemoryDashboard {
         if (dateFilter) dateFilter.value = '';
         if (typeFilter) typeFilter.value = '';
 
-        // Cancel a filter search that is still running, and drop its loading state
-        this.filterSearchId = (this.filterSearchId || 0) + 1;
-        const applyBtn = document.getElementById('applyFiltersBtn');
-        if (applyBtn) {
-            applyBtn.classList.remove('loading');
-            applyBtn.disabled = false;
-        }
+        if (this.debounceTimer) clearTimeout(this.debounceTimer);
+        this.pendingSearch = null;
+        this.activeSearch = null;
+        this._setFilterLoading(false);
 
         this.searchResults = [];
         this.renderSearchResults([]);
@@ -5130,8 +5166,9 @@ class MemoryDashboard {
                 // Render chunks
                 if (response.memories && response.memories.length > 0) {
                     const chunksHtml = response.memories.map((memory, index) => {
-                        const chunkIndex = memory.chunk_index !== undefined ? memory.chunk_index : index;
-                        const page = memory.page ? ` • Page ${memory.page}` : '';
+                        const chunkIndex = Number.isSafeInteger(memory.chunk_index) && memory.chunk_index >= 0
+                            ? memory.chunk_index : index;
+                        const page = memory.page ? ` • Page ${this.escapeHtml(memory.page)}` : '';
                         const contentPreview = memory.content.length > 300
                             ? memory.content.substring(0, 300) + '...'
                             : memory.content;
@@ -7427,7 +7464,9 @@ class MemoryDashboard {
             // Build the type->color map from the actual data and (re)render the
             // filter pills so every present type is filterable (no orphan "other").
             this._buildGraphTypeColors(data.nodes);
+            this._syncGraphVisibility();
             this._renderTypeFilterPills();
+            this._renderEdgeFilterPills();
 
             this.renderGraphVisualization(container, data);
         } catch (error) {
@@ -7462,13 +7501,15 @@ class MemoryDashboard {
      */
     renderGraphVisualizationInContainer(container, data, width, height, isFullscreen) {
         this._disposeConcentricRingView(isFullscreen);
+        // The 2D renderers below record their zoom behavior here for the search jump.
+        this['graphZoom' + (isFullscreen ? '_fs' : '_main')] = null;
 
         // PoC (Orrery-style): tear down any prior 3D instance bound to this slot
         this._disposeGraph3D(isFullscreen);
 
         // Likewise stop the previous 2D simulation for this slot: every re-render
-        // (type pill, degree slider) builds a new one, and the old one would keep
-        // ticking against detached nodes until it cooled on its own.
+        // builds a new one, and the old one would keep ticking against detached
+        // nodes until it cooled on its own.
         const previousSimulation = isFullscreen ? this.fullscreenSimulation : this.graphSimulation;
         if (previousSimulation) previousSimulation.stop();
         container.innerHTML = '';
@@ -7485,9 +7526,9 @@ class MemoryDashboard {
             return;
         }
 
-        // Apply the same type filter + edge-dedup on fresh copies (D3 mutates
-        // node/link objects, so never run it on the shared currentGraphData).
-        data = this._filterGraphData(data);
+        // Edge-dedup on fresh copies (D3 mutates node/link objects, so never run
+        // it on the shared currentGraphData). Filtered nodes are laid out too.
+        data = this._graphLayoutData(data);
         if (this.graphLayout === 'rings') {
             this.renderConcentricRingGraph(container, data, width, height, isFullscreen);
             return;
@@ -7514,6 +7555,7 @@ class MemoryDashboard {
                 g.attr('transform', event.transform);
             });
         svg.call(zoom);
+        this['graphZoom' + (isFullscreen ? '_fs' : '_main')] = { svg, zoom, width, height };
 
         // Color mapping for memory types (dynamic, shared with pills/legend)
         const nodeColors = this.graphTypeColors || { 'untyped': '#9B59B6' };
@@ -7546,7 +7588,10 @@ class MemoryDashboard {
             .data(data.edges)
             .join('line')
             .attr('class', d => `graph-link link-${d.relationship_type || 'related'}`)
-            .attr('stroke-width', 1.5);
+            .attr('stroke-width', 1.5)
+            .style('stroke-opacity', d => this._isGraphEdgeVisible(d) ? 0.6 : 0)
+            .style('stroke-width', d => this._isGraphEdgeVisible(d) ? 1.5 : 0)
+            .style('pointer-events', d => this._isGraphEdgeVisible(d) ? null : 'none');
 
         // Create nodes
         const node = g.append('g')
@@ -7556,6 +7601,7 @@ class MemoryDashboard {
             .attr('class', 'graph-node')
             .attr('r', d => Math.min(20, 8 + Math.sqrt(d.connections) * 2))
             .attr('fill', d => nodeColors[d.type] || nodeColors['untyped'])
+            .style('display', d => this._graphNodeDisplay(d))
             .style('cursor', 'pointer')
             .on('click', (event, d) => {
                 if (event.defaultPrevented) return;
@@ -7586,6 +7632,7 @@ class MemoryDashboard {
             .data(data.nodes)
             .join('text')
             .attr('class', 'graph-label')
+            .style('display', d => this._graphNodeDisplay(d))
             .attr('font-size', fontSize)
             .attr('fill', isFullscreen ? '#ffffff' : 'currentColor')
             .attr('dy', -15)
@@ -7686,7 +7733,10 @@ class MemoryDashboard {
             .data(edges)
             .join('line')
             .attr('class', edge => `graph-link link-${edge.relationship_type || 'related'}`)
-            .attr('stroke-width', 1.5);
+            .attr('stroke-width', 1.5)
+            .style('stroke-opacity', edge => this._isGraphEdgeVisible(edge) ? 0.6 : 0)
+            .style('stroke-width', edge => this._isGraphEdgeVisible(edge) ? 1.5 : 0)
+            .style('pointer-events', edge => this._isGraphEdgeVisible(edge) ? null : 'none');
         const nodeColors = this.graphTypeColors || { 'untyped': '#9B59B6' };
         const node = g.append('g')
             .selectAll('circle')
@@ -7695,6 +7745,7 @@ class MemoryDashboard {
             .attr('class', 'graph-node')
             .attr('r', item => this._concentricRingNodeRadius(item))
             .attr('fill', item => nodeColors[item.type] || nodeColors.untyped)
+            .style('display', item => this._graphNodeDisplay(item))
             .style('cursor', 'pointer');
         const fontSize = nodes.length > 750 ? '8px' : nodes.length > 500 ? '10px' : '12px';
         const label = g.append('g')
@@ -7702,6 +7753,7 @@ class MemoryDashboard {
             .data(nodes)
             .join('text')
             .attr('class', 'graph-label')
+            .style('display', item => this._graphNodeDisplay(item))
             .attr('font-size', fontSize)
             .attr('fill', isFullscreen ? '#ffffff' : 'currentColor')
             .attr('dy', -15)
@@ -7731,6 +7783,8 @@ class MemoryDashboard {
             zoom
         };
         this['ringGraph' + slot] = view;
+        // The ring view keeps its live size on resize, so the search jump reads it here.
+        this['graphZoom' + slot] = view;
         this._applyConcentricRingLayout(view, layout, false);
 
         node
@@ -7775,7 +7829,8 @@ class MemoryDashboard {
         });
         const degree = node => adjacency.get(node.id)?.size || 0;
         const byDegree = [...nodes].sort((a, b) => degree(b) - degree(a) || String(a.id).localeCompare(String(b.id)));
-        const center = nodes.find(node => node.id === requestedCenterId) || byDegree[0];
+        const center = nodes.find(node => node.id === requestedCenterId)
+            || byDegree.find(node => this._isGraphNodeVisible(node.id)) || byDegree[0];
         if (!center) return { centerId: null, outerRadius: 0, positions: new Map(), radii: [] };
 
         const depths = new Map([[center.id, 0]]);
@@ -7853,6 +7908,7 @@ class MemoryDashboard {
      * Move both rendered ring views to a new center without another API request.
      */
     recenterConcentricRingGraph(centerId) {
+        if (!this._isGraphNodeVisible(centerId)) return;
         this.graphRingCenterId = centerId;
         ['_main', '_fs'].forEach(slot => {
             const view = this['ringGraph' + slot];
@@ -7897,9 +7953,19 @@ class MemoryDashboard {
             .attr('r', radius => radius);
 
         view.node.classed('ring-center', node => node.id === layout.centerId);
-        move(view.node)
+        const nodeMove = move(view.node)
             .attr('cx', node => node.x)
             .attr('cy', node => node.y);
+        // node.x/node.y already hold the final layout; remember that the drawn
+        // circles are still on their way there until this move ends.
+        view.ringMove = null;
+        if (transition) {
+            const ringMove = {};
+            view.ringMove = ringMove;
+            nodeMove.on('end.ringMove', () => {
+                if (view.ringMove === ringMove) view.ringMove = null;
+            });
+        }
         move(view.label)
             .attr('x', node => node.x)
             .attr('y', node => node.y);
@@ -7931,6 +7997,7 @@ class MemoryDashboard {
     }
 
     _interruptConcentricRingTransitions(view) {
+        view.ringMove = null;
         view.svg.interrupt();
         view.ringLayer.selectAll('circle').interrupt();
         view.node.interrupt().each(function (node) {
@@ -7940,6 +8007,33 @@ class MemoryDashboard {
             if (Number.isFinite(x)) node.x = x;
             if (Number.isFinite(y)) node.y = y;
         });
+        view.label.interrupt()
+            .attr('x', node => node.x)
+            .attr('y', node => node.y);
+        view.link.interrupt()
+            .attr('x1', edge => view.nodeById.get(edge.source).x)
+            .attr('y1', edge => view.nodeById.get(edge.source).y)
+            .attr('x2', edge => view.nodeById.get(edge.target).x)
+            .attr('y2', edge => view.nodeById.get(edge.target).y);
+    }
+
+    /**
+     * Finish a running ring move at once: guide rings, circles, labels and
+     * links jump to the final layout that node.x/node.y already hold. Without
+     * this, the unnamed focus transitions would cut the move off part-way and
+     * the search camera would center a spot the node never reached. Does
+     * nothing when no move is running, so dragged nodes stay where they are.
+     */
+    _settleConcentricRingMove(view) {
+        if (!view || !view.ringMove) return;
+        view.ringMove = null;
+        view.ringLayer.selectAll('circle').interrupt()
+            .attr('cx', view.width / 2)
+            .attr('cy', view.height / 2)
+            .attr('r', radius => radius);
+        view.node.interrupt()
+            .attr('cx', node => node.x)
+            .attr('cy', node => node.y);
         view.label.interrupt()
             .attr('x', node => node.x)
             .attr('y', node => node.y);
@@ -8052,17 +8146,10 @@ class MemoryDashboard {
             'related': '#95A5A6'
         };
 
-        // Apply the active type filter, then make fresh copies — 3d-force-graph
-        // mutates node + link objects (positions, source/target refs), so the
-        // main view, fullscreen, and the source currentGraphData must not share
-        // object identity.
-        const filtered = this._filterGraphData(data);
-        const nodes = filtered.nodes.map(n => ({ ...n }));
-        const links = filtered.edges.map(e => ({
-            source: e.source,
-            target: e.target,
-            relationship_type: e.relationship_type || 'related'
-        }));
+        // Fresh copies — 3d-force-graph mutates node + link objects (positions,
+        // source/target refs), so the main view, fullscreen, and the source
+        // currentGraphData must not share object identity.
+        const { nodes, links } = this._build3DGraphData(this._graphLayoutData(data), data);
 
         let highlightNode = null;
         const linkEndId = (end) => (end && end.id !== undefined) ? end.id : end;
@@ -8073,6 +8160,7 @@ class MemoryDashboard {
             .backgroundColor('#01010a')
             .showNavInfo(false)
             .graphData({ nodes, links })
+            .nodeVisibility(d => this._isGraphNodeVisible(d.id))
             .nodeLabel(d => this.formatGraphTooltip(d, this.t('analytics.graphFocusHint', 'Click node to focus; double-click for details')))
             // Soft glowing sprites (not hard spheres) for smooth Orrery-style
             // halos; bloom amplifies the additive falloff.
@@ -8094,7 +8182,19 @@ class MemoryDashboard {
                 sprite.scale.set(s, s, 1);
                 node.__mat = mat;
                 node.__baseColor = baseHex;
-                return sprite;
+                // The renderer builds a new sprite when a filter shows the node
+                // again, which may happen while another node is focused.
+                if (this._graphFocusFullscreen === Boolean(isFullscreen)) this._tintGraphNode(node);
+                if (!node.__hubLabel) return sprite;
+                // Hubs get a persistent label above the glow (#2294).
+                const group = new THREE.Group();
+                group.add(sprite);
+                const label = this._makeGraphHubLabel(THREE, node.__hubLabel, mat);
+                label.position.y = s * 0.4;
+                label.visible = this._isGraphHubLabelShown(node);
+                group.add(label);
+                node.__hubLabelSprite = label;
+                return group;
             })
             // linkOpacity accepts a number, not an accessor. Per-link alpha
             // belongs in linkColor; passing a function produces NaN opacity.
@@ -8102,7 +8202,9 @@ class MemoryDashboard {
             .linkColor(d => {
                 const color = edgeColors[d.relationship_type] || edgeColors['related'];
                 let opacity = 0.12;
-                if (this._graphFocusedNode) {
+                if (!this._isGraphEdgeVisible(d)) {
+                    opacity = 0;
+                } else if (this._graphFocusedNode) {
                     const s = linkEndId(d.source);
                     const t = linkEndId(d.target);
                     const fId = this._graphFocusedNode.id;
@@ -8117,6 +8219,7 @@ class MemoryDashboard {
             })
             .linkCurvature(0.25)
             .linkWidth(d => {
+                if (!this._isGraphEdgeVisible(d)) return 0;
                 if (this._graphFocusedNode) {
                     const s = linkEndId(d.source);
                     const t = linkEndId(d.target);
@@ -8131,6 +8234,7 @@ class MemoryDashboard {
                 return hit ? 1.5 : 0.15;
             })
             .linkDirectionalParticles(d => {
+                if (!this._isGraphEdgeVisible(d)) return 0;
                 if (this._graphFocusedNode) {
                     const s = linkEndId(d.source);
                     const t = linkEndId(d.target);
@@ -8156,6 +8260,7 @@ class MemoryDashboard {
                 const nearIds = new Set(highlightNode ? [highlightNode] : []);
                 if (highlightNode) {
                     liveData.links.forEach(link => {
+                        if (!this._isGraphEdgeVisible(link)) return;
                         const s = linkEndId(link.source), t = linkEndId(link.target);
                         if (s === highlightNode) nearIds.add(t);
                         if (t === highlightNode) nearIds.add(s);
@@ -8233,13 +8338,22 @@ class MemoryDashboard {
     }
 
     /**
-     * Filter the raw graph data ({nodes, edges}) by the active type filter.
-     * Returns a new wrapper with references to the original objects (callers
-     * that mutate — e.g. the 3D renderer — must copy before use).
+     * What the renderers lay out: every loaded node, also those a type pill or
+     * the degree slider hides. The filters only fade nodes, so the others keep
+     * their place (#1855).
      */
-    _filterGraphData(data) {
+    _graphLayoutData(data) {
+        return this._filterGraphData(data, true);
+    }
+
+    /**
+     * Filter the raw graph data ({nodes, edges}) down to what is visible: type
+     * pills, temporal links and degree slider. With `forLayout` only the
+     * temporal links are dropped, see _graphLayoutData.
+     */
+    _filterGraphData(data, forLayout = false) {
         if (!data || !data.nodes) return { nodes: [], edges: [] };
-        const hidden = this.hiddenGraphTypes || new Set();
+        const hidden = (!forLayout && this.hiddenGraphTypes) || new Set();
         // d3-force / 3d-force-graph rewrite link source/target into node objects
         // in place. Normalize back to a string id so a 2D->3D toggle (or any
         // re-render) still matches the node set, and return fresh copies so no
@@ -8274,6 +8388,8 @@ class MemoryDashboard {
                 connection_types: e.connection_types
             });
         }
+
+        if (forLayout) return { nodes, edges };
 
         // Degree = number of distinct neighbours, counted on the collapsed,
         // type-filtered edges so it describes the graph that is actually drawn
@@ -8347,14 +8463,14 @@ class MemoryDashboard {
     }
 
     /**
-     * Slider handler: set the minimum degree and re-render client-side, the
-     * same way the type pills do (no API call).
+     * Slider handler: set the minimum degree and fade client-side, the same
+     * way the type pills do (no API call).
      */
     handleGraphDegreeChange(event) {
         this.minGraphDegree = Number(event.target.value) || 1;
         const label = document.getElementById('graphDegreeValue');
         if (label) label.textContent = String(this.minGraphDegree);
-        this.applyGraphTypeFilter();
+        this.applyGraphNodeFilter();
     }
 
     /**
@@ -8372,33 +8488,52 @@ class MemoryDashboard {
             this._disposeConcentricRingView(true);
         }
         this.currentGraphData = null;
+        this._graphVisibleNodeIds = null;
+        ['_main', '_fs'].forEach(slot => {
+            const search = this['graphSearch' + slot];
+            if (search) this._closeGraphSearch(search);
+        });
         this.minGraphDegree = 1;
         this.graphRingCenterId = null;
         this._syncDegreeSlider(1, 1);
+        this._updateEdgeFilterCounts([]);
+    }
+
+    /** Recompute which loaded nodes pass the filters and return that subset. */
+    _syncGraphVisibility() {
+        const visible = this._filterGraphData(this.currentGraphData);
+        this._graphVisibleNodeIds = new Set(visible.nodes.map(n => n.id));
+        return visible;
+    }
+
+    _isGraphNodeVisible(id) {
+        return !this._graphVisibleNodeIds || this._graphVisibleNodeIds.has(id);
+    }
+
+    /** CSS display of a 2D node or label; null keeps the stylesheet's value. */
+    _graphNodeDisplay(node) {
+        return this._isGraphNodeVisible(node.id) ? null : 'none';
     }
 
     /**
-     * Re-apply the type filter to whatever is currently rendered.
+     * Apply the filters with a fresh layout, for a change of the edges that
+     * shape it (temporal links). Pills and slider use applyGraphNodeFilter.
      * 3D instances update in place (camera + rotation preserved); the 2D
-     * renderer is re-run with the filtered subset.
+     * renderer is re-run.
      */
     applyGraphTypeFilter() {
         if (!this.currentGraphData) return;
         this.clearGraphFocus(false);
         this.clearGraphFocus(true);
-        const f = this._filterGraphData(this.currentGraphData);
-        const nodeCount = document.getElementById('graphFullscreenNodeCount');
-        if (nodeCount) {
-            nodeCount.textContent = `${f.nodes.length} nodes, ${f.edges.length} edges`;
-        }
+        const visible = this._syncGraphVisibility();
+        this._updateFullscreenGraphCount(visible);
+        this._updateEdgeFilterCounts(visible.edges);
         if (this.use3DGraph && this.graphLayout !== 'rings') {
+            const layout = this._graphLayoutData(this.currentGraphData);
             ['_main', '_fs'].forEach(slot => {
                 const g = this['graph3d' + slot];
                 // Each force simulation mutates its own nodes and links.
-                if (g) g.graphData({
-                    nodes: f.nodes.map(n => ({ ...n })),
-                    links: f.edges.map(e => ({ source: e.source, target: e.target, relationship_type: e.relationship_type || 'related' }))
-                });
+                if (g) g.graphData(this._build3DGraphData(layout, this.currentGraphData));
             });
         } else {
             this._renderCurrentGraphViews();
@@ -8406,14 +8541,51 @@ class MemoryDashboard {
     }
 
     /**
-     * Toggle visibility of a memory type (filter bar button).
+     * Show or hide nodes in place after a type pill or the degree slider
+     * changed. No layout runs, so the visible nodes keep their positions.
+     */
+    applyGraphNodeFilter() {
+        if (!this.currentGraphData) return;
+        const visible = this._syncGraphVisibility();
+        if (this._graphFocusedNode && !this._isGraphNodeVisible(this._graphFocusedNode.id)) {
+            this.clearGraphFocus(this._graphFocusFullscreen);
+        }
+        this._updateEdgeFilterCounts(visible.edges);
+        ['_main', '_fs'].forEach(slot => {
+            const g = this['graph3d' + slot];
+            if (g && typeof g.nodeVisibility === 'function') g.nodeVisibility(g.nodeVisibility());
+            this._apply2DNodeFilterState(slot === '_fs');
+        });
+        this.applyGraphEdgeFilter();
+    }
+
+    _apply2DNodeFilterState(isFullscreen) {
+        const container = document.getElementById(
+            isFullscreen ? 'graphFullscreenContainer' : 'graphVisualizationContainer');
+        if (!container || typeof d3 === 'undefined') return;
+        d3.select(container).selectAll('.graph-node, .graph-label')
+            .style('display', d => this._graphNodeDisplay(d));
+    }
+
+    /**
+     * Toggle visibility of a memory type (filter bar button). The type of the
+     * focused node stays, or the focus would sit on an invisible node.
      */
     toggleGraphTypeFilter(type) {
         if (!this.hiddenGraphTypes) this.hiddenGraphTypes = new Set();
-        if (this.hiddenGraphTypes.has(type)) this.hiddenGraphTypes.delete(type);
-        else this.hiddenGraphTypes.add(type);
+        const focused = this._graphFocusedNode;
+        if (this.hiddenGraphTypes.has(type)) {
+            this.hiddenGraphTypes.delete(type);
+        } else if (focused && (focused.type || 'untyped') === type) {
+            this.showToast(this.t('analytics.graphTypeInFocus',
+                'The focused memory has this type. Clear the focus to hide it.'), 'info');
+            return;
+        } else {
+            this.hiddenGraphTypes.add(type);
+        }
+        this._saveStoredList('memoryDashboardGraphHiddenTypes', this.hiddenGraphTypes);
         this._syncTypeFilterButtons();
-        this.applyGraphTypeFilter();
+        this.applyGraphNodeFilter();
     }
 
     /**
@@ -8485,6 +8657,504 @@ class MemoryDashboard {
     }
 
     /**
+     * Canonical relationship types represented by the filter pills.
+     */
+    _graphRelationshipTypes() {
+        return GRAPH_RELATIONSHIP_TYPES;
+    }
+
+    _graphEdgeColors() {
+        return {
+            causes: '#E74C3C',
+            fixes: '#27AE60',
+            contradicts: '#E67E22',
+            supports: '#3498DB',
+            follows: '#9B59B6',
+            related: '#95A5A6'
+        };
+    }
+
+    _graphEdgeType(edge) {
+        const rel = (edge && edge.relationship_type) || 'related';
+        // Ontology links such as shares_entity and derived_from share the
+        // Related / other pill, so every edge can be hidden or soloed.
+        return GRAPH_RELATIONSHIP_TYPES.includes(rel) ? rel : 'related';
+    }
+
+    /**
+     * Check whether an edge passes the active relationship-type filter and
+     * both its ends are visible.
+     *
+     * Adapted from second-brain-os (MIT License) by undefined-ui:
+     * layer visibility checks (`visible()`) paired with opacity retargeting so
+     * toggled layers fade in place without restarting the force layout.
+     */
+    _isGraphEdgeVisible(edge) {
+        const idOf = (end) => (end && end.id !== undefined) ? end.id : end;
+        if (!this._isGraphNodeVisible(idOf(edge.source)) || !this._isGraphNodeVisible(idOf(edge.target))) {
+            return false;
+        }
+        const hidden = this.hiddenGraphEdgeTypes;
+        if (!hidden || hidden.size === 0) return true;
+        return !hidden.has(this._graphEdgeType(edge));
+    }
+
+    _loadHiddenGraphEdgeTypes() {
+        const valid = new Set(this._graphRelationshipTypes());
+        this.hiddenGraphEdgeTypes = new Set(
+            this._loadStoredList('memoryDashboardGraphHiddenEdgeTypes').filter(rel => valid.has(rel)));
+    }
+
+    _saveHiddenGraphEdgeTypes() {
+        this._saveStoredList('memoryDashboardGraphHiddenEdgeTypes', this.hiddenGraphEdgeTypes);
+    }
+
+    /** Read a list of strings from localStorage; anything unusable is empty. */
+    _loadStoredList(key) {
+        try {
+            if (typeof localStorage === 'undefined') return [];
+            const parsed = JSON.parse(localStorage.getItem(key));
+            return Array.isArray(parsed) ? parsed.filter(item => typeof item === 'string') : [];
+        } catch (_error) {
+            return [];
+        }
+    }
+
+    _saveStoredList(key, items) {
+        try {
+            if (typeof localStorage === 'undefined') return;
+            localStorage.setItem(key, JSON.stringify([...(items || [])]));
+        } catch (_error) {
+            // Storage may be unavailable in private browsing or restricted contexts.
+        }
+    }
+
+    _refresh3DGraphLinks(slot) {
+        const graph3d = this['graph3d' + slot];
+        if (!graph3d || typeof graph3d.linkColor !== 'function') return;
+        graph3d.linkColor(graph3d.linkColor())
+               .linkWidth(graph3d.linkWidth())
+               .linkDirectionalParticles(graph3d.linkDirectionalParticles());
+        this._syncGraphHubLabels(slot);
+    }
+
+    /**
+     * Copy filtered graph data for 3d-force-graph (it mutates nodes and links)
+     * and mark the hubs among them with their label text (#2294). Hubs are
+     * picked from all loaded data, so a filter never moves the landmarks to
+     * other nodes. A hub the filters hide is not drawn, and neither is its label.
+     */
+    _build3DGraphData(filtered, loaded) {
+        const labels = this._graphHubLabels(loaded.nodes, loaded.edges);
+        const nodes = filtered.nodes.map(n => {
+            const copy = { ...n };
+            if (labels.has(n.id)) {
+                copy.__hubLabel = labels.get(n.id);
+                copy.__hubLabelShown = this._graphNodeHasVisibleEdge(n.id, filtered.edges);
+            }
+            return copy;
+        });
+        const links = filtered.edges.map(e => ({
+            source: e.source,
+            target: e.target,
+            relationship_type: e.relationship_type || 'related'
+        }));
+        return { nodes, links };
+    }
+
+    /**
+     * Pick the GRAPH_HUB_LABEL_COUNT nodes with the most connections and name
+     * each one: the most frequent tag of the hub and its
+     * direct neighbours, skipping tags more than half the loaded nodes share
+     * and tags a bigger hub already shows, else the start of the hub's
+     * content. Every label is cut to 24 characters. Returns Map(node id -> text).
+     */
+    _graphHubLabels(nodes, edges) {
+        const labels = new Map();
+        const hubs = [...(nodes || [])]
+            .sort((a, b) => (b.connections || 0) - (a.connections || 0)
+                || String(a.id).localeCompare(String(b.id)))
+            .slice(0, GRAPH_HUB_LABEL_COUNT);
+        if (!hubs.length) return labels;
+        const common = this._graphCommonTags(nodes);
+        const byId = new Map(nodes.map(n => [n.id, n]));
+        // Hub first, then each distinct neighbour once (a symmetric link is
+        // stored as two directed rows).
+        const groups = new Map(hubs.map(h => [h.id, new Map([[h.id, h]])]));
+        const idOf = (x) => (x && typeof x === 'object' && x.id !== undefined) ? x.id : x;
+        (edges || []).forEach(e => {
+            const s = idOf(e.source), t = idOf(e.target);
+            if (groups.has(s) && byId.has(t)) groups.get(s).set(t, byId.get(t));
+            if (groups.has(t) && byId.has(s)) groups.get(t).set(s, byId.get(s));
+        });
+        // Biggest hub first, so it gets its best tag; a smaller hub with the
+        // same best tag takes its next one instead of a duplicate landmark.
+        const used = new Set(common);
+        const shown = new Set();
+        hubs.forEach(hub => {
+            const text = this._graphShortLabel(
+                this._graphHubLabelText([...groups.get(hub.id).values()], used));
+            // A content fallback can match a bigger hub's label too (shared
+            // boilerplate): a second copy names nothing, so leave it out. Only
+            // labels already shown count here, not the skipped common tags.
+            if (!text || shown.has(text)) return;
+            labels.set(hub.id, text);
+            shown.add(text);
+            used.add(text);
+        });
+        return labels;
+    }
+
+    /** Tags carried by more than half of the given nodes. */
+    _graphCommonTags(nodes) {
+        const counts = new Map();
+        nodes.forEach(n => {
+            new Set(Array.isArray(n.tags) ? n.tags : []).forEach(tag => {
+                counts.set(tag, (counts.get(tag) || 0) + 1);
+            });
+        });
+        const common = new Set();
+        counts.forEach((count, tag) => { if (count * 2 > nodes.length) common.add(tag); });
+        return common;
+    }
+
+    /** Label text for a hub; group[0] is the hub, the rest its neighbours. */
+    _graphHubLabelText(group, skipTags) {
+        const counts = new Map();
+        group.forEach(n => {
+            new Set(Array.isArray(n.tags) ? n.tags : []).forEach(tag => {
+                // A tag is skipped when its cut text is taken too: two long
+                // tags with the same start would otherwise read the same.
+                if (tag && !skipTags.has(tag) && !skipTags.has(this._graphShortLabel(tag))) counts.set(tag, (counts.get(tag) || 0) + 1);
+            });
+        });
+        let best = '';
+        let bestCount = 0;
+        counts.forEach((count, tag) => {
+            if (count > bestCount || (count === bestCount && tag < best)) {
+                best = tag;
+                bestCount = count;
+            }
+        });
+        return best || String(group[0].content || '');
+    }
+
+    /** Label text as drawn: whitespace collapsed, cut to 24 characters. */
+    _graphShortLabel(text) {
+        const flat = String(text || '').replace(/\s+/g, ' ').trim();
+        return flat.length > 24 ? flat.substring(0, 24).trimEnd() + '...' : flat;
+    }
+
+    /** True when the node keeps at least one edge under the relationship filter. */
+    _graphNodeHasVisibleEdge(id, links) {
+        const hidden = this.hiddenGraphEdgeTypes;
+        if (!hidden || hidden.size === 0) return true;
+        const idOf = (x) => (x && typeof x === 'object' && x.id !== undefined) ? x.id : x;
+        return (links || []).some(l => (idOf(l.source) === id || idOf(l.target) === id)
+            && this._isGraphEdgeVisible(l));
+    }
+
+    _isGraphHubLabelShown(node) {
+        return Boolean(this.showGraphHubLabels && node.__hubLabelShown);
+    }
+
+    /**
+     * Re-apply the toggle and the relationship filter to the hub labels of a
+     * 3D slot. Their opacity follows the node glow by itself (see
+     * _makeGraphHubLabel), so focus and hover need no call here.
+     */
+    _syncGraphHubLabels(slot) {
+        const graph3d = this['graph3d' + slot];
+        if (!graph3d || typeof graph3d.graphData !== 'function') return;
+        const { nodes, links } = graph3d.graphData();
+        (nodes || []).forEach(n => {
+            if (!n.__hubLabel) return;
+            n.__hubLabelShown = this._graphNodeHasVisibleEdge(n.id, links);
+            if (n.__hubLabelSprite) n.__hubLabelSprite.visible = this._isGraphHubLabelShown(n);
+        });
+    }
+
+    /**
+     * Camera-facing text sprite for a hub label, drawn on a 2D canvas the way
+     * _getNodeGlowTexture builds its texture. Before each render its opacity is
+     * matched to the node's glow material, so a label fades with its node when
+     * another node is focused or hovered.
+     */
+    _makeGraphHubLabel(THREE, text, glowMaterial) {
+        const font = '600 40px system-ui, -apple-system, "Segoe UI", sans-serif';
+        const canvas = document.createElement('canvas');
+        let ctx = canvas.getContext('2d');
+        ctx.font = font;
+        const pad = 16;
+        canvas.width = Math.ceil(ctx.measureText(text).width) + pad * 2;
+        canvas.height = 56;
+        ctx = canvas.getContext('2d'); // resizing resets the context state
+        ctx.font = font;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = 'rgba(226, 232, 255, 0.92)';
+        ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+        const material = new THREE.SpriteMaterial({
+            map: new THREE.CanvasTexture(canvas),
+            transparent: true,
+            depthWrite: false,
+            depthTest: false,
+            // Same size on screen at any zoom, so far hubs stay readable.
+            sizeAttenuation: false
+        });
+        const label = new THREE.Sprite(material);
+        const height = 0.03; // fraction of the view height
+        label.scale.set(height * canvas.width / canvas.height, height, 1);
+        label.center.set(0.5, 0); // anchored at its bottom edge, above the node
+        label.renderOrder = 20;
+        // 0.6 is the glow's resting opacity; dimmed nodes go to 0.1-0.12.
+        label.onBeforeRender = () => {
+            material.opacity = Math.min(1, glowMaterial.opacity / 0.6);
+        };
+        return label;
+    }
+
+    _loadGraphHubLabelsSetting() {
+        try {
+            if (typeof localStorage === 'undefined') return true;
+            return localStorage.getItem('memoryDashboardGraphHubLabels') !== 'off';
+        } catch (_error) {
+            return true;
+        }
+    }
+
+    /** Hub labels checkbox: sync both toolbars, persist, update both 3D views. */
+    handleGraphHubLabelsChange(event) {
+        this.showGraphHubLabels = Boolean(event.target.checked);
+        document.querySelectorAll('[data-graph-hub-labels]').forEach(control => {
+            control.checked = this.showGraphHubLabels;
+        });
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('memoryDashboardGraphHubLabels', this.showGraphHubLabels ? 'on' : 'off');
+            }
+        } catch (_error) {
+            // Storage may be unavailable in private browsing or restricted contexts.
+        }
+        this._syncGraphHubLabels('_main');
+        this._syncGraphHubLabels('_fs');
+    }
+
+    _updateFullscreenGraphCount(filteredData) {
+        const nodeCount = document.getElementById('graphFullscreenNodeCount');
+        if (!nodeCount) return;
+        const data = filteredData || (this.currentGraphData ? this._filterGraphData(this.currentGraphData) : null);
+        if (!data) return;
+        const visibleEdges = (data.edges || []).filter(edge => this._isGraphEdgeVisible(edge)).length;
+        let text = `${data.nodes.length} nodes, ${visibleEdges} edges`;
+        // Memories without a memory-to-memory edge are never nodes, so say how
+        // much of the store the graph covers. Absent on backends that cannot count.
+        const meta = (this.currentGraphData && this.currentGraphData.meta) || {};
+        if (Number.isFinite(meta.connected_memories) && Number.isFinite(meta.total_memories)) {
+            text += ' · ' + this.t('analytics.graphConnectedOf', '{connected} of {total} memories connected',
+                { connected: meta.connected_memories, total: meta.total_memories });
+        }
+        nodeCount.textContent = text;
+    }
+
+    _apply2DEdgeFilterState(isFullscreen, animate = true) {
+        if (typeof d3 === 'undefined') return;
+        const container = isFullscreen
+            ? document.getElementById('graphFullscreenContainer')
+            : document.getElementById('graphVisualizationContainer');
+        if (!container) return;
+        const svg = d3.select(container).select('svg');
+        if (svg.empty()) return;
+
+        const links = svg.selectAll('.graph-link')
+            .style('pointer-events', d => this._isGraphEdgeVisible(d) ? null : 'none');
+        const target = animate ? links.transition().duration(200) : links;
+        target
+            .style('stroke-opacity', d => this._isGraphEdgeVisible(d) ? 0.6 : 0)
+            .style('stroke-width', d => this._isGraphEdgeVisible(d) ? 1.5 : 0);
+    }
+
+    /**
+     * Fade relationship edges in place without modifying graphData or restarting
+     * any 2D/3D/ring layout simulation.
+     *
+     * Adapted from second-brain-os (MIT License) by undefined-ui (`retarget()`).
+     */
+    applyGraphEdgeFilter() {
+        this._syncEdgeFilterButtons();
+        this._updateFullscreenGraphCount();
+        // The fade would cut a running ring move off for the links only.
+        this._settleConcentricRingMove(this.ringGraph_main);
+        this._settleConcentricRingMove(this.ringGraph_fs);
+        if (this._graphFocusedNode) {
+            const focusSlot = Boolean(this._graphFocusFullscreen);
+            this.setGraphFocus(this._graphFocusedNode, focusSlot);
+            const otherSlot = !focusSlot;
+            this._refresh3DGraphLinks(otherSlot ? '_fs' : '_main');
+            this._apply2DEdgeFilterState(otherSlot, true);
+            return;
+        }
+        this._refresh3DGraphLinks('_main');
+        this._refresh3DGraphLinks('_fs');
+        this._apply2DEdgeFilterState(false, true);
+        this._apply2DEdgeFilterState(true, true);
+    }
+
+    _formatGraphEdgeCount(count) {
+        const key = count === 1 ? 'analytics.edgeCountSingle' : 'analytics.edgeCount';
+        const fallback = count === 1 ? '{count} edge' : '{count} edges';
+        return this.t(key, fallback, { count });
+    }
+
+    _buildEdgeFilterButton(rel, edgeColors, isAll) {
+        const hidden = this.hiddenGraphEdgeTypes || new Set();
+        const active = isAll ? hidden.size === 0 : !hidden.has(rel);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'graph-type-filter graph-edge-filter'
+            + (isAll ? ' graph-edge-filter-all' : '')
+            + (active ? ' active' : '');
+        btn.dataset.rel = isAll ? 'all' : rel;
+        btn.setAttribute('aria-pressed', String(active));
+
+        if (isAll) {
+            btn.title = this.t('analytics.edgeFilterAllTip', 'Show all relationship types');
+            btn.dataset.i18nTitle = 'analytics.edgeFilterAllTip';
+            const label = document.createElement('span');
+            label.dataset.i18n = 'analytics.edgeFilterAll';
+            label.textContent = this.t('analytics.edgeFilterAll', 'All');
+            btn.appendChild(label);
+            btn.addEventListener('click', () => this.resetGraphEdgeFilter());
+        } else {
+            const swatch = document.createElement('span');
+            swatch.className = `legend-line edge-${rel}`;
+            swatch.style.background = edgeColors[rel] || edgeColors.related;
+            btn.appendChild(swatch);
+            const label = document.createElement('span');
+            const labelKey = rel === 'related'
+                ? 'analytics.edgeFilterRelated' : `analytics.${rel}`;
+            label.dataset.i18n = labelKey;
+            label.textContent = this.t(labelKey, rel === 'related' ? 'Related / other' : rel);
+            btn.appendChild(label);
+            btn.addEventListener('click', (e) => {
+                if (e && (e.shiftKey || e.altKey)) {
+                    this.soloGraphEdgeFilter(rel);
+                    return;
+                }
+                this.toggleGraphEdgeFilter(rel);
+            });
+            btn.addEventListener('dblclick', (e) => {
+                if (e && typeof e.preventDefault === 'function') e.preventDefault();
+                this.soloGraphEdgeFilter(rel);
+            });
+        }
+
+        const badge = document.createElement('span');
+        badge.className = 'graph-edge-count';
+        badge.textContent = '0';
+        btn.appendChild(badge);
+        btn.addEventListener('mouseenter', () => this._showPillTip(btn));
+        btn.addEventListener('mouseleave', () => this._hidePillTip());
+        return btn;
+    }
+
+    /**
+     * Render the relationship-type filter pill row in both normal and fullscreen
+     * graph views, keeping counts and active state synchronized.
+     */
+    _renderEdgeFilterPills(filteredEdges) {
+        if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
+        const edgeColors = this._graphEdgeColors();
+        const rels = this._graphRelationshipTypes();
+        const build = (container) => {
+            if (!container) return;
+            container.innerHTML = '';
+            container.appendChild(this._buildEdgeFilterButton('all', edgeColors, true));
+            rels.forEach(rel => {
+                container.appendChild(this._buildEdgeFilterButton(rel, edgeColors, false));
+            });
+        };
+        build(document.getElementById('graphEdgeFilterBar'));
+        build(document.getElementById('graphFullscreenEdgeFilterBar'));
+        this._updateEdgeFilterCounts(filteredEdges);
+    }
+
+    _edgeFilterButtons() {
+        const buttons = [];
+        ['graphEdgeFilterBar', 'graphFullscreenEdgeFilterBar'].forEach(id => {
+            const bar = document.getElementById(id);
+            if (bar && typeof bar.querySelectorAll === 'function') {
+                bar.querySelectorAll('.graph-edge-filter').forEach(btn => buttons.push(btn));
+            }
+        });
+        return buttons;
+    }
+
+    _syncEdgeFilterButtons() {
+        const hidden = this.hiddenGraphEdgeTypes || new Set();
+        this._edgeFilterButtons().forEach(btn => {
+            const rel = btn && btn.dataset && btn.dataset.rel;
+            if (!rel) return;
+            const active = rel === 'all' ? hidden.size === 0 : !hidden.has(rel);
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+        });
+    }
+
+    _updateEdgeFilterCounts(filteredEdges) {
+        const edges = Array.isArray(filteredEdges)
+            ? filteredEdges
+            : (this.currentGraphData ? this._filterGraphData(this.currentGraphData).edges : []);
+        const counts = new Map();
+        edges.forEach(edge => {
+            const rel = this._graphEdgeType(edge);
+            counts.set(rel, (counts.get(rel) || 0) + 1);
+        });
+        this._edgeFilterButtons().forEach(btn => {
+            const rel = btn && btn.dataset && btn.dataset.rel;
+            if (!rel) return;
+            const count = rel === 'all' ? edges.length : (counts.get(rel) || 0);
+            btn.dataset.count = String(count);
+            const badge = btn.querySelector('.graph-edge-count');
+            if (badge) badge.textContent = String(count);
+        });
+    }
+
+    /**
+     * Toggle a relationship type and synchronize both graph views in place.
+     * @param {string} rel Relationship type represented by the clicked pill.
+     */
+    toggleGraphEdgeFilter(rel) {
+        if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
+        if (this.hiddenGraphEdgeTypes.has(rel)) this.hiddenGraphEdgeTypes.delete(rel);
+        else this.hiddenGraphEdgeTypes.add(rel);
+        this._saveHiddenGraphEdgeTypes();
+        this.applyGraphEdgeFilter();
+    }
+
+    /** Show only one relationship type; All restores the other types. */
+    soloGraphEdgeFilter(rel) {
+        const all = this._graphRelationshipTypes();
+        if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
+        this.hiddenGraphEdgeTypes.clear();
+        all.forEach(other => {
+            if (other !== rel) this.hiddenGraphEdgeTypes.add(other);
+        });
+        this._saveHiddenGraphEdgeTypes();
+        this.applyGraphEdgeFilter();
+    }
+
+    /** Show all relationship types and synchronize both graph views in place. */
+    resetGraphEdgeFilter() {
+        if (!this.hiddenGraphEdgeTypes) this.hiddenGraphEdgeTypes = new Set();
+        this.hiddenGraphEdgeTypes.clear();
+        this._saveHiddenGraphEdgeTypes();
+        this.applyGraphEdgeFilter();
+    }
+
+    /**
      * Instant, always-on-top count tooltip for a filter pill. Uses a single
      * position:fixed element reparented into the active fullscreen element (or
      * body) so it escapes the filter bar's stacking context and is visible in
@@ -8497,7 +9167,9 @@ class MemoryDashboard {
             document.body.appendChild(this._pillTip);
         }
         const tip = this._pillTip;
-        tip.textContent = btn.dataset.count || '';
+        tip.textContent = btn.dataset.rel
+            ? this._formatGraphEdgeCount(Number(btn.dataset.count) || 0)
+            : (btn.dataset.count || '');
         const host = document.fullscreenElement || document.body;
         if (tip.parentNode !== host) host.appendChild(tip);
         const r = btn.getBoundingClientRect();
@@ -8651,6 +9323,300 @@ class MemoryDashboard {
     }
 
     /**
+     * Jump-to-node search (#1855). One field above the inline graph and one in
+     * the fullscreen header; both live outside the graph containers, so graph
+     * re-renders never replace them. Matching is client-side over the nodes the
+     * slot currently draws, so the type pills and degree filter apply as is.
+     */
+    _initGraphSearch() {
+        const fields = [
+            ['graphSearchInput', 'graphSearchResults', false],
+            ['graphFullscreenSearchInput', 'graphFullscreenSearchResults', true]
+        ];
+        fields.forEach(([inputId, listId, isFullscreen]) => {
+            const input = document.getElementById(inputId);
+            const list = document.getElementById(listId);
+            if (!input || !list) return;
+            const state = { input, list, isFullscreen, hits: [], active: -1 };
+            this['graphSearch' + (isFullscreen ? '_fs' : '_main')] = state;
+            input.addEventListener('input', () => this._updateGraphSearch(state));
+            input.addEventListener('focus', () => {
+                if (input.value.trim()) this._updateGraphSearch(state);
+            });
+            input.addEventListener('keydown', event => this._handleGraphSearchKeydown(event, state));
+            // Keep focus in the field while a hit is clicked.
+            list.addEventListener('mousedown', event => event.preventDefault());
+            list.addEventListener('click', event => {
+                const item = event.target.closest?.('[data-graph-search-index]');
+                if (item) this._pickGraphSearchHit(state, Number(item.dataset.graphSearchIndex));
+            });
+        });
+        // Capture phase: the focus HUD and the graph canvases stop click propagation.
+        document.addEventListener('pointerdown', event => {
+            ['_main', '_fs'].forEach(slot => {
+                const state = this['graphSearch' + slot];
+                if (!state || state.list.hidden) return;
+                const box = state.input.closest?.('.graph-search') || state.input.parentNode;
+                if (!box || !box.contains(event.target)) this._closeGraphSearch(state);
+            });
+        }, true);
+    }
+
+    /**
+     * Rank nodes for a query, case-insensitively, against the content preview
+     * (or title) and the tags: an exact tag match first, then a label or tag
+     * that starts with the query, then a plain substring match. Ties go to the
+     * better connected node, then to load order. Returns at most `limit` hits,
+     * each with the best matching tag (or null) for the badge.
+     *
+     * Search, ranking and dropdown adapted from second-brain-os (MIT License)
+     * by undefined-ui, search().
+     */
+    _searchGraphNodes(nodes, query, limit = GRAPH_SEARCH_LIMIT) {
+        const q = String(query ?? '').trim().toLowerCase();
+        if (!q) return [];
+        const rankText = (text) => {
+            if (text === q) return 3;
+            if (text.startsWith(q)) return 2;
+            return text.includes(q) ? 1 : 0;
+        };
+        const hits = [];
+        (nodes || []).forEach((node, order) => {
+            if (!node) return;
+            let tagRank = 0;
+            let tag = null;
+            this._graphNodeTags(node).forEach(candidate => {
+                const rank = rankText(candidate.toLowerCase());
+                if (rank > tagRank) {
+                    tagRank = rank;
+                    tag = candidate;
+                }
+            });
+            // A label equal to the query is still a prefix match: only tags rank as exact.
+            const labelRank = Math.min(2, Math.max(0, ...[node.title, node.content]
+                .filter(text => typeof text === 'string' && text)
+                .map(text => rankText(text.toLowerCase()))));
+            const rank = Math.max(tagRank, labelRank);
+            if (rank > 0) hits.push({ node, rank, tag, order, label: this._graphNodeLabel(node) });
+        });
+        hits.sort((a, b) => (b.rank - a.rank)
+            || ((b.node.connections || 0) - (a.node.connections || 0))
+            || (a.order - b.order));
+        return hits.slice(0, limit);
+    }
+
+    _graphNodeTags(node) {
+        const tags = node && node.tags;
+        const list = Array.isArray(tags) ? tags : (typeof tags === 'string' ? tags.split(',') : []);
+        return list.map(tag => String(tag ?? '').trim()).filter(Boolean);
+    }
+
+    _graphNodeLabel(node) {
+        return String(node.title || node.content || node.id || '').replace(/\s+/g, ' ').trim();
+    }
+
+    /**
+     * The nodes the slot draws right now: the live 3D data, the ring view, or
+     * the 2D simulation. Their positions are what the camera has to reach.
+     */
+    _graphSearchNodes(isFullscreen) {
+        // A failed or empty reload drops the data but not the renderer behind the message.
+        if (!this.currentGraphData) return [];
+        const slot = isFullscreen ? '_fs' : '_main';
+        const graph3d = this['graph3d' + slot];
+        const ring = this['ringGraph' + slot];
+        const simulation = isFullscreen ? this.fullscreenSimulation : this.graphSimulation;
+        let drawn = [];
+        if (graph3d && typeof graph3d.graphData === 'function') {
+            drawn = graph3d.graphData().nodes || [];
+        } else if (ring) {
+            drawn = ring.nodes || [];
+        } else if (this['graphZoom' + slot] && simulation && typeof simulation.nodes === 'function') {
+            drawn = simulation.nodes();
+        }
+        return drawn.filter(node => this._isGraphNodeVisible(node.id));
+    }
+
+    _updateGraphSearch(state) {
+        const query = state.input.value.trim();
+        if (!query) {
+            this._closeGraphSearch(state);
+            return;
+        }
+        state.hits = this._searchGraphNodes(this._graphSearchNodes(state.isFullscreen), query);
+        state.active = state.hits.length ? 0 : -1;
+        this._renderGraphSearchResults(state);
+    }
+
+    /**
+     * Fill the dropdown with DOM nodes and textContent only, so stored content
+     * and tags can never become markup.
+     */
+    _renderGraphSearchResults(state) {
+        const { input, list } = state;
+        list.replaceChildren();
+        if (!state.hits.length) {
+            const empty = document.createElement('li');
+            empty.className = 'graph-search-empty';
+            empty.setAttribute('role', 'option');
+            empty.setAttribute('aria-disabled', 'true');
+            empty.dataset.i18n = 'analytics.graphSearchNoMatches';
+            empty.textContent = this.t('analytics.graphSearchNoMatches', 'No matching nodes');
+            list.appendChild(empty);
+        }
+        const colors = this.graphTypeColors || { untyped: '#9B59B6' };
+        state.hits.forEach((hit, index) => {
+            const item = document.createElement('li');
+            item.id = `${list.id}-${index}`;
+            item.className = 'graph-search-item';
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', 'false');
+            item.dataset.graphSearchIndex = String(index);
+            item.title = hit.label;
+            const dot = document.createElement('span');
+            dot.className = 'graph-search-dot';
+            dot.style.background = colors[hit.node.type || 'untyped'] || colors.untyped || '#9B59B6';
+            const label = document.createElement('span');
+            label.className = 'graph-search-label';
+            label.textContent = hit.label.length > 80 ? hit.label.slice(0, 80) + '...' : hit.label;
+            item.append(dot, label);
+            if (hit.tag) {
+                const badge = document.createElement('span');
+                badge.className = 'graph-search-tag';
+                badge.textContent = hit.tag;
+                item.appendChild(badge);
+            }
+            list.appendChild(item);
+        });
+        list.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        this._renderGraphSearchActive(state);
+    }
+
+    _renderGraphSearchActive(state) {
+        let activeId = null;
+        Array.from(state.list.children).forEach(item => {
+            if (item.dataset.graphSearchIndex === undefined) return; // the "no matches" row
+            const selected = Number(item.dataset.graphSearchIndex) === state.active;
+            item.classList.toggle('active', selected);
+            item.setAttribute('aria-selected', selected ? 'true' : 'false');
+            if (selected) {
+                activeId = item.id;
+                item.scrollIntoView?.({ block: 'nearest' });
+            }
+        });
+        if (activeId) state.input.setAttribute('aria-activedescendant', activeId);
+        else state.input.removeAttribute('aria-activedescendant');
+    }
+
+    _closeGraphSearch(state, { clear = false } = {}) {
+        state.hits = [];
+        state.active = -1;
+        state.list.replaceChildren();
+        state.list.hidden = true;
+        state.input.setAttribute('aria-expanded', 'false');
+        state.input.removeAttribute('aria-activedescendant');
+        if (clear) state.input.value = '';
+    }
+
+    /**
+     * Arrow keys move through the hits (wrapping), Enter picks the highlighted
+     * one. Escape only closes and leaves the field: it is stopped here so the
+     * graph-focus and fullscreen Escape handlers do not also run. A second
+     * Escape, outside the field, clears the graph focus as before.
+     */
+    _handleGraphSearchKeydown(event, state) {
+        if (event.isComposing || event.keyCode === 229) {
+            // The key belongs to the IME. An Escape that cancels a composition
+            // must not reach the graph-focus and fullscreen handlers either.
+            if (event.key === 'Escape') event.stopPropagation();
+            return;
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (!state.hits.length && state.input.value.trim()) this._updateGraphSearch(state);
+            if (!state.hits.length) return;
+            event.preventDefault();
+            const count = state.hits.length;
+            const step = event.key === 'ArrowDown' ? 1 : -1;
+            state.active = state.active < 0
+                ? (step > 0 ? 0 : count - 1)
+                : (state.active + step + count) % count;
+            this._renderGraphSearchActive(state);
+        } else if (event.key === 'Enter') {
+            if (!state.hits.length) return;
+            event.preventDefault();
+            this._pickGraphSearchHit(state, state.active >= 0 ? state.active : 0);
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            this._closeGraphSearch(state, { clear: true });
+            state.input.blur();
+        }
+    }
+
+    _pickGraphSearchHit(state, index) {
+        const hit = state.hits[index];
+        this._closeGraphSearch(state, { clear: true });
+        state.input.blur();
+        if (hit) this.jumpToGraphNode(hit.node.id, state.isFullscreen);
+    }
+
+    /**
+     * Focus a node by id in the given slot and bring it into view. The id is
+     * looked up again because a re-render since the search replaced the node
+     * objects. Returns false when the node is no longer drawn.
+     */
+    jumpToGraphNode(id, isFullscreen) {
+        const node = this._graphSearchNodes(isFullscreen).find(candidate => candidate.id === id);
+        if (!node) return false;
+        this._settleConcentricRingMove(this['ringGraph' + (isFullscreen ? '_fs' : '_main')]);
+        this.setGraphFocus(node, isFullscreen);
+        this._moveGraphCameraTo(node, isFullscreen);
+        return true;
+    }
+
+    /**
+     * 3D: fly the camera to a point in front of the node and look at it, after
+     * pausing the auto-rotation that would otherwise steer it away. 2D (force
+     * and rings): a d3.zoom transition that centers the node in the SVG.
+     */
+    _moveGraphCameraTo(node, isFullscreen) {
+        const slot = isFullscreen ? '_fs' : '_main';
+        const graph3d = this['graph3d' + slot];
+        if (graph3d && typeof graph3d.cameraPosition === 'function') {
+            // One flag and one label cover both views, so pause both: the inline
+            // graph keeps running behind the fullscreen one.
+            ['_main', '_fs'].forEach(name => {
+                const rotateState = this['graph3dRotate' + name];
+                if (rotateState) rotateState.active = false;
+            });
+            this.graphRotationPaused = true;
+            this._updateRotateButton();
+            const x = Number(node.x) || 0;
+            const y = Number(node.y) || 0;
+            const z = Number(node.z) || 0;
+            const distance = Math.hypot(x, y, z);
+            const ratio = 1 + GRAPH_SEARCH_CAMERA_DISTANCE / (distance || 1);
+            const position = distance > 0
+                ? { x: x * ratio, y: y * ratio, z: z * ratio }
+                : { x: 0, y: 0, z: GRAPH_SEARCH_CAMERA_DISTANCE };
+            graph3d.cameraPosition(position, { x, y, z }, GRAPH_SEARCH_TRANSITION_MS);
+            return true;
+        }
+        const view = this['graphZoom' + slot];
+        if (!view || !view.svg || !view.zoom) return false;
+        if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) return false;
+        const current = d3.zoomTransform(view.svg.node());
+        const scale = Math.min(4, Math.max(current.k, 1.5));
+        const target = d3.zoomIdentity
+            .translate(view.width / 2, view.height / 2)
+            .scale(scale)
+            .translate(-node.x, -node.y);
+        view.svg.transition().duration(GRAPH_SEARCH_TRANSITION_MS).call(view.zoom.transform, target);
+        return true;
+    }
+
+    /**
      * Focus mode on node click: highlight the node and its immediate neighbors,
      * dim background elements, retarget edge tiers, and display a floating HUD.
      *
@@ -8659,8 +9625,10 @@ class MemoryDashboard {
      * and floating inspector HUD.
      */
     setGraphFocus(node, isFullscreen) {
-        if (!node) return;
+        // A click waits 250 ms for a double click; a filter may hide the node meanwhile.
+        if (!node || !this._isGraphNodeVisible(node.id)) return;
         this._graphFocusedNode = node;
+        this._graphFocusFullscreen = Boolean(isFullscreen);
         const slot = isFullscreen ? '_fs' : '_main';
         const graph3d = this['graph3d' + slot];
         const linkEndId = (end) => (end && end.id !== undefined) ? end.id : end;
@@ -8678,6 +9646,7 @@ class MemoryDashboard {
         const nodesById = new Map((nodes || []).map(n => [n.id, n]));
 
         (links || []).forEach(l => {
+            if (!this._isGraphEdgeVisible(l)) return;
             const sId = linkEndId(l.source);
             const tId = linkEndId(l.target);
             const rel = l.relationship_type || 'related';
@@ -8703,16 +9672,8 @@ class MemoryDashboard {
 
         // Update 3D materials if 3D graph is active
         if (graph3d && gData) {
-            (gData.nodes || []).forEach(n => {
-                if (!n.__mat) return;
-                const isSelf = n.id === node.id;
-                const inFocus = focusSet.has(n.id);
-                n.__mat.opacity = isSelf ? 1.0 : (inFocus ? 0.85 : 0.12);
-                n.__mat.color.set(inFocus ? n.__baseColor : '#223047');
-            });
-            graph3d.linkColor(graph3d.linkColor())
-                   .linkWidth(graph3d.linkWidth())
-                   .linkDirectionalParticles(graph3d.linkDirectionalParticles());
+            (gData.nodes || []).forEach(n => this._tintGraphNode(n));
+            this._refresh3DGraphLinks(slot);
         }
 
         // Update 2D SVG if 2D graph is active
@@ -8720,6 +9681,17 @@ class MemoryDashboard {
 
         // Render HUD
         this._renderFocusHUD(node, neighborGroups, nodeColors, isFullscreen);
+    }
+
+    /** Glow of a 3D node under the current focus, or its resting look without one. */
+    _tintGraphNode(n) {
+        if (!n.__mat) return;
+        const focused = this._graphFocusedNode;
+        const inFocus = !focused || this._graphFocusNeighbors.has(n.id);
+        let opacity = 0.6;
+        if (focused) opacity = n.id === focused.id ? 1.0 : (inFocus ? 0.85 : 0.12);
+        n.__mat.opacity = opacity;
+        n.__mat.color.set(inFocus ? n.__baseColor : '#223047');
     }
 
     /**
@@ -8743,11 +9715,7 @@ class MemoryDashboard {
             if (graph3d && typeof graph3d.graphData === 'function') {
                 graph3d.__highlightNode = null;
                 const gData = graph3d.graphData();
-                (gData.nodes || []).forEach(n => {
-                    if (!n.__mat) return;
-                    n.__mat.opacity = 0.6;
-                    n.__mat.color.set(n.__baseColor);
-                });
+                (gData.nodes || []).forEach(n => this._tintGraphNode(n));
                 graph3d.linkColor(graph3d.linkColor())
                        .linkWidth(graph3d.linkWidth())
                        .linkDirectionalParticles(graph3d.linkDirectionalParticles());
@@ -8930,14 +9898,17 @@ class MemoryDashboard {
             .style('opacity', d => (focusSet.has(d.id) ? 1.0 : 0.12));
 
         svg.selectAll('.graph-link')
+            .style('pointer-events', d => this._isGraphEdgeVisible(d) ? null : 'none')
             .transition().duration(200)
             .style('stroke-opacity', d => {
+                if (!this._isGraphEdgeVisible(d)) return 0;
                 const s = linkEndId(d.source), t = linkEndId(d.target);
                 if (s === node.id || t === node.id) return 0.55;
                 if (focusSet.has(s) && focusSet.has(t)) return 0.16;
                 return 0.025;
             })
             .style('stroke-width', d => {
+                if (!this._isGraphEdgeVisible(d)) return 0;
                 const s = linkEndId(d.source), t = linkEndId(d.target);
                 if (s === node.id || t === node.id) return 2.5;
                 if (focusSet.has(s) && focusSet.has(t)) return 1.2;
@@ -8962,9 +9933,10 @@ class MemoryDashboard {
             .style('opacity', 1.0);
 
         svg.selectAll('.graph-link')
+            .style('pointer-events', d => this._isGraphEdgeVisible(d) ? null : 'none')
             .transition().duration(200)
-            .style('stroke-opacity', 0.6)
-            .style('stroke-width', 1.5);
+            .style('stroke-opacity', d => this._isGraphEdgeVisible(d) ? 0.6 : 0)
+            .style('stroke-width', d => this._isGraphEdgeVisible(d) ? 1.5 : 0);
     }
 
     /**
@@ -9140,6 +10112,7 @@ class MemoryDashboard {
         modal.style.display = 'flex';
         this._graphFullscreenOpen = true;
         this._renderTypeFilterPills();
+        this._renderEdgeFilterPills();
         this._updateRotateButton();
 
         // Request real OS-level fullscreen (falls back to the overlay if denied)
@@ -9170,7 +10143,7 @@ class MemoryDashboard {
         // Show node count (deduped, matching what is actually drawn)
         if (this.currentGraphData) {
             const shown = this._filterGraphData(this.currentGraphData);
-            nodeCount.textContent = `${shown.nodes.length} nodes, ${shown.edges.length} edges`;
+            this._updateFullscreenGraphCount(shown);
             this.renderGraphVisualizationInContainer(container, this.currentGraphData, w, h, true);
         }
 
@@ -9215,7 +10188,8 @@ class MemoryDashboard {
                 }
                 this.exitGraphFullscreen();
             }
-            if (e.key === 'l') {
+            // Typing an "l" into a field (the node search) must not toggle the legend.
+            if (e.key === 'l' && !e.target?.closest?.('input, textarea, select, [contenteditable="true"]')) {
                 e.preventDefault();
                 this.toggleGraphLegend();
             }

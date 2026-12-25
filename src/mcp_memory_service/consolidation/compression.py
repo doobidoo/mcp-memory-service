@@ -25,13 +25,15 @@ import hashlib
 from .base import ConsolidationBase, ConsolidationConfig, MemoryCluster
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from ..models.ontology import RUN_LOG_TAG
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
 
 # Tags on memories the service or its hooks write without the user: discovered
 # associations, consolidation run logs and auto-captured session summaries
 # (Claude Code and opencode hooks). Earlier compression output is matched by
 # COMPRESSION_OUTPUT_TAGS.
 SELF_GENERATED_TAGS = frozenset({
-    'association', 'consolidation-run', 'session-consolidation', 'session-summary',
+    'association', RUN_LOG_TAG, 'session-consolidation', 'session-summary',
 })
 
 # _aggregate_tags puts both on every pattern this engine writes. 'compressed'
@@ -181,7 +183,8 @@ class SemanticCompressionEngine(ConsolidationBase):
                 'temporal_span': temporal_span,
                 'theme_keywords': cluster.theme_keywords,
                 'coherence_score': cluster.coherence_score,
-                'compression_version': '1.0'
+                'compression_version': '1.0',
+                ORIGIN_KEY: CONSOLIDATION,
             },
             embedding=compressed_embedding,
             created_at=datetime.now().timestamp(),

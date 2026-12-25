@@ -29,7 +29,7 @@ import platform
 import logging
 from collections import deque
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 # CLI clients (Claude Code, opencode, Codex CLI) sometimes invoke MCP prompts
@@ -121,6 +121,8 @@ from .config import (
 )
 # Storage imports will be done conditionally in the server class
 from .models.memory import Memory
+from .models.origin import CONSOLIDATION, DIRECT, HARVEST, with_origin
+from .server.handlers.resources import read_store_resource, split_store_selector
 from .utils.system_detection import (
     get_system_info,
 )
@@ -271,6 +273,14 @@ class MemoryServer:
         # which is what makes `local_only_tools()` take effect. See
         # `_reject_local_only()`.
         self.remote_transport = False
+        # Keep discovery stable on 13.x, including backports of the new schemas.
+        major = __version__.partition(".")[0]
+        default_profile = "core" if major.isdecimal() and int(major) >= 14 else "full"
+        profile = os.getenv("MCP_MEMORY_TOOL_PROFILE", default_profile).strip().lower()
+        if profile not in {"full", "core", "minimal"}:
+            logger.warning("Unknown MCP_MEMORY_TOOL_PROFILE, using %s", default_profile)
+            profile = default_profile
+        self.tool_profile = profile
 
         # Initialize query time tracking
         self.query_times = deque(maxlen=50)  # Keep last 50 query times for averaging
@@ -1010,12 +1020,23 @@ class MemoryServer:
                 ),
             ]
             
-            # Add tag-specific resources for existing tags
+            # Add tag-specific resources for existing tags. Tags span every
+            # store, so, as in handle_read_resource, a store-restricted caller
+            # (a read:<store> token without global `read`) gets none of them:
+            # listing them would show it tag names from other stores.
+            _scope = self._caller_scope_str()
+            if _scope is not None and "read" not in _scope.split():
+                return resources
+
+            from urllib.parse import quote
+
             try:
                 all_tags = await self.storage.get_all_tags()
                 for tag in all_tags[:5]:  # Limit to first 5 tags for resources
                     resources.append(types.Resource(
-                        uri=f"memory://tag/{tag}",
+                        # handle_read_resource unquotes the tag, so quote it
+                        # here, or a tag like "a%2fb" would read back as "a/b".
+                        uri=f"memory://tag/{quote(tag, safe='')}",
                         name=f"Memories tagged '{tag}'",
                         description=f"All memories with tag '{tag}'",
                         mimeType="application/json"
@@ -1033,27 +1054,35 @@ class MemoryServer:
             """Read a specific memory resource."""
             await self._ensure_storage_initialized()
 
-            # Resources (tags, recent, search, stats) span every store and carry
-            # no store selector, so a store-restricted caller — a token with a
-            # read:<store> scope but no global `read` — can't be confined here
-            # and is refused. A global-read caller, or stdio / a no-auth loopback
-            # (no recorded scope), is unaffected. Per-store resource filtering is
-            # the follow-up issue; until then this fails closed.
-            _scope = self._caller_scope_str()
-            if _scope is not None and "read" not in _scope.split():
-                raise PermissionError(
-                    "insufficient_scope: MCP resources require a global 'read' scope; "
-                    "a store-restricted token cannot read cross-store resources"
-                )
-
-            from urllib.parse import unquote
-
             # Convert AnyUrl to string if necessary (fix for issue #254)
             # MCP SDK may pass Pydantic AnyUrl objects instead of plain strings
             if hasattr(uri, '__str__'):
                 uri = str(uri)
+            uri, store = split_store_selector(uri)
+
+            # Without ?store=<name> a resource (tags, recent, search, stats) spans
+            # every store and needs the global `read`. With it, read:<name> is
+            # enough (#1880). stdio and a no-auth loopback record no scope and
+            # are unaffected.
+            _scope = self._caller_scope_str()
+            if _scope is not None and not self._scope_grants(_scope, "read", store):
+                raise PermissionError(
+                    "insufficient_scope: MCP resources require a global 'read' scope, "
+                    "or '?store=<name>' in the URI and a 'read:<name>' scope"
+                )
+            if store is not None and not getattr(
+                self.storage, "get_by_hash_is_store_scoped", False
+            ):
+                raise PermissionError(
+                    "this storage backend cannot confine a resource to a store"
+                )
+
+            from urllib.parse import unquote
 
             try:
+                if store is not None:
+                    return await read_store_resource(self.storage, uri, store)
+
                 if uri == "memory://stats":
                     # Get memory statistics
                     stats = await self.storage.get_stats()
@@ -1116,21 +1145,33 @@ class MemoryServer:
             """List resource templates for dynamic queries."""
             return [
                 types.ResourceTemplate(
-                    uriTemplate="memory://recent/{n}",
+                    uriTemplate="memory://recent/{n}{?store}",
                     name="Recent Memories",
-                    description="Get N most recent memories",
+                    description="Get N most recent memories, optionally from one store",
                     mimeType="application/json"
                 ),
                 types.ResourceTemplate(
-                    uriTemplate="memory://tag/{tag}",
+                    uriTemplate="memory://tag/{tag}{?store}",
                     name="Memories by Tag",
-                    description="Get all memories with a specific tag",
+                    description="Get all memories with a tag, optionally from one store",
                     mimeType="application/json"
                 ),
                 types.ResourceTemplate(
-                    uriTemplate="memory://search/{query}",
+                    uriTemplate="memory://search/{query}{?store}",
                     name="Search Memories",
-                    description="Search memories by query",
+                    description="Search memories by query, optionally in one store",
+                    mimeType="application/json"
+                ),
+                types.ResourceTemplate(
+                    uriTemplate="memory://tags{?store}",
+                    name="Available Tags",
+                    description="List all tags, optionally of one store",
+                    mimeType="application/json"
+                ),
+                types.ResourceTemplate(
+                    uriTemplate="memory://stats{?store}",
+                    name="Memory Statistics",
+                    description="Database statistics, or the memory count of one store",
                     mimeType="application/json"
                 )
             ]
@@ -1470,7 +1511,8 @@ class MemoryServer:
                 content=learning_note,
                 content_hash=content_hash,
                 tags=["learning", topic.lower().replace(" ", "_")],
-                memory_type="learning"
+                memory_type="learning",
+                metadata=with_origin(None, DIRECT),
             )
             success, message = await self.storage.store(memory)
 
@@ -1636,8 +1678,8 @@ class MemoryServer:
     # and memory_detail joined once the entity lookups were confined through
     # the store of the memory behind each link (#2118, #2119) and the chunk
     # rows read with ``store`` (#2120). memory_graph stays on the global grant:
-    # its connected/path/subgraph actions walk association edges that take no
-    # ``store`` on either graph backend.
+    # the graph backends can confine a traversal (#1880), but the tool's
+    # connected/path/subgraph actions take no ``store`` argument.
     STORE_CONFINED_TOOLS = frozenset({
         "memory_store", "memory_store_session", "memory_search", "memory_list",
         "memory_delete", "memory_update", "memory_explore", "memory_detail",
@@ -1669,18 +1711,8 @@ class MemoryServer:
         annotation (GHSA-2mw6-h564-86wv). Only known read actions are exempt;
         entity extraction and unknown actions require write scope.
 
-        Otherwise derived per-call from `list_tools()`: a tool counts as write unless
-        its annotations explicitly set `readOnlyHint=True`. This matches the
-        MCP spec's default ("destructive=True, readOnly=False" unless declared
-        otherwise) and keeps the set in lockstep with the canonical tool list.
-
-        Conditional tools like `memory_consolidate` only appear in the list
-        once their gating state is satisfied, so this derives on each call
-        rather than caching a set locked in before the consolidator finished
-        initializing.
-
-        Fails closed: an unknown tool name, or a `list_tools()` that raises,
-        counts as requiring write scope.
+        Classify the resolved name from the canonical registry. Discovery
+        profiles may hide or combine tools. Unknown names require write scope.
         """
         if not name:
             return False
@@ -1693,26 +1725,18 @@ class MemoryServer:
         if name == "memory_ontology":
             from mcp_memory_service.server.handlers.ontology import ONTOLOGY_READ_ACTIONS
             return not (arguments and arguments.get("action") in ONTOLOGY_READ_ACTIONS)
-        try:
-            tools = await self.list_tools()
-        except Exception:
-            logger.exception("list_tools() raised during write-scope classification — failing closed")
-            return True
-        for tool in tools:
-            if tool.name == name:
-                return not (tool.annotations and getattr(tool.annotations, "readOnlyHint", False))
-        return True
+        from .tools.profiles import requires_write
+        return requires_write(name)
 
     async def list_tools(self) -> List[types.Tool]:
         """Return the canonical MCP tool list from declarative registry."""
         logger.info("=== HANDLING LIST_TOOLS REQUEST ===")
         try:
-            from mcp_memory_service.tools.registry import TOOL_REGISTRY
+            from .tools.profiles import discover
 
+            excluded = self.local_only_tools() if self.remote_transport else frozenset()
             tools = []
-            for tool_def in TOOL_REGISTRY:
-                if self._reject_local_only(tool_def.name):
-                    continue
+            for tool_def in discover(self.tool_profile, excluded):
                 annotations = None
                 if tool_def.annotations:
                     annotations = types.ToolAnnotations(**tool_def.annotations)
@@ -1748,6 +1772,11 @@ class MemoryServer:
         logger.info("=== HANDLING TOOL CALL: %s ===", _sanitize_log_value(name))
         if arguments is None:
             arguments = {}
+
+        from .tools.profiles import resolve_call, validate_call
+
+        original_name = name
+        name, arguments = resolve_call(self.tool_profile, name, arguments)
 
         # Per-caller sliding-window rate limiting (#1096). Unlimited by
         # default; configured via MCP_RATE_LIMIT_* env vars. A limiter
@@ -1804,6 +1833,9 @@ class MemoryServer:
                 raise PermissionError(
                     "insufficient_scope: tool '%s' requires %s access" % (name, required)
                 )
+
+        if self.tool_profile != "full":
+            validate_call(original_name, name, arguments)
 
         # Resolve handler from routing table
         from mcp_memory_service.tools.routing import resolve_handler
@@ -2136,6 +2168,7 @@ class MemoryServer:
                             tags=["harvest-tracker"],
                             memory_type="observation",
                             metadata={"count": len(all_harvested)},
+                            origin=HARVEST,
                         )
                     except Exception as e:
                         logger.warning("Failed to update harvest tracker: %s", _sanitize_log_value(e))
@@ -2330,6 +2363,7 @@ class MemoryServer:
 
         stored = []
         skipped = 0
+        distilled_at = datetime.now(timezone.utc).isoformat()
         for mem, result in zip(candidates, batch_results):
             if not result:
                 skipped += 1
@@ -2341,11 +2375,15 @@ class MemoryServer:
             if isinstance(original_tags, list):
                 original_tags = ",".join(original_tags)
             new_tags = f"memory-distill,consolidado,{original_tags}".rstrip(",")
+            # #2312: the rewrite says what the source said, so it keeps the source's
+            # date; the time of this run goes into the metadata.
             await self.memory_service.store_memory(
                 content=result.content,
                 tags=new_tags,
                 memory_type=result.memory_type,
-                metadata={"source_hash": mem["content_hash"]},
+                metadata={"source_hash": mem["content_hash"], "distilled_at": distilled_at},
+                created_at=mem.get("created_at"),
+                origin=CONSOLIDATION,
             )
             # Mark original as processed
             if isinstance(original_tags, list):
@@ -2470,6 +2508,7 @@ class MemoryServer:
                     "outcome": outcome,
                 },
                 agent_id=agent_id,
+                origin=DIRECT,
             )
             observations_created += 1
 
@@ -2497,6 +2536,7 @@ class MemoryServer:
                         "source": "observation",
                     },
                     agent_id=agent_id,
+                    origin=DIRECT,
                 )
                 observations_created += 1
 
@@ -2514,6 +2554,7 @@ class MemoryServer:
                         "source": "observation",
                     },
                     agent_id=agent_id,
+                    origin=DIRECT,
                 )
                 observations_created += 1
 
@@ -2667,6 +2708,7 @@ class MemoryServer:
                     "source": "observation",
                 },
                 agent_id=agent_id,
+                origin=DIRECT,
             )
         except Exception as e:
             logger.debug("Failed to increment session counter: %s", _sanitize_log_value(e))
@@ -2913,7 +2955,8 @@ class MemoryServer:
             content=content,
             tags=tags,
             memory_type=memory_type,
-            metadata=metadata
+            metadata=metadata,
+            origin=DIRECT,
         )
 
         # Add a 'hash' field for test compatibility

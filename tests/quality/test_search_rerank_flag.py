@@ -13,6 +13,7 @@ Contract under test (specs/1602-rerank-flag.md):
 """
 
 import asyncio
+import inspect
 import logging
 import os
 from unittest.mock import patch
@@ -202,9 +203,10 @@ async def test_inference_failure_degrades_to_baseline_and_logs_once(caplog):
 
 
 def test_loader_is_the_existing_quality_loader():
-    from mcp_memory_service.quality.onnx_ranker import get_onnx_ranker_model as _expected
-
-    assert search_rerank.get_onnx_ranker_model is _expected
+    model = object()
+    with patch('mcp_memory_service.quality.onnx_ranker.get_onnx_ranker_model', return_value=model) as loader:
+        assert search_rerank.get_onnx_ranker_model(model_name='m', device='cpu') is model
+    loader.assert_called_once_with(model_name='m', device='cpu')
 
 
 @pytest.mark.asyncio
@@ -239,8 +241,6 @@ async def test_concurrent_searches_keep_orders_valid(monkeypatch):
 
 
 def test_no_torch_imports_on_the_rerank_path():
-    import inspect
-
     source = inspect.getsource(search_rerank)
     assert 'import torch' not in source
     assert 'sentence_transformers' not in source

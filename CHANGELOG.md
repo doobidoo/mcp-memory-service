@@ -17,6 +17,306 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [14.0.0] - 2026-12-22
+
+### Before upgrading
+
+- **The default MCP tool profile is now `core` (#2325).** Local clients see
+  12 tools and remote clients see 11. Related operations share a tool and
+  select the operation with `action`. To keep the previous list of 29 local
+  or 27 remote tools, set `MCP_MEMORY_TOOL_PROFILE=full` before upgrading.
+  Restart the server and reconnect clients that cache tool lists.
+  Existing tool names remain callable with the same permissions. Stored
+  memories need no migration. See the [v14 migration guide](docs/migration/v14-tool-profiles.md).
+  Retrieval descriptions now distinguish matches, pages, entity evidence and graph links.
+
+### Added
+
+- **A `fixes` edge can now carry evidence of when its remedy worked (#1580, Yoel-qin).**
+  A learning that fixes an error says nothing about the conditions, so a caller
+  hitting "database is locked" got the same candidate whether a writer still
+  holds the transaction or its read snapshot has gone stale. `memory_graph` has
+  a new write action, `record_evidence`: against an existing `fixes` edge it
+  stores an outcome under the conditions that were checked. The same
+  `observation_id` with the same content writes nothing, with different content
+  it is refused, and a later inference run keeps what is stored. `memory_explore`
+  takes an opt-in `context` (`error_hash` plus the facts the caller can see);
+  each returned remedy then gains `applicability` (`matches`, `mismatches` or
+  `unknown`) and, per entity, matching chunks come first and mismatching ones
+  last. With no facts the report says `context missing` and nothing is ordered;
+  without `context` the response is unchanged. `record_evidence` needs write
+  scope and the `sqlite_vec` or `hybrid` backend; on `milvus` it is refused and
+  applicability reads as `unknown`. The write actions of `memory_graph` are an
+  explicit set now: the read set used to be every other action, so the next
+  write action would have been callable with a read token.
+- **The 3D knowledge graph had no landmarks (#2294).** At 1,000 nodes it was a
+  cloud of coloured dots that only showed text on hover. The eight most connected
+  loaded memories now carry an always-visible label that faces the camera: the
+  most frequent tag of the hub and its direct neighbours, skipping tags more than
+  half of the loaded memories share and tags a bigger hub already shows, with the
+  content as fallback, cut to 24 characters either way. A hub hidden by the type pills,
+  the degree slider or the relationship filter loses its label, labels fade with
+  their node in focus mode, and a "Hub labels" switch next to Pause (on by default,
+  remembered in the browser) turns them off.
+- **The knowledge graph had no way to find a specific memory (#2307, #1855).** At
+  several hundred nodes the only option was hovering until the right one turned up.
+  A search field above the graph and in the fullscreen header now matches the nodes
+  on screen by content or tag and lists the best eight: exact tag matches first, then
+  prefixes, then substrings. Arrow keys, Enter or a click pick one, which focuses the
+  memory and moves the camera to it in the 3D, 2D force and rings views. Matching runs
+  in the browser and follows the active type and degree filters.
+- **The fullscreen knowledge graph says how many memories it can show at all.**
+  The graph only draws memories that have an edge to another live memory, so "All"
+  on a store of 10,344 memories showed about 2,100 nodes with no hint where the
+  rest went. The node count now ends in "2187 of 10344 memories connected",
+  counted with the node query's own selection but without its limit.
+  `/api/analytics/graph-visualization` carries the two numbers as
+  `meta.connected_memories` and `meta.total_memories`; both are null on backends
+  that cannot count connected memories (Milvus), and the text is left out there.
+  The layout toggle in the fullscreen header no longer shrinks, which the longer
+  count would otherwise have cut off.
+
+### Fixed
+
+- **CSV delimiter auto-detection no longer breaks on quoted fields (#2261, RobinALG87).**
+  `CSVLoader._detect_delimiter` previously split raw lines on newlines and counted
+  candidate delimiters with `str.count()`, so a delimiter or newline inside a quoted
+  field produced uneven counts and caused semicolon-, tab-, or pipe-delimited files
+  to fall back to commas. Detection now samples logical records through `csv.reader`
+  using the active `quotechar` and validates raw quote structure so competing
+  delimiters and escaped quotes are ranked accurately.
+- **Core maintenance guidance no longer advertises duplicate removal (#2272, Maobuchiyugutou).**
+  The core `memory_quality` description and configuration guide now match the maintenance handler: `dry_run=false` resolves eligible conflicts without running the obsolete duplicate-cleanup step.
+- **Hybrid search weight env vars no longer crash startup (#2280, fixes #2278, kimiliu077).**
+  Setting both `MCP_HYBRID_KEYWORD_WEIGHT` and `MCP_HYBRID_SEMANTIC_WEIGHT` to
+  `0` raised `ZeroDivisionError` during config import, and malformed or
+  non-finite values (`abc`, `nan`, `inf`) raised `ValueError` or propagated
+  silently. The weights and `MCP_HYBRID_RRF_CONSENSUS_BOOST` now go through
+  `safe_get_float_env` and fall back to their defaults with a logged error; a
+  zero total falls back to 0.3/0.7, while a single zero weight stays valid
+  and normalizes to 0.0/1.0.
+- **Document chunk size and overlap settings are now honored (#2299, fixes #2276, kimiliu077).**
+  CLI, web upload, and MCP document ingestion previously ignored some explicit
+  values or the `MCP_DOCUMENT_CHUNK_SIZE` / `MCP_DOCUMENT_CHUNK_OVERLAP`
+  defaults because loaders were configured after construction. Each setting now
+  resolves independently—explicit value first, then environment, then 1000/200—
+  including explicit zero overlap; `ingest-directory` also gained
+  `--chunk-overlap`. Explicit values are bounded to size 100–10000 and overlap
+  0–1000, and overlap must be smaller than chunk size.
+- **A bare end month after a dated start now ends in the start's window instead of the most recent occurrence (fixes #2304, Vikin-A1l).**
+  `memory_search(time_expr="between january 2025 and march")` and `from january 2025 to march` previously searched `2025-01-01` through `2026-03-31` because a yearless end month resolved on its own to its latest occurrence. Both range branches now anchor a yearless end month forward from the start's year when the start carries an explicit year (`start_year` first, then `start_year + 1` for cross-year windows such as `from november 2024 to february`), and only when doing so shortens the range so no future window is created.
+- **An invalid `MCP_MISTAKE_NOTE_DEDUP_THRESHOLD` no longer prevents startup (#2305, Sprayer115).**
+  Malformed, empty or non-finite values now fall back to the default of 0.85. Finite
+  values outside 0.0-1.0 are still clamped.
+- **Document ingestion no longer drops short paragraphs at chunk boundaries (#2306, Sprayer115).**
+  A paragraph shorter than `min_chunk_size` was discarded when the overlap could not
+  carry it into the next chunk, for example with `chunk_overlap` 0. It is now kept as
+  its own chunk.
+- **`memory_distill` rewrites carried the date of the run instead of their source's (#2312).**
+  A distilled copy of an old note then read as newer than a note that had replaced the
+  source in the meantime, so anything ordering by `created_at` had the pair the wrong
+  way round. The rewrite now keeps the source's `created_at`, and the time of the run is
+  stored in its metadata as `distilled_at`. `MemoryService.store_memory` takes an
+  optional `created_at` for this, on the single and the chunked path. An `as_of` query
+  for a time before the run now returns the rewrite, since the source was known then.
+  Rewrites stored before this change keep their dates.
+- **The dashboard keeps the version badge when you switch languages (#2314, jay23606).**
+  Changing the language no longer replaces the version or the fallback
+  `v?.?.?` with the translated loading message (#2258).
+- **DBSCAN auto-`eps` k-distance knee detection no longer selects the outlier tail (#2317, TheCaptainUniverse).**
+  `SemanticClusteringEngine._estimate_eps` previously maximized `y - x` instead of
+  `x - y` on the sorted ascending k-distance curve, picking a point in the high-distance
+  outlier tail instead of the lower-right elbow and causing dense clusters and outliers
+  to collapse into a single cluster. Knee detection now maximizes `x - y` (and drops the
+  redundant second `np.sort`), restoring accurate cluster separation.
+- **CSV and JSON ingestion no longer drops the end of a file (#2320, fixes #2319, mrhard9090).**
+  The character chunker threw away any piece shorter than `min_chunk_size`, even
+  when no other chunk held that text. With `chunk_overlap` at 0 or very small,
+  the last value of a file could be lost while the ingest reported success.
+- **A memory that was only the target of a directed edge never appeared in the graph.**
+  `causes`, `fixes`, `follows` and `supports` are stored once, source to target,
+  and the node query selected by `source_hash` alone. A memory with incoming edges
+  only was therefore left out, and the edge pointing at it was dropped with it. Both
+  ends of an edge now make a node, on SQLite and Milvus, and a node's connection
+  count includes its incoming edges.
+
+### Internal
+
+- **Adaptive retrieval ten-note fixture and deterministic replay test (#2301, kimiliu077).** First step of the multi-part query coverage work: the fixture pins both question wordings and the constructed replay rankings, and the replay test checks RRF and reserve-first-hits positions before any live-model comparison.
+
+## [13.6.0] - 2026-12-19
+
+
+### Added
+
+- **`memory_consolidate` can preview a run with `dry_run` (#2271, shu-chen-dot-ca).**
+  `action: "run"` archived, compressed and deleted memories with no way to see which
+  ones first. With `dry_run: true` it now writes nothing (store, sync event log,
+  consolidation archive, run log) and returns JSON naming, for the forgetting phase,
+  each memory a real run would archive, compress or delete (up to 100, with the
+  total). The other phases are listed under `not_previewed` for now. The default stays
+  `false`, and scheduled runs are unchanged.
+- **Six memory subtypes added for SecondBrain Pro compatibility.**
+  `discovery` (under `learning`), `context` and `test` (under `observation`), `task` and `project` (under `planning`) and `resolution` (under `decision`) are now built-in types, so the iOS app's memory types arrive unchanged. Harvested memories that pass `memory_type="context"` (`harvest/harvester.py`, `harvest/auto_capture.py`) are now stored as `context` instead of being coerced to `observation`. A custom type registered via `MCP_CUSTOM_MEMORY_TYPES` under one of these names is ignored for that name and keeps the built-in parent.
+
+### Fixed
+
+- Clarify legacy exact-hash cleanup guidance and remove the no-op duplicate cleanup step from `memory_quality` maintenance.
+- **Restore ONNX storage and semantic search in fresh installs and Docker images (#2279, fixes #2277).**
+  Tokenizers 1.0 removed the `Tokenizer.encode_batch` method used to generate
+  embeddings. ONNX installs now require tokenizers below 1.0. Reported by @michyprima.
+- Render page labels as plain text in the dashboard document viewer.
+
+## [13.5.0] - 2026-12-18
+
+### Added
+
+- **Reduce MCP tool discovery overhead with optional profiles (#2265).**
+  Set `MCP_MEMORY_TOOL_PROFILE=core` to advertise 12 local tools or `minimal`
+  for five. The default `full` keeps all 29. Existing tool names remain
+  callable with the same permissions and rate limits.
+  Tool descriptions now distinguish raw turns from session summaries and
+  explain which maintenance operations keep or delete source memories.
+  The consolidation tool flags destructive actions because a merge deletes sources.
+- **The remember-session skill leads with the outcome (#2270).**
+  Long memories are stored in full, but the embedding model sees only the first
+  part. The skill now asks for the result in the first sentence, one piece of
+  evidence and a target of 1,000 characters per memory, with a ceiling of 1,500.
+
+### Fixed
+
+- **Markdown ingestion dropped short sections next to a long one (#2249).**
+  `chunk_by_sections` kept a section only at `min_chunk_size` (100 characters) or more,
+  so as soon as one section was long enough, every shorter one was lost without a
+  warning: a port number under its own heading, short numbered steps. A `#` comment
+  inside a fenced code block also started a section, which cut the block open and
+  dropped its short pieces. A short section now joins the next one (a short last one
+  joins the previous chunk), and lines inside a code fence never start a section.
+  Contributed by @harshkumarse92-ship-it.
+- **Dashboard Search refreshes after creating or editing a memory (#2257, Corden404).** Successful saves no longer show a false error or leave filtered results stale, even for tag-only searches. Ctrl+K and Cmd+K focus the search box again.
+- **recall_memory ignored "last 2 weeks" when the query had another time word (#2267, Rhys-Lindmark).**
+  `extract_time_expression` had no pattern for "last N days/weeks/months/years", so
+  in "recent auth notes from the last 2 weeks" only "recent" was read (7 days), and
+  "summer project progress in the last 2 weeks" searched the summer season. A query
+  that was only "last 3 days" also went to semantic search with "last 3 days" as the
+  search text instead of a time-only recall. The phrase is now extracted, so the
+  window is the one asked for and the words leave the search text.
+
+### Internal
+
+- The auto-assign tests identify the claim re-check script by filename (#2263, abu-tahir-0).
+- Updated the GitHub Actions and Python dependency locks (#2259, #2260).
+
+## [13.4.0] - 2026-12-15
+
+### Added
+
+- **Dashboard relationship-type pills (#2246, nighttttrain, part of #1855).**
+  Pills fade edges in place, group unlisted relationships under Related / other, and stay synchronized across normal and fullscreen views while preserving focus and temporal-link filtering, with count tooltips translated in the current language.
+- **`export --queue-cap N` keeps one note from filling the top of the NLI labeling queue (#2233, Yoel-qin).**
+  With `--queue`, the export walks the queue as ranked and holds back the pairs past the Nth appearance of a note, on either side of a pair. The held-back pairs follow every kept pair in their old order and the ranks are given out again, so no pair is lost: the queue is an order, not a filter. The summary says how many were held back. Without the flag, or when the cap holds nothing back, the output is unchanged; `--queue-cap` without `--queue`, or below 1, is refused.
+
+### Fixed
+
+- **A year typed after a month name was ignored outside a range (#1997, bardrop).**
+  `memory_search(time_expr="january 2025")`, the HTTP time search and recall
+  ("memories from january 2025") searched the most recent January instead, and
+  recall also searched for the text "2025". Only `between` and `from ... to`
+  ranges kept the year. A month name followed by a year now means that month of
+  that year; a month name alone is still the most recent one.
+- **Consolidation run logs no longer crowd out search and recall (#2117, seung-waedet).**
+  Every consolidation run stores a `consolidation-run` memory (#2097). Those are the
+  newest rows, so time-only recall, including the session-start hook, returned run logs
+  instead of memories, and semantic search returned them too. Search and recall now
+  leave them out unless the caller filters by one of their tags or asks for their type
+  (`retrieve_memories(memory_type="consolidation-run")`, which finds them even after a tag edit). Listing and
+  `GET /api/consolidation/runs` still return them.
+  `retrieve()` takes `memory_type`, applied in the query before the limit, so
+  `retrieve_memories(memory_type=...)` finds a type even when nearer memories of other types fill
+  its window (Cloudflare: within Vectorize's 100-neighbour page).
+  Exact search (`search_memories` with `mode="exact"`) without a tag no longer finds run logs.
+  `search_memories` in `ranked` and `hybrid` mode now applies `tags` in the search, not after it.
+- **`memory` CLI commands exited 1 on Windows when their output was redirected (#2214, harshdazz).**
+  A pipe or a file gets the cp1252 code page there, and the first symbol a command printed
+  raised `UnicodeEncodeError`: `memory status` blamed a healthy storage, and `memory ontology add`
+  reported a failure after writing the type. Both entry points now keep the stream's encoding and
+  escape only the characters it lacks (`\u2705`); a UTF stream is left as it is.
+- **Store-scoped hybrid search dropped matching memories in small result limits (#2217, lokeshanand1).**
+  `HybridMixin._search_bm25()` ran FTS5 `ORDER BY rank LIMIT ?` across all stores before `_only_in_store()` filtered out other stores, and `retrieve_hybrid()` requested only `n_results * 2` candidates per leg instead of enforcing a minimum candidate pool (`30`). Strong BM25 hits in other stores or semantically closer notes in the same store could push valid keyword matches out of the candidate window. `_search_bm25()` now filters `m.store = ?` directly in SQL when scoped, normalizes `"all"` alongside `None`, and enforces `_MIN_HYBRID_CANDIDATE_POOL = 30` across both legs.
+- **Windows HTTP server launcher exited 2 whenever a stdio server shared the venv (#2224).**
+  `run_http_server_background.ps1` started the server with `uv run`, whose implicit
+  sync tried to replace `.pyd` files that a running stdio MCP server holds open and
+  failed with "os error 5". The launcher now passes `--no-sync` once `.venv` exists;
+  after dependency changes run `uv sync` yourself.
+- SQLite databases created with hash fallback embeddings can reopen after restart
+  with the same configuration, including for tag lookups (#2226, Corden404).
+- **Hybrid search scored BM25-only matches as semantically unrelated (#2228, HeyImBG).**
+  Under weighted fusion, a memory found by keyword search but outside the vector
+  candidate pool kept a semantic score of `0.0`, however close it was to the query,
+  so its rank changed with `n_results`. `retrieve_hybrid()` now computes the real
+  cosine similarity for those memories with one extra `vec_distance_cosine()` query
+  (same store and `as_of` scope as the vector search). Pending or embedding-less rows
+  still score `0.0`. RRF fusion is unchanged.
+- **A day and year typed after a month name were ignored (#2231, agerescue).**
+  `memory_search(time_expr="november 5, 2025")`, the HTTP time search and recall
+  searched all of the most recent November instead, and both ends of
+  `from november 1, 2025 to november 10, 2025` did the same. Recall also searched
+  for the text "5, 2025". Such a date now means that one day, alone and as an end
+  of a range.
+  A month name right before an ISO date (`march 2025-07-17`) no longer takes
+  that date's year as its own.
+- **`retrieve()` on sqlite-vec returned `[]` when it could not search at all (#2234, closes #1467).**
+  A closed connection, an uninitialized storage, a missing embedding model and a failed
+  query embedding all came back as an empty result, so callers could not tell "nothing
+  matched" from "the backend is broken". `SqliteVecMemoryStorage.retrieve()` now raises
+  a typed `StorageError` (chained to the original error) in those cases. An empty
+  database or no match still returns `[]`. `retrieve_hybrid()` catches that error in its
+  vector half, so keyword matches are still returned when only embedding fails.
+  Contributed by @tonydzi.
+- **A year on the end month of `from March to May 2024` now covers the whole range (#2237, Twiink).**
+  The bare start month resolved to its most recent occurrence, so the inverted window fell back to `May 2024` alone. The from/to branch now re-anchors a bare start month into the end month's year, matching `between March and May 2024`, while `from March to January` keeps its single-month fallback.
+- **Short documents are ingested as one chunk instead of being dropped (#2245, Juupeee).**
+  Text shorter than `min_chunk_size` (100 characters by default) made
+  `chunk_text()` return no chunks, so ingesting a short note or runbook
+  reported success with 0 chunks stored and lost the text. The minimum now
+  applies only to chunks produced by splitting, and a document whose pieces
+  are all below the minimum, such as short headings with short sections or a
+  few short paragraphs, is split into chunks no larger than `chunk_size`
+  instead of being dropped.
+- **Dense 3D memory graphs retain transparent links and readable node glows (#2239, hekr4jivs).**
+  Correct the numeric `linkOpacity` contract and encode per-link focus opacity in
+  RGBA colors. Reduce bloom and node halos. Generic connections based only on
+  temporal proximity are hidden initially and can be shown in both graph views;
+  typed relationships and links with additional evidence remain visible.
+  Filtering keeps independent objects for the normal and fullscreen simulations.
+  The fullscreen node/edge counter follows filter changes.
+- **The Claude Code plugin pins CPython 3.12 for its `uvx` MCP server (#2244, Twiink).**
+  `uvx` could select a uv-managed CPython 3.15, which has no `onnxruntime` wheels, so the memory server exited at startup. The manifest now passes `--python 3.12`, and a CI test guards the interpreter and package pins.
+- SQLite now checks hash fallback permission on each vector write, so an open
+  hash writer stops after a model revokes the marker on another connection (#2250, Corden404).
+- **A day written before the month searched the whole month, or the wrong year (#2253, danyiimp).**
+  `15 january 2025` was read as all of January 2025, and `5 november, 2025` dropped
+  the year and searched the latest November. Both ends of
+  `from 1 november 2025 to 10 november 2025` did the same. A day-first date with
+  a four-digit year, with or without a comma, full name or abbreviation, is now
+  that one day. A span in that month, such as `1 to 10 november 2025` or
+  `1st-10th november 2025`, is the 1st through the 10th. `january 15, 2025`
+  and `january 2025` are unchanged.
+
+- **The video project's Remotion packages move to ^4.0.410 (#2207, ujjwalD16).**
+  Remotion below 4.0.410 is affected by remote code execution (GHSA-2jqp-f4gr-44fr) and arbitrary file write (GHSA-g6pc-6676-c23j). All four Remotion packages in `video/package.json` are bumped; nothing else changes.
+
+### Internal
+
+- **A local test run used the developer's sync settings, and one test pushed to the developer's hub (#2229).**
+  `config/base.py` loads the nearest `.env` at import, and in a worktree that file is
+  usually a symlink to the one the local server runs on. `MCP_AGENT_ID` stamped every
+  stored memory, so three tests failed locally and passed in CI. `MCP_SYNC_PEERS` gave
+  the scheduler a real peer, so the test for a hub without peers pulled from it and
+  pushed its test memory to it. `tests/conftest.py` now sets those two,
+  `MCP_SYNC_EVENTLOG`, `MCP_SYNC_PEER_URL` and `MCP_SYNC_PEER_API_KEY` to empty before
+  the first import.
+
 ## [13.3.0] - 2026-12-08
 
 ### Added

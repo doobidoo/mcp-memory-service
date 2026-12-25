@@ -24,7 +24,7 @@ from typing import Dict, Any, Optional
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
 
-from ...consolidation.run_log import RUN_LOG_TYPE
+from ...models.ontology import RUN_LOG_TYPE
 from ...storage.base import MemoryStorage
 from ..dependencies import get_storage
 from ..oauth.middleware import require_read_access, require_write_access, AuthenticationResult

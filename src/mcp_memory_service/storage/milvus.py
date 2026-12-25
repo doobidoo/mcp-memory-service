@@ -111,7 +111,7 @@ from .shared import (
 )
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory, MemoryQueryResult
-from ..models.ontology import coerce_memory_type
+from ..models.ontology import SEARCH_HIDDEN_TYPES, coerce_memory_type
 from ..utils.hashing import generate_content_hash
 
 logger = logging.getLogger(__name__)
@@ -205,6 +205,9 @@ class MilvusMemoryStorage(MemoryStorage):
     # defaults so instances built without ``__init__`` read as a legacy
     # collection; ``_ensure_collection`` sets the instance value.
     _has_store = False
+    # Whether author identity is materialized as a scalar field (#2310).
+    # Legacy collections have only the metadata/tag representations.
+    _has_agent_id = False
     # A named-store call against a legacy collection is refused with one
     # warning per instance, not one per call.
     _legacy_store_warned = False
@@ -271,6 +274,11 @@ class MilvusMemoryStorage(MemoryStorage):
         # do; older ones have no column to confine on, so a named-store
         # hash-addressed call fails closed there (#1879).
         self._has_store = False
+
+        # Whether author identity has its scalar materialization (#2310).
+        # Older collections keep metadata/tags but cannot filter them exactly
+        # before paging, so agent-scoped list/count calls fail closed there.
+        self._has_agent_id = False
 
         # Whether the collection has a BM25 function index on ``content``.
         # New collections get one automatically; pre-existing collections
@@ -397,6 +405,14 @@ class MilvusMemoryStorage(MemoryStorage):
             max_length=_ID_MAX_LEN,
             default_value="default",
         )
+        # Materialized from metadata.agent_id so Milvus can filter before
+        # pagination. Tags remain an independent compatibility channel (#2310).
+        schema.add_field(
+            field_name="agent_id",
+            datatype=DataType.VARCHAR,
+            max_length=_MILVUS_VARCHAR_MAX,
+            nullable=True,
+        )
         schema.add_field(
             field_name="tags",
             datatype=DataType.VARCHAR,
@@ -469,6 +485,7 @@ class MilvusMemoryStorage(MemoryStorage):
         )
         self._has_content_lower = True
         self._has_store = True
+        self._has_agent_id = True
         logger.info(
             "Created Milvus collection '%s' (dim=%s)",
             self.collection_name, self.embedding_dimension,
@@ -548,6 +565,15 @@ class MilvusMemoryStorage(MemoryStorage):
                 "Collection '%s' lacks the 'store' field — a get, update or "
                 "delete by hash confined to a named store is refused. Recreate "
                 "the collection to pick up store confinement.",
+                self.collection_name,
+            )
+
+        self._has_agent_id = "agent_id" in field_names
+        if not self._has_agent_id:
+            logger.warning(
+                "Collection '%s' lacks the 'agent_id' field — agent-scoped "
+                "list and count calls are refused. Recreate the collection "
+                "to enable agent_id filtering.",
                 self.collection_name,
             )
 
@@ -813,7 +839,7 @@ class MilvusMemoryStorage(MemoryStorage):
                     "Milvus Lite reconnect succeeded; %s retried OK", method_name,
                 )
                 return result
-            logger.exception("Milvus RPC failed on %s: %s", method_name, exc)
+            logger.exception("Milvus RPC failed on %s: %s", method_name, _sanitize_log_value(exc))
             raise
 
     @staticmethod
@@ -838,6 +864,17 @@ class MilvusMemoryStorage(MemoryStorage):
         updated_iso = memory.updated_at_iso or self._iso_from_epoch(updated_at)
         return created_at, created_iso, updated_at, updated_iso
 
+    @staticmethod
+    def _materialized_agent_id(metadata: Dict[str, Any]) -> Optional[str]:
+        """Return the canonical scalar author value for a Milvus row.
+
+        ``Memory.agent_id`` is metadata-backed. Keep exact string semantics;
+        tag-only authorship remains queryable through the independent
+        ``agent:<id>`` predicate rather than being collapsed into one scalar.
+        """
+        value = (metadata or {}).get("agent_id")
+        return value if isinstance(value, str) and value else None
+
     def _memory_to_entity(
         self, memory: Memory, embedding: List[float], store: Optional[str] = "default"
     ) -> Dict[str, Any]:
@@ -859,6 +896,8 @@ class MilvusMemoryStorage(MemoryStorage):
             entity["content_lower"] = content.lower()
         if self._has_store:
             entity["store"] = store or "default"
+        if self._has_agent_id:
+            entity["agent_id"] = self._materialized_agent_id(memory.metadata)
         return entity
 
     # -- Store confinement (#1879) --------------------------------------------
@@ -924,6 +963,24 @@ class MilvusMemoryStorage(MemoryStorage):
         if confine_to is None:
             return None
         return f'store == "{escape_expr_value(confine_to)}"'
+
+    def _agent_id_filter(self, agent_id: Optional[str]) -> Optional[str]:
+        """Exact scalar-or-tag predicate, or None when no author was requested."""
+        if agent_id is None:
+            return None
+        if not self._has_agent_id:
+            raise NotImplementedError(
+                "This Milvus collection has no 'agent_id' field; recreate the "
+                "collection to enable agent_id filtering."
+            )
+        safe_agent_id = escape_expr_value(agent_id)
+        tag_filter, matched = self._tag_like_clauses(
+            [f"agent:{agent_id}"], joiner="or"
+        )
+        scalar_filter = f'agent_id == "{safe_agent_id}"'
+        if not matched:
+            return scalar_filter
+        return f"({scalar_filter} or {tag_filter})"
 
     def _row_fields(self, base: Tuple[str, ...]) -> List[str]:
         """``base`` plus ``store`` when the collection has it."""
@@ -1156,6 +1213,19 @@ class MilvusMemoryStorage(MemoryStorage):
         if len(tag_clauses) == 1:
             return tag_clauses[0], True
         return "(" + f" {joiner} ".join(tag_clauses) + ")", True
+
+    @staticmethod
+    def _search_visible_filter() -> str:
+        """``memory_type not in [...]`` over the search-hidden types (#2117).
+
+        Search and recall add it when the caller gives no tags. An untyped row
+        is stored with ``memory_type == ""``, so it stays visible.
+        """
+        hidden = ", ".join(
+            f'"{escape_expr_value(memory_type)}"'
+            for memory_type in sorted(SEARCH_HIDDEN_TYPES)
+        )
+        return f"memory_type not in [{hidden}]"
 
     @staticmethod
     def _combine_filter(*parts: Optional[str]) -> str:
@@ -2286,10 +2356,9 @@ class MilvusMemoryStorage(MemoryStorage):
                     recreate: Optional[bool] = None) -> Tuple[bool, str]:
         # `recreate` accepted for BaseStorage parity (#1560) and intentionally unused:
         # Milvus keeps no tombstones / sync event log, so there is no delete to refuse.
-        # `store` is written to the row's ``store`` field when the collection
-        # has one (#1879); a legacy collection has nowhere to keep it. Reads
-        # other than the hash-addressed ones still ignore it (single collection,
-        # see get_all_memories/count_all_memories/search_memories here).
+        # `store` is written to the row's scalar field when the collection
+        # has one (#1879); a legacy collection has nowhere to keep it. Scoped
+        # read paths either filter on that field or fail closed (#1958).
         # Explicit invariant log: if this ever reports True, something
         # outside ``close()`` has nulled out the client and that is a bug.
         logger.debug("store() entry — self.client is None: %r", self.client is None)
@@ -2614,6 +2683,7 @@ class MilvusMemoryStorage(MemoryStorage):
         end_time: Optional[float] = None,
         store: Optional[str] = None,
         as_of: Optional[float] = None,
+        memory_type: Optional[str] = None,
     ) -> List[MemoryQueryResult]:
         # `store` accepted for BaseStorage parity (multi-store, issue #133).
         # Single-collection backend — see store() for the full rationale.
@@ -2636,8 +2706,18 @@ class MilvusMemoryStorage(MemoryStorage):
         if not ok:
             return []
         tag_filter = self._combine_filter(tag_filter, self._store_filter(confine_to))
+        if memory_type:
+            # In the search expression, so the limit counts only this type.
+            tag_filter = self._combine_filter(
+                tag_filter, f'memory_type == "{escape_expr_value(memory_type)}"'
+            )
 
         fetch_n = self._retrieve_fetch_limit(n_results, tag_filter)
+        if not tags and not memory_type:
+            # A tag or type filter is the explicit ask for hidden types
+            # (#2117). This clause removes few rows, so it does not raise the
+            # over-fetch.
+            tag_filter = self._combine_filter(tag_filter, self._search_visible_filter())
         if self._has_bm25:
             hits = await self._run_hybrid_search(query, query_embedding, tag_filter, fetch_n)
         else:
@@ -3089,14 +3169,17 @@ class MilvusMemoryStorage(MemoryStorage):
         )
 
     async def _get_by_exact_content_fallback(
-        self, content: str, store: Optional[str] = None
+        self,
+        content: str,
+        store: Optional[str] = None,
+        agent_id: Optional[str] = None,
     ) -> List[Memory]:
         """Client-side scan for collections without ``content_lower`` field.
 
-        ``store`` is forwarded, so the scan stays in the claimed partition
-        instead of reading the default one (#1958 review).
+        ``store`` and ``agent_id`` are forwarded so the scan stays within the
+        caller's partition and author scope (#1958, #2310).
         """
-        memories = await self.get_all_memories(store=store)
+        memories = await self.get_all_memories(store=store, agent_id=agent_id)
         needle = content.lower()
         return [m for m in memories if needle in (m.content or "").lower()]
 
@@ -3264,6 +3347,10 @@ class MilvusMemoryStorage(MemoryStorage):
             # ``upsert`` replaces the whole row: without the row's own store
             # the field would fall back to "default" (#1879).
             entity["store"] = store
+        if self._has_agent_id:
+            # Keep the scalar in step with the merged metadata on every
+            # full-row upsert; tag-only attribution stays in ``tags`` (#2310).
+            entity["agent_id"] = self._materialized_agent_id(new_metadata)
         return entity
 
     async def update_memory_metadata(
@@ -3863,6 +3950,8 @@ class MilvusMemoryStorage(MemoryStorage):
                 return []
 
             fetch_n = self._retrieve_fetch_limit(n_results, time_filter)
+            # recall_memory() takes no tags: hidden types stay out (#2117).
+            time_filter = self._combine_filter(time_filter, self._search_visible_filter())
             if self._has_bm25:
                 hits = await self._run_hybrid_search(
                     query, query_embedding, time_filter, fetch_n
@@ -3886,15 +3975,8 @@ class MilvusMemoryStorage(MemoryStorage):
     # one of those steps; behaviour is unchanged.
 
     @staticmethod
-    def _validate_search_call(
-        agent_id: Optional[str], mode: str, quality_boost: float
-    ) -> Optional[str]:
-        """Reject a call the backend cannot serve, before touching storage."""
-        if agent_id is not None:
-            return (
-                "agent_id filtering is not implemented for the Milvus backend "
-                "(sqlite-vec only in this phase). See PR #1297."
-            )
+    def _validate_search_call(mode: str, quality_boost: float) -> Optional[str]:
+        """Validate mode and ranking inputs before touching storage."""
         if mode not in ("semantic", "exact", "hybrid", "ranked"):
             return (
                 f"Invalid mode: {mode}. Must be 'semantic', 'exact', 'hybrid', "
@@ -3964,6 +4046,7 @@ class MilvusMemoryStorage(MemoryStorage):
         tags: Optional[List[str]],
         tag_match: str,
         store: Optional[str],
+        agent_id: Optional[str],
     ) -> Tuple[str, Optional[str]]:
         """Build the server-side filter, including the store confinement.
 
@@ -3981,6 +4064,13 @@ class MilvusMemoryStorage(MemoryStorage):
             )
             if matched:
                 filter_parts.append(tag_expr)
+
+        try:
+            agent_filter = self._agent_id_filter(agent_id)
+        except NotImplementedError as exc:
+            return "", str(exc)
+        if agent_filter:
+            filter_parts.append(agent_filter)
 
         refused, confine_to = self._store_scope(store)
         if refused:
@@ -4000,8 +4090,13 @@ class MilvusMemoryStorage(MemoryStorage):
         tags: Optional[List[str]],
         tag_match: str,
         store: Optional[str],
+        agent_id: Optional[str],
     ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
-        """``mode="exact"``: one pushed-down content query, or a post-filtered fallback."""
+        """``mode="exact"``: one pushed-down content query, or a post-filtered fallback.
+
+        ``combined_filter`` carries the search-hidden clause when there are no
+        tags (#2117); the fallback scan cannot push it down and drops them here.
+        """
         if not query:
             return [], 0, "query required for exact mode"
 
@@ -4021,7 +4116,9 @@ class MilvusMemoryStorage(MemoryStorage):
                 sort_desc_key="created_at",
             )
         else:
-            matched_memories = await self.get_by_exact_content(query, store=store)
+            matched_memories = await self._get_by_exact_content_fallback(
+                query, store=store, agent_id=agent_id
+            )
             if start_time is not None:
                 matched_memories = [
                     m for m in matched_memories
@@ -4041,6 +4138,11 @@ class MilvusMemoryStorage(MemoryStorage):
                     matched_memories = [
                         m for m in matched_memories if any(t in m.tags for t in tags)
                     ]
+            else:
+                matched_memories = [
+                    m for m in matched_memories
+                    if m.memory_type not in SEARCH_HIDDEN_TYPES
+                ]
 
         results = [
             MemoryQueryResult(memory=m, relevance_score=1.0, debug_info=None)
@@ -4056,8 +4158,13 @@ class MilvusMemoryStorage(MemoryStorage):
         combined_filter: str,
         quality_boost: float,
         ranking_weights: Optional[dict],
+        visible_filter: str = "",
     ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
-        """The query path: vector (or hybrid) search, then optional reranking."""
+        """The query path: vector (or hybrid) search, then optional reranking.
+
+        ``visible_filter`` (#2117) joins the search filter but, unlike the
+        caller's own filters, does not raise the over-fetch.
+        """
         # ranked over-fetches like quality_boost, then multi-signal reranks
         fetch_limit = limit * 3 if (quality_boost > 0 or mode == "ranked") else limit
         query_embedding = self._embed_query(query)
@@ -4065,6 +4172,7 @@ class MilvusMemoryStorage(MemoryStorage):
             return [], 0, "Failed to generate query embedding"
 
         fetch_n = self._retrieve_fetch_limit(fetch_limit, combined_filter)
+        combined_filter = self._combine_filter(combined_filter, visible_filter)
         if self._has_bm25:
             hits = await self._run_hybrid_search(
                 query, query_embedding, combined_filter, fetch_n
@@ -4183,7 +4291,7 @@ class MilvusMemoryStorage(MemoryStorage):
                     "mode": request["mode"], "error": message}
 
         error = self._validate_search_call(
-            request["agent_id"], request["mode"], request["quality_boost"]
+            request["mode"], request["quality_boost"]
         )
         if error:
             return _error(error)
@@ -4199,13 +4307,20 @@ class MilvusMemoryStorage(MemoryStorage):
         if error:
             return _error(error)
         combined_filter, error = self._search_filter(
-            start_time, end_time, request["tags"], request["tag_match"], request["store"]
+            start_time,
+            end_time,
+            request["tags"],
+            request["tag_match"],
+            request["store"],
+            request["agent_id"],
         )
         if error:
             return _error(error)
 
+        # A tag filter is the explicit ask for search-hidden types (#2117).
+        visible_filter = "" if request["tags"] else self._search_visible_filter()
         results, pre_filter_count, error = await self._dispatch_search(
-            request, combined_filter, start_time, end_time, as_of_ts
+            request, combined_filter, visible_filter, start_time, end_time, as_of_ts
         )
         if error:
             return _error(error)
@@ -4221,7 +4336,7 @@ class MilvusMemoryStorage(MemoryStorage):
                 },
                 "tag_filter": request["tags"],
                 "quality_boost": request["quality_boost"],
-                "milvus_filter": combined_filter,
+                "milvus_filter": self._combine_filter(combined_filter, visible_filter),
             },
         )
 
@@ -4229,18 +4344,29 @@ class MilvusMemoryStorage(MemoryStorage):
         self,
         request: Dict[str, Any],
         combined_filter: str,
+        visible_filter: str,
         start_time: Optional[float],
         end_time: Optional[float],
         as_of_ts: Optional[float],
     ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
-        """Pick the execution path for ``mode`` and run it."""
+        """Pick the execution path for ``mode`` and run it.
+
+        ``combined_filter`` is what the caller asked for; ``visible_filter``
+        leaves search-hidden types out (#2117) and joins it on every path.
+        """
         mode = request["mode"]
         query = request["query"]
 
         if mode == "exact":
             return await self._search_exact(
-                query, combined_filter, start_time, end_time,
-                request["tags"], request["tag_match"], request["store"],
+                query,
+                self._combine_filter(combined_filter, visible_filter),
+                start_time,
+                end_time,
+                request["tags"],
+                request["tag_match"],
+                request["store"],
+                request["agent_id"],
             )
         if mode == "ranked" and not query:
             return [], 0, "query required for ranked mode"
@@ -4250,8 +4376,11 @@ class MilvusMemoryStorage(MemoryStorage):
             return await self._search_semantic(
                 query, mode, request["limit"], combined_filter,
                 request["quality_boost"], request["ranking_weights"],
+                visible_filter=visible_filter,
             )
-        results, pre_filter_count = await self._search_scan(combined_filter, as_of_ts)
+        results, pre_filter_count = await self._search_scan(
+            self._combine_filter(combined_filter, visible_filter), as_of_ts
+        )
         return results, pre_filter_count, None
 
     async def search_memories(
@@ -4268,7 +4397,7 @@ class MilvusMemoryStorage(MemoryStorage):
         include_debug: bool = False,
         include_superseded: bool = False,
         ranking_weights: Optional[Dict[str, float]] = None,
-        store: str = "default",  # interface parity (issue #133); single-collection, not partitioned
+        store: str = "default",
         agent_id: Optional[str] = None,
         as_of: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -4278,9 +4407,9 @@ class MilvusMemoryStorage(MemoryStorage):
         server-side filtering instead of Python-side post-filtering.
         Supports all modes: semantic, exact, hybrid, ranked.
 
-        ``agent_id`` is accepted because the MCP search handler always passes
-        it (issue #1650). Filtering by agent is not implemented for Milvus, so
-        a non-None value returns an error result, like the other failures here.
+        ``agent_id`` is pushed into the Milvus filter before candidate
+        selection, matching native list/count filtering. Collections created
+        before the scalar field fail closed with an explanatory error.
 
         Issue #1724: as_of is a point-in-time bound (same format as the base
         class). It is applied as a best-effort post-filter: Milvus tracks
@@ -4730,7 +4859,11 @@ class MilvusMemoryStorage(MemoryStorage):
         if refused:
             return []
 
-        store_filter = self._store_filter(confine_to)
+        # recall() takes no tags, so search-hidden types are always left out
+        # (#2117). Both paths below, fallbacks included, filter on this.
+        store_filter = self._combine_filter(
+            self._store_filter(confine_to), self._search_visible_filter()
+        )
         time_filter = self._combine_filter(
             self._time_window_filter(start_timestamp, end_timestamp), store_filter
         )
@@ -5107,15 +5240,11 @@ class MilvusMemoryStorage(MemoryStorage):
         (#1803, #1824). The default keeps every live row for export, sync and
         consolidation.
         """
-        if agent_id is not None:
-            raise NotImplementedError(
-                "agent_id filtering is not implemented for the Milvus backend "
-                "(sqlite-vec only in this phase). See PR #1297."
-            )
         if not self._ensure_initialized():
             return []
 
         filters: List[Optional[str]] = []
+        filters.append(self._agent_id_filter(agent_id))
         if memory_type is not None:
             safe_type = escape_expr_value(memory_type)
             filters.append(f'memory_type == "{safe_type}"')
@@ -5183,7 +5312,7 @@ class MilvusMemoryStorage(MemoryStorage):
         tags: Optional[List[str]] = None,
         tag_match: str = "any",
         stale_days: Optional[int] = None,
-        store: str = "default",  # interface parity (issue #133); single-collection, not partitioned
+        store: str = "default",
         agent_id: Optional[str] = None,
         include_superseded: bool = True,
     ) -> int:
@@ -5195,17 +5324,13 @@ class MilvusMemoryStorage(MemoryStorage):
         left out for the same reason: the listings drop them.
         Destructive maintenance propagates count errors via its read policy.
         """
-        if agent_id is not None:
-            raise NotImplementedError(
-                "agent_id filtering is not implemented for the Milvus backend "
-                "(sqlite-vec only in this phase). See PR #1297."
-            )
         if not self._ensure_initialized():
             if should_raise_read_error():
                 raise RuntimeError("Milvus memory storage is not initialized")
             return 0
 
         filters: List[Optional[str]] = []
+        filters.append(self._agent_id_filter(agent_id))
         if memory_type is not None:
             safe_type = escape_expr_value(memory_type)
             filters.append(f'memory_type == "{safe_type}"')
@@ -5835,6 +5960,9 @@ class MilvusMemoryStorage(MemoryStorage):
             tgt = row.get("target_hash")
             if src and tgt:
                 targets_by_source.setdefault(src, set()).add(tgt)
+                # A directed edge is stored once; without the reverse entry its
+                # target is never a candidate node (same rule as SQLite).
+                targets_by_source.setdefault(tgt, set()).add(src)
 
         candidates = sorted(
             targets_by_source.items(),

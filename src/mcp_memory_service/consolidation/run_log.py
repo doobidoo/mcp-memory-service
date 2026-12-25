@@ -5,11 +5,11 @@ import socket
 from datetime import datetime
 
 from ..models.memory import Memory
+from ..models.ontology import RUN_LOG_TAG, RUN_LOG_TYPE
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
 from ..storage.base import MemoryStorage
 from ..utils.hashing import generate_content_hash
 from .base import ConsolidationReport
-
-RUN_LOG_TYPE = "consolidation-run"
 
 _MAX_ERRORS = 10
 _MAX_ERROR_CHARS = 500
@@ -37,7 +37,7 @@ def build_run_log(
     return Memory(
         content=content,
         content_hash=generate_content_hash(content),
-        tags=[RUN_LOG_TYPE, f"horizon:{report.time_horizon}", f"node:{node}"],
+        tags=[RUN_LOG_TAG, f"horizon:{report.time_horizon}", f"node:{node}"],
         memory_type=RUN_LOG_TYPE,
         metadata={
             "run_id": run_id,
@@ -58,6 +58,7 @@ def build_run_log(
             "errors": [
                 error[:_MAX_ERROR_CHARS] for error in report.errors[:_MAX_ERRORS]
             ],
+            ORIGIN_KEY: CONSOLIDATION,
         },
     )
 

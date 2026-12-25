@@ -45,8 +45,10 @@ from .relationship_inference import (
     RelationshipInferenceEngine,
     apply_review_band,
 )
-from .run_log import RUN_LOG_TYPE, build_run_log, store_run_log
-from .run_tracker import RunTracker
+from ..models.ontology import RUN_LOG_TYPE
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
+from .run_log import build_run_log, store_run_log
+from .run_tracker import RunTracker, read_last_run_at
 from ..compat import _sanitize_log_value
 from ..utils.time_parser import memory_statement_time
 
@@ -66,6 +68,9 @@ ConsolidationNotifier = Callable[[str, Dict[str, Any]], Awaitable[None]]
 # when a timeout cancels the run, where a remote backend's retries would
 # otherwise hold the caller for minutes.
 RUN_LOG_TIMEOUT_SECONDS = 5.0
+
+# Most memories a dry run lists per phase; the phase's total is given alongside (#2271).
+DRY_RUN_HASH_LIMIT = 100
 
 
 def _said_at(memory: Memory) -> float:
@@ -799,9 +804,7 @@ class DreamInspiredConsolidator:
 
         # Incremental: only memories created since last run
         if time_horizon == "incremental":
-            last_run = None
-            if self.run_tracker:
-                last_run = await self.run_tracker.get_last_run_at("incremental")
+            last_run = await self._last_incremental_run_at()
             # Bootstrap: use the configured window on first run
             if last_run is None:
                 last_run = (now - window).timestamp()
@@ -815,6 +818,16 @@ class DreamInspiredConsolidator:
             memories = self._take_oldest_batch(memories)
 
         return memories
+
+    async def _last_incremental_run_at(self) -> Optional[float]:
+        """When the last incremental run was recorded, or None if never.
+
+        A run sets up its tracker before it selects memories. A dry run has no
+        tracker after a restart, so it reads the saved progress read-only (#2271).
+        """
+        if self.run_tracker:
+            return await self.run_tracker.get_last_run_at("incremental")
+        return read_last_run_at(self._resolve_tracker_db_path(), "incremental")
 
     async def _get_memories_in_range(
         self, start_time: float, end_time: float
@@ -871,25 +884,11 @@ class DreamInspiredConsolidator:
         await self._announce_phase(run_id, time_horizon, "forgetting")
         self.logger.info("🗂️ Phase 5/6: Applying controlled forgetting...")
         performance_start = time.time()
-        forgetting_candidates = await self._get_forgetting_candidates(time_horizon)
-
+        forgetting_candidates, forgetting_results = await self._decide_forgetting(
+            time_horizon, dry_run=False
+        )
         if not forgetting_candidates:
-            self.logger.info("No stale-tail candidates for forgetting")
             return []
-
-        # Forgetting needs scores even with decay off; it just must not persist them (#1354).
-        forgetting_scores = await self._update_relevance_scores(
-            forgetting_candidates, time_horizon, persist=self.config.decay_enabled
-        )
-        access_patterns = await self._get_access_patterns(
-            [m.content_hash for m in forgetting_candidates]
-        )
-        forgetting_results = await self.forgetting_engine.process(
-            forgetting_candidates,
-            forgetting_scores,
-            access_patterns=access_patterns,
-            time_horizon=time_horizon,
-        )
 
         report.memories_archived = len(
             [r for r in forgetting_results if r.action_taken in ["archived", "deleted"]]
@@ -904,6 +903,107 @@ class DreamInspiredConsolidator:
         await self._update_consolidation_timestamps(forgetting_candidates)
         await self._apply_forgetting_results(forgetting_results)
         return forgetting_results
+
+    async def _decide_forgetting(
+        self, time_horizon: str, dry_run: bool
+    ) -> Tuple[List[Memory], list]:
+        """Select the forgetting candidates and decide what happens to each.
+
+        With *dry_run* nothing is written: no relevance scores, no archive files.
+        Without it the forgetting engine writes its archive files; the store is
+        changed afterwards by :meth:`_apply_forgetting_results`.
+        """
+        forgetting_candidates = await self._get_forgetting_candidates(time_horizon)
+        if not forgetting_candidates:
+            self.logger.info("No stale-tail candidates for forgetting")
+            return [], []
+
+        # Forgetting needs scores even with decay off; it just must not persist them (#1354).
+        forgetting_scores = await self._update_relevance_scores(
+            forgetting_candidates,
+            time_horizon,
+            persist=self.config.decay_enabled and not dry_run,
+        )
+        access_patterns = await self._get_access_patterns(
+            [m.content_hash for m in forgetting_candidates]
+        )
+        forgetting_results = await self.forgetting_engine.process(
+            forgetting_candidates,
+            forgetting_scores,
+            access_patterns=access_patterns,
+            time_horizon=time_horizon,
+            dry_run=dry_run,
+        )
+        return forgetting_candidates, forgetting_results
+
+    async def preview(self, time_horizon: str) -> Dict[str, Any]:
+        """Report what ``consolidate(time_horizon)`` would change, writing nothing (#2271).
+
+        Only the forgetting phase is previewed so far. The other phases that a
+        run of this horizon would start are skipped and named under
+        ``not_previewed``. Nothing is written to the store, its sync event log,
+        the consolidation archive or the run log, no lifecycle event is sent,
+        and no consolidation timestamp moves, so a real run right after selects
+        the same memories.
+
+        Args:
+            time_horizon: The horizon a run would use ('daily', 'weekly', ...).
+
+        Returns:
+            A dict with ``dry_run``, ``time_horizon``, ``memories_processed``,
+            ``phases`` (per previewed phase: ``total`` and up to
+            ``DRY_RUN_HASH_LIMIT`` ``memories`` with ``content_hash`` and
+            ``action``) and ``not_previewed``.
+        """
+        if time_horizon not in HORIZON_CONFIGS:
+            raise ConsolidationError(f"Unknown time horizon: {time_horizon}")
+
+        memories = await self._get_memories_for_horizon(time_horizon)
+        plan: Dict[str, Any] = {
+            "dry_run": True,
+            "time_horizon": time_horizon,
+            "memories_processed": len(memories),
+            "phases": {},
+            "not_previewed": [],
+        }
+        # A real run stops here too, before any phase (see _run_consolidation_pass).
+        if not memories:
+            return plan
+
+        plan["not_previewed"] = self._phases_not_previewed(time_horizon)
+        if self.config.forgetting_enabled and check_horizon_requirements(
+            time_horizon, "forgetting", self.ENABLED_PHASES
+        ):
+            _, results = await self._decide_forgetting(time_horizon, dry_run=True)
+            affected = [r for r in results if r.action_taken != "skipped"]
+            plan["phases"]["forgetting"] = {
+                "total": len(affected),
+                "memories": [
+                    {"content_hash": r.memory_hash, "action": r.action_taken}
+                    for r in affected[:DRY_RUN_HASH_LIMIT]
+                ],
+            }
+        return plan
+
+    def _phases_not_previewed(self, time_horizon: str) -> List[str]:
+        """Phases a run of *time_horizon* would start that a dry run skips."""
+        enabled = {
+            "relevance": self.config.decay_enabled,
+            "clustering": self.config.clustering_enabled
+            and check_horizon_requirements(
+                time_horizon, "clustering", self.ENABLED_PHASES
+            ),
+            "associations": self.config.associations_enabled
+            and check_horizon_requirements(
+                time_horizon, "associations", self.ENABLED_PHASES
+            ),
+            "compression": self.config.compression_enabled
+            and self.config.clustering_enabled
+            and check_horizon_requirements(
+                time_horizon, "compression", self.ENABLED_PHASES
+            ),
+        }
+        return [phase for phase, runs in enabled.items() if runs]
 
     def _take_oldest_batch(self, memories: List[Memory]) -> List[Memory]:
         """Narrow a window to the oldest `batch_size` memories in it.
@@ -1126,6 +1226,7 @@ class DreamInspiredConsolidator:
                         "discovery_method": association.discovery_method,
                         "discovery_date": association.discovery_date.isoformat(),
                         **association.metadata,
+                        ORIGIN_KEY: CONSOLIDATION,
                     },
                     created_at=datetime.now().timestamp(),
                     created_at_iso=datetime.now().isoformat() + "Z",

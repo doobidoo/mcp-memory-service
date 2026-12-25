@@ -36,6 +36,7 @@ except (ImportError, ValueError):
 # Module-level caches for performance optimization
 _ALL_TYPES_CACHE: Optional[List[str]] = None
 _PARENT_TYPE_MAP_CACHE: Optional[Dict[str, str]] = None
+_REDIRECTED_PARENTS: Dict[str, str] = {}
 _BASE_TYPES_CACHE: Optional[set] = None
 _MERGED_TAXONOMY_CACHE: Optional[Dict[str, List[str]]] = None
 _ALLOWED_PAIRS_CACHE: Optional[Dict[str, set]] = None
@@ -50,6 +51,7 @@ def clear_ontology_caches():
     global _ALLOWED_PAIRS_CACHE, _MERGED_RELATIONSHIPS_CACHE, _TYPE_PATTERNS_CACHE, _ENTITY_ALIASES_CACHE
     _ALL_TYPES_CACHE = None
     _PARENT_TYPE_MAP_CACHE = None
+    _REDIRECTED_PARENTS.clear()
     _BASE_TYPES_CACHE = None
     _MERGED_TAXONOMY_CACHE = None
     _ALLOWED_PAIRS_CACHE = None
@@ -139,25 +141,48 @@ def _refresh_overlay() -> None:
     clear_ontology_caches()
 
 
+def _former_base_parents() -> Dict[str, str]:
+    """Redirect children only when a live DB base became a built-in subtype."""
+    bases = {key for key, parent in _OVERLAY_ENTRIES if parent is None}
+    return {
+        subtype: base
+        for base, subtypes in TAXONOMY.items()
+        for subtype in subtypes
+        if subtype in bases
+    }
+
+
 def _merge_overlay(merged: Dict[str, List[str]]) -> None:
     """Add the DB overlay to ``merged`` in place. Additive only.
 
     A name that already exists is skipped, so the overlay can neither shadow
-    nor re-parent a built-in or env type. A subtype whose parent is not a base
-    type here (removed, or never known on this node) is skipped too.
+    nor re-parent a built-in or env type. Children of former DB bases follow
+    the built-in parent after an upgrade. Other dangling children are skipped.
     """
     known = set(merged).union(*merged.values())
+    redirects = _former_base_parents()
     # Base types first, so a subtype can hang off a base type from the overlay.
     for key, parent in sorted(_OVERLAY_ENTRIES, key=lambda entry: entry[1] is not None):
         if key in known or not _is_valid_custom_type_name(key):
             continue
         if parent is None:
             merged[key] = []
-        elif parent in merged:
-            merged[parent].append(key)
+        elif (base := redirects.get(parent, parent)) in merged:
+            merged[base].append(key)
+            if base != parent:
+                _REDIRECTED_PARENTS[key] = parent
         else:
             continue
         known.add(key)
+
+
+def get_retention_parent(memory_type: str, periods: Dict[str, int]) -> Optional[str]:
+    """Prefer a configured former base only for children redirected during merge."""
+    parent = get_parent_type(memory_type)
+    former = _REDIRECTED_PARENTS.get(memory_type)
+    if former and former in periods:
+        return former
+    return parent or get_stored_parent(memory_type)
 
 
 def get_retention_overlay() -> Dict[str, int]:
@@ -208,9 +233,21 @@ class BaseMemoryType(str, Enum):
     COMMUNICATION = "communication"
 
 
+# One memory per consolidation run (#2097). The type and the tag are separate
+# constants so either can change on its own; they live here because storage
+# imports the ontology and consolidation imports storage.
+RUN_LOG_TYPE: Final[str] = "consolidation-run"
+RUN_LOG_TAG: Final[str] = "consolidation-run"
+
+# Types that search and recall leave out unless the caller filters by tag or
+# asks for the type (#2117). Listing paths still return them. Widening this
+# changes search results for existing data.
+SEARCH_HIDDEN_TYPES: Final[frozenset[str]] = frozenset({RUN_LOG_TYPE})
+
+
 # Taxonomy hierarchy: base types → subtypes
 TAXONOMY: Final[Dict[str, List[str]]] = {
-    # Software Development (26 types)
+    # Software Development (40 types: 5 base + 35 subtypes)
     "observation": [
         "code_edit",
         "file_access",
@@ -225,19 +262,23 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "user_correction",
         "tool_outcome",
         "preference_signal",
-        "consolidation-run",
+        RUN_LOG_TYPE,
+        "context",
+        "test",
     ],
     "decision": [
         "architecture",
         "tool_choice",
         "approach",
-        "configuration"
+        "configuration",
+        "resolution"
     ],
     "learning": [
         "insight",
         "best_practice",
         "anti_pattern",
-        "gotcha"
+        "gotcha",
+        "discovery"
     ],
     "error": [
         "bug",
@@ -253,7 +294,7 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "workflow"
     ],
 
-    # Project Management - Agile (12 types)
+    # Project Management - Agile (16 types: 2 base + 14 subtypes)
     "planning": [
         "sprint_goal",
         "backlog_item",
@@ -261,7 +302,9 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "velocity",
         "retrospective",
         "standup_note",
-        "acceptance_criteria"
+        "acceptance_criteria",
+        "task",
+        "project"
     ],
     "ceremony": [
         "sprint_review",
@@ -271,7 +314,7 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "demo_feedback"
     ],
 
-    # Project Management - Traditional (12 types)
+    # Project Management - Traditional (14 types: 2 base + 12 subtypes)
     "milestone": [
         "deliverable",
         "dependency",
@@ -289,7 +332,7 @@ TAXONOMY: Final[Dict[str, List[str]]] = {
         "status_update"
     ],
 
-    # General Knowledge Work (18 types)
+    # General Knowledge Work (18 types: 3 base + 15 subtypes)
     "meeting": [
         "action_item",
         "attendee_note",
@@ -614,19 +657,14 @@ def _get_merged_taxonomy() -> Dict[str, List[str]]:
     # place below would otherwise write custom subtypes into TAXONOMY itself.
     merged = {base: list(subtypes) for base, subtypes in TAXONOMY.items()}
 
-    # Load and merge custom types
+    # Load and merge custom types. A name the built-in taxonomy already places keeps
+    # its built-in parent, whether the custom entry extends a base or adds a new one.
+    builtin_names = {name for subtypes in TAXONOMY.values() for name in subtypes}
     custom_types = _load_custom_types_from_config()
     for base_type, subtypes in custom_types.items():
-        if base_type in merged:
-            # Merge subtypes, avoiding duplicates
-            existing = set(merged[base_type])
-            new_subtypes = [st for st in subtypes if st not in existing]
-            merged[base_type].extend(new_subtypes)
-            logger.info("Extended '%s' with %d custom subtypes", base_type, len(new_subtypes))
-        else:
-            # New base type
-            merged[base_type] = subtypes
-            logger.info("Added new custom base type '%s' with %d subtypes", base_type, len(subtypes))
+        subtypes = [st for st in subtypes if st not in builtin_names]
+        merged.setdefault(base_type, []).extend(subtypes)
+        logger.info("Merged %d custom subtypes", len(subtypes))
 
     # Then the DB overlay (#1897): built-in, then env, then DB.
     _merge_overlay(merged)
@@ -764,8 +802,8 @@ def get_all_types() -> List[str]:
         True
         >>> "code_edit" in types
         True
-        >>> len(types)  # 12 base + 63 subtypes (75 built-in, more with custom types)
-        75
+        >>> len(types)  # 12 base + 76 subtypes (88 built-in, more with custom types)
+        88
     """
     global _ALL_TYPES_CACHE
 

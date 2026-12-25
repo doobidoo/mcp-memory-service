@@ -22,11 +22,11 @@ The plugin has two halves, and they are started differently:
 
 | Half | What starts it | What you need |
 |------|----------------|---------------|
-| MCP server (the memory tools) | Claude Code, via `uvx --from "mcp-memory-service[sqlite]==<release>" memory server` | [uv](https://docs.astral.sh/uv/) on the PATH Claude Code runs with |
+| MCP server (the memory tools) | Claude Code, via `uvx --python 3.12 --from "mcp-memory-service[sqlite]==<release>" memory server` | [uv](https://docs.astral.sh/uv/) on the PATH Claude Code runs with |
 | HTTP server (used by the hooks) | `scripts/ensure-server.js` on SessionStart | `pip install mcp-memory-service`, see [Server lifecycle](#server-lifecycle) |
 
-`uvx` fetches the package into its own environment, so the MCP half needs no
-Python setup. The version is pinned in `.mcp.json` to the release the plugin
+`uvx` fetches the package and the pinned CPython 3.12 into its own environment,
+so the MCP half needs no Python setup. The version is pinned in `.mcp.json` to the release the plugin
 shipped with, so the MCP server moves to a new version when the plugin updates. The two halves are installed separately and share one database:
 keep them on the same version.
 

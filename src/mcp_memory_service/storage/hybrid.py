@@ -2435,7 +2435,7 @@ class HybridMemoryStorage(MemoryStorage):
 
         return success, message
 
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories from primary storage (fast)."""
         return await self.primary.retrieve(
             query,
@@ -2447,6 +2447,7 @@ class HybridMemoryStorage(MemoryStorage):
             end_time=end_time,
             store=store,
             as_of=as_of,
+            memory_type=memory_type,
         )
 
     async def retrieve_hybrid(
@@ -2458,6 +2459,7 @@ class HybridMemoryStorage(MemoryStorage):
         include_superseded: bool = False,
         store: Optional[str] = "default",
         as_of: Optional[float] = None,
+        tags: Optional[List[str]] = None,
     ) -> List[MemoryQueryResult]:
         """BM25 + vector search on primary storage (#1576).
 
@@ -2473,6 +2475,7 @@ class HybridMemoryStorage(MemoryStorage):
             include_superseded=include_superseded,
             store=store,
             as_of=as_of,
+            tags=tags,
         )
 
     async def search(self, query: str, n_results: int = 5, min_similarity: float = 0.0) -> List[MemoryQueryResult]:
@@ -2815,6 +2818,10 @@ class HybridMemoryStorage(MemoryStorage):
             Dictionary mapping relationship type names to counts.
         """
         return await self.primary.get_relationship_type_distribution()
+
+    async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
+        """Delegates to primary storage (SQLite-vec) for graph queries."""
+        return await self.primary.count_connected_memories(store=store)
 
     async def get_graph_visualization_data(
         self,

@@ -33,6 +33,7 @@ from ...storage.mixins.base import deserialize_embedding
 from ...storage.resonance_db import ResonanceDB
 from ...models.memory import Memory
 from ...models.ontology import coerce_memory_type, get_all_types
+from ...models.origin import client_origin, without_origin
 from ...services.memory_service import MemoryService, _chunk_metadata
 from ...utils.hashing import generate_content_hash
 from ...utils.content_splitter import split_content
@@ -388,6 +389,7 @@ async def store_memory(
             conversation_id=request.conversation_id,
             store=request.store,
             restore_deleted=request.restore_deleted,
+            origin=client_origin(request.metadata),
         )
 
         if not result["success"]:
@@ -553,7 +555,7 @@ def _build_memory_replacement(
     inherited_metadata.pop("evolution_reason", None)
     final_metadata = inherited_metadata
     if request.metadata:
-        final_metadata.update(request.metadata)
+        final_metadata.update(without_origin(request.metadata))
     for key in ("tags", "type"):
         final_metadata.pop(key, None)
     content_hash = generate_content_hash(request.content)
@@ -1248,7 +1250,7 @@ async def _update_memory_metadata_fields(
         # Same ontology coercion as on store; this branch used to keep any string (GHSA-6wcg-fr6r-q2m5).
         updates["memory_type"] = coerce_memory_type(request.memory_type)
     if request.metadata is not None:
-        updates["metadata"] = request.metadata
+        updates["metadata"] = without_origin(request.metadata)
     if not updates:
         return MemoryUpdateResponse(
             success=True,
@@ -1425,6 +1427,7 @@ async def store_session(
             memory_type="session",
             metadata=request.metadata,
             store=request.store,
+            origin=client_origin(request.metadata),
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Storage error: {str(e)}")

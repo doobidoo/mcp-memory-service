@@ -27,7 +27,7 @@ from mcp_memory_service.storage import cloudflare as cloudflare_module
 from mcp_memory_service.storage import hybrid as hybrid_module
 from mcp_memory_service.storage.sync import forwarder as forwarder_module
 from mcp_memory_service.storage.sync.forwarder import forward_to_secondary
-from tests.unit.test_cloudflare_store_scope import _FakeD1, cloudflare_storage, d1  # noqa: F401
+from tests.storage._cloudflare_fakes import _FakeD1, cloudflare_storage, d1  # noqa: F401
 from tests.unit.test_secondary_forwarder_1506 import (  # noqa: F401
     _build_hub,
     _hub_applies_spoke_log,

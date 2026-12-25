@@ -8,15 +8,19 @@ import sys
 import json
 import secrets
 import platform
+import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import IO, Any, Dict, Optional, Tuple
+
+
+TLS_FILE_VARS = ("MCP_SSL_CERT_FILE", "MCP_SSL_KEY_FILE")
 
 
 def get_project_root() -> Path:
     """Get the project root directory."""
     current_file = Path(__file__).resolve()
-    return current_file.parent.parent
+    return current_file.parent.parent.parent
 
 
 def get_python_executable() -> str:
@@ -65,7 +69,8 @@ def get_service_environment() -> Dict[str, str]:
         'PYTHONPATH': str(paths['src_dir']),
         'MCP_MEMORY_STORAGE_BACKEND': os.getenv('MCP_MEMORY_STORAGE_BACKEND', 'sqlite_vec'),
         'MCP_HTTP_ENABLED': 'true',
-        'MCP_HTTP_HOST': '0.0.0.0',
+        # Loopback only; reaching the service from the network is opt-in
+        "MCP_HTTP_HOST": "127.0.0.1",
         'MCP_HTTP_PORT': '8000',
         'MCP_HTTPS_ENABLED': 'true',
         'MCP_MDNS_ENABLED': 'true',
@@ -73,6 +78,11 @@ def get_service_environment() -> Dict[str, str]:
         'MCP_CONSOLIDATION_ENABLED': 'true',
     }
     
+    # Certificates given at install time replace the generated one
+    for name in TLS_FILE_VARS:
+        if os.getenv(name):
+            env[name] = str(Path(os.environ[name]).expanduser().resolve())
+
     # Add venv to PATH if available
     if venv_path:
         bin_dir = venv_path / ('Scripts' if platform.system() == 'Windows' else 'bin')
@@ -82,12 +92,31 @@ def get_service_environment() -> Dict[str, str]:
     return env
 
 
+def open_private(path: Path, mode: str = "w") -> IO[Any]:
+    """Open a file that holds a secret, readable by its owner only.
+
+    The file is created with mode 0o600. An older file with wider rights is
+    narrowed before any content is written. On Windows chmod only toggles the
+    read-only flag, so 0o600 keeps the file writable there.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if hasattr(os, 'fchmod'):
+            os.fchmod(fd, 0o600)
+        else:
+            os.chmod(path, 0o600)
+        return os.fdopen(fd, mode)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def save_service_config(config: Dict[str, any]) -> Path:
-    """Save service configuration to file."""
+    """Save service configuration (it holds the API key) to file."""
     paths = get_service_paths()
     config_file = paths['config_dir'] / 'service_config.json'
     
-    with open(config_file, 'w') as f:
+    with open_private(config_file) as f:
         json.dump(config, f, indent=2)
     
     return config_file
@@ -104,6 +133,27 @@ def load_service_config() -> Optional[Dict[str, any]]:
     return None
 
 
+def _tls_problem() -> Optional[str]:
+    """Say why the service could not serve HTTPS, or return None if it can.
+
+    The server creates its own certificate with openssl unless both files are
+    configured, and exits when it has neither.
+    """
+    env = get_service_environment()
+    files = [env[name] for name in TLS_FILE_VARS if name in env]
+    if not files:
+        if shutil.which("openssl", path=env.get("PATH")):
+            return None
+        return (
+            "openssl not found. Install it, or set MCP_SSL_CERT_FILE and "
+            "MCP_SSL_KEY_FILE before running the installer"
+        )
+    if len(files) < len(TLS_FILE_VARS):
+        return "Set both MCP_SSL_CERT_FILE and MCP_SSL_KEY_FILE, or neither"
+    missing = [name for name in files if not Path(name).is_file()]
+    return f"Certificate file not found: {', '.join(missing)}" if missing else None
+
+
 def check_dependencies() -> Tuple[bool, str]:
     """Check if all required dependencies are installed."""
     try:
@@ -117,9 +167,10 @@ def check_dependencies() -> Tuple[bool, str]:
         
         # Check core dependencies
         required_modules = [
-            'mcp',
-            'chromadb',
-            'sentence_transformers',
+            "mcp",
+            "fastapi",
+            "uvicorn",
+            "sqlite_vec",
         ]
         
         missing = []
@@ -131,6 +182,10 @@ def check_dependencies() -> Tuple[bool, str]:
         
         if missing:
             return False, f"Missing dependencies: {', '.join(missing)}"
+
+        tls_problem = _tls_problem()
+        if tls_problem:
+            return False, tls_problem
         
         return True, "All dependencies satisfied"
         
@@ -144,8 +199,8 @@ def get_service_command() -> list:
     python_exe = get_python_executable()
     
     # Use HTTP server script if available, otherwise fall back to main server
-    http_server = paths['scripts_dir'] / 'run_http_server.py'
-    main_server = paths['scripts_dir'] / 'run_memory_server.py'
+    http_server = paths['scripts_dir'] / 'server' / 'run_http_server.py'
+    main_server = paths['scripts_dir'] / 'server' / 'run_memory_server.py'
     
     if http_server.exists():
         return [python_exe, str(http_server)]

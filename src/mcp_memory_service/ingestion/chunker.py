@@ -63,6 +63,8 @@ class TextChunker:
             r'^(#{1,6}\s+|Chapter\s+\d+|Section\s+\d+|Part\s+\d+|\d+\.\s+)',
             re.MULTILINE | re.IGNORECASE
         )
+        # Markdown code fence lines: the fence, then an info string or nothing
+        self.code_fence = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$', re.MULTILINE)
     
     def chunk_text(self, text: str, metadata: Dict[str, Any] = None) -> List[Tuple[str, Dict[str, Any]]]:
         """
@@ -136,6 +138,14 @@ class TextChunker:
     def _chunk_by_paragraphs(self, text: str) -> List[str]:
         """
         Chunk text by paragraph boundaries, respecting size limits.
+
+        A piece below min_chunk_size is still kept as its own chunk when the
+        overlap cannot carry it into the next chunk, so no paragraph is dropped.
+
+        A single paragraph longer than chunk_size is sub-split instead of
+        being stored whole: on line boundaries where it has lines (a log, a
+        Markdown table, a list), otherwise into bounded windows. Without
+        this, lowering chunk_size had no effect on such a paragraph.
         
         Args:
             text: Text to chunk
@@ -151,14 +161,28 @@ class TextChunker:
             paragraph = paragraph.strip()
             if not paragraph:
                 continue
-            
+
+            if len(paragraph) > self.strategy.chunk_size:
+                # Nothing carries the open piece into the sub-split chunks,
+                # so a short piece would be lost unless it is kept here.
+                chunks.extend(
+                    self._finish_piece(current_chunk, lost_otherwise=True)
+                )
+                chunks.extend(self._split_oversized_paragraph(paragraph))
+                current_chunk = ""
+                continue
+
             # If adding this paragraph would exceed chunk size
             if (len(current_chunk) + len(paragraph) + 2 > self.strategy.chunk_size 
                 and len(current_chunk) > 0):
                 
                 # Finalize current chunk
-                if len(current_chunk.strip()) >= self.strategy.min_chunk_size:
-                    chunks.append(current_chunk.strip())
+                # Keep a short piece the overlap cannot carry in full; otherwise
+                # it would be lost when the next paragraph starts a new chunk.
+                chunks.extend(self._finish_piece(
+                    current_chunk,
+                    lost_otherwise=len(current_chunk) > self.strategy.chunk_overlap,
+                ))
                 
                 # Start new chunk with overlap
                 overlap = self._get_overlap_text(current_chunk)
@@ -171,11 +195,48 @@ class TextChunker:
                     current_chunk = paragraph
         
         # Add remaining text
-        if len(current_chunk.strip()) >= self.strategy.min_chunk_size:
-            chunks.append(current_chunk.strip())
+        chunks.extend(self._finish_piece(current_chunk, lost_otherwise=bool(chunks)))
         
         return chunks
     
+    def _finish_piece(self, piece: str, lost_otherwise: bool) -> List[str]:
+        """Turn a finished paragraph piece into the chunks it contributes.
+
+        Args:
+            piece: The accumulated paragraph text.
+            lost_otherwise: True when no later chunk would carry this text, so
+                dropping a piece below min_chunk_size would lose it.
+
+        Returns:
+            The piece as one chunk if it reaches min_chunk_size. A shorter
+            piece that would be lost is packed up to chunk_size. Otherwise [].
+        """
+        stripped = piece.strip()
+        if len(stripped) >= self.strategy.min_chunk_size:
+            return [stripped]
+        if stripped and lost_otherwise:
+            return self._recover_dropped_units(stripped)
+        return []
+
+    def _split_oversized_paragraph(self, paragraph: str) -> List[str]:
+        """Sub-split one paragraph that is longer than chunk_size.
+
+        Lines are packed whole where the paragraph has them, so a table row
+        or log line is never cut in half; a single line longer than the
+        limit falls back to the bounded windows the recovery path uses.
+        min_chunk_size is not applied: a short tail is part of the document.
+
+        Args:
+            paragraph: Stripped paragraph longer than chunk_size
+
+        Returns:
+            Non-empty chunks, each at most chunk_size characters
+        """
+        lines = paragraph.splitlines()
+        if len(lines) > 1:
+            return self._pack_units(lines, "\n")
+        return self._split_into_windows(paragraph)
+
     def _chunk_by_sentences(self, text: str) -> List[str]:
         """
         Chunk text by sentence boundaries, respecting size limits.
@@ -234,6 +295,7 @@ class TextChunker:
         
         chunks = []
         start = 0
+        covered = 0  # end of the text already held by a kept chunk
         
         while start < len(text):
             end = start + self.strategy.chunk_size
@@ -247,8 +309,12 @@ class TextChunker:
                         break
             
             chunk = text[start:end].strip()
-            if len(chunk) >= self.strategy.min_chunk_size:
+            # A short piece still stays when no kept chunk holds some of its text.
+            # Text before start was already kept or blank, so only look from there.
+            new_text = text[max(start, covered):end].strip()
+            if len(chunk) >= self.strategy.min_chunk_size or new_text:
                 chunks.append(chunk)
+                covered = end
             
             # This chunk reached the end of the text. Stepping back by the
             # overlap would emit a trailing chunk already contained in this one.
@@ -371,7 +437,6 @@ class TextChunker:
             List of non-empty chunks, each at most chunk_size characters
         """
         step = max(1, self.strategy.chunk_size)
-        overlap = max(0, min(self.strategy.chunk_overlap, step - 1))
         chunks: List[str] = []
         start = 0
         length = len(text)
@@ -386,9 +451,20 @@ class TextChunker:
             if end >= length:
                 break
 
-            start = max(start + 1, end - overlap)
+            start = self._next_window_start(start, end)
 
         return chunks or [text]
+
+    def _next_window_start(self, start: int, end: int) -> int:
+        """Start of the next window, advancing at least half a window.
+
+        Overlap is capped at half the window just emitted. Without the
+        cap, chunk_overlap close to chunk_size (both accepted by upload
+        validation, e.g. 1000 of 1001) advances one character per chunk,
+        so one upload becomes nearly one stored chunk per character.
+        """
+        overlap = max(0, min(self.strategy.chunk_overlap, (end - start) // 2))
+        return max(start + 1, end - overlap)
 
     def _window_end(self, text: str, start: int, step: int) -> int:
         """
@@ -459,61 +535,125 @@ class TextChunker:
             List of (chunk_text, chunk_metadata) tuples
         """
         metadata = metadata or {}
-        
-        # Find section boundaries
-        section_matches = list(self.section_headers.finditer(text))
+
+        section_matches = self._section_matches(text)
         if not section_matches:
             # No sections found, use regular chunking
             return self.chunk_text(text, metadata)
-        
-        chunks = []
-        section_start = 0
-        
-        for i, match in enumerate(section_matches):
-            section_end = match.start()
-            
-            # Extract previous section if it exists
-            if section_start < section_end:
-                section_text = text[section_start:section_end].strip()
-                if len(section_text) >= self.strategy.min_chunk_size:
-                    section_metadata = metadata.copy()
-                    section_metadata.update({
-                        'section_index': i,
-                        'is_section': True,
-                        'section_start': section_start,
-                        'section_end': section_end
-                    })
-                    
-                    # If section is too large, sub-chunk it
-                    if len(section_text) > self.strategy.chunk_size * 2:
-                        sub_chunks = self.chunk_text(section_text, section_metadata)
-                        chunks.extend(sub_chunks)
-                    else:
-                        chunks.append((section_text, section_metadata))
-            
-            section_start = match.start()
-        
-        # Handle final section
-        if section_start < len(text):
-            final_text = text[section_start:].strip()
-            if len(final_text) >= self.strategy.min_chunk_size:
-                final_metadata = metadata.copy()
-                final_metadata.update({
-                    'section_index': len(section_matches),
-                    'is_section': True,
-                    'section_start': section_start,
-                    'section_end': len(text)
-                })
-                
-                if len(final_text) > self.strategy.chunk_size * 2:
-                    sub_chunks = self.chunk_text(final_text, final_metadata)
-                    chunks.extend(sub_chunks)
-                else:
-                    chunks.append((final_text, final_metadata))
-        
+
+        sections = self._sections(text, section_matches)
+        groups = self._merge_short_sections(text, sections)
+        chunks = self._section_chunks(text, groups, metadata)
+
         # A document made only of a short header (or short sections) still has
         # to reach storage as one chunk instead of being dropped entirely.
         if not chunks and text.strip():
             return self.chunk_text(text, metadata)
 
         return chunks
+
+    def _section_matches(self, text: str) -> List[re.Match]:
+        """Find the section headers of a text that are not inside a code fence."""
+        # Headers and fences both come in text order, so walk the fences once
+        fences = self._fenced_spans(text)
+        section_matches = []
+        fence_index = 0
+        for match in self.section_headers.finditer(text):
+            while fence_index < len(fences) and fences[fence_index][1] <= match.start():
+                fence_index += 1
+            if fence_index < len(fences) and fences[fence_index][0] <= match.start():
+                continue
+            section_matches.append(match)
+        return section_matches
+
+    @staticmethod
+    def _sections(text: str, section_matches: List[re.Match]) -> List[List[int]]:
+        """Split a text at its headers into non-blank [index, start, end] sections."""
+        # Section i runs from boundary i to boundary i + 1
+        boundaries = [0] + [match.start() for match in section_matches] + [len(text)]
+        return [
+            [index, start, end]
+            for index, (start, end) in enumerate(zip(boundaries, boundaries[1:]))
+            if text[start:end].strip()
+        ]
+
+    def _merge_short_sections(self, text: str, sections: List[List[int]]) -> List[List[int]]:
+        """
+        Merge sections below min_chunk_size into groups that reach it.
+
+        A section below min_chunk_size joins the next one, and a short last
+        one joins the previous group, so no section is dropped here.
+        """
+        groups = []
+        pending = None
+        for index, start, end in sections:
+            if pending is None:
+                pending = [index, start, end]
+            else:
+                pending[2] = end
+            if len(text[pending[1]:pending[2]].strip()) >= self.strategy.min_chunk_size:
+                groups.append(pending)
+                pending = None
+        if pending is not None and groups:
+            groups[-1][2] = pending[2]
+        return groups
+
+    def _section_chunks(
+        self, text: str, groups: List[List[int]], metadata: Dict[str, Any]
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        """Turn [index, start, end] groups into chunks with section metadata."""
+        chunks = []
+        for index, start, end in groups:
+            section_text = text[start:end].strip()
+            section_metadata = metadata.copy()
+            section_metadata.update({
+                'section_index': index,
+                'is_section': True,
+                'section_start': start,
+                'section_end': end
+            })
+
+            # If section is too large, sub-chunk it
+            if len(section_text) > self.strategy.chunk_size * 2:
+                chunks.extend(self.chunk_text(section_text, section_metadata))
+            else:
+                chunks.append((section_text, section_metadata))
+        return chunks
+
+    def _fenced_spans(self, text: str) -> List[Tuple[int, int]]:
+        """
+        Find the fenced code blocks of a Markdown text.
+
+        A fence closes on a line of the same character, at least as long as the
+        opening fence, with nothing after it. An unclosed fence runs to the end
+        of the text, as in CommonMark. A backtick line with another backtick
+        after the fence does not open one.
+
+        Args:
+            text: Text to scan
+
+        Returns:
+            List of (start, end) character offsets, one per fenced block
+        """
+        spans = []
+        opening = None
+        for match in self.code_fence.finditer(text):
+            fence = match.group(1)
+            if opening is None:
+                if self._opens_fence(match):
+                    opening = match
+            elif (fence[0] == opening.group(1)[0]
+                  and len(fence) >= len(opening.group(1))
+                  and not match.group(2).strip()):
+                spans.append((opening.start(), match.end()))
+                opening = None
+        if opening is not None:
+            spans.append((opening.start(), len(text)))
+        return spans
+
+    @staticmethod
+    def _opens_fence(match: re.Match) -> bool:
+        """Tell whether a fence-like line opens a fence."""
+        # A backtick fence's info string cannot contain a backtick, so such a
+        # line is inline code, not an opening fence.
+        return match.group(1)[0] != '`' or '`' not in match.group(2)

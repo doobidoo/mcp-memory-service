@@ -32,10 +32,21 @@ GRAPH_STRINGS = {
     "analytics.legendTip": "Show / hide legend",
     "analytics.legend": "Legend",
     "analytics.typeFilterTip": "Click a type to show/hide its nodes",
+    "analytics.filterByRelationship": "Filter by relationship:",
+    "analytics.edgeFilterTip": (
+        "Click a relationship to show/hide its edges; "
+        "Shift-click or double-click to show only one"
+    ),
+    "analytics.edgeFilterAll": "All",
+    "analytics.edgeFilterAllTip": "Show all relationship types",
+    "analytics.edgeFilterRelated": "Related / other",
+    "analytics.edgeCount": "{count} edges",
+    "analytics.edgeCountSingle": "{count} edge",
     "analytics.graphNodeHint": "Click node to view full memory",
     "analytics.graphRingHint": "Click to center; double-click for details",
     "analytics.noConnectedMemories": "No connected memories found. Try lowering the minimum connections filter.",
     "analytics.graphLoadFailed": "Failed to load graph visualization",
+    "analytics.graphConnectedOf": "{connected} of {total} memories connected",
 }
 
 # index.html: (attribute, key, how many sites), main toolbar and fullscreen header together.
@@ -47,6 +58,8 @@ HTML_SITES = [
     ("data-i18n", "analytics.rotatePause", 2),
     ("data-i18n-title", "analytics.fullscreenTip", 1),
     ("data-i18n-title", "analytics.typeFilterTip", 2),
+    ("data-i18n", "analytics.filterByRelationship", 1),
+    ("data-i18n-title", "analytics.edgeFilterTip", 2),
     ("data-i18n-title", "analytics.fullscreenRotateTip", 1),
     ("data-i18n-title", "analytics.legendTip", 1),
     ("data-i18n-title", "analytics.exitFullscreenTip", 1),
@@ -158,3 +171,38 @@ def test_rotate_toggle_shows_the_selected_language_and_keeps_its_key():
     # The key travels with the text, so applyTranslations() after a language switch keeps Play/Pause right
     assert paused == [play, play]
     assert playing == [pause, pause]
+
+
+COUNT_HARNESS = r"""
+const de = __DE__, en = __EN__;
+const el = { textContent: '' };
+globalThis.document = { getElementById: () => el };
+class App {
+__METHODS__
+  _isGraphEdgeVisible() { return true; }
+}
+const app = new App();
+app.translations = de; app.fallbackTranslations = en;
+const out = [];
+for (const meta of [{ connected_memories: 2089, total_memories: 10344 }, { connected_memories: null, total_memories: 5 }]) {
+  app.currentGraphData = { meta };
+  app._updateFullscreenGraphCount({ nodes: [1, 2], edges: [1] });
+  out.push(el.textContent);
+}
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_fullscreen_count_says_how_many_memories_are_connected():
+    js = APP_JS.read_text(encoding="utf-8")
+    methods = "".join(_method(js, name) for name in ("t", "replacePlaceholders", "_updateFullscreenGraphCount"))
+    de, en = _catalog("de.json"), _catalog("en.json")
+    script = (COUNT_HARNESS.replace("__DE__", json.dumps(de)).replace("__EN__", json.dumps(en))
+              .replace("__METHODS__", methods))
+    run = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=True)
+    with_counts, without = json.loads(run.stdout)
+    assert with_counts == "2 nodes, 1 edges · 2089 von 10344 Erinnerungen verbunden"
+    # A backend that cannot count leaves the old text alone
+    assert without == "2 nodes, 1 edges"
+

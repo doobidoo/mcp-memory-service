@@ -607,7 +607,10 @@ async def test_cloudflare_retrieve_populates_superseded_by():
         "result": {"matches": [{"id": "v1", "score": 0.9}]},
     }
     s._retry_request = AsyncMock(return_value=fake_resp)
-    s._load_memory_from_match = AsyncMock(return_value=mem)
+    s._load_rows_by_vector_id = AsyncMock(
+        return_value={"v1": {"vector_id": "v1", "search_hidden": 0, "tag_match": 1}}
+    )
+    s._load_memory_from_row = AsyncMock(return_value=mem)
     s._persist_access_metadata = AsyncMock()
 
     results = await s.retrieve("deadline", n_results=5)

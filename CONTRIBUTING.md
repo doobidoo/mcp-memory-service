@@ -319,7 +319,7 @@ Open a PR from your fork to the main repository with:
 - Follow PEP 8 with these modifications:
   - Line length: 88 characters (Black formatter default)
   - Use double quotes for strings
-- Use type hints for all function signatures
+- Use type hints for all function signatures (test functions, fixtures and test helpers are exempt)
 - Write descriptive variable and function names
 - Add docstrings to all public functions/classes (Google style)
 
@@ -469,7 +469,30 @@ When adding features or making significant changes:
 - Include parameter descriptions and examples
 - Note any breaking changes
 
+### Vendor and Provider Entries
+
+This applies when you add a commercial service to the docs (an embeddings
+provider, a hosting platform, a router) and you work for or with that service.
+
+- Say so in the PR description.
+- Test the setup live against the service and paste what you ran and what it
+  returned. Tracing the variables through the code is not a test.
+- Keep the entry to the example block and, where the page has one, the table
+  row, plus the technical notes a user needs to get it working. No signup,
+  pricing or referral links.
+- List MCP Memory Service with a link to this repository in your own docs or
+  integrations page, and link that page in the PR. An entry here is a listing
+  for your service, so it goes both ways.
+
+If you document a service you simply use, with no connection to the vendor,
+there is nothing to disclose and no listing to arrange. The live test and the
+short form still apply.
+
 ## Submitting Changes
+
+The [PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md) is a checklist for preparing a PR,
+checking CI and responding to reviews. You can follow it manually or ask your
+coding agent to read it directly. No installation is required.
 
 ### Pull Request Guidelines
 
@@ -517,9 +540,10 @@ When adding features or making significant changes:
   show green checks and still be blocked.
 - **All review threads must be resolved before a PR can be merged.** The branch
   protection on `main` enforces this. For each thread, Greptile's or a maintainer's,
-  either push a fix or reply explaining why no change is needed, then resolve it.
-  Do not resolve a thread silently without a fix or a reply. Replies to false
-  positives also help Greptile learn the repository's conventions.
+  **reply in the thread before resolving it**. If you pushed a fix, link the
+  commit and describe how you verified it. If you disagree, explain why with
+  evidence from the code or tests. Check that your reply is visible and leave
+  unsettled discussions open.
 - If you work with a coding agent, Greptile's
   [greploop skill](https://github.com/greptileai/skills/blob/main/greploop/SKILL.md)
   automates the review-fix-resolve cycle. Two deviations apply here: reply to every

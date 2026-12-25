@@ -1090,8 +1090,19 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
             # naming the dominant delete revives; a STALE recreate_of stays DEAD in ANY order.
             # Decision is independent of row state and of arrival order (RFC §P1 convergence).
             model_mismatch = bool(embedding_model) and embedding_model != s.embedding_model_name
-            can_embed = bool(content) and not model_mismatch
-            embedding_pending = 0 if can_embed else 1
+            embedding_blob = None
+            if content and not model_mismatch:
+                try:
+                    from sqlite_vec import serialize_float32
+                    embedding_blob = serialize_float32(s._generate_embedding(content))
+                except Exception as emb_err:
+                    logger.warning("apply: embedding generation failed for %s: %s",
+                                   _sanitize_log_value(content_hash), _sanitize_log_value(emb_err))
+
+            # Only generation failures are deferrable. A refusal or database error
+            # must roll back the event, marker change and vector write together.
+            if embedding_blob is not None:
+                s._guard_embedding_write()
 
             # Capture any pre-existing row id so we can clean up its stale embedding BEFORE
             # a replace changes the row id and orphans the old vector (Greptile P2).
@@ -1116,7 +1127,7 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created_at if isinstance(created_at, (int, float)) else time.time())),
                 updated_at,
                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(updated_at if isinstance(updated_at, (int, float)) else time.time())),
-                embedding_pending,
+                int(embedding_blob is None),
                 store,
                 # Greptile P1-4: carry superseded_by so a replaced memory stays hidden from
                 # search on the target (retrieve filters on this column, not metadata).
@@ -1133,22 +1144,12 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
             if old_id is not None and old_id != new_id:
                 s.conn.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (old_id,))
 
-            if can_embed:
-                try:
-                    from sqlite_vec import serialize_float32
-                    embedding = s._generate_embedding(content)
-                    s.conn.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (new_id,))
-                    s.conn.execute(
-                        "INSERT INTO memory_embeddings (rowid, content_embedding, store) VALUES (?, ?, ?)",
-                        (new_id, serialize_float32(embedding), store),
-                    )
-                except Exception as emb_err:
-                    logger.warning("apply: embedding generation failed for %s: %s",
-                                   _sanitize_log_value(content_hash), _sanitize_log_value(emb_err))
-                    s.conn.execute(
-                        "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
-                        (content_hash,),
-                    )
+            if embedding_blob is not None:
+                s.conn.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (new_id,))
+                s.conn.execute(
+                    "INSERT INTO memory_embeddings (rowid, content_embedding, store) VALUES (?, ?, ?)",
+                    (new_id, embedding_blob, store),
+                )
 
             # Convergence (#1522 P1): the create wrote deleted_at=NULL above. Now fold the
             # whole event set and stamp the deterministic liveness — a stale recreate_of (or a

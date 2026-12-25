@@ -172,7 +172,7 @@ def run_cli(tmp_path, monkeypatch, api, trigger=None, dry=False):
     monkeypatch.setattr(mark, "gh", api.gh)
 
     def rerun(args, **kwargs):
-        assert args[1].endswith("/check_issue_claim.py")
+        assert Path(args[1]).name == "check_issue_claim.py"
         assert args[2:] == ["--repo", "owner/repo", "--issue", "42", "--wait-for-check"]
         api.calls.append((tuple(args), None))
         if api.fail_recheck:

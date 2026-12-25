@@ -31,6 +31,8 @@ Follow PEP 8 with four-space indentation, 88-character lines, and double
 quotes. The tree is not Black- or Ruff-clean, so do not run a formatter over
 files you touch; keep the diff to your change. Use `snake_case` for functions/modules and `PascalCase` for classes.
 Add type hints to function signatures and Google-style docstrings to public APIs.
+Test functions, fixtures and test helpers are exempt from the type hints: the
+suite is written without them.
 Follow neighboring code and use specific exceptions.
 
 ## Testing Guidelines
@@ -42,6 +44,10 @@ mock external services. Cover changed behavior, edge cases, and error paths.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for CI proof requirements.
 
 ## Commit & Pull Request Guidelines
+
+For pull request work, follow the repository
+[PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md). Reply in each review thread,
+including Greptile threads, and verify the reply before resolving it.
 
 Branch before committing, using names such as `fix/issue-description`. Follow
 semantic commits, e.g. `fix(storage): handle literal tag wildcards`. Open PRs on
