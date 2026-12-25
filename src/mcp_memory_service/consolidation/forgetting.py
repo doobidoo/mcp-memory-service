@@ -627,7 +627,9 @@ class ControlledForgettingEngine(ConsolidationBase):
                         continue
 
                     # Check both wrapped archives and legacy unwrapped compressed backups.
-                    memory_data = data['memory'] if 'memory' in data else data
+                    # Legacy backups come from Memory.to_dict(), which spreads custom metadata
+                    # (including a possible "memory" key) at the top level alongside content_hash.
+                    memory_data = data if 'content_hash' in data else data.get('memory')
                     if isinstance(memory_data, dict) and memory_data.get('content_hash') == memory_hash:
                         return Memory.from_dict(memory_data)
                 

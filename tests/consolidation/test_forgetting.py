@@ -507,6 +507,25 @@ class TestControlledForgettingEngine:
         assert recovered_legacy is not None
         assert recovered_legacy.content_hash == "legacy_compressed_test"
         assert recovered_legacy.content == legacy_memory.content
+
+        legacy_meta_memory = Memory(
+            content="Legacy backup with a custom memory metadata key.",
+            content_hash="legacy_meta_memory_test",
+            tags=["legacy"],
+            metadata={"memory": "personal"},
+            created_at=datetime.now().timestamp(),
+        )
+        legacy_meta_file = forgetting_engine.compressed_archive / "original_legacy_meta.json"
+        legacy_meta_file.write_text(json.dumps(legacy_meta_memory.to_dict()), encoding="utf-8")
+
+        corrupt_wrapper = forgetting_engine.compressed_archive / "original_corrupt_wrapper.json"
+        corrupt_wrapper.write_text(json.dumps({"memory": "corrupt"}), encoding="utf-8")
+
+        recovered_meta = await forgetting_engine.recover_memory("legacy_meta_memory_test")
+        assert recovered_meta is not None
+        assert recovered_meta.content_hash == "legacy_meta_memory_test"
+        assert recovered_meta.metadata["memory"] == "personal"
+        assert await forgetting_engine.recover_memory("corrupt") is None
     
     @pytest.mark.asyncio
     async def test_forgetting_statistics(self, forgetting_engine, sample_memories, sample_relevance_scores):
