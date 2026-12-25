@@ -357,7 +357,7 @@ class TestCloudflareStorage:
             assert memories[0].content_hash == "def456"
 
             query_payload = mock_request.call_args_list[0].kwargs["json"]
-            assert "HAVING COUNT(DISTINCT T.NAME) = ?" in query_payload["sql"].upper()
+            assert "HAVING COUNT(DISTINCT LOWER(T.NAME)) = ?" in query_payload["sql"].upper()
             assert query_payload["params"] == ["alpha", "beta", 2]
 
     @pytest.mark.asyncio
