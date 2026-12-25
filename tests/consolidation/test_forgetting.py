@@ -456,6 +456,57 @@ class TestControlledForgettingEngine:
         assert isinstance(recovered_memory, Memory)
         assert recovered_memory.content_hash == "recovery_test"
         assert recovered_memory.content == memory.content
+
+    @pytest.mark.asyncio
+    async def test_compressed_memory_recovery_and_legacy_archive(self, forgetting_engine):
+        """Compressed originals must be recoverable in both wrapped and legacy unwrapped formats."""
+        memory = Memory(
+            content="Compressed memory content for recovery testing over time.",
+            content_hash="compressed_recovery_test",
+            tags=["test", "compression"],
+            memory_type="note",
+            created_at=datetime.now().timestamp(),
+        )
+        score = RelevanceScore(
+            memory_hash="compressed_recovery_test",
+            total_score=0.2,
+            base_importance=1.0,
+            decay_factor=0.5,
+            connection_boost=1.0,
+            access_boost=1.0,
+            metadata={},
+        )
+        candidate = ForgettingCandidate(
+            memory=memory,
+            relevance_score=score,
+            forgetting_reasons=["low_relevance"],
+            archive_priority=3,
+            can_be_deleted=False,
+        )
+
+        result = await forgetting_engine._compress_memory(candidate)
+        assert result.archive_path is not None
+        payload = json.loads(Path(result.archive_path).read_text(encoding="utf-8"))
+        assert payload["memory"]["content_hash"] == "compressed_recovery_test"
+
+        recovered = await forgetting_engine.recover_memory("compressed_recovery_test")
+        assert recovered is not None
+        assert recovered.content_hash == "compressed_recovery_test"
+        assert recovered.content == memory.content
+
+        legacy_memory = Memory(
+            content="Legacy unwrapped compressed original.",
+            content_hash="legacy_compressed_test",
+            tags=["legacy"],
+            created_at=datetime.now().timestamp(),
+        )
+        legacy_file = forgetting_engine.compressed_archive / "original_legacy.json"
+        legacy_file.write_text(json.dumps(legacy_memory.to_dict()), encoding="utf-8")
+
+        recovered_legacy = await forgetting_engine.recover_memory("legacy_compressed_test")
+        assert recovered_legacy is not None
+        assert recovered_legacy.content_hash == "legacy_compressed_test"
+        assert recovered_legacy.content == legacy_memory.content
     
     @pytest.mark.asyncio
     async def test_forgetting_statistics(self, forgetting_engine, sample_memories, sample_relevance_scores):
