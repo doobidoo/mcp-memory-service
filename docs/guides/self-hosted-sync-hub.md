@@ -127,6 +127,11 @@ export MCP_EMBEDDING_MODEL=all-MiniLM-L6-v2        # same as the hub
 # optional: tune MCP_HYBRID_SYNC_INTERVAL / MCP_HYBRID_BATCH_SIZE as for Cloudflare
 ```
 
+**A hybrid client does not start while the hub is unreachable.** The startup check of the hub's
+embedding model fails closed, so a laptop that is started away from home without a VPN gets no
+memory service at all. For that case use
+[A laptop that is often offline](#a-laptop-that-is-often-offline) instead.
+
 None of the `CLOUDFLARE_*` variables are needed. After startup, `get_stats()` (and the
 dashboard) report `Hybrid (SQLite-vec + HTTP)` with `secondary_backend: HTTP`.
 
@@ -167,10 +172,47 @@ export MCP_SYNC_PEER_API_KEY="<the hub's MCP_API_KEY>"
 ```
 
 **`MCP_SYNC_PEER_API_KEY` is deliberately not `MCP_API_KEY`.** `MCP_API_KEY` on a process is
-the key *this* server demands from its own callers; setting it on a client would turn on
-authentication for that client's own `/mcp` endpoint and break its local Claude Desktop /
-Claude Code connection. The peer key names the hub's key without touching the client's own
-auth (`consolidation/scheduler.py`, `_resolve_sync_peers`).
+the key *this* server demands from its own callers. The peer key names the hub's key without
+touching the client's own auth (`consolidation/scheduler.py`, `_resolve_sync_peers`).
+
+The client's own HTTP server needs its own answer to who may call it. With neither
+`MCP_API_KEY` nor `MCP_ALLOW_ANONYMOUS_ACCESS=true` set (and no OAuth), its `/mcp` endpoint and
+REST API answer every call with 401, also on localhost. Clients that spawn the stdio server
+are not affected.
+
+### A laptop that is often offline
+
+Delta-sync does not need the hybrid backend. A laptop that leaves the network the hub is on
+runs plain `sqlite_vec` plus the sync job: the agents on it talk to the local server, which
+starts and answers whether or not the hub is reachable, and each side gets what it missed at
+the first sync after the connection is back.
+
+The hub needs `MCP_SYNC_EVENTLOG=on`, as above. On the laptop:
+
+```bash
+export MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
+export MCP_EMBEDDING_MODEL=all-MiniLM-L6-v2        # same as the hub
+export MCP_API_KEY="<a key for this laptop>"       # what the local agents send
+export MCP_SYNC_EVENTLOG=on
+export MCP_AGENT_ID=laptop
+export MCP_SYNC_SCHEDULE=15m
+export MCP_SYNC_PEERS=hub
+export MCP_SYNC_PEER_URL=https://hub.example.com:8443
+export MCP_SYNC_PEER_API_KEY="<the hub's MCP_API_KEY>"
+uv run memory launch
+```
+
+Point the agents at `http://127.0.0.1:8000/mcp` with the laptop's key instead of at the hub.
+On a machine only you use, `MCP_ALLOW_ANONYMOUS_ACCESS=true` instead of a key works too, as long
+as the server stays on its default bind address `127.0.0.1`.
+
+- The first sync also brings over the memories the hub already holds, including those stored
+  before its event log was turned on.
+- While the hub is out of reach, each cycle fails, the Delta sync panel shows the peer as
+  `error`, and the next tick tries again. Unsent events stay in the laptop's database, and
+  the push cursor only moves after the hub has confirmed a batch.
+- What another machine stored in the meantime is missing on the laptop until the next
+  successful sync.
 
 ### Hub certificate for delta-sync
 
@@ -261,10 +303,11 @@ and only delta-sync makes the clients converge.
   and event id decide (`storage/sync/resolver.py`, ADR-0010 to 0013). Metadata updates are
   merged field by field, with the later HLC winning per field. A node whose clock runs ahead
   wins concurrent conflicts, so keep the clocks synced (NTP).
-- **A delete wins only against older events.** A create with a later HLC than the delete
-  brings the memory back. A replayed old create under a new identity does not. ADR-0012
-  intends tombstones to block re-creation, but the apply step does not enforce that yet
-  (#1522).
+- **A delete also wins against a later create that did not know about it.** Storing deleted
+  content again brings the memory back only if the client had already seen the delete: its
+  create event then names that delete in `recreate_of`. A create from a client that had not
+  seen it stays deleted, even with a later HLC. Peers too old to send the field still bring
+  the memory back with a later create (ADR-0012 v2, #1522).
 - **Events are never compacted.** `sync_events` keeps every event, on the clients and on the
   hub. A client hard-deletes soft-deleted memory rows after 30 days, while the delete event
   itself stays.
@@ -273,14 +316,17 @@ and only delta-sync makes the clients converge.
   different clocks. The queued REST request gets the hub's clock when it arrives, while the
   pushed event keeps the client's. A REST request that arrives late can therefore outrank a
   newer change from another client and decide which version wins.
-- **A new client starts from the event log, not from a snapshot.** Its first pull covers the
-  events since the hub turned the event log on. Memories that are older than that arrive
-  through the hybrid startup sync. The baseline bootstrap from Phase 5 has no command that
-  runs it yet (#1522).
+- **A new client starts from a snapshot.** Its first sync with a peer installs the hub's current
+  state (`GET /api/sync/baseline`), including memories older than the hub's event log, and then
+  continues with the events after it. If the baseline request fails, the client logs a warning
+  and pulls the event log from the start instead, which misses the older memories
+  (`storage/sync/orchestrator.py`, `sync_from_peer`).
 - **Memories from a different embedding model stay invisible.** A pulled create stamped with
   another `embedding_model` is stored without a vector, and search and tag queries skip it.
-  Nothing clears that state later, even after the models match again (#1522). This is one
-  more reason for one model everywhere.
+  The state does not clear by itself, even after the models match again: run
+  `python scripts/maintenance/repair_missing_embeddings_onnx.py` on that client. A hybrid
+  client needs `--allow-non-local` as well, or the script exits without repairing anything.
+  This is one more reason for one model everywhere.
 
 ## Re-embedding the hub
 
@@ -294,11 +340,6 @@ Two scripts exist; pick by **vector dimension**, not by preference:
   `python scripts/maintenance/regenerate_embeddings.py`. It takes no arguments and re-embeds
   every memory with the model the storage itself loads, so it uses exactly what the hub will
   serve with afterwards. Then set the same model on every client and restart them.
-  **On a database that has the `store` column, this script currently writes vectors without
-  their store** (it inserts only `rowid` and `content_embedding` into `memory_embeddings`,
-  where `store` is the partition key), so store-scoped searches miss them. Until that is
-  fixed (#1521), use the export / re-import route below for a same-dimension change too,
-  with the limits listed there.
 
 - **Different dimension** (e.g. 384 → 768): `scripts/maintenance/migrate_embeddings.py` rebuilds
   the vector table, but it fetches embeddings from an **OpenAI-compatible HTTP API**
@@ -357,6 +398,8 @@ start the clients.
 - [ ] Hub: `sqlite_vec`, `MCP_API_KEY` set, TLS, same `MCP_EMBEDDING_MODEL` as clients.
 - [ ] Hub does **not** run hybrid and does **not** allow anonymous access.
 - [ ] Clients: `hybrid` + `MCP_HYBRID_SECONDARY_BACKEND=http` + URL + key; no `CLOUDFLARE_*`.
+- [ ] Laptops that are often offline: `sqlite_vec` + `MCP_SYNC_*` instead of `hybrid`, with their
+      own `MCP_API_KEY`.
 - [ ] Dual-process clients: `MCP_HYBRID_SYNC_OWNER` set to one of `http` / `mcp`.
 - [ ] Delta-sync, if wanted: `MCP_SYNC_EVENTLOG=on` on hub and clients, `MCP_SYNC_*` peer
       variables on clients only, `MCP_SYNC_PEER_API_KEY` ≠ the client's own `MCP_API_KEY`;

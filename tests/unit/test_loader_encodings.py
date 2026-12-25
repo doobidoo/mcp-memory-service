@@ -1,9 +1,10 @@
-"""Encoding detection of the CSV and JSON document loaders (#2338)."""
+"""Encoding detection of the document loaders (#2338, #2369)."""
 
 import pytest
 
 from mcp_memory_service.ingestion.csv_loader import CSVLoader
 from mcp_memory_service.ingestion.json_loader import JSONLoader
+from mcp_memory_service.ingestion.text_loader import TextLoader
 
 
 @pytest.mark.asyncio
@@ -54,3 +55,55 @@ async def test_latin1_json_is_read_after_the_utf16_attempt(tmp_path, padding):
     chunks = [chunk async for chunk in loader.extract_chunks(path)]
 
     assert "Málaga" in "".join(chunk.content for chunk in chunks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", [".md", ".markdown"])
+@pytest.mark.parametrize("encoding", ["cp1252", "utf-16", "utf-8"])
+async def test_markdown_encoding_is_detected(tmp_path, suffix, encoding):
+    """Markdown that is not UTF-8 keeps its characters (#2369)."""
+    content = "# Café\n\nJürgen's résumé: naïve façade, déjà vu, crème brûlée."
+    path = tmp_path / f"notes{suffix}"
+    path.write_bytes(content.encode(encoding))
+
+    chunks = [chunk async for chunk in TextLoader().extract_chunks(path)]
+
+    assert [chunk.content for chunk in chunks] == [content]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before", ["Written by José for", "# Café\n\nJürgen's résumé"])
+async def test_damaged_utf8_markdown_loses_only_the_damaged_byte(tmp_path, before):
+    """One stray byte must not send UTF-8 Markdown to detection (#2369)."""
+    path = tmp_path / "notes.md"
+    path.write_bytes(f"{before} ".encode() + b"\x92 end")
+
+    chunks = [chunk async for chunk in TextLoader().extract_chunks(path)]
+
+    assert [chunk.content for chunk in chunks] == [f"{before} \ufffd end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+async def test_byte_order_mark_decides_before_the_utf8_check(tmp_path, encoding):
+    """UTF-16 text can hold valid UTF-8 pairs, so its mark comes first (#2369)."""
+    content = "# 胃癌\n\n胃癌 is stomach cancer."
+    path = tmp_path / "notes.md"
+    path.write_bytes(f"\ufeff{content}".encode(encoding))
+
+    chunks = [chunk async for chunk in TextLoader().extract_chunks(path)]
+
+    assert [chunk.content for chunk in chunks] == [content]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", [".md", ".txt"])
+@pytest.mark.parametrize("encoding", [None, "utf-8"])
+async def test_text_newlines_are_normalised(tmp_path, suffix, encoding):
+    """Reading the bytes once keeps newline handling as it was (#2369)."""
+    path = tmp_path / f"notes{suffix}"
+    path.write_bytes(b"one\r\ntwo\rthree\n")
+
+    content, _ = await TextLoader()._read_file_content(path, encoding)
+
+    assert content == "one\ntwo\nthree\n"

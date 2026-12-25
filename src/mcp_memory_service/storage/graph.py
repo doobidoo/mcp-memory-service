@@ -31,7 +31,7 @@ import asyncio
 import re
 import hashlib
 import unicodedata
-from typing import List, Dict, Any, Tuple, Optional
+from typing import Collection, List, Dict, Any, Tuple, Optional
 from datetime import datetime, timezone
 
 from mcp_memory_service.models.applicability import (
@@ -57,8 +57,11 @@ def normalize_entity_id(name: str) -> str:
     NFKD-decomposes the surface form, strips combining marks, then slugifies to
     ``[a-z0-9-]``. Scripts with no ASCII decomposition (CJK, Cyrillic, Greek,
     Arabic, ...) fall back to a stable ``e-<sha1[:8]>`` hash so every entity
-    still gets a usable id. Two distinct surface forms that slugify identically
-    are disambiguated by callers appending the same short hash suffix.
+    still gets a usable id. A name that only partly survives ("Проект 2") keeps
+    its ASCII part plus a hash suffix for the letters the slug lost, so it does
+    not share an id with "Задача 2" or "2". Two distinct surface forms that
+    slugify identically are disambiguated by callers appending the same short
+    hash suffix.
 
     This is the single source of truth shared by the graph layer and the
     explore/detail handlers — do not duplicate the logic elsewhere.
@@ -68,6 +71,10 @@ def normalize_entity_id(name: str) -> str:
     slug = re.sub(r'[^a-z0-9]+', '-', ascii_ish.lower().strip()).strip('-')
     if not slug:
         return 'e-' + hashlib.sha1((name or '').encode('utf-8')).hexdigest()[:8]
+    if any(c.isalnum() and not c.isascii() for c in ascii_ish):
+        # Hash the case- and space-folded form: those differences never change a slug.
+        folded = ' '.join(nfkd.lower().split())
+        return f"{slug}-{hashlib.sha1(folded.encode('utf-8')).hexdigest()[:8]}"
     return slug
 
 
@@ -308,9 +315,10 @@ WITH RECURSIVE connected_memories(hash, distance, path) AS (
         {store_filter}
         {temporal_filter}
 )
-SELECT DISTINCT hash, distance
+SELECT hash, MIN(distance) AS distance
 FROM connected_memories
 WHERE distance > 0  -- Exclude starting node
+GROUP BY hash
 ORDER BY distance, hash
 """
 
@@ -650,7 +658,8 @@ class GraphStorage:
                 ``None`` and ``"all"`` stay global.
 
         Returns:
-            List of (memory_hash, distance) tuples, sorted by distance
+            List of (memory_hash, distance) tuples, sorted by distance; each
+            memory appears once, with its shortest distance
 
         Example:
             [(hash1, 1), (hash2, 1), (hash3, 2), ...]
@@ -806,6 +815,58 @@ class GraphStorage:
             "relationship_type": row["relationship_type"] or "related",
             "similarity": row["similarity"],
         }
+
+    async def get_incoming_sources(
+        self,
+        target_hash: str,
+        relationship_type: str,
+        exclude: Collection[str] = (),
+        limit: Optional[int] = None,
+        store: Optional[str] = None,
+    ) -> Tuple[List[str], int]:
+        """Sources of the ``relationship_type`` edges that end at one memory.
+
+        Returns the first ``limit`` of them, in hash order, and how many there
+        are, so a caller can say how much it left out without reading it all
+        (#1580). ``exclude`` drops hashes the caller already holds. An edge
+        with a memory still waiting for its embedding is left out, as
+        get_incident_edges leaves it out. ``store`` confines the page and the
+        count to one store, so another store's edges neither fill the page nor
+        show up in the count (see _store_predicate).
+
+        Lets sqlite3.Error propagate, for the same reason.
+        """
+        store_filter, store_params = self._store_predicate(store, both_endpoints=True)
+        where = (
+            "FROM memory_graph "
+            "WHERE target_hash = ? AND COALESCE(relationship_type, 'related') = ? "
+            "AND source_hash NOT IN (SELECT value FROM json_each(?)) "
+            "AND NOT EXISTS (SELECT 1 FROM memories p "
+            "WHERE p.content_hash IN "
+            "(memory_graph.source_hash, memory_graph.target_hash)"
+            f" AND p.embedding_pending = 1 AND p.deleted_at IS NULL) {store_filter}"
+        )
+        params: List[Any] = [
+            target_hash, relationship_type, json.dumps(sorted(set(exclude))),
+            *store_params,
+        ]
+        conn = await self._get_connection()
+        cursor = conn.cursor()
+        try:
+            page = f"SELECT DISTINCT source_hash {where} ORDER BY source_hash"
+            if limit is None:
+                cursor.execute(page, params)
+            else:
+                cursor.execute(page + " LIMIT ?", [*params, limit])
+            sources = [row[0] for row in cursor.fetchall()]
+            # A full page says nothing about what is behind it.
+            total = len(sources)
+            if limit is not None and len(sources) == limit:
+                cursor.execute(f"SELECT COUNT(DISTINCT source_hash) {where}", params)
+                total = cursor.fetchone()[0]
+        finally:
+            cursor.close()
+        return sources, total
 
     async def get_temporal_edges(
         self,
@@ -1574,7 +1635,8 @@ class GraphStorage:
             max_hops: Maximum path length (2-4)
 
         Returns:
-            List of (source, target, distance) tuples
+            List of (source, target, distance) tuples, sorted by distance; each
+            pair appears once, with its shortest distance
         """
         max_hops = min(max(max_hops, 2), 4)
         try:
@@ -1601,7 +1663,7 @@ class GraphStorage:
                             AND p.visited NOT LIKE '%,' || mg.target_hash || ',%'
                     )
                     -- Select only transitive (distance >= 2) pairs that have no direct edge
-                    SELECT DISTINCT p.source, p.current as target, p.depth as distance
+                    SELECT p.source, p.current as target, MIN(p.depth) as distance
                     FROM paths p
                     WHERE p.depth >= 2
                         AND NOT EXISTS (
@@ -1610,7 +1672,8 @@ class GraphStorage:
                                 AND d.target_hash = p.current
                                 AND d.relationship_type = ?
                         )
-                    ORDER BY p.depth
+                    GROUP BY p.source, p.current
+                    ORDER BY distance, p.source, p.current
                 """, (relationship_type, relationship_type, max_hops, relationship_type))
 
                 return [(row['source'], row['target'], row['distance'])

@@ -228,9 +228,14 @@ old version once.
 ## MCP Registry
 
 `server.json` is the entry for [registry.modelcontextprotocol.io](https://registry.modelcontextprotocol.io).
-It is not one of the version files: set the version when publishing, after the PyPI
-upload. The registry checks the README on PyPI for the `mcp-name` comment, so the first
-release that can be registered is the first one built with that comment. v14.0.0 cannot.
+It is not one of the version files: the job `Publish MCP Registry entry` in `release.yml`
+sets the version from the tag and publishes after the PyPI upload. It logs in with the
+workflow's OIDC token, so there is no secret to keep. v14.1.0 is the first version in the
+registry; it was published by hand.
+
+`verify_artifacts.sh` does not check the registry, so an outage there does not hold up the
+release object. If the job is red, run `gh run rerun <run-id> --failed`. By hand, when
+Actions is down (the login opens a device code in the browser):
 
 ```bash
 V=X.Y.Z   # already live on PyPI

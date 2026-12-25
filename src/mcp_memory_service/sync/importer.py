@@ -24,6 +24,7 @@ from typing import List, Dict, Any, Set
 
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from ..models.origin import IMPORT, with_origin
 from ..storage.base import MemoryStorage
 
 logger = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ class MemoryImporter:
             tags.append(f"source:{source_machine}")
         
         # Prepare metadata
-        metadata = memory_data.get("metadata", {}).copy()
+        metadata = with_origin(memory_data.get("metadata"), IMPORT)
         metadata["import_info"] = {
             "imported_at": datetime.now().isoformat(),
             "source_machine": source_machine,

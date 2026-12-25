@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import math
+import string
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -166,6 +167,14 @@ def normalize_operation(operation: Optional[str]) -> str:
     return normalized
 
 
+_ASCII_LOWER_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _normalize_tags_ascii_lower(tags: List[str]) -> List[str]:
+    """Lowercase ASCII letters (matching SQLite/D1 LOWER()) and deduplicate."""
+    return list(dict.fromkeys(tag.translate(_ASCII_LOWER_TABLE) for tag in tags))
+
+
 def build_tag_search_query(tags: List[str], operation: str,
                           time_start: Optional[float] = None,
                           time_end: Optional[float] = None) -> Tuple[str, List[Any]]:
@@ -180,14 +189,15 @@ def build_tag_search_query(tags: List[str], operation: str,
     Returns:
         Tuple of (sql_query, parameters_list)
     """
-    placeholders = ",".join(["?"] * len(tags))
-    params: List[Any] = list(tags)
+    normalized_tags = _normalize_tags_ascii_lower(tags)
+    placeholders = ",".join(["?"] * len(normalized_tags))
+    params: List[Any] = list(normalized_tags)
 
     sql = (
         "SELECT m.* FROM memories m "
         "JOIN memory_tags mt ON m.id = mt.memory_id "
         "JOIN tags t ON mt.tag_id = t.id "
-        f"WHERE t.name IN ({placeholders})"
+        f"WHERE LOWER(t.name) IN ({placeholders}) AND m.deleted_at IS NULL"
     )
 
     if time_start is not None:
@@ -201,8 +211,8 @@ def build_tag_search_query(tags: List[str], operation: str,
     sql += " GROUP BY m.id"
 
     if operation == "AND":
-        sql += " HAVING COUNT(DISTINCT t.name) = ?"
-        params.append(len(tags))
+        sql += " HAVING COUNT(DISTINCT LOWER(t.name)) = ?"
+        params.append(len(normalized_tags))
 
     sql += " ORDER BY m.created_at DESC"
 
@@ -1405,11 +1415,12 @@ class CloudflareStorage(MemoryStorage):
         params.extend([json.dumps(ids), *store_params])
         tag_match_sql = "1"
         if tags:
+            normalized_tags = _normalize_tags_ascii_lower(tags)
             tag_match_sql = (
                 "EXISTS (SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id "
-                "WHERE mt.memory_id = page.id AND t.name IN (SELECT value FROM json_each(?)))"
+                "WHERE mt.memory_id = page.id AND LOWER(t.name) IN (SELECT value FROM json_each(?)))"
             )
-            params.append(json.dumps(list(tags)))
+            params.append(json.dumps(normalized_tags))
         sql = (
             f"WITH page AS (SELECT m.*, CASE WHEN {hidden_sql} THEN 1 ELSE 0 END AS search_hidden, "
             f"CASE WHEN {type_match_sql} THEN 1 ELSE 0 END AS type_match "
@@ -1781,7 +1792,7 @@ class CloudflareStorage(MemoryStorage):
             logger.warning("Failed to delete R2 content %s: %s", _sanitize_log_value(r2_key), _sanitize_log_value(e))
     
     async def delete_by_tag(self, tag: str) -> Tuple[int, str]:
-        """Delete memories by tag."""
+        """Delete memories by tag, ignoring letter case like the count and the reads."""
         try:
             # Find memories with the tag
             memories = await self.search_by_tag([tag])
@@ -2738,14 +2749,15 @@ class CloudflareStorage(MemoryStorage):
 
             tag_count = 0
             if tags:
-                tag_count = len(tags)
+                normalized_tags = _normalize_tags_ascii_lower(tags)
+                tag_count = len(normalized_tags)
                 placeholders = ",".join(["?"] * tag_count)
                 joins += " " + """
                     INNER JOIN memory_tags mt ON m.id = mt.memory_id
                     INNER JOIN tags t ON mt.tag_id = t.id
                 """.strip().replace("\n", " ")
-                where_conditions.append(f"t.name IN ({placeholders})")
-                params.extend(tags)
+                where_conditions.append(f"LOWER(t.name) IN ({placeholders})")
+                params.extend(normalized_tags)
 
             if joins:
                 sql += joins
@@ -2757,7 +2769,7 @@ class CloudflareStorage(MemoryStorage):
 
             if tags:
                 if tag_match == "all":
-                    sql += " GROUP BY m.id HAVING COUNT(DISTINCT t.name) = ?"
+                    sql += " GROUP BY m.id HAVING COUNT(DISTINCT LOWER(t.name)) = ?"
                     query_params.append(tag_count)
                 else:
                     sql += " GROUP BY m.id"
@@ -3103,14 +3115,15 @@ class CloudflareStorage(MemoryStorage):
 
             tag_count = 0
             if tags:
-                tag_count = len(tags)
+                normalized_tags = _normalize_tags_ascii_lower(tags)
+                tag_count = len(normalized_tags)
                 placeholders = ','.join(['?'] * tag_count)
                 joins += " " + """
                     INNER JOIN memory_tags mt ON m.id = mt.memory_id
                     INNER JOIN tags t ON mt.tag_id = t.id
                 """.strip().replace("\n", " ")
-                conditions.append(f't.name IN ({placeholders})')
-                params.extend(tags)
+                conditions.append(f'LOWER(t.name) IN ({placeholders})')
+                params.extend(normalized_tags)
 
             sql = base_sql + joins
             if conditions:
@@ -3118,7 +3131,7 @@ class CloudflareStorage(MemoryStorage):
 
             if tags:
                 if tag_match == "all":
-                    sql += ' GROUP BY m.id HAVING COUNT(DISTINCT t.name) = ?'
+                    sql += ' GROUP BY m.id HAVING COUNT(DISTINCT LOWER(t.name)) = ?'
                 else:
                     sql += ' GROUP BY m.id'
 

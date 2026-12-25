@@ -1236,7 +1236,7 @@ def test_update_memory_split_does_not_modify_unrelated_matching_chunk(
     untouched = test_app.get(f"/api/memories/{independent_hash}")
     assert untouched.status_code == 200
     assert untouched.json()["tags"] == ["independent"]
-    assert untouched.json()["metadata"] == {"source": "keep"}
+    assert untouched.json()["metadata"] == {"source": "keep", "write_origin": "direct"}
 
 
 @pytest.mark.integration

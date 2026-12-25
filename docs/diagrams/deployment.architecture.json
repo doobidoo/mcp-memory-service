@@ -12,7 +12,7 @@
       "url": "https://github.com/doobidoo/mcp-memory-service",
       "provider": "github",
       "link_mode": "web",
-      "revision": "48d7d7f595bc28834b2fc096aa2c8f4895ebca89"
+      "revision": "4c49e12b40aa862a88359417c94ef2eeb4f4f390"
     },
     "views": [
       {
@@ -23,9 +23,11 @@
           "github",
           "ghactions",
           "pypi",
-          "dockerhub"
+          "mcpregistry",
+          "dockerhub",
+          "pluginrepo"
         ],
-        "note": "A tag pushed with git starts release.yml on a GitHub-hosted runner, which publishes both distributions and the images."
+        "note": "A git-pushed tag starts release.yml: PyPI, then the MCP Registry, and Docker Hub. The published release syncs the plugin repo."
       },
       {
         "id": "site-path",
@@ -46,6 +48,15 @@
           "gitlab"
         ],
         "note": "GitLab receives a fast-forwarded main and never tags."
+      },
+      {
+        "id": "listing",
+        "label": "Glama listing",
+        "focus": [
+          "github",
+          "glama"
+        ],
+        "note": "Glama reads the GitHub repository on its own schedule. No workflow publishes to it."
       }
     ]
   },
@@ -57,7 +68,7 @@
       "sublabel": "manual pushes",
       "pos": [
         30,
-        240
+        230
       ],
       "size": [
         170,
@@ -72,7 +83,7 @@
       "tag": "leading",
       "pos": [
         330,
-        240
+        230
       ],
       "size": [
         170,
@@ -83,13 +94,7 @@
           "path": "CLAUDE.md",
           "line": 13,
           "end_line": 13,
-          "label": "origin on GitHub"
-        },
-        {
-          "path": "CLAUDE.md",
-          "line": 64,
-          "end_line": 64,
-          "label": "CI and releases"
+          "label": "origin, CI and releases on GitHub"
         }
       ]
     },
@@ -101,7 +106,7 @@
       "tag": "CI",
       "pos": [
         620,
-        240
+        230
       ],
       "size": [
         170,
@@ -110,21 +115,21 @@
       "sources": [
         {
           "path": ".github/workflows/release.yml",
-          "line": 26,
-          "end_line": 33,
+          "line": 32,
+          "end_line": 36,
           "label": "tag trigger v*.*.*"
         },
         {
           "path": ".github/workflows/release.yml",
-          "line": 49,
-          "end_line": 67,
+          "line": 53,
+          "end_line": 73,
           "label": "publish-pypi"
         },
         {
           "path": ".github/workflows/release.yml",
-          "line": 125,
-          "end_line": 128,
-          "label": "docker buildx"
+          "line": 149,
+          "end_line": 200,
+          "label": "publish-docker"
         }
       ]
     },
@@ -135,7 +140,7 @@
       "sublabel": "docs/ redirect stub",
       "pos": [
         620,
-        390
+        440
       ],
       "size": [
         170,
@@ -157,11 +162,33 @@
       "sublabel": "main + lite",
       "pos": [
         960,
-        90
+        40
       ],
       "size": [
-        170,
+        210,
         66
+      ]
+    },
+    {
+      "id": "mcpregistry",
+      "type": "external",
+      "label": "MCP Registry",
+      "sublabel": "after the PyPI upload",
+      "pos": [
+        960,
+        135
+      ],
+      "size": [
+        210,
+        66
+      ],
+      "sources": [
+        {
+          "path": ".github/workflows/release.yml",
+          "line": 102,
+          "end_line": 143,
+          "label": "publish-mcp-registry"
+        }
       ]
     },
     {
@@ -171,11 +198,39 @@
       "sublabel": "doobidoo/mcp-memory-service",
       "pos": [
         960,
-        240
+        230
       ],
       "size": [
         210,
         66
+      ]
+    },
+    {
+      "id": "pluginrepo",
+      "type": "external",
+      "label": "Claude plugin repo",
+      "sublabel": "claude-hooks/ mirror",
+      "pos": [
+        960,
+        325
+      ],
+      "size": [
+        210,
+        66
+      ],
+      "sources": [
+        {
+          "path": ".github/workflows/plugin-mirror.yml",
+          "line": 26,
+          "end_line": 28,
+          "label": "trigger: release published"
+        },
+        {
+          "path": ".github/workflows/plugin-mirror.yml",
+          "line": 43,
+          "end_line": 50,
+          "label": "sync job"
+        }
       ]
     },
     {
@@ -186,25 +241,39 @@
       "tag": "canonical",
       "pos": [
         960,
-        390
+        440
       ],
       "size": [
-        170,
+        210,
         66
       ],
       "sources": [
         {
           "path": ".github/workflows/deploy-site.yml",
-          "line": 20,
+          "line": 19,
           "end_line": 23,
           "label": "trigger: site/**"
         },
         {
           "path": ".github/workflows/deploy-site.yml",
-          "line": 38,
-          "end_line": 42,
+          "line": 37,
+          "end_line": 46,
           "label": "wrangler pages deploy"
         }
+      ]
+    },
+    {
+      "id": "glama",
+      "type": "external",
+      "label": "Glama",
+      "sublabel": "MCP server directory",
+      "pos": [
+        330,
+        40
+      ],
+      "size": [
+        170,
+        66
       ]
     },
     {
@@ -215,7 +284,7 @@
       "tag": "mirror",
       "pos": [
         330,
-        570
+        560
       ],
       "size": [
         170,
@@ -224,8 +293,8 @@
       "sources": [
         {
           "path": "CLAUDE.md",
-          "line": 70,
-          "end_line": 76,
+          "line": 66,
+          "end_line": 66,
           "label": "push mirror, no tags"
         }
       ]
@@ -286,17 +355,35 @@
       "label": "release.yml"
     },
     {
+      "id": "actions-registry",
+      "from": "ghactions",
+      "to": "mcpregistry",
+      "label": "release.yml, OIDC",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
       "id": "actions-docker",
       "from": "ghactions",
       "to": "dockerhub",
-      "label": "buildx push"
+      "label": "buildx push",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "actions-plugin",
+      "from": "ghactions",
+      "to": "pluginrepo",
+      "label": "plugin-mirror.yml",
+      "fromSide": "bottom",
+      "toSide": "left"
     },
     {
       "id": "actions-cloudflare",
       "from": "ghactions",
       "to": "cfpages",
       "label": "site/** to wrangler",
-      "fromSide": "right",
+      "fromSide": "bottom",
       "toSide": "top"
     },
     {
@@ -323,14 +410,21 @@
       "variant": "dashed",
       "fromSide": "bottom",
       "toSide": "left"
+    },
+    {
+      "id": "github-glama",
+      "from": "github",
+      "to": "glama",
+      "label": "Glama reads the repo",
+      "variant": "dashed"
     }
   ],
   "cards": [
     {
       "dot": "cyan",
-      "title": "Exactly one publisher",
+      "title": "One publisher per target",
       "items": [
-        "release.yml on a GitHub-hosted runner owns PyPI and Docker Hub",
+        "release.yml owns PyPI, Docker Hub and the MCP Registry entry; plugin-mirror.yml syncs the Claude plugin repository",
         "A tag must be pushed with git; one created through a forge API fires nothing"
       ]
     },
@@ -339,7 +433,8 @@
       "title": "One-way streets",
       "items": [
         "GitLab only ever receives a fast-forwarded main, and never tags",
-        "GitHub Pages serves a redirect stub, not content"
+        "GitHub Pages serves a redirect stub, not content",
+        "Glama reads GitHub itself; nothing is published to it"
       ]
     }
   ]
