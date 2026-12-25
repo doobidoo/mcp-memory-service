@@ -2,7 +2,7 @@
   "mcpServers": {
     "memory": {
       "command": "uvx",
-      "args": ["--python", "3.12", "--from", "mcp-memory-service[sqlite]==14.0.0", "memory", "server"],
+      "args": ["--python", "3.12", "--from", "mcp-memory-service[sqlite]==14.1.0", "memory", "server"],
       "env": {
         "MCP_HYBRID_SYNC_OWNER": "http"
       }
