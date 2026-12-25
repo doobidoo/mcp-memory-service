@@ -168,17 +168,19 @@ async def test_non_ascii_tags_still_match_across_read_paths(cloudflare_storage, 
     assert [m.content_hash for m in search_results] == [non_ascii.content_hash]
 
 
-async def test_delete_by_tag_preserves_exact_case_matching(cloudflare_storage, d1):
+async def test_delete_by_tag_removes_every_memory_the_count_reports(cloudflare_storage, d1):
     await cloudflare_storage._initialize_d1_schema()
-    upper = await _seed(cloudflare_storage, "upper ops memory", ["Ops"])
-    lower = await _seed(cloudflare_storage, "lower ops memory", ["ops"])
+    await _seed(cloudflare_storage, "upper ops memory", ["Ops"])
+    await _seed(cloudflare_storage, "lower ops memory", ["ops"])
+    other = await _seed(cloudflare_storage, "other memory", ["OpsTeam"])
 
+    # The dashboard's bulk delete asks the user to confirm this count.
+    assert await cloudflare_storage.count_memories_by_tag(["ops"]) == 2
     deleted_count, _ = await cloudflare_storage.delete_by_tag("ops")
-    assert deleted_count == 1
+    assert deleted_count == 2
 
     remaining = await cloudflare_storage.get_all_memories()
-    assert [m.content_hash for m in remaining] == [upper.content_hash]
-    assert lower.content_hash not in {m.content_hash for m in remaining}
+    assert [m.content_hash for m in remaining] == [other.content_hash]
 
 
 async def test_search_by_tags_excludes_soft_deleted_memories(cloudflare_storage, d1):

@@ -177,8 +177,7 @@ def _normalize_tags_ascii_lower(tags: List[str]) -> List[str]:
 
 def build_tag_search_query(tags: List[str], operation: str,
                           time_start: Optional[float] = None,
-                          time_end: Optional[float] = None,
-                          case_insensitive: bool = True) -> Tuple[str, List[Any]]:
+                          time_end: Optional[float] = None) -> Tuple[str, List[Any]]:
     """Build SQL query for tag-based search with time filtering.
 
     Args:
@@ -186,19 +185,11 @@ def build_tag_search_query(tags: List[str], operation: str,
         operation: Search operation ("AND" or "OR")
         time_start: Optional start timestamp filter
         time_end: Optional end timestamp filter
-        case_insensitive: Match tags ASCII-case-insensitively when True (read paths)
-            or literally when False (e.g. exact-match tag deletion)
 
     Returns:
         Tuple of (sql_query, parameters_list)
     """
-    if case_insensitive:
-        normalized_tags = _normalize_tags_ascii_lower(tags)
-        tag_expr = "LOWER(t.name)"
-    else:
-        normalized_tags = list(dict.fromkeys(tags))
-        tag_expr = "t.name"
-
+    normalized_tags = _normalize_tags_ascii_lower(tags)
     placeholders = ",".join(["?"] * len(normalized_tags))
     params: List[Any] = list(normalized_tags)
 
@@ -206,7 +197,7 @@ def build_tag_search_query(tags: List[str], operation: str,
         "SELECT m.* FROM memories m "
         "JOIN memory_tags mt ON m.id = mt.memory_id "
         "JOIN tags t ON mt.tag_id = t.id "
-        f"WHERE {tag_expr} IN ({placeholders}) AND m.deleted_at IS NULL"
+        f"WHERE LOWER(t.name) IN ({placeholders}) AND m.deleted_at IS NULL"
     )
 
     if time_start is not None:
@@ -220,7 +211,7 @@ def build_tag_search_query(tags: List[str], operation: str,
     sql += " GROUP BY m.id"
 
     if operation == "AND":
-        sql += f" HAVING COUNT(DISTINCT {tag_expr}) = ?"
+        sql += " HAVING COUNT(DISTINCT LOWER(t.name)) = ?"
         params.append(len(normalized_tags))
 
     sql += " ORDER BY m.created_at DESC"
@@ -1502,8 +1493,7 @@ class CloudflareStorage(MemoryStorage):
         tags: List[str],
         operation: Optional[str] = None,
         time_start: Optional[float] = None,
-        time_end: Optional[float] = None,
-        case_insensitive: bool = True,
+        time_end: Optional[float] = None
     ) -> List[Memory]:
         """Shared implementation for tag-based queries with optional time filtering."""
         try:
@@ -1515,13 +1505,8 @@ class CloudflareStorage(MemoryStorage):
                 return []
 
             normalized_operation = normalize_operation(operation)
-            sql, params = build_tag_search_query(
-                deduped_tags,
-                normalized_operation,
-                time_start,
-                time_end,
-                case_insensitive=case_insensitive,
-            )
+            sql, params = build_tag_search_query(deduped_tags, normalized_operation,
+                                                time_start, time_end)
 
             payload = {"sql": sql, "params": params}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
@@ -1807,12 +1792,10 @@ class CloudflareStorage(MemoryStorage):
             logger.warning("Failed to delete R2 content %s: %s", _sanitize_log_value(r2_key), _sanitize_log_value(e))
     
     async def delete_by_tag(self, tag: str) -> Tuple[int, str]:
-        """Delete memories by tag."""
+        """Delete memories by tag, ignoring letter case like the count and the reads."""
         try:
-            # Find memories with the exact tag (preserve case-sensitive deletion scope)
-            memories = await self._search_by_tags_internal(
-                [tag], operation="OR", case_insensitive=False
-            )
+            # Find memories with the tag
+            memories = await self.search_by_tag([tag])
             
             deleted_count = 0
             for memory in memories:
