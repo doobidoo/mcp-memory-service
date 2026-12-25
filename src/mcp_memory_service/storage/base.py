@@ -39,6 +39,21 @@ def _without_search_hidden(results: list[MemoryQueryResult]) -> list[MemoryQuery
     return [r for r in results if r.memory.memory_type not in SEARCH_HIDDEN_TYPES]
 
 
+def _matches_tag_filter(
+    memory_tags: list[str] | None, tags: list[str], tag_match: str
+) -> bool:
+    """Whether a memory's tags satisfy a search tag filter, ignoring letter case.
+
+    The SQL tag filters use ``LIKE``, which ignores case, and the MCP tools
+    lowercase the tags they are asked for. Stored tags can still be mixed-case
+    (document ingestion keeps them as typed), so a plain ``in`` here would drop
+    memories the SQL filters find. Search only: deletes keep their own matching.
+    """
+    present = {tag.lower() for tag in memory_tags or []}
+    found = (isinstance(tag, str) and tag.strip().lower() in present for tag in tags)
+    return all(found) if tag_match == "all" else any(found)
+
+
 class StorageError(RuntimeError):
     """A read could not be carried out, as opposed to finding nothing.
 
@@ -1779,17 +1794,10 @@ class MemoryStorage(ABC):
 
             # Apply tag filters
             if tags:
-                filtered_results = []
-                for result in results:
-                    if tag_match == "all":
-                        # Match ALL tags (AND)
-                        if all(tag in result.memory.tags for tag in tags):
-                            filtered_results.append(result)
-                    else:
-                        # Match ANY tag (OR) — default
-                        if any(tag in result.memory.tags for tag in tags):
-                            filtered_results.append(result)
-                results = filtered_results
+                results = [
+                    result for result in results
+                    if _matches_tag_filter(result.memory.tags, tags, tag_match)
+                ]
 
             # Apply agent_id filter (unified metadata.agent_id OR tag agent:<id>)
             if agent_id is not None:
