@@ -14,7 +14,7 @@
 | **Setup complexity** | Minimal — no credentials | Requires Cloudflare account + API token | Requires Cloudflare credentials | Minimal for Lite; token required for Zilliz Cloud |
 | **Best for** | Development, single-user | Edge / cloud-only deployments | **Production (recommended default)** | Dedicated vector DB deployments, scaling to millions+ |
 | **Offline operation** | Yes | No | Yes (syncs when online) | Yes (Lite) / depends on server location |
-| **Multi-device sync** | No (file-based) | Yes (via Cloudflare) | Yes (via Cloudflare background sync) | Yes (Milvus server / Zilliz Cloud shared) |
+| **Multi-device sync** | Via [delta-sync](self-hosted-sync-hub.md#delta-sync-between-clients-optional) to your own hub | Yes (via Cloudflare) | Yes (via Cloudflare background sync) | Yes (Milvus server / Zilliz Cloud shared) |
 | **Scale ceiling** | ~100K+ memories | Vectorize-limited (millions) | Same as Cloudflare | ~1M (Lite) / billions (server, Zilliz Cloud) |
 | **External embedding APIs** | Supported (Ollama, vLLM, TEI, OpenAI-compatible) | Not supported | Not supported | Not supported (uses local sentence-transformers) |
 
@@ -158,6 +158,12 @@ Why:         No network dependency; single-file portability.
 Config:
   MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
 ```
+
+If the laptop should share memories with a server of your own, keep `sqlite_vec` and add
+delta-sync: it works offline and catches up once the server is reachable again. See
+[A laptop that is often offline](self-hosted-sync-hub.md#a-laptop-that-is-often-offline).
+Hybrid with an HTTP secondary does not fit here, because it refuses to start while the
+server is unreachable.
 
 ### Production workstation with cloud backup
 ```

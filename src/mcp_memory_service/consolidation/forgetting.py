@@ -499,7 +499,7 @@ class ControlledForgettingEngine(ConsolidationBase):
         archive_file = self.compressed_archive / f"original_{timestamp}_{short_hash}.json"
         
         with open(archive_file, 'w', encoding='utf-8') as f:
-            json.dump(memory.to_dict(), f, indent=2, ensure_ascii=False)
+            json.dump({'memory': memory.to_dict()}, f, indent=2, ensure_ascii=False)
         
         # Create metadata entry
         await self._create_metadata_entry(memory, archive_file, 'compressed')
@@ -623,10 +623,14 @@ class ControlledForgettingEngine(ConsolidationBase):
                 try:
                     with open(archive_file, 'r', encoding='utf-8') as f:
                         data = json.load(f)
-                    
-                    # Check if this is the memory we're looking for
-                    if data.get('memory', {}).get('content_hash') == memory_hash:
-                        memory_data = data['memory']
+                    if not isinstance(data, dict):
+                        continue
+
+                    # Check both wrapped archives and legacy unwrapped compressed backups.
+                    # Legacy backups come from Memory.to_dict(), which spreads custom metadata
+                    # (including a possible "memory" key) at the top level alongside content_hash.
+                    memory_data = data if 'content_hash' in data else data.get('memory')
+                    if isinstance(memory_data, dict) and memory_data.get('content_hash') == memory_hash:
                         return Memory.from_dict(memory_data)
                 
                 except Exception as e:
