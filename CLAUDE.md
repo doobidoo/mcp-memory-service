@@ -62,7 +62,7 @@ Full detail (workflow list, rulesets, PyPI auth, mirror recipe, Codeberg numberi
 - **Only GitHub-owned actions, SHA-pinned.** A third-party `uses:` fails at run time, not at review.
 - **A push may update at most two refs.** Batch tag pushes in pairs.
 - **`ResolveThreads` has no bypass.** An open review thread blocks merge by every route, `--admin` included. Do not add a bypass.
-- **One publisher.** `release.yml` alone publishes to PyPI and Docker Hub; disarm it before wiring any second publisher.
+- **One publisher.** `release.yml` alone publishes to PyPI, Docker Hub and the MCP Registry; disarm it before wiring any second publisher.
 - **GitLab mirror: fast-forwards of `main` only, never tags.** Prove the fast-forward first (recipe in the directive); never force.
 - **Codeberg is frozen: no pushes, no mirroring.** Issue/PR numbers below #341 are Codeberg numbers; cite them as "Codeberg #N" ([`docs/codeberg-issue-map.md`](docs/codeberg-issue-map.md)).
 
