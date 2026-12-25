@@ -787,6 +787,72 @@ class TestTimeParser:
         assert datetime.fromtimestamp(start_ts).date() == date(2026, 10, 1)  # noqa: DTZ006
         assert datetime.fromtimestamp(end_ts).date() == date(2026, 12, 31)  # noqa: DTZ006
     
+    @pytest.mark.parametrize(
+        ("quarter", "expected_start", "expected_end"),
+        [
+            ("first", date(2020, 1, 1), date(2020, 3, 31)),
+            ("second", date(2020, 4, 1), date(2020, 6, 30)),
+            ("third", date(2020, 7, 1), date(2020, 9, 30)),
+            ("fourth", date(2020, 10, 1), date(2020, 12, 31)),
+            ("1st", date(2020, 1, 1), date(2020, 3, 31)),
+            ("2nd", date(2020, 4, 1), date(2020, 6, 30)),
+            ("3rd", date(2020, 7, 1), date(2020, 9, 30)),
+            ("4th", date(2020, 10, 1), date(2020, 12, 31)),
+        ],
+    )
+    def test_extract_explicit_quarter_year_without_of(
+        self, monkeypatch, quarter, expected_start, expected_end
+    ):
+        """Issue #2388: recall dropped the explicit year when "of" was omitted."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        cleaned, (start_ts, end_ts) = extract_time_expression(
+            f"notes about backups {quarter} quarter 2020"
+        )
+        assert cleaned == "notes about backups"
+        assert datetime.fromtimestamp(start_ts).date() == expected_start  # noqa: DTZ006
+        assert datetime.fromtimestamp(end_ts).date() == expected_end  # noqa: DTZ006
+
+    @pytest.mark.parametrize(
+        "quarter", ["first", "second", "third", "fourth", "1st", "2nd", "3rd", "4th"]
+    )
+    def test_extract_explicit_quarter_year_with_or_without_of(
+        self, monkeypatch, quarter
+    ):
+        """Both quarter-year spellings select the same year and clean the query."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        without_of = extract_time_expression(f"notes {quarter} quarter 2020")
+        with_of = extract_time_expression(f"notes {quarter} quarter of 2020")
+        assert without_of == with_of
+
+    @pytest.mark.parametrize(
+        ("query", "cleaned", "iso_date"),
+        [
+            ("second quarter 2020-05-01", "", "2020-05-01"),
+            ("notes second quarter 2020-05-01", "notes", "2020-05-01"),
+            (
+                "second quarter 2020-05-01 about backups",
+                "about backups",
+                "2020-05-01",
+            ),
+            (
+                "notes second quarter 2020-05-01 about backups",
+                "notes about backups",
+                "2020-05-01",
+            ),
+            ("notes 4th quarter 2020-05-01", "notes", "2020-05-01"),
+            ("notes 2nd quarter 05/01/2020", "notes", "2020-05-01"),
+        ],
+    )
+    def test_extract_quarter_keeps_following_full_date(
+        self, monkeypatch, query, cleaned, iso_date
+    ):
+        """The quarter match must not swallow the year of a following date."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(iso_date),
+        )
+
     def test_between_month_names_across_new_year(self, monkeypatch):
         """Issue #2030: a cross-year month range came back inverted and matched nothing."""
         _freeze_clock(monkeypatch, date(2026, 11, 15))

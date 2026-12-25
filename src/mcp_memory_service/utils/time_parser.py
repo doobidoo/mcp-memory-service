@@ -1080,6 +1080,16 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         Tuple of (cleaned_query, (start_timestamp, end_timestamp))
         The cleaned_query has time expressions removed
     """
+    # The extractor's quarter pattern below only recognizes "quarter of YYYY".
+    # Normalize "quarter YYYY" so the explicit year is consumed, while leaving
+    # a following full date such as "2020-05-01" to the date matcher.
+    query = re.sub(
+        r"\b((?:first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter)\s+"
+        r"(?=\d{4}\b(?![-/]\d))",
+        r"\1 of ",
+        query,
+        flags=re.IGNORECASE,
+    )
     # Check for time expressions. A daypart has to travel with the day:
     # parse_time_expression("yesterday morning") is 05:00-11:59, but matching
     # only "yesterday" left the whole day and the word "morning" as search text.
