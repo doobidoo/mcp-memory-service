@@ -11,37 +11,37 @@
 
 export const PATTERNS = {
   decision: {
-    regex: /\b(decided|chose|will use|let's go with|i'll use|we'll use|settled on|going with|picked|selected|opting for|entschieden|gewählt|nehmen wir|verwenden wir|machen wir|nutzen wir|ausgewählt)/i,
+    regex: /\b(decided|chose|will use|let's go with|i'll use|we'll use|settled on|going with|picked|selected|opting for|entschieden|gewählt|nehmen wir|verwenden wir|machen wir|nutzen wir|ausgewählt)|(?:就这么定了|定了|决定|采用|选用|选定|以后都|不要再|批准)/i,
     memoryType: 'decision',
     priority: 1,
     confidence: 0.9,
   },
   error: {
-    regex: /\b(error|exception|failed|fixed|bug|issue|crash|broken|resolved|solved|debugging|debugged|patched|fehler|behoben|gefixt|problem|kaputt|gelöst|repariert|fehlerbehebung)/i,
+    regex: /\b(error|exception|failed|fixed|bug|issue|crash|broken|resolved|solved|debugging|debugged|patched|fehler|behoben|gefixt|problem|kaputt|gelöst|repariert|fehlerbehebung)|(?:报错|失败|已修复|修复了|查清了|根源是|故障|回滚|崩了)/i,
     memoryType: 'error',
     priority: 2,
     confidence: 0.85,
   },
   learning: {
-    regex: /\b(learned|discovered|realized|found out|turns out|interestingly|til|understanding now|now i see|aha|insight|gelernt|entdeckt|herausgefunden|stellte sich heraus|interessanterweise|jetzt verstehe ich)/i,
+    regex: /\b(learned|discovered|realized|found out|turns out|interestingly|til|understanding now|now i see|aha|insight|gelernt|entdeckt|herausgefunden|stellte sich heraus|interessanterweise|jetzt verstehe ich)|(?:发现了|原来是|实测|结论是|验证通过|搞清楚了)/i,
     memoryType: 'learning',
     priority: 3,
     confidence: 0.85,
   },
   implementation: {
-    regex: /\b(implemented|created|built|added|refactored|set up|configured|deployed|developed|wrote|coding|programmed|implementiert|erstellt|gebaut|hinzugefügt|konfiguriert|eingerichtet|refaktoriert|entwickelt|programmiert)/i,
+    regex: /\b(implemented|created|built|added|refactored|set up|configured|deployed|developed|wrote|coding|programmed|implementiert|erstellt|gebaut|hinzugefügt|konfiguriert|eingerichtet|refaktoriert|entwickelt|programmiert)|(?:已部署|已上线|已合入|已发布|部署完成|上线了)/i,
     memoryType: 'learning',
     priority: 4,
     confidence: 0.8,
   },
   important: {
-    regex: /\b(critical|important|remember|note|key|essential|must|never|always|crucial|vital|significant|wichtig|merken|notiz|niemals|immer|kritisch|wesentlich|unbedingt|entscheidend)/i,
+    regex: /\b(critical|important|remember|note|key|essential|must|never|always|crucial|vital|significant|wichtig|merken|notiz|niemals|immer|kritisch|wesentlich|unbedingt|entscheidend)|(?:必须|记住|永远不要|绝不|千万不要|务必)/i,
     memoryType: 'note',
     priority: 5,
     confidence: 0.75,
   },
   code: {
-    regex: /\b(function|class|component|api|endpoint|database|schema|test|config|module|interface|method|funktion|klasse|komponente|datenbank|schnittstelle|konfiguration|modul)/i,
+    regex: /\b(function|class|component|api|endpoint|database|schema|test|config|module|interface|method|funktion|klasse|komponente|datenbank|schnittstelle|konfiguration|modul)|(?:函数|接口|数据库|配置项|模块|端点)/i,
     memoryType: 'reference',
     priority: 6,
     confidence: 0.7,
@@ -54,19 +54,30 @@ const OVERRIDES = {
   forceSkip: /#skip\b/i,
 }
 
+
+/**
+ * Effective length for the capture floor: CJK characters count double
+ * (roughly twice the information density); pure Latin text is unchanged.
+ */
+export function effectiveLength(content) {
+  const cjk = (content.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g) || []).length
+  return content.length + cjk
+}
+
 /**
  * Classify content by the first matching pattern in priority order.
  * @returns {{ isValuable: boolean, memoryType?: string, matchedPattern?: string, confidence?: number, reason?: string }}
  */
 export function detectPatterns(content, { minLength = 300, patterns } = {}) {
   if (!content || typeof content !== 'string') return { isValuable: false, reason: 'Invalid or empty content' }
-  if (content.length < minLength) return { isValuable: false, reason: `Content too short (${content.length} < ${minLength} chars)` }
+  const length = effectiveLength(content)
+  if (length < minLength) return { isValuable: false, reason: `Content too short (${length} < ${minLength} chars)` }
   const enabled = Array.isArray(patterns) && patterns.length > 0 ? new Set(patterns) : null
   const ordered = Object.entries(PATTERNS)
     .filter(([key]) => enabled === null || enabled.has(key))
     .sort((a, b) => a[1].priority - b[1].priority)
   for (const [key, pattern] of ordered) {
-    if (pattern.minLength && content.length < pattern.minLength) continue
+    if (pattern.minLength && length < pattern.minLength) continue
     if (pattern.regex.test(content)) {
       return { isValuable: true, memoryType: pattern.memoryType, matchedPattern: key, confidence: pattern.confidence }
     }
