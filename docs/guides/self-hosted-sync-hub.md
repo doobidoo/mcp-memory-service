@@ -324,8 +324,9 @@ and only delta-sync makes the clients converge.
 - **Memories from a different embedding model stay invisible.** A pulled create stamped with
   another `embedding_model` is stored without a vector, and search and tag queries skip it.
   The state does not clear by itself, even after the models match again: run
-  `python scripts/maintenance/repair_missing_embeddings_onnx.py` on that client. This is one
-  more reason for one model everywhere.
+  `python scripts/maintenance/repair_missing_embeddings_onnx.py` on that client. A hybrid
+  client needs `--allow-non-local` as well, or the script exits without repairing anything.
+  This is one more reason for one model everywhere.
 
 ## Re-embedding the hub
 
