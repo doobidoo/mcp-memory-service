@@ -822,6 +822,7 @@ class GraphStorage:
         relationship_type: str,
         exclude: Collection[str] = (),
         limit: Optional[int] = None,
+        store: Optional[str] = None,
     ) -> Tuple[List[str], int]:
         """Sources of the ``relationship_type`` edges that end at one memory.
 
@@ -829,10 +830,13 @@ class GraphStorage:
         are, so a caller can say how much it left out without reading it all
         (#1580). ``exclude`` drops hashes the caller already holds. An edge
         with a memory still waiting for its embedding is left out, as
-        get_incident_edges leaves it out.
+        get_incident_edges leaves it out. ``store`` confines the page and the
+        count to one store, so another store's edges neither fill the page nor
+        show up in the count (see _store_predicate).
 
         Lets sqlite3.Error propagate, for the same reason.
         """
+        store_filter, store_params = self._store_predicate(store, both_endpoints=True)
         where = (
             "FROM memory_graph "
             "WHERE target_hash = ? AND COALESCE(relationship_type, 'related') = ? "
@@ -840,10 +844,11 @@ class GraphStorage:
             "AND NOT EXISTS (SELECT 1 FROM memories p "
             "WHERE p.content_hash IN "
             "(memory_graph.source_hash, memory_graph.target_hash)"
-            " AND p.embedding_pending = 1 AND p.deleted_at IS NULL)"
+            f" AND p.embedding_pending = 1 AND p.deleted_at IS NULL) {store_filter}"
         )
         params: List[Any] = [
             target_hash, relationship_type, json.dumps(sorted(set(exclude))),
+            *store_params,
         ]
         conn = await self._get_connection()
         cursor = conn.cursor()

@@ -30,6 +30,7 @@ from mcp import types
 from ...models.ontology import SEARCH_HIDDEN_TYPES
 from ...scoring import composite_score, score_components
 from ...storage.graph import GraphStorage, normalize_entity_id
+from ...storage.mixins.retrieve import _MAX_TAGS_FOR_SEARCH
 from ...models.applicability import (
     CONTEXT_MISSING,
     MATCHES,
@@ -1031,20 +1032,42 @@ def _in_view(knowledge_map: List[Dict[str, Any]]) -> Set[str]:
     }
 
 
-def _asked_tags(tags: Optional[List[str]]) -> Optional[Set[str]]:
-    """The tags the call asked for, stripped as retrieve() strips them.
+def _like_key(tag: str) -> bytes:
+    """The tag as SQLite's LIKE compares it: bytes.lower() folds ASCII only."""
+    return tag.encode("utf-8", "surrogatepass").lower()
+
+
+def _asked_tags(tags: Optional[List[str]]) -> Optional[Set[bytes]]:
+    """The tags the call asked for, read as retrieve() reads them: the first
+    100, stripped, and compared without regard to ASCII letter case.
 
     None where there is no filter. An empty set is a filter nothing can match.
     """
     if not tags:
         return None
     return {
-        tag.strip() for tag in tags if isinstance(tag, str) and tag.strip()
+        _like_key(tag.strip())
+        for tag in tags[:_MAX_TAGS_FOR_SEARCH]
+        if isinstance(tag, str) and tag.strip()
     }
 
 
+def _store_read(storage: Any, store: Optional[str]) -> Optional[str]:
+    """The store retrieval reads for this call, None for every store.
+
+    With no store given that is the default of the backend's own retrieve():
+    ``default`` on sqlite_vec and hybrid, every store on milvus.
+    """
+    import inspect  # inline import: keep optional dependencies lazy
+
+    if store is None:
+        parameter = inspect.signature(storage.retrieve).parameters.get("store")
+        store = parameter.default if parameter else None
+    return None if store == "all" else store
+
+
 async def _visible_remedy(
-    storage: Any, remedy_hash: str, wanted: Optional[Set[str]], store: Optional[str]
+    storage: Any, remedy_hash: str, wanted: Optional[Set[bytes]], store: Optional[str]
 ) -> Any:
     """The remedy as retrieval could have returned it, or None.
 
@@ -1059,7 +1082,7 @@ async def _visible_remedy(
     # A tag filter is the ask for the types the search hides, as in retrieve().
     if wanted is None and memory.memory_type in SEARCH_HIDDEN_TYPES:
         return None
-    if wanted is not None and not wanted.intersection(memory.tags):
+    if wanted is not None and wanted.isdisjoint(map(_like_key, memory.tags)):
         return None
     lineage = await storage._get_supersession_map([remedy_hash], store=store)
     return None if lineage.get(remedy_hash, (None, None))[0] else memory
@@ -1098,7 +1121,7 @@ async def _join_remedies(
         return
     looked_at, candidates = await graph.get_incoming_sources(
         error_hash, "fixes", exclude=_in_view(knowledge_map) | {error_hash},
-        limit=_MAX_JOINED_CANDIDATES,
+        limit=_MAX_JOINED_CANDIDATES, store=store,
     )
     wanted = _asked_tags(tags)
     joined = []
@@ -1145,9 +1168,8 @@ async def _annotate_applicability(
 
     Returns the knowledge map and the ``context`` report.
     """
-    # The store retrieval reads: none means the default one, and only "all"
-    # reads every store. The error and the remedies are read under it.
-    scoped = None if store == "all" else ("default" if store is None else store)
+    # The error and the remedies are read under the store retrieval reads.
+    scoped = _store_read(storage, store)
     error_hash, facts = await _context_facts(storage, context, scoped)
     report: Dict[str, Any] = {
         "error_hash": error_hash,

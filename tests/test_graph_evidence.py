@@ -718,6 +718,39 @@ async def test_a_remedy_in_another_store_is_not_joined(case, monkeypatch):
     ]
 
 
+async def test_edges_of_another_store_take_no_place_in_the_join(case, monkeypatch):
+    await seeded(case)
+    for index in range(5):
+        await add_remedy(case, f"foreign{index}", f"Foreign remedy {index}.", store="other")
+    monkeypatch.setattr(graph_handlers, "_MAX_JOINED_CANDIDATES", 2)
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    # Seven edges and two reads. Whatever the hash order, the caller's own two
+    # remedies are the ones read, and the other store's edges are not counted.
+    for arguments in ({}, {"store": "default"}):
+        response = await explore(case, context=context(case, STALE), **arguments)
+        assert joined(case, response) == ["reread [matches]", "wait [mismatches]"]
+        assert response["context"]["unexamined"] == 0
+
+    everywhere = await explore(case, store="all", context=context(case, STALE))
+    assert everywhere["context"]["unexamined"] == 5
+
+
+async def test_with_no_store_given_the_backend_says_which_one_is_read(case, monkeypatch):
+    await seeded(case)
+    await add_remedy(case, "foreign", "A remedy kept in another store.", store="other")
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    # Milvus retrieve() reads every store when none is given, so the error and
+    # the remedies have to be read the same way there.
+    async def reads_every_store(query, n_results=5, tags=None, store=None):
+        raise AssertionError("retrieval is held fixed")
+
+    monkeypatch.setattr(case.storage, "retrieve", reads_every_store)
+    response = await explore(case, context=context(case, STALE))
+    assert "foreign [unknown]" in joined(case, response)
+
+
 async def test_a_superseded_remedy_is_not_joined(case, monkeypatch):
     await seeded(case)
     newer = await add_remedy(case, "newer", "A newer version of the rollback note.")
@@ -802,6 +835,40 @@ async def test_a_tag_is_read_as_retrieval_reads_it(case, monkeypatch):
     # way.
     response = await explore(case, tags=[" __test__ "], context=context(case, STALE))
     assert joined(case, response) == ["reread [matches]", "wait [mismatches]"]
+
+
+async def test_a_tag_is_compared_as_like_compares_it(case, monkeypatch):
+    await seeded(case)
+    await add_remedy(case, "tagged", "A remedy for one project.", tags=("Project-X",))
+    await add_remedy(case, "accented", "A remedy for one team.", tags=("Équipe",))
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    async def asked(*tags):
+        response = await explore(case, tags=list(tags), context=context(case, STALE))
+        return joined(case, response)
+
+    # LIKE ignores the case of ASCII letters and of no others.
+    assert await asked("project-x") == ["tagged [unknown]"]
+    assert await asked("PROJECT-X") == ["tagged [unknown]"]
+    assert await asked("ÉQUIPE") == ["accented [unknown]"]
+    assert await asked("équipe") == []
+
+
+async def test_only_the_tags_retrieval_uses_filter_the_join(case, monkeypatch):
+    await seeded(case)
+    await add_remedy(case, "tagged", "A remedy for one project.", tags=("project-x",))
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    # retrieve() reads the first 100 tags and ignores the rest.
+    others = [f"other-{index}" for index in range(100)]
+    within = await explore(
+        case, tags=[*others[:99], "project-x"], context=context(case, STALE)
+    )
+    assert joined(case, within) == ["tagged [unknown]"]
+    beyond = await explore(
+        case, tags=[*others, "project-x"], context=context(case, STALE)
+    )
+    assert joined(case, beyond) == []
 
 
 async def test_the_joined_list_is_as_long_as_an_entity_list(case, monkeypatch):
@@ -889,6 +956,7 @@ async def test_the_join_reads_only_the_fixes_edges_into_the_error(case, monkeypa
         {
             "exclude": {case.hashes["note"], case.hashes["error"]},
             "limit": graph_handlers._MAX_JOINED_CANDIDATES,
+            "store": "default",
         },
     )]
 
