@@ -11,6 +11,7 @@ from typing import List, Optional
 
 from ..compat import _sanitize_log_value
 from .agents import load_agent_profile
+from .transcript_filter import is_typed_prompt, strip_fork_boilerplate
 
 logger = logging.getLogger(__name__)
 
@@ -371,13 +372,27 @@ class TranscriptParser:
         timestamp = obj.get("timestamp")
         uuid = obj.get("uuid")
 
-        results = []
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text", "").strip()
-                if text and not self._is_system_content(text):
-                    results.append(ParsedMessage(role=msg_type, text=text, timestamp=timestamp, uuid=uuid))
-        return results
+        # Claude Code writes both shapes: a plain string or a list of blocks.
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        texts = [
+            block.get("text", "").strip()
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+
+        # The harness also writes under the user role (task notifications,
+        # compaction summaries, command output). Those are not the user's words.
+        if msg_type == "user":
+            if not is_typed_prompt(obj, "\n".join(texts)):
+                return []
+            texts = [strip_fork_boilerplate(text) for text in texts]
+
+        return [
+            ParsedMessage(role=msg_type, text=text, timestamp=timestamp, uuid=uuid)
+            for text in texts
+            if text and not self._is_system_content(text)
+        ]
 
     def _parse_kiro_line(self, obj: dict) -> List[ParsedMessage]:
         """Parse a single Kiro CLI JSONL line."""
