@@ -603,6 +603,26 @@ class TestControlledForgettingEngine:
         assert stats["total_archived"] == 1
         assert stats["total_compressed"] == 1
         assert stats["archive_size_bytes"] > 0
+
+        # Blank lines in a valid log must still parse cleanly without double-counting.
+        log_file = forgetting_engine.metadata_archive / "forgetting_log.jsonl"
+        original_log = log_file.read_text(encoding="utf-8")
+        log_file.write_text(f"\n{original_log}\n", encoding="utf-8")
+        blank_stats = await forgetting_engine.get_forgetting_statistics()
+        assert blank_stats["total_archived"] == 1
+        assert blank_stats["total_compressed"] == 1
+
+        # Corrupt log falls back cleanly to disk file counts without partial log totals.
+        log_file.write_text(f"{original_log}{{not valid json\n", encoding="utf-8")
+        corrupt_stats = await forgetting_engine.get_forgetting_statistics()
+        assert corrupt_stats["total_archived"] == 1
+        assert corrupt_stats["total_compressed"] == 1
+
+        # Missing log falls back cleanly to disk file counts.
+        log_file.unlink()
+        missing_stats = await forgetting_engine.get_forgetting_statistics()
+        assert missing_stats["total_archived"] == 1
+        assert missing_stats["total_compressed"] == 1
     
     @pytest.mark.asyncio
     async def test_create_compressed_content(self, forgetting_engine):
