@@ -1,4 +1,4 @@
-# Release pipeline: PyPI (main + lite) and Docker Hub.
+# Release pipeline: PyPI (main + lite), Docker Hub and the MCP Registry.
 #
 # Ported back from .forgejo/workflows/release.yml, which was itself adapted from the
 # pre-Codeberg publish-dual.yml + docker-publish.yml. Two things carried over from the
@@ -12,7 +12,7 @@
 #     of failing.
 #
 # PyPI auth is still a classic API token. The old GitHub workflows declared
-# `id-token: write` but never actually used OIDC, so Trusted Publishing is new work, not
+# `id-token: [REDACTED:API key param] but never actually used OIDC, so Trusted Publishing is new work, not
 # a restore: configure a Trusted Publisher on PyPI for this repo and workflow, then drop
 # PYPI_TOKEN. Until that is done, one publisher at a time is enforced by only one forge
 # holding secrets at all.
@@ -21,6 +21,8 @@
 #   PYPI_TOKEN        classic PyPI API token (project-scoped, value starts with "pypi-")
 #   DOCKER_USERNAME   Docker Hub username (doobidoo)
 #   DOCKER_PASSWORD   Docker Hub access token (NOT account password)
+#
+# The MCP Registry needs no secret: that job logs in with the workflow's OIDC token.
 #
 # Secret values cannot be exported from Codeberg; all three must be recreated here.
 # Trigger: push a tag v*.*.* (or run manually via workflow_dispatch).
@@ -93,6 +95,56 @@ jobs:
       - name: Restore pyproject.toml
         if: always()
         run: mv pyproject-main.toml pyproject.toml
+
+  # The registry reads the package on PyPI, so this runs after the upload. It is a job of
+  # its own: when the registry is down, PyPI and Docker are published all the same, and
+  # `gh run rerun <run-id> --failed` repeats only this part.
+  publish-mcp-registry:
+    name: Publish MCP Registry entry
+    runs-on: ubuntu-latest
+    needs: publish-pypi
+    # The version comes from the tag, so a manual dispatch has nothing to publish here.
+    if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # mcp-publisher login github-oidc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Publish server.json for this version
+        env:
+          REF: ${{ github.ref_name }}
+          # Bump both together; the digest is listed on the release page of
+          # modelcontextprotocol/registry.
+          PUBLISHER_VERSION: v1.8.42
+          PUBLISHER_SHA256: f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694
+        run: |
+          set -euo pipefail
+          V="${REF#v}"
+          ENTRY="https://registry.modelcontextprotocol.io/v0/servers/io.github.doobidoo%2Fmcp-memory-service/versions/$V"
+          # A version can be published only once, so a re-run after a success ends here.
+          if curl -fsS -o /dev/null "$ENTRY"; then
+            echo "$V is already in the MCP Registry"
+            exit 0
+          fi
+
+          curl -fsSL -o /tmp/mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/$PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$PUBLISHER_SHA256  /tmp/mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
+
+          # PyPI's JSON endpoint lags the upload by a minute or two.
+          curl -fsS -o /dev/null --retry 20 --retry-delay 15 --retry-all-errors \
+            "https://pypi.org/pypi/mcp-memory-service/$V/json"
+
+          jq --arg v "$V" '.version = $v | .packages[].version = $v' server.json > /tmp/server.json
+          /tmp/mcp-publisher validate /tmp/server.json
+          /tmp/mcp-publisher login github-oidc
+          /tmp/mcp-publisher publish /tmp/server.json
+
+          # Read the entry back instead of trusting the exit code.
+          curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "$ENTRY" \
+            | jq -e --arg v "$V" '.server.version == $v'
 
   publish-docker:
     name: Publish Docker images
