@@ -55,6 +55,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
@@ -148,7 +149,7 @@ def _weighted_ce(class_weights, id2lbl):
     containing a single class cancels its weights entirely — at --batch 1
     every batch is single-class and `weight` quietly becomes `none`.
     """
-    import torch
+    import torch  # inline import: only training needs torch
 
     w = torch.tensor([class_weights.get(id2lbl[i], 1.0)
                       for i in range(len(id2lbl))], dtype=torch.float32)
@@ -181,38 +182,57 @@ GOLD2FOUR = {"updates": "changes", "neutral": "unrelated",
 FOUR_CLASSES = ("changes", "ends", "repeats", "unrelated")
 
 
+def _trained_as(label: Any, marks: frozenset, where: str) -> str:
+    """The head class a row trains as, or the bucket it sits out in.
+
+    contradiction has no 4-way target — it belongs to review, which no
+    training data exists for anywhere — so it sits out, unless ``partial``
+    is in the row's note: the older note is still right in part, so for the
+    head the pair is a non-update and trains as ``unrelated``. A row with
+    no label sits out as unlabeled. Any other label stops the run.
+    """
+    if label in (None, ""):
+        return "unlabeled"
+    if label in GOLD2FOUR:
+        return GOLD2FOUR[label]
+    if label in FOUR_CLASSES:
+        return label
+    if label != "contradiction":
+        sys.exit(f"{where}: unknown label {label!r} (gold-scheme "
+                 f"{sorted(GOLD2FOUR)}, the four classes "
+                 f"{list(FOUR_CLASSES)}, or contradiction)")
+    return "unrelated" if "partial" in marks else "contradiction"
+
+
 def read_adapt_pairs(path):
     """Rows for --adapt-pairs, from the store's own labeled export.
 
     The harness gold scheme (updates/neutral/entailment) maps onto the
     head's classes; rows already labeled in the four classes pass through;
-    contradiction has no 4-way target — it belongs to review, which no
-    training data exists for anywhere — so those rows are skipped and
-    counted. Anything else is a bad label, not a contradiction: it stops
-    the run with the row number instead of silently dropping the pair.
+    a contradiction sits out and is counted, unless ``partial`` is in its
+    note (_trained_as). An unlabeled row is counted too. Anything else is a
+    bad label, not a contradiction: it stops the run with the row number
+    instead of silently dropping the pair, and so does a bad note.
+
+    Returns (rows, skips, how many partial corrections trained as neutral).
     """
-    rows, skips = [], {"contradiction": 0, "unlabeled": 0}
+    harness = _load_harness()
+    rows, skips, partial = [], {"contradiction": 0, "unlabeled": 0}, 0
     for lineno, line in enumerate(open(path, encoding="utf-8"), 1):
         if not line.strip():
             continue
         r = json.loads(line)
-        label = r.get("label")
-        if label in GOLD2FOUR:
-            rows.append((GOLD2FOUR[label], r["older"], r["newer"]))
-        elif label in FOUR_CLASSES:
-            rows.append((label, r["older"], r["newer"]))
-        elif label == "contradiction":
-            skips["contradiction"] += 1
-        elif label in (None, ""):
-            skips["unlabeled"] += 1
+        where = f"--adapt-pairs {path}: line {lineno}"
+        cls = _trained_as(r.get("label"), harness.row_marks(r, where), where)
+        if cls in FOUR_CLASSES:
+            rows.append((cls, r["older"], r["newer"]))
+            partial += cls == "unrelated" and r.get("label") == "contradiction"
         else:
-            sys.exit(f"--adapt-pairs {path}: line {lineno}: unknown label "
-                     f"{label!r} (gold-scheme {sorted(GOLD2FOUR)}, the four "
-                     f"classes {list(FOUR_CLASSES)}, or contradiction)")
+            skips[cls] += 1
     if not rows:
         sys.exit(f"--adapt-pairs {path}: no usable rows (labels must be "
                  f"gold-scheme {sorted(GOLD2FOUR)} or the four classes)")
-    return rows, skips
+    return rows, skips, partial
 
 
 def _resolve_max_len(args):
@@ -235,7 +255,7 @@ def _resolve_max_len(args):
 
 
 def train(args, lbl, id2lbl):
-    import torch
+    import torch  # inline import: only training needs torch
     from torch.utils.data import DataLoader, Dataset
     from transformers import (AutoModelForSequenceClassification,
                               AutoTokenizer)
@@ -249,13 +269,14 @@ def train(args, lbl, id2lbl):
     adapt_meta = None
     class_weights = None
     if args.resume_from:
-        train_rows, skips = read_adapt_pairs(args.adapt_pairs)
+        train_rows, skips, partial = read_adapt_pairs(args.adapt_pairs)
         val_rows = []
         # adapt_pairs counts what the file held, before any balancing —
         # comparing modes against inflated counts would mislead
         adapt_meta = {"adapted_from": args.resume_from,
                       "adapt_pairs": len(train_rows),
-                      "skipped_labels": skips}
+                      "skipped_labels": skips,
+                      "partial_as_neutral": partial}
         source_counts = Counter(r[0] for r in train_rows)
         if args.adapt_balance == "weight":
             class_weights = _balance_weights([r[0] for r in train_rows],
@@ -280,7 +301,8 @@ def train(args, lbl, id2lbl):
                  if args.adapt_balance == "oversample" else "")
         log(f"adapt: {adapt_meta['adapt_pairs']} pairs from {args.adapt_pairs} "
             f"(balance={args.adapt_balance}{extra}), skipped {skips} "
-            f"(contradiction has no head class)")
+            f"(contradiction has no head class), {partial} partial "
+            f"corrections as neutral")
         tok = AutoTokenizer.from_pretrained(args.resume_from)
         model = AutoModelForSequenceClassification.from_pretrained(args.resume_from)
     else:
@@ -386,8 +408,8 @@ def train(args, lbl, id2lbl):
 
 def export_onnx(model, tok, out):
     """Legacy exporter (dynamo=False): it needs no extra packages offline."""
-    import numpy as np
-    import torch
+    import numpy as np  # inline import: only the export and the scoring need it
+    import torch  # inline import: only training needs torch
 
     class M(torch.nn.Module):
         def __init__(self, m):
@@ -416,7 +438,7 @@ def export_onnx(model, tok, out):
         },
         opset_version=17, dynamo=False,
     )
-    import onnxruntime as ort
+    import onnxruntime as ort  # inline import: only the export and the scoring need it
     sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
     feed = {k: v.numpy() for k, v in enc.items()
             if k in {i.name for i in sess.get_inputs()}}
@@ -468,8 +490,8 @@ async def eval_baseline(rows):
 
 def eval_head(rows, out, tok, max_len):
     """The trained head through ONNX Runtime, single direction."""
-    import numpy as np
-    import onnxruntime as ort
+    import numpy as np  # inline import: only the export and the scoring need it
+    import onnxruntime as ort  # inline import: only the export and the scoring need it
     sess = ort.InferenceSession(os.path.join(out, "model.onnx"),
                                 providers=["CPUExecutionProvider"])
     names = {i.name for i in sess.get_inputs()}
@@ -578,7 +600,7 @@ def main():
         sys.exit(f"--adapt-pairs {args.adapt_pairs}: file not found")
     args.max_len = _resolve_max_len(args)
     try:
-        import torch  # noqa: F401
+        import torch  # noqa: F401  # inline import: only training needs torch
     except ImportError:
         sys.exit("training needs torch (training only — the exported head "
                  "runs on onnxruntime + tokenizers): "

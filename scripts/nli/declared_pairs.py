@@ -18,7 +18,10 @@ were full replacements, 38 corrected one point of a note that otherwise
 stands (labeled contradiction), and the rest only mentioned the other note.
 Each row keeps the declaration in "declared": the text from the keyword to the
 reference, with some context on both sides. That text gives the answer away:
-cut it from "newer" before a head is adapted or scored on these pairs.
+cut it from "newer" before a head is adapted or scored on these pairs. Each
+row also carries "declared" in its note, the mark export_band_pairs.py's yield
+and score count, so the file still says which pairs these are once the text
+is cut.
 """
 
 import argparse
@@ -92,6 +95,7 @@ def queue_rows(pairs: set, by_hash: dict, after: int = AFTER) -> list:
             "label": "", "similarity": None,
             "older_hash": older_hash, "newer_hash": newer_hash,
             "declared": declaration_excerpt(newer, older_hash, after),
+            "note": "declared",
         })
     return rows
 
