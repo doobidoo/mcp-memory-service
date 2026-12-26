@@ -32,8 +32,11 @@ failure looked like flakiness that came and went between machines.
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+
+from mcp_memory_service import config
 
 #: Settings that decide the embedding dimension. Anything here must not reach a
 #: test run from the ambient environment.
@@ -43,6 +46,14 @@ DIMENSION_VARS = (
     "MCP_EXTERNAL_EMBEDDING_URL",
     "MCP_EXTERNAL_EMBEDDING_MODEL",
     "MCP_EXTERNAL_EMBEDDING_API_KEY",
+)
+
+#: Every config path the service writes to besides the database itself.
+DATA_PATHS = (
+    "BASE_DIR",
+    "BACKUPS_PATH",
+    "CONSOLIDATION_ARCHIVE_PATH",
+    "OAUTH_SQLITE_PATH",
 )
 
 
@@ -56,7 +67,21 @@ def test_dimension_var_is_not_set_during_tests(var):
     )
 
 
-def test_a_host_value_does_not_survive_into_a_run():
+@pytest.mark.parametrize("name", DATA_PATHS)
+def test_data_path_is_inside_the_test_directory(name):
+    """Only the database path used to be redirected. Tests that start the web app
+    also start its backup scheduler, which wrote backups of test databases into
+    the developer's real backup directory. They count towards MCP_BACKUP_MAX_COUNT
+    there, so they can push real backups out."""
+    path = Path(getattr(config, name))
+    # Match conftest's directory by its prefix. Other tests change
+    # MCP_MEMORY_SQLITE_PATH, so that variable is no reliable anchor here.
+    assert any(part.startswith("mcp-test-db-") for part in path.parts), (
+        f"{name}={path} is outside the test directory"
+    )
+
+
+def test_a_host_value_does_not_survive_into_a_run(tmp_path):
     """The property that matters, exercised end to end.
 
     A nested pytest run is the only honest way to test this. conftest scrubs
@@ -67,19 +92,24 @@ def test_a_host_value_does_not_survive_into_a_run():
         **os.environ,
         "MCP_EMBEDDING_MODEL": "intfloat/multilingual-e5-large",
         "MCP_EXTERNAL_EMBEDDING_URL": "http://should-not-survive.invalid/v1",
+        "MCP_MEMORY_BASE_DIR": str(tmp_path),
+        "MCP_MEMORY_BACKUPS_PATH": str(tmp_path / "backups"),
+        "MCP_CONSOLIDATION_ARCHIVE_PATH": str(tmp_path / "archive"),
+        "MCP_OAUTH_SQLITE_PATH": str(tmp_path / "oauth.db"),
     }
     # The nested run's own parametrised tests are the assertion: they check the
-    # variables are absent, and they run with this polluted environment as their
-    # parent. A green exit therefore means conftest removed the values on import.
+    # embedding variables are absent and the data paths are redirected, and they
+    # run with this polluted environment as their parent. A green exit therefore
+    # means conftest overrode the values on import.
     # Asserting on conftest's log line instead would be brittle -- pytest
     # captures module-level output, so it does not reliably reach stdout.
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider",
          "tests/unit/test_conftest_env_hermeticity.py",
-         "-k", "test_dimension_var_is_not_set_during_tests", "-q"],
+         "-k", "test_dimension_var or test_data_path", "-q"],
         capture_output=True, text=True, env=env, timeout=300,
     )
     combined = result.stdout + result.stderr
     assert result.returncode == 0, (
-        "a host-set embedding variable survived into a test run:\n" + combined[-3000:]
+        "a host-set variable survived into a test run:\n" + combined[-3000:]
     )
