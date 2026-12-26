@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
+from mcp_memory_service import config
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
@@ -40,7 +41,13 @@ async def _store(storage, text, tag="sky", store="default"):
 
 
 @pytest.mark.asyncio
-async def test_vector_hit_below_bm25_cutoff_keeps_its_keyword_score(storage):
+async def test_vector_hit_below_bm25_cutoff_keeps_its_keyword_score(
+    storage, monkeypatch
+):
+    monkeypatch.setattr(config, "MCP_HYBRID_FUSION_METHOD", "weighted_average")
+    monkeypatch.setattr(config, "MCP_HYBRID_KEYWORD_WEIGHT", 0.3)
+    monkeypatch.setattr(config, "MCP_HYBRID_SEMANTIC_WEIGHT", 0.7)
+
     query = "quasar nebula"
     target = await _store(storage, "observing a distant quasar")
     # Fill the small BM25 pool with stronger lexical matches. Background
