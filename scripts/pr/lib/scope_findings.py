@@ -16,7 +16,7 @@ import re
 import sys
 
 SCORE = re.compile(r"score\s*(9|10)\b", re.IGNORECASE)
-NAME = re.compile(r"^[\s\-*>`]*([A-Za-z_][A-Za-z0-9_.]*)\s*[:(]")
+NAME = re.compile(r"^[\s\-*>`]*([A-Za-z_][A-Za-z0-9_.]*)[\s*`]*[:(]")
 
 
 def leaf(name: str) -> str:

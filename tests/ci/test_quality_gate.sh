@@ -95,6 +95,15 @@ test_findings_scoped_to_touched_functions() {
   out=$(printf 'MyClass.the_one_i_edited: Score 9 - mine\n' | python3 "$SCOPE" the_one_i_edited) \
     || { echo "   a qualified name did not match its own leaf"; return 1; }
   [[ "$out" == *"Score 9"* ]] || { echo "   qualified-name finding lost: $out"; return 1; }
+  # Markdown around the name must not make it unattributable: that always blocks.
+  local line
+  for line in '`untouched_helper`: Score 9 - x' '**`untouched_helper`: Score 9** - x' '- **untouched_helper**: Score 9 - x'; do
+    printf '%s\n' "$line" | python3 "$SCOPE" the_one_i_edited >/dev/null && {
+      echo "   untouched function blocks when written as: $line"; return 1
+    }
+    printf '%s\n' "$line" | python3 "$SCOPE" untouched_helper >/dev/null \
+      || { echo "   touched function lost when written as: $line"; return 1; }
+  done
 }
 
 # --- Test: touched_functions attributes a change to the function that holds it ---
