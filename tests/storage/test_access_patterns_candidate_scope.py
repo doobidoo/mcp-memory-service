@@ -20,6 +20,7 @@ These tests cover the candidate-scoped contract (option 1 in #1289):
 """
 
 import hashlib
+import logging
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -129,15 +130,21 @@ async def test_window_larger_than_the_sqlite_parameter_cap_is_chunked(storage):
     """A batch wider than SQLITE_MAX_VARIABLE_NUMBER must not raise or truncate."""
     from mcp_memory_service.storage.mixins.retrieve import _IN_CLAUSE_CHUNK
 
-    n = _IN_CLAUSE_CHUNK + 25
-    memories = await _store_accessed(storage, [f"chunked {i}" for i in range(n)])
-    window = [m.content_hash for m in memories]
+    # Only the window has to be wide, not the table: hashes without a row fill it
+    # up, and the stored ones sit in the first chunk, on both sides of the
+    # boundary and in the last chunk.
+    stored = [m.content_hash for m in await _store_accessed(
+        storage, [f"chunked {i}" for i in range(4)]
+    )]
+    window = [hashlib.sha256(f"no row {i}".encode()).hexdigest() for i in range(_IN_CLAUSE_CHUNK + 25)]
+    for position, content_hash in zip((0, _IN_CLAUSE_CHUNK - 1, _IN_CLAUSE_CHUNK, -1), stored):
+        window[position] = content_hash
 
     patterns = await storage.get_access_patterns(window)
 
-    assert len(patterns) == n, (
-        f"a {n}-hash window spans more than one chunk of {_IN_CLAUSE_CHUNK}; "
-        f"got {len(patterns)} rows back"
+    assert set(patterns) == set(stored), (
+        f"a {len(window)}-hash window spans more than one chunk of {_IN_CLAUSE_CHUNK}; "
+        f"got {len(patterns)} of {len(stored)} stored rows back"
     )
 
 
@@ -164,8 +171,6 @@ async def test_consolidator_passes_the_candidate_window_down():
 @pytest.mark.asyncio
 async def test_consolidator_falls_back_for_backends_without_the_parameter():
     """Third-party backends that predate #1289 must keep working."""
-    import logging
-
     from mcp_memory_service.consolidation.consolidator import DreamInspiredConsolidator
 
     class LegacyBackend:
@@ -226,8 +231,6 @@ async def test_consolidator_passes_the_window_in_the_form_the_signature_accepts(
     name; a `*args` forwarder or a positional-only parameter only by position. Passing it
     in the other form raises `TypeError` and fails the whole consolidation run.
     """
-    import logging
-
     from mcp_memory_service.consolidation.consolidator import DreamInspiredConsolidator
 
     consolidator = DreamInspiredConsolidator.__new__(DreamInspiredConsolidator)

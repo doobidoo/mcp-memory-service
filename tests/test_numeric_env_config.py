@@ -7,6 +7,7 @@ the documented defaults (via ``safe_get_int_env`` / ``safe_get_float_env``)
 instead of crashing config import or propagating ``nan``/``inf``.
 """
 
+import functools
 import json
 import os
 import subprocess
@@ -92,15 +93,53 @@ def _run_probe(tmp_path: Path, probe: str, cleared: dict, **env: str) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
+@pytest.fixture(scope="module")
+def probe_all(tmp_path_factory):
+    """Probe with every variable set to the same bad value, once per value.
+
+    Each import costs a subprocess, and the variables do not influence each
+    other, so one probe answers the question for all of them.
+    """
+
+    @functools.cache
+    def run(bad: str) -> dict:
+        return _run_probe(
+            tmp_path_factory.mktemp("config"),
+            PROBE,
+            CONSOLIDATION_QUALITY_VARS,
+            **dict.fromkeys(CONSOLIDATION_QUALITY_VARS, bad),
+        )
+
+    return run
+
+
+@pytest.fixture(scope="module")
+def probe_all_cloudflare(tmp_path_factory):
+    """Same as ``probe_all`` for the Cloudflare variables."""
+
+    @functools.cache
+    def run(bad: str) -> dict:
+        return _run_probe(
+            tmp_path_factory.mktemp("config"),
+            CLOUDFLARE_PROBE,
+            CLOUDFLARE_VARS,
+            MCP_MEMORY_STORAGE_BACKEND="cloudflare",
+            CLOUDFLARE_API_TOKEN="test-token",
+            CLOUDFLARE_ACCOUNT_ID="test-account",
+            CLOUDFLARE_VECTORIZE_INDEX="test-index",
+            CLOUDFLARE_D1_DATABASE_ID="test-d1",
+            **dict.fromkeys(CLOUDFLARE_VARS, bad),
+        )
+
+    return run
+
+
 @pytest.mark.parametrize("var,default", sorted(CONSOLIDATION_QUALITY_VARS.items()))
 @pytest.mark.parametrize("bad", ["abc", "nan", "inf", "-inf"])
 def test_malformed_numeric_env_falls_back_to_default(
-    tmp_path: Path, var: str, default: float, bad: str
+    probe_all, var: str, default: float, bad: str
 ) -> None:
-    values = _run_probe(
-        tmp_path, PROBE, CONSOLIDATION_QUALITY_VARS, **{var: bad}
-    )
-    assert values[var] == pytest.approx(default)
+    assert probe_all(bad)[var] == pytest.approx(default)
 
 
 def test_valid_numeric_env_values_are_honored(tmp_path: Path) -> None:
@@ -170,17 +209,6 @@ def test_range_boundaries_are_accepted(tmp_path: Path) -> None:
 @pytest.mark.parametrize("var,default", sorted(CLOUDFLARE_VARS.items()))
 @pytest.mark.parametrize("bad", ["abc", "nan", "inf"])
 def test_malformed_cloudflare_numeric_env_falls_back_to_default(
-    tmp_path: Path, var: str, default: float, bad: str
+    probe_all_cloudflare, var: str, default: float, bad: str
 ) -> None:
-    values = _run_probe(
-        tmp_path,
-        CLOUDFLARE_PROBE,
-        CLOUDFLARE_VARS,
-        MCP_MEMORY_STORAGE_BACKEND="cloudflare",
-        CLOUDFLARE_API_TOKEN="test-token",
-        CLOUDFLARE_ACCOUNT_ID="test-account",
-        CLOUDFLARE_VECTORIZE_INDEX="test-index",
-        CLOUDFLARE_D1_DATABASE_ID="test-d1",
-        **{var: bad},
-    )
-    assert values[var] == pytest.approx(default)
+    assert probe_all_cloudflare(bad)[var] == pytest.approx(default)

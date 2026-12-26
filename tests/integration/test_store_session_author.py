@@ -12,6 +12,7 @@ Precedência correta (utils/agent_context.py):
 import uuid
 
 import pytest
+import pytest_asyncio
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
@@ -28,9 +29,9 @@ async def _store_session(mcp_url: str, headers: dict[str, str], turn: str, sessi
             await session.call_tool(SESSION_TOOL, payload)
 
 
-@pytest.fixture
-async def service(tmp_path):
-    svc = StreamableService(str(tmp_path / "store_session_author.db"))
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def service(tmp_path_factory):
+    svc = StreamableService(str(tmp_path_factory.mktemp("service") / "store_session_author.db"))
     await svc.start()
     try:
         yield svc
