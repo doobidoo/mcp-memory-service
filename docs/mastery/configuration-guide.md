@@ -58,6 +58,27 @@ access. Check the response's `success` field. Neither operation is an MCP tool.
 For independent records already in memory, call `memory_store` once per record
 and check each result. A session groups turns from one conversation.
 
+## Serve remember-session over MCP
+
+Set `MCP_MEMORY_ENABLE_SKILLS=true` in the server environment, restart the
+server and reconnect the client. The default is off. This works with clients
+that support the [Skills extension](https://github.com/modelcontextprotocol/ext-skills)
+through the MCP 1.x SDK's [initialize handshake](https://modelcontextprotocol.io/extensions/overview).
+The extension is in beta. This setting does not upgrade the base protocol
+to the 2026-07-28 revision or add `server/discover`.
+
+Check for `io.modelcontextprotocol/skills` under `capabilities.extensions`.
+`skills/list` returns one entry. Use `skills/get` with the URI
+`skill://remember-session/SKILL.md` to inspect its metadata and digest, and
+`resources/read` with the same URI to fetch the Markdown. The server reads
+the file from the installed package at startup. Stored and synced memories
+cannot change the instructions. Tool calls still require their usual grants.
+
+For clients without extension support, keep using the plugin or hooks
+installer. Clients distinguish same-named skills by origin. If your client
+shows two copies, choose the server version or leave the flag off to use
+only the local installation.
+
 ## Base Paths
 
 - `MCP_MEMORY_BASE_DIR`: Root directory for service data. Defaults per-OS to an app-data directory and is created if missing.
