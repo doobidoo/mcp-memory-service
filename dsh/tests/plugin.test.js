@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { apply, findProjectRoot, formatProjectContext } from '../memory-hooks/index.js'
+import { apply, findProjectRoot, formatProjectContext, normalizeStores } from '../memory-hooks/index.js'
 
 function harness(rawConfig = {}, options = {}) {
   const handlers = new Map()
@@ -297,4 +297,88 @@ test('the size cap keeps the wrapper closed and skips empty content', () => {
 
 test('a cap too small for the envelope yields nothing', () => {
   assert.equal(formatProjectContext('demo', [memory('anything')], 60), '')
+})
+
+function captureWarn(fn) {
+  const original = console.warn
+  const warnings = []
+  console.warn = (...args) => warnings.push(args.join(' '))
+  try { return { result: fn(), warnings } } finally { console.warn = original }
+}
+
+test('store config defaults keep default-store behavior', () => {
+  assert.deepEqual(normalizeStores({}), { writeStore: 'default', readStores: ['default'] })
+  assert.deepEqual(normalizeStores({ writeStore: 'dsh' }),
+    { writeStore: 'dsh', readStores: ['default', 'dsh'] })
+  assert.deepEqual(normalizeStores({ writeStore: 'dsh', readStores: [] }),
+    { writeStore: 'dsh', readStores: ['default', 'dsh'] })
+})
+
+test('invalid writeStore disables capture with a warning instead of using default', async () => {
+  for (const writeStore of ['', 'all']) {
+    const { result, warnings } = captureWarn(() => normalizeStores({ writeStore }))
+    assert.deepEqual(result, { writeStore: null, readStores: ['default'] })
+    assert.ok(warnings.some((w) => /Invalid writeStore.*skipping capture/.test(w)), warnings.join(' | '))
+  }
+  // "all" is not a supported readStore either; invalid readStores fall back with a warning.
+  const { result, warnings } = captureWarn(
+    () => normalizeStores({ writeStore: 'dsh', readStores: ['all'] }))
+  assert.deepEqual(result, { writeStore: 'dsh', readStores: ['default', 'dsh'] })
+  assert.ok(warnings.some((w) => /Invalid readStores/.test(w)), warnings.join(' | '))
+
+  let calls = 0
+  await withFetch(async () => { calls += 1; return { ok: true, json: async () => ({ success: true }) } },
+    async () => {
+      const original = console.warn
+      console.warn = () => {}
+      let handlers
+      try { ({ handlers } = harness({ writeStore: 'all' })) } finally { console.warn = original }
+      const session = { id: 'sess-invalid-store', header: {} }
+      emitTurn(handlers, session, {
+        user: '#remember we decided this',
+        assistant: 'We decided to use SQLite for local storage because it keeps deployment simple.',
+      })
+      await handlers.get('agent/turn-stopping')({ agent: agentFor(session), turn: 1 })
+    })
+  assert.equal(calls, 0)
+})
+
+test('snapshot skips a store only on 403, other errors do not look like an empty store', async () => {
+  for (const [status, expectSnapshot, expectCalls] of [[403, true, 2], [500, false, 1]]) {
+    const calls = []
+    await withFetch(async (url, init) => {
+      const store = JSON.parse(init.body).store
+      calls.push(store)
+      if (store === 'default') return { ok: false, status }
+      return { ok: true, json: async () => ({ results: [memory('Private store fact')] }) }
+    }, async () => {
+      const { handlers, contexts } = harness({ writeStore: 'dsh' })
+      const agent = agentFor()
+      await handlers.get('agent/created')({ agent, source: 'startup' })
+      assert.equal(contexts[0].text({ agent }).includes('Private store fact'), expectSnapshot)
+    })
+    assert.equal(calls.length, expectCalls)
+  }
+})
+
+test('capture writes to writeStore and snapshot searches every readStore', async () => {
+  const calls = []
+  await withFetch(async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) })
+    return { ok: true, json: async () => ({ results: [{ memory: memory('Use SQLite for storage.') }] }) }
+  }, async () => {
+    const { handlers } = harness({ writeStore: 'dsh' })
+    const session = { id: 'sess-store', header: {} }
+    emitTurn(handlers, session, {
+      user: '#remember we decided this',
+      assistant: 'We decided to use SQLite for local storage because it keeps deployment simple.',
+    })
+    await handlers.get('agent/turn-stopping')({ agent: agentFor(session), turn: 1 })
+    await handlers.get('agent/created')({ agent: agentFor(session), source: 'startup' })
+  })
+  const writes = calls.filter((call) => call.url.endsWith('/api/memories'))
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].body.store, 'dsh')
+  const searches = calls.filter((call) => call.url.endsWith('/api/search'))
+  assert.deepEqual(searches.map((call) => call.body.store), ['default', 'dsh'])
 })

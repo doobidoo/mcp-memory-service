@@ -8,7 +8,7 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { parseTranscript, runHook, request } = require('../memory-hook');
+const { parseTranscript, runHook, request, validateConfig } = require('../memory-hook');
 
 const decision = 'We decided to use SQLite for local storage because it keeps deployment simple and supports the required transactions.';
 const learning = 'We discovered that the timeout must cover the entire request, including a server that keeps sending partial responses.';
@@ -263,16 +263,19 @@ async function fixture(t) {
     const memories = new Map();
     let rejectStores = false;
     let rejectSearch = false;
+    const searchStatusByStore = {};
     const server = http.createServer(async (req, res) => {
         let body = '';
         for await (const chunk of req) body += chunk;
         requests.push({ url: req.url, headers: req.headers, body: JSON.parse(body || '{}') });
         res.setHeader('Content-Type', 'application/json');
         if (req.method === 'GET' && req.url.startsWith('/api/memories/')) {
-            const memory = memories.get(req.url.split('/').pop());
+            const memory = memories.get(req.url.split('/').pop().split('?')[0]);
             if (!memory) { res.statusCode = 404; res.end('{}'); return; }
             res.end(JSON.stringify(memory));
         } else if (req.url === '/api/search') {
+            const storeStatus = searchStatusByStore[requests.at(-1).body.store];
+            if (storeStatus) { res.statusCode = storeStatus; res.end('{}'); return; }
             if (rejectSearch) { res.statusCode = 503; res.end('{}'); return; }
             res.end(JSON.stringify({ results: [
                 { memory: { content: 'unrelated project', tags: ['elsewhere'] } },
@@ -307,7 +310,7 @@ async function fixture(t) {
     const transcript = path.join(dir, 'rollout.jsonl');
     const event = { session_id: '../../untrusted-session', cwd: dir, transcript_path: transcript, hook_event_name: 'Stop' };
     const write = rows => fs.writeFile(transcript, rows.map(JSON.stringify).join('\n'));
-    return { dir, requests, memories, config, event, write, reject: value => { rejectStores = value; }, failSearch: () => { rejectSearch = true; } };
+    return { dir, requests, memories, config, event, write, searchStatusByStore, reject: value => { rejectStores = value; }, failSearch: () => { rejectSearch = true; } };
 }
 
 test('startup injects bounded project-scoped context and sends the configured API key', async t => {
@@ -672,4 +675,82 @@ test('CLI errors are advisory, emit no JSON fragments or secrets, and exit succe
     assert.equal(stdout, '');
     assert.match(stderr, /Memory hook unavailable/);
     assert.doesNotMatch(stderr, /test-only/);
+});
+
+test('store config defaults keep default-store behavior', () => {
+    const config = validateConfig({});
+    assert.equal(config.writeStore, 'default');
+    assert.deepEqual(config.readStores, ['default']);
+});
+
+function captureStderr(fn) {
+    const original = process.stderr.write;
+    let text = '';
+    process.stderr.write = chunk => { text += chunk; return true; };
+    try { return { result: fn(), text }; } finally { process.stderr.write = original; }
+}
+
+test('readStores defaults to default plus writeStore, invalid readStores fall back with a warning', () => {
+    assert.deepEqual(validateConfig({ writeStore: 'codex' }).readStores, ['default', 'codex']);
+    assert.deepEqual(validateConfig({ writeStore: 'codex', readStores: ['codex', 'codex'] }).readStores, ['codex']);
+    const { result: bad, text } = captureStderr(
+        () => validateConfig({ writeStore: 'codex', readStores: 'codex' }));
+    assert.deepEqual(bad.readStores, ['default', 'codex']);
+    assert.match(text, /Invalid readStores/);
+    assert.deepEqual(validateConfig({ writeStore: 'codex', readStores: [] }).readStores, ['default', 'codex']);
+});
+
+test('invalid writeStore disables capture instead of falling back to default', async t => {
+    for (const writeStore of ['', 'all']) {
+        const { result: config, text } = captureStderr(() => validateConfig({ writeStore }));
+        assert.equal(config.writeStore, null);
+        assert.deepEqual(config.readStores, ['default']);
+        assert.match(text, /Invalid writeStore.*skipping capture/);
+    }
+    // "all" is not a supported readStore either.
+    const { result: config, text } = captureStderr(
+        () => validateConfig({ writeStore: 'codex', readStores: ['all'] }));
+    assert.deepEqual(config.readStores, ['default', 'codex']);
+    assert.match(text, /Invalid readStores/);
+
+    const f = await fixture(t);
+    await f.write([message('user', 'Please fix this.'), message('assistant', decision, 'final_answer')]);
+    const original = process.stderr.write;
+    let stderr = '';
+    process.stderr.write = chunk => { stderr += chunk; return true; };
+    try {
+        await runHook(f.event, { ...f.config, writeStore: 'all' });
+    } finally { process.stderr.write = original; }
+    assert.equal(f.requests.filter(request => request.url === '/api/memories').length, 0);
+    assert.match(stderr, /Invalid writeStore.*skipping capture/);
+});
+
+test('retrieval skips a store only on 403, other errors surface', async t => {
+    const f = await fixture(t);
+    f.searchStatusByStore.default = 403;
+    const result = await runHook({ ...f.event, hook_event_name: 'SessionStart' },
+        { ...f.config, writeStore: 'codex' });
+    assert.match(result.hookSpecificOutput.additionalContext, /Use transactions/);
+    assert.deepEqual(f.requests.map(request => request.body.store), ['default', 'codex']);
+
+    const g = await fixture(t);
+    g.searchStatusByStore.default = 503;
+    await assert.rejects(
+        runHook({ ...g.event, hook_event_name: 'SessionStart' }, { ...g.config, writeStore: 'codex' }),
+        /HTTP 503/);
+    assert.deepEqual(g.requests.map(request => request.body.store), ['default']);
+});
+
+test('capture writes to writeStore and retrieval searches every readStore', async t => {
+    const f = await fixture(t);
+    await f.write([message('user', 'Please fix this.'), message('assistant', decision, 'final_answer')]);
+    await runHook(f.event, { ...f.config, writeStore: 'codex' });
+    const writes = f.requests.filter(request => request.url === '/api/memories');
+    assert.ok(writes.length >= 1);
+    assert.ok(writes.every(request => request.body.store === 'codex'));
+
+    f.requests.length = 0;
+    await runHook({ ...f.event, hook_event_name: 'SessionStart' }, { ...f.config, writeStore: 'codex' });
+    const searches = f.requests.filter(request => request.url === '/api/search');
+    assert.deepEqual(searches.map(request => request.body.store), ['default', 'codex']);
 });

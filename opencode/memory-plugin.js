@@ -70,6 +70,8 @@ const DEFAULT_CONFIG = {
     searchTags: [],
     includeProjectTag: false,
     allowSelfSignedCerts: false,
+    writeStore: "default",
+    readStores: null,
     projectQueries: [
       "{project} architecture decisions",
       "{project} recent work",
@@ -206,6 +208,42 @@ function environmentOverrides() {
   return overrides
 }
 
+// "all" is not a store: reading every partition would need a global read
+// scope, which is exactly what a store-scoped key does not have.
+const validStore = (value) => typeof value === "string" && value.trim() !== ""
+  && value.trim() !== "all" && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value)
+
+// Store partitions (#2396): captures go to writeStore, retrieval reads
+// readStores. Unconfigured readStores defaults to the shared 'default'
+// store plus writeStore. An invalid writeStore disables capture (null)
+// instead of falling back to 'default': whoever set it wanted a private
+// partition, and a typo must not write into the shared one. Invalid
+// readStores fall back to the defaults, with a warning. A null writeStore
+// is the already-normalized disabled state (mergeConfig re-normalizes on
+// every merge), so it does not warn again; storeMemoryHttp reports the
+// skip when a capture is actually attempted.
+function normalizeStores(memoryService = {}) {
+  let writeStore = memoryService.writeStore
+  if (writeStore === undefined) {
+    writeStore = "default"
+  } else if (writeStore !== null && !validStore(writeStore)) {
+    console.warn("[Memory Plugin] Invalid writeStore; skipping capture.")
+    writeStore = null
+  }
+  const fallback = [...new Set(["default", ...(writeStore ? [writeStore] : [])])]
+  let readStores
+  if (memoryService.readStores === null || memoryService.readStores === undefined) {
+    readStores = fallback
+  } else if (Array.isArray(memoryService.readStores) && memoryService.readStores.length > 0
+    && memoryService.readStores.every(validStore)) {
+    readStores = [...new Set(memoryService.readStores)]
+  } else {
+    console.warn("[Memory Plugin] Invalid readStores; using default stores.")
+    readStores = fallback
+  }
+  return { writeStore, readStores }
+}
+
 function mergeConfig(base, overrides = {}) {
   return {
     ...base,
@@ -213,6 +251,7 @@ function mergeConfig(base, overrides = {}) {
     memoryService: {
       ...base.memoryService,
       ...(overrides.memoryService || {}),
+      ...normalizeStores({ ...base.memoryService, ...(overrides.memoryService || {}) }),
       autoStart: {
         ...base.memoryService.autoStart,
         ...(overrides.memoryService?.autoStart || {}),
@@ -341,7 +380,9 @@ async function requestJson(config, pathname, init = {}) {
 
     if (!response.ok) {
       const detail = body?.detail || body?.error || response.statusText
-      throw new Error(`${response.status} ${detail}`)
+      const error = new Error(`${response.status} ${detail}`)
+      error.status = response.status
+      throw error
     }
 
     return body
@@ -587,6 +628,13 @@ function deriveProjectPath(directory) {
 }
 
 async function storeMemoryHttp(config, content, tags, memoryType, metadata = {}) {
+  const writeStore = normalizeStores(config.memoryService).writeStore
+  if (!writeStore) {
+    // Invalid writeStore: skip capture, never redirect it to 'default'.
+    // Throwing makes the callers log the skip instead of a stored capture.
+    console.warn("[Memory Plugin] Invalid writeStore; skipping capture.")
+    throw new Error("Invalid writeStore; skipping capture")
+  }
   const payload = {
     content,
     tags: [...new Set(tags.filter(Boolean).map((t) => String(t).toLowerCase()))],
@@ -596,6 +644,7 @@ async function storeMemoryHttp(config, content, tags, memoryType, metadata = {})
       ...metadata,
       captured_at: new Date().toISOString(),
     },
+    store: writeStore,
   }
   return requestJson(config, "/api/memories", {
     method: "POST",
@@ -623,21 +672,39 @@ async function searchMemories(config, query, tags, limit) {
     n_results: hasTagFilter ? Math.max(limit * 4, 20) : limit,
   }
 
-  const result = await requestJson(config, "/api/search", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  })
-
-  const memories = Array.isArray(result)
-    ? result
-    : Array.isArray(result?.memories)
-      ? result.memories
-      : Array.isArray(result?.results)
-        ? result.results
-        : []
+  const memories = []
+  const seen = new Set()
+  for (const store of normalizeStores(config.memoryService).readStores) {
+    let result
+    try {
+      result = await requestJson(config, "/api/search", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ...payload, store }),
+      })
+    } catch (error) {
+      // A store the key cannot read (403) must not hide the others; any
+      // other failure surfaces instead of looking like an empty store.
+      if (error?.status === 403) continue
+      throw error
+    }
+    const rows = Array.isArray(result)
+      ? result
+      : Array.isArray(result?.memories)
+        ? result.memories
+        : Array.isArray(result?.results)
+          ? result.results
+          : []
+    for (const row of rows) {
+      const memory = row?.memory || row
+      const key = memory?.content_hash ?? memory?.content
+      if (key !== undefined && seen.has(key)) continue
+      if (key !== undefined) seen.add(key)
+      memories.push(row)
+    }
+  }
 
   let normalized = memories.map(normalizeMemory).filter(Boolean)
 
@@ -818,23 +885,40 @@ async function searchInboxMemories(config, since, now, request = requestJson, is
         : DEFAULT_CONFIG.inbox.maxItems,
     ),
   )
-  const result = await request(config, "/api/search/by-tag", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      tags: config.inbox.tags,
-      match_all: false,
-      time_filter: `last ${inboxLookbackDays(since, now)} days`,
-    }),
-  })
-
-  const rows = Array.isArray(result)
-    ? result
-    : Array.isArray(result?.results)
-      ? result.results
-      : Array.isArray(result?.memories)
-        ? result.memories
-        : []
+  const rows = []
+  const seenRows = new Set()
+  for (const store of normalizeStores(config.memoryService).readStores) {
+    let result
+    try {
+      result = await request(config, "/api/search/by-tag", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tags: config.inbox.tags,
+          match_all: false,
+          time_filter: `last ${inboxLookbackDays(since, now)} days`,
+          store,
+        }),
+      })
+    } catch (error) {
+      if (error?.status === 403) continue
+      throw error
+    }
+    const storeRows = Array.isArray(result)
+      ? result
+      : Array.isArray(result?.results)
+        ? result.results
+        : Array.isArray(result?.memories)
+          ? result.memories
+          : []
+    for (const row of storeRows) {
+      const memory = row?.memory || row
+      const key = memory?.content_hash ?? memory?.content
+      if (key !== undefined && seenRows.has(key)) continue
+      if (key !== undefined) seenRows.add(key)
+      rows.push(row)
+    }
+  }
   const ownAgentTag = config.inbox.agentId
     ? `agent:${config.inbox.agentId}`.toLowerCase()
     : null
@@ -1420,9 +1504,10 @@ const createPlugin = async ({ directory, client }) => {
             ].filter(Boolean).join("\n")
 
             // Overwrite the previous summary of the same active session to avoid DB pollution
-            if (state.lastSummaryHash) {
+            const summaryWriteStore = normalizeStores(config.memoryService).writeStore
+            if (state.lastSummaryHash && summaryWriteStore) {
               try {
-                await requestJson(config, `/api/memories/${state.lastSummaryHash}`, { method: "DELETE" })
+                await requestJson(config, `/api/memories/${state.lastSummaryHash}?store=${encodeURIComponent(summaryWriteStore)}`, { method: "DELETE" })
                 state.lastSummaryHash = null
               } catch (_) {}
             }
@@ -1904,7 +1989,10 @@ export const _internal = {
   inboxOverlapMs,
   inboxStateKey,
   loadConfig,
+  normalizeStores,
   searchInboxMemories,
+  searchMemories,
+  storeMemoryHttp,
   writeInboxMarker,
   sessionIdentity,
   translateEvent,

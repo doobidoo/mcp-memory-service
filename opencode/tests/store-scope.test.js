@@ -1,0 +1,149 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+
+import { _internal } from '../memory-plugin.js'
+
+const { normalizeStores, searchInboxMemories, searchMemories, storeMemoryHttp } = _internal
+
+function configFor(endpoint, memoryService = {}) {
+  return {
+    memoryService: {
+      endpoint,
+      apiKey: 'test-key',
+      timeoutMs: 2000,
+      allowSelfSignedCerts: false,
+      ...normalizeStores(memoryService),
+    },
+  }
+}
+
+async function withServer(handler, run) {
+  const requests = []
+  const server = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    requests.push({ url: req.url, body: JSON.parse(body || '{}') })
+    res.setHeader('Content-Type', 'application/json')
+    handler(req, res)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    return await run(`http://127.0.0.1:${server.address().port}`, requests)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
+function captureWarn(fn) {
+  const original = console.warn
+  const warnings = []
+  console.warn = (...args) => warnings.push(args.join(' '))
+  try { return { result: fn(), warnings } } finally { console.warn = original }
+}
+
+test('store config defaults keep default-store behavior', () => {
+  assert.deepEqual(normalizeStores({}), { writeStore: 'default', readStores: ['default'] })
+  assert.deepEqual(normalizeStores({ writeStore: 'opencode' }),
+    { writeStore: 'opencode', readStores: ['default', 'opencode'] })
+})
+
+test('invalid writeStore disables capture with a warning instead of using default', async () => {
+  for (const writeStore of ['', 'all']) {
+    const { result, warnings } = captureWarn(() => normalizeStores({ writeStore }))
+    assert.deepEqual(result, { writeStore: null, readStores: ['default'] })
+    assert.ok(warnings.some((w) => /Invalid writeStore.*skipping capture/.test(w)), warnings.join(' | '))
+  }
+  // "all" is not a supported readStore either; invalid readStores fall back with a warning.
+  const { result, warnings } = captureWarn(
+    () => normalizeStores({ writeStore: 'opencode', readStores: ['all'] }))
+  assert.deepEqual(result, { writeStore: 'opencode', readStores: ['default', 'opencode'] })
+  assert.ok(warnings.some((w) => /Invalid readStores/.test(w)), warnings.join(' | '))
+
+  await withServer((req, res) => {
+    res.end(JSON.stringify({ success: true, content_hash: 'h2' }))
+  }, async (endpoint, requests) => {
+    const original = console.warn
+    console.warn = () => {}
+    let config
+    try { config = configFor(endpoint, { writeStore: 'all' }) } finally { console.warn = original }
+    await assert.rejects(storeMemoryHttp(config, 'hello', ['auto-capture'], 'note'),
+      /Invalid writeStore.*skipping capture/)
+    assert.equal(requests.length, 0, 'no write may reach the server, least of all the default store')
+  })
+})
+
+test('search skips a store only on 403, other errors surface', async () => {
+  let defaultStatus = 403
+  const seen = []
+  const server = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const store = JSON.parse(body || '{}').store
+    seen.push(store)
+    res.setHeader('Content-Type', 'application/json')
+    if (store === 'default' && defaultStatus) {
+      res.statusCode = defaultStatus
+      res.end(JSON.stringify({ detail: 'nope' }))
+      return
+    }
+    res.end(JSON.stringify({ results: [
+      { memory: { content: 'private fact', content_hash: 'h1', tags: [] } },
+    ] }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const config = configFor(`http://127.0.0.1:${server.address().port}`, { writeStore: 'opencode' })
+    const memories = await searchMemories(config, 'fact', [], 5)
+    assert.equal(memories.length, 1)
+    assert.deepEqual(seen, ['default', 'opencode'])
+    defaultStatus = 500
+    await assert.rejects(searchMemories(config, 'fact', [], 5), /500/)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('inbox search skips a store only on 403, other errors surface', async () => {
+  const config = {
+    memoryService: { ...normalizeStores({ writeStore: 'opencode' }) },
+    inbox: { tags: ['inbox'], maxItems: 5, agentId: null },
+  }
+  const since = new Date(Date.now() - 60_000)
+  const forbidden = async (cfg, pathname, init) => {
+    if (JSON.parse(init.body).store === 'default') {
+      const error = new Error('403 Forbidden')
+      error.status = 403
+      throw error
+    }
+    return { results: [] }
+  }
+  assert.deepEqual((await searchInboxMemories(config, since, new Date(), forbidden)).memories, [])
+  const broken = async () => {
+    const error = new Error('500 Internal Server Error')
+    error.status = 500
+    throw error
+  }
+  await assert.rejects(searchInboxMemories(config, since, new Date(), broken), /500/)
+})
+
+test('capture writes to writeStore and search reads every readStore', async () => {
+  await withServer((req, res) => {
+    if (req.url === '/api/search') {
+      res.end(JSON.stringify({ results: [
+        { memory: { content: 'shared fact', content_hash: 'h1', tags: [] } },
+      ] }))
+    } else {
+      res.end(JSON.stringify({ success: true, content_hash: 'h2' }))
+    }
+  }, async (endpoint, requests) => {
+    const config = configFor(endpoint, { writeStore: 'opencode' })
+    await storeMemoryHttp(config, 'hello', ['auto-capture'], 'note')
+    const memories = await searchMemories(config, 'fact', [], 5)
+    const writes = requests.filter((r) => r.url === '/api/memories')
+    assert.equal(writes[0].body.store, 'opencode')
+    const searches = requests.filter((r) => r.url === '/api/search')
+    assert.deepEqual(searches.map((r) => r.body.store), ['default', 'opencode'])
+    assert.equal(memories.length, 1)
+  })
+})
