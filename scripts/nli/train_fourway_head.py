@@ -55,6 +55,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
@@ -181,7 +182,7 @@ GOLD2FOUR = {"updates": "changes", "neutral": "unrelated",
 FOUR_CLASSES = ("changes", "ends", "repeats", "unrelated")
 
 
-def _trained_as(label, marks, where):
+def _trained_as(label: Any, marks: frozenset, where: str) -> str:
     """The head class a row trains as, or the bucket it sits out in.
 
     contradiction has no 4-way target — it belongs to review, which no

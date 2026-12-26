@@ -687,7 +687,7 @@ async def cmd_yield(args: argparse.Namespace) -> None:
     }, indent=2))
 
 
-def _asked_len(args) -> int | None:
+def _asked_len(args: argparse.Namespace) -> int | None:
     """``--max-len`` as given, after its two refusals: only a head carries a
     limit to replace, and a length is 1 or more."""
     if args.max_len is None:
