@@ -10,5 +10,9 @@
   "minCaptureLength": 300,
   "maxCaptureLength": 4000,
   "maxCapturesPerRun": 3,
-  "sessionSummary": true
+  "sessionSummary": true,
+  "writeStore": "default",
+  "readStores": [
+    "default"
+  ]
 }

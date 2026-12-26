@@ -78,6 +78,16 @@ Environment overrides:
 | `CODEX_MEMORY_ENDPOINT` | HTTP API base URL |
 | `CODEX_MEMORY_API_KEY` | Client API key, sent as `X-API-Key` |
 
+Store partitions: `writeStore` is where auto-capture and session summaries
+are stored (default `"default"`). `readStores` lists the stores searched for
+session-start context; when omitted it defaults to `["default", writeStore]`.
+With a store-scoped API key, set `writeStore` to a store the key may write
+(for example `"codex"`) so captures do not land in the shared `default`
+store. An invalid `writeStore` (including `"all"`, which is not a supported store)
+skips capture with a warning instead of falling back to `"default"`, so a
+typo cannot write private captures into the shared store. Invalid
+`readStores` fall back to the default list, also with a warning.
+
 Environment overrides win over file configuration. The server-side `MCP_API_KEY`
 is not read automatically. TLS certificates are verified normally.
 
