@@ -649,54 +649,68 @@ class ControlledForgettingEngine(ConsolidationBase):
             'newest_archive': None
         }
         
-        # Sum archive sizes on disk; count files only as a fallback when no log can be read.
-        daily_files = 0
+        # Sum archive sizes on disk; count files only as a fallback when no usable log exists.
+        # Priority-2 archives live alongside compressed originals (`original_*.json`) in compressed/.
+        archived_files = 0
         compressed_files = 0
-        if self.daily_archive.exists():
-            files = list(self.daily_archive.glob("*.json"))
-            daily_files = len(files)
-            stats['archive_size_bytes'] += sum(file.stat().st_size for file in files)
-        if self.compressed_archive.exists():
-            files = list(self.compressed_archive.glob("*.json"))
-            compressed_files = len(files)
-            stats['archive_size_bytes'] += sum(file.stat().st_size for file in files)
+        for archive_dir, is_compressed_dir in (
+            (self.daily_archive, False),
+            (self.compressed_archive, True),
+        ):
+            if not archive_dir.exists():
+                continue
+            for file in archive_dir.glob("*.json"):
+                try:
+                    stats['archive_size_bytes'] += file.stat().st_size
+                except FileNotFoundError:
+                    continue
+                if is_compressed_dir and file.name.startswith("original_"):
+                    compressed_files += 1
+                else:
+                    archived_files += 1
 
         # Read forgetting log for detailed stats without double-counting archive files.
         log_file = self.metadata_archive / "forgetting_log.jsonl"
         log_read = False
-        if log_file.exists():
-            try:
-                log_counts = {'archived': 0, 'compressed': 0, 'deleted': 0}
-                oldest = None
-                newest = None
-                with open(log_file, 'r', encoding='utf-8') as f:
-                    for raw_line in f:
-                        line = raw_line.strip()
-                        if not line:
-                            continue
-                        entry = json.loads(line)
-                        action = entry.get('action', 'unknown')
-                        if action in log_counts:
-                            log_counts[action] += 1
+        try:
+            log_counts = {'archived': 0, 'compressed': 0, 'deleted': 0}
+            oldest = None
+            newest = None
+            has_entries = False
+            with open(log_file, 'r', encoding='utf-8') as f:
+                for raw_line in f:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    entry = json.loads(line)
+                    action = entry.get('action', 'unknown')
+                    if action in log_counts:
+                        log_counts[action] += 1
 
-                        timestamp = entry.get('timestamp')
-                        if timestamp:
-                            if not oldest or timestamp < oldest:
-                                oldest = timestamp
-                            if not newest or timestamp > newest:
-                                newest = timestamp
+                    timestamp = entry.get('timestamp')
+                    if timestamp is not None and not isinstance(timestamp, str):
+                        raise TypeError("forgetting log timestamp must be a string")
+                    if timestamp:
+                        if not oldest or timestamp < oldest:
+                            oldest = timestamp
+                        if not newest or timestamp > newest:
+                            newest = timestamp
+                    has_entries = True
 
+            if has_entries:
                 stats['total_archived'] = log_counts['archived']
                 stats['total_compressed'] = log_counts['compressed']
                 stats['total_deleted'] = log_counts['deleted']
                 stats['oldest_archive'] = oldest
                 stats['newest_archive'] = newest
                 log_read = True
-            except Exception as e:
-                self.logger.warning("Error reading forgetting log: %s", _sanitize_log_value(e))
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            self.logger.warning("Error reading forgetting log: %s", _sanitize_log_value(e))
 
         if not log_read:
-            stats['total_archived'] = daily_files
+            stats['total_archived'] = archived_files
             stats['total_compressed'] = compressed_files
         
         return stats
