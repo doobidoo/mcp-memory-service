@@ -42,7 +42,9 @@
     "fallbackTimeWindow": "last 2 weeks",
     "showStorageSource": true,
     "sourceDisplayMode": "brief",
-    "allowSelfSignedCerts": false
+    "allowSelfSignedCerts": false,
+    "writeStore": "default",
+    "readStores": ["default"]
   },
   "projectDetection": {
     "gitRepository": true,

@@ -12,6 +12,46 @@ const { applySelfSignedCertsOption } = require('./tls-options');
 // storeMemoryHTTP, and queryMemoriesHTTP duplicate request construction. See Gemini
 // review on PR #735.
 
+// "all" is not a store: reading every partition would need a global read
+// scope, which is exactly what a store-scoped key does not have.
+const validStore = (value) => typeof value === 'string' && value.trim() !== ''
+    && value.trim() !== 'all' && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value);
+
+/**
+ * Store partitions (#2396): captures go to writeStore, retrieval reads
+ * readStores. Unconfigured readStores defaults to the shared 'default'
+ * store plus writeStore. An invalid writeStore disables capture (null)
+ * instead of falling back to 'default': whoever set it wanted a private
+ * partition, and a typo must not write into the shared one. Invalid
+ * readStores fall back to the defaults, with a warning.
+ */
+function normalizeStores(config = {}) {
+    let writeStore = config.writeStore;
+    if (writeStore === undefined) {
+        writeStore = 'default';
+    } else if (!validStore(writeStore)) {
+        console.warn('[Memory Client] Invalid writeStore; skipping capture.');
+        writeStore = null;
+    }
+    const fallback = [...new Set(['default', ...(writeStore ? [writeStore] : [])])];
+    let readStores;
+    if (config.readStores === null || config.readStores === undefined) {
+        readStores = fallback;
+    } else if (Array.isArray(config.readStores) && config.readStores.length > 0
+        && config.readStores.every(validStore)) {
+        readStores = [...new Set(config.readStores)];
+    } else {
+        console.warn('[Memory Client] Invalid readStores; using default stores.');
+        readStores = fallback;
+    }
+    return { writeStore, readStores };
+}
+
+/** True when an error is the server refusing one store partition (403). */
+function isStoreForbidden(error) {
+    return error?.status === 403 || /\bHTTP 403\b/.test(error?.message || '');
+}
+
 class MemoryClient {
     constructor(config) {
         this.config = config;
@@ -21,6 +61,9 @@ class MemoryClient {
         this.httpConfig = config.http || {};
         this.mcpConfig = config.mcp || {};
         this.allowSelfSignedCerts = config.allowSelfSignedCerts === true;
+        const stores = normalizeStores(config);
+        this.writeStore = stores.writeStore;
+        this.readStores = stores.readStores;
 
         // Connection state
         this.activeProtocol = null;
@@ -36,6 +79,36 @@ class MemoryClient {
      * Gate TLS verification bypass behind explicit opt-in, warning every time.
      * @private
      */
+    /**
+     * Run fetchOne(store) for every readStore, merge, dedupe and rank.
+     * A store the key cannot read (403) is skipped so it cannot hide the
+     * others; any other failure (network, 5xx) propagates instead of
+     * looking like an empty store.
+     */
+    async _mergeStores(fetchOne, limit) {
+        const merged = [];
+        const seen = new Set();
+        for (const store of this.readStores) {
+            let items;
+            try {
+                items = await fetchOne(store);
+            } catch (error) {
+                if (isStoreForbidden(error)) continue;
+                throw error;
+            }
+            for (const item of (Array.isArray(items) ? items : [])) {
+                const memory = item?.memory || item;
+                const key = memory?.content_hash ?? memory?.content;
+                if (key !== undefined && seen.has(key)) continue;
+                if (key !== undefined) seen.add(key);
+                merged.push(item);
+            }
+        }
+        merged.sort((a, b) => ((b?.similarity_score ?? b?.memory?.similarity_score ?? 0)
+            - (a?.similarity_score ?? a?.memory?.similarity_score ?? 0)));
+        return limit ? merged.slice(0, limit) : merged;
+    }
+
     _applySelfSignedCertsOption(requestOptions, isHttps) {
         applySelfSignedCertsOption(requestOptions, isHttps, this.allowSelfSignedCerts);
     }
@@ -233,10 +306,9 @@ class MemoryClient {
      */
     async queryMemories(query, limit = 10, options = {}) {
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
-            // MCP doesn't support quality boost yet, fall through to semantic search
-            return this.mcpClient.queryMemories(query, limit);
+            return this._mergeStores(store => this.mcpClient.queryMemories(query, limit, store), limit);
         } else if (this.activeProtocol === 'http') {
-            return this.queryMemoriesHTTP(query, limit, options);
+            return this._mergeStores(store => this.queryMemoriesHTTP(query, limit, { ...options, store }), limit);
         } else {
             throw new Error('No active connection available');
         }
@@ -247,10 +319,9 @@ class MemoryClient {
      */
     async queryMemoriesByTime(timeQuery, limit = 10, semanticQuery = null) {
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
-            // TODO: Update MCP client to support semantic query parameter
-            return this.mcpClient.queryMemoriesByTime(timeQuery, limit);
+            return this._mergeStores(store => this.mcpClient.queryMemoriesByTime(timeQuery, limit, store), limit);
         } else if (this.activeProtocol === 'http') {
-            return this.queryMemoriesByTimeHTTP(timeQuery, limit, semanticQuery);
+            return this._mergeStores(store => this.queryMemoriesByTimeHTTP(timeQuery, limit, semanticQuery, store), limit);
         } else {
             throw new Error('No active connection available');
         }
@@ -266,6 +337,11 @@ class MemoryClient {
      */
     async storeMemory(content, opts = {}) {
         const { tags = [], memoryType = null, metadata = {}, timeoutMs } = opts;
+        // Invalid writeStore (warned about in normalizeStores): skip capture,
+        // never redirect it to the shared 'default' store.
+        if (!this.writeStore) {
+            return { success: false, skipped: true, rejected: true, error: 'Invalid writeStore; skipping capture' };
+        }
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
             return this.storeMemoryMCP(content, { tags, memoryType, metadata });
         } else if (this.activeProtocol === 'http') {
@@ -288,6 +364,7 @@ class MemoryClient {
                 tags,
                 memory_type: memoryType,
                 metadata,
+                store: this.writeStore,
             });
 
             const options = {
@@ -353,6 +430,7 @@ class MemoryClient {
                 tags,
                 memoryType,
                 metadata,
+                store: this.writeStore,
             });
             return {
                 success: result?.success !== false,
@@ -462,19 +540,29 @@ class MemoryClient {
         if (this.activeProtocol !== 'http') {
             return { success: false, memories: [], error: `tag lookup not supported over ${this.activeProtocol || 'no connection'}` };
         }
-        const result = await this._requestJson('POST', '/api/search/by-tag', {
-            tags,
-            match_all: matchAll,
-            limit,
-        }, timeoutMs);
-        if (!result.ok) {
-            return { success: false, memories: [], error: result.error };
+        let memories;
+        try {
+            memories = await this._mergeStores(async (store) => {
+                const result = await this._requestJson('POST', '/api/search/by-tag', {
+                    tags,
+                    match_all: matchAll,
+                    limit,
+                    store,
+                }, timeoutMs);
+                if (!result.ok) {
+                    // 403: this partition is not readable with the key, skip it.
+                    // Anything else is a real failure, not an empty partition.
+                    const error = new Error(result.error);
+                    error.status = result.status;
+                    throw error;
+                }
+                const results = Array.isArray(result.body?.results) ? result.body.results : [];
+                return results.map((r) => r && r.memory).filter(Boolean);
+            }, limit);
+        } catch (error) {
+            return { success: false, memories: [], error: error.message };
         }
-        const results = Array.isArray(result.body?.results) ? result.body.results : [];
-        return {
-            success: true,
-            memories: results.map((r) => r && r.memory).filter(Boolean),
-        };
+        return { success: true, memories };
     }
 
     /**
@@ -493,6 +581,9 @@ class MemoryClient {
      *   (timeout, network error, unreadable 2xx response).
      */
     async updateMemory(contentHash, { content, tags, memoryType, metadata } = {}, { timeoutMs = 5000 } = {}) {
+        if (!this.writeStore) {
+            return { success: false, skipped: true, rejected: true, error: 'Invalid writeStore; skipping capture' };
+        }
         if (this.activeProtocol !== 'http') {
             return { success: false, rejected: true, error: `update not supported over ${this.activeProtocol || 'no connection'}` };
         }
@@ -503,7 +594,7 @@ class MemoryClient {
         if (metadata !== undefined) payload.metadata = metadata;
         const result = await this._requestJson(
             'PUT',
-            `/api/memories/${encodeURIComponent(contentHash)}`,
+            `/api/memories/${encodeURIComponent(contentHash)}?store=${encodeURIComponent(this.writeStore)}`,
             payload,
             timeoutMs,
         );
@@ -525,12 +616,15 @@ class MemoryClient {
      * @returns {Promise<{success: boolean, error?: string}>}
      */
     async deleteMemory(contentHash, { timeoutMs = 3000 } = {}) {
+        if (!this.writeStore) {
+            return { success: false, skipped: true, error: 'Invalid writeStore; skipping capture' };
+        }
         if (this.activeProtocol !== 'http') {
             return { success: false, error: `delete not supported over ${this.activeProtocol || 'no connection'}` };
         }
         const result = await this._requestJson(
             'DELETE',
-            `/api/memories/${encodeURIComponent(contentHash)}`,
+            `/api/memories/${encodeURIComponent(contentHash)}?store=${encodeURIComponent(this.writeStore)}`,
             undefined,
             timeoutMs,
         );
@@ -547,7 +641,7 @@ class MemoryClient {
      * @private
      */
     _performApiPost(path, payload) {
-        return new Promise((resolve) => {
+        return new Promise((resolve, reject) => {
             const url = new URL(path, this.httpConfig.endpoint);
             const postData = JSON.stringify(payload);
 
@@ -581,8 +675,9 @@ class MemoryClient {
                 res.on('end', () => {
                     if (res.statusCode < 200 || res.statusCode >= 300) {
                         const detail = data.trim().slice(0, 200);
-                        console.warn(`[Memory Client] HTTP ${res.statusCode} from ${path}${detail ? `: ${detail}` : ''}`);
-                        resolve([]);
+                        const error = new Error(`HTTP ${res.statusCode} from ${path}${detail ? `: ${detail}` : ''}`);
+                        error.status = res.statusCode;
+                        reject(error);
                         return;
                     }
                     try {
@@ -619,21 +714,18 @@ class MemoryClient {
                             resolve([]);
                         }
                     } catch (parseError) {
-                        console.warn('[Memory Client] HTTP parse error:', parseError.message);
-                        resolve([]);
+                        reject(new Error(`HTTP parse error: ${parseError.message}`));
                     }
                 });
             });
 
             req.on('error', (error) => {
-                console.warn('[Memory Client] HTTP network error:', error.message);
-                resolve([]);
+                reject(new Error(`HTTP network error: ${error.message}`));
             });
 
             req.on('timeout', () => {
                 req.destroy();
-                console.warn('[Memory Client] HTTP request timeout');
-                resolve([]);
+                reject(new Error('HTTP request timeout'));
             });
 
             req.write(postData);
@@ -652,7 +744,8 @@ class MemoryClient {
     async queryMemoriesHTTP(query, limit = 10, options = {}) {
         const payload = {
             query: query,
-            n_results: limit
+            n_results: limit,
+            store: options.store || this.writeStore || 'default'
         };
 
         // Add quality boost parameters if enabled
@@ -669,10 +762,11 @@ class MemoryClient {
     /**
      * Query memories by time via HTTP REST API
      */
-    async queryMemoriesByTimeHTTP(timeQuery, limit = 10, semanticQuery = null) {
+    async queryMemoriesByTimeHTTP(timeQuery, limit = 10, semanticQuery = null, store = null) {
         const payload = {
             query: timeQuery,
-            n_results: limit
+            n_results: limit,
+            store: store || this.writeStore || 'default'
         };
 
         // Add semantic query if provided for relevance filtering
@@ -693,7 +787,7 @@ class MemoryClient {
     async queryMemoriesByTagsAndTime(tags, timeQuery, limit = 10, semanticQuery = false) {
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
             // For MCP, fall back to time-based query (tag filtering not yet supported)
-            return this.mcpClient.queryMemoriesByTime(timeQuery, limit);
+            return this._mergeStores(store => this.mcpClient.queryMemoriesByTime(timeQuery, limit, store), limit);
         } else if (this.activeProtocol === 'http') {
             try {
                 // HTTP API: Query by tag FIRST to get project-specific memories, then filter by time client-side
@@ -708,8 +802,11 @@ class MemoryClient {
                     tagPayload.query = semanticQuery;
                 }
 
-                const tagResults = await this._performApiPost('/api/search/by-tag', tagPayload);
-                const memories = tagResults.results ? tagResults.results.map(r => r.memory) : tagResults;
+                const memories = await this._mergeStores(async (store) => {
+                    const tagResults = await this._performApiPost('/api/search/by-tag', { ...tagPayload, store });
+                    return Array.isArray(tagResults) ? tagResults
+                        : (tagResults.results ? tagResults.results.map(r => r.memory) : []);
+                });
 
                 // Filter by time window client-side
                 const now = new Date();
@@ -810,7 +907,9 @@ async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
         excludeHashes = [],
         allowSelfSignedCerts = false,
         logPrefix = '[Memory Hook]',
-        timeoutMs
+        timeoutMs,
+        writeStore,
+        readStores
     } = options;
 
     try {
@@ -826,6 +925,8 @@ async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
         protocol: 'http',
         http: { endpoint, apiKey, searchTimeoutMs: timeoutMs },
         allowSelfSignedCerts: allowSelfSignedCerts === true,
+        writeStore,
+        readStores,
     });
     client.activeProtocol = 'http';
 
@@ -845,4 +946,4 @@ async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
     }
 }
 
-module.exports = { MemoryClient, queryHttpMemories, resolveHttpConfig };
+module.exports = { MemoryClient, queryHttpMemories, resolveHttpConfig, normalizeStores };

@@ -59,6 +59,19 @@ Controls how the hooks connect to the MCP Memory Service.
 - **When to enable**: Only for local development against a memory service using a self-signed certificate your system doesn't already trust
 - **Security**: Leaves the connection vulnerable to MITM attacks. Never enable this against a production or remote memory service.
 
+**`writeStore`** (String): Store partition auto-capture and session summaries
+are written to. Default `"default"`. With a store-scoped API key, set this to
+a store the key may write (for example `"claude"`) so captures do not land in
+the shared `default` store. An invalid `writeStore` (including `"all"`,
+which is not a supported store) skips capture with a warning instead of
+falling back to `"default"`, so a typo cannot write private captures into
+the shared store.
+
+**`readStores`** (Array of String): Store partitions searched for context
+injection; results are merged and deduplicated. When omitted it defaults to
+`["default", writeStore]`. Invalid values (including `"all"`) fall back to
+the defaults, with a warning.
+
 **`apiKey`** (String): API key for authenticating with the memory service.
 - **Default**: Empty string `""` - the application will validate and prompt for a valid key on startup
 - **Best practice**: Set via environment variable or secure configuration file

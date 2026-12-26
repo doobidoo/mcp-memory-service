@@ -7,7 +7,7 @@
 
 const assert = require('assert');
 const http = require('http');
-const { MemoryClient } = require('../utilities/memory-client');
+const { MemoryClient, normalizeStores } = require('../utilities/memory-client');
 const { MCPClient } = require('../utilities/mcp-client');
 
 function startMockServer(handler) {
@@ -135,12 +135,140 @@ async function testMcpClientMetadataPrecedence() {
     assert.strictEqual(result.content_hash, 'deadbeef', 'hash regex must match "(hash: ...)" format');
 }
 
+function captureWarn(fn) {
+    const original = console.warn;
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.join(' '));
+    try { return { result: fn(), warnings }; } finally { console.warn = original; }
+}
+
+async function testStoreConfigDefaults() {
+    assert.deepStrictEqual(normalizeStores({}), { writeStore: 'default', readStores: ['default'] });
+    assert.deepStrictEqual(normalizeStores({ writeStore: 'claude' }),
+        { writeStore: 'claude', readStores: ['default', 'claude'] });
+    // An invalid writeStore must not fall back to the shared default store:
+    // capture is disabled (null) and a warning is logged. "all" is rejected
+    // for both fields; invalid readStores fall back with a warning.
+    for (const writeStore of ['', 'all']) {
+        const { result, warnings } = captureWarn(() => normalizeStores({ writeStore }));
+        assert.deepStrictEqual(result, { writeStore: null, readStores: ['default'] });
+        assert.ok(warnings.some((w) => /Invalid writeStore.*skipping capture/.test(w)), warnings.join(' | '));
+    }
+    const { result, warnings } = captureWarn(
+        () => normalizeStores({ writeStore: 'claude', readStores: ['all'] }));
+    assert.deepStrictEqual(result, { writeStore: 'claude', readStores: ['default', 'claude'] });
+    assert.ok(warnings.some((w) => /Invalid readStores/.test(w)), warnings.join(' | '));
+}
+
+async function testInvalidWriteStoreSkipsCapture() {
+    let requests = 0;
+    const { server, endpoint } = await startMockServer((req, res) => {
+        requests += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, content_hash: 'abc123' }));
+    });
+    try {
+        const original = console.warn;
+        console.warn = () => {};
+        let client;
+        try {
+            client = new MemoryClient({
+                protocol: 'http', http: { endpoint, apiKey: 'test-key' }, writeStore: 'all',
+            });
+        } finally { console.warn = original; }
+        client.activeProtocol = 'http';
+        const stored = await client.storeMemory('hello', { tags: [] });
+        assert.strictEqual(stored.success, false);
+        assert.strictEqual(stored.skipped, true);
+        const updated = await client.updateMemory('abc123', { content: 'x' });
+        assert.strictEqual(updated.success, false);
+        const deleted = await client.deleteMemory('abc123');
+        assert.strictEqual(deleted.success, false);
+        assert.strictEqual(requests, 0, 'no write may reach the server, least of all the default store');
+    } finally {
+        await stopServer(server);
+    }
+}
+
+async function testMergeStoresSkipsOnly403() {
+    let defaultStatus = 403;
+    const { server, endpoint } = await startMockServer((req, res) => {
+        let data = '';
+        req.on('data', (chunk) => (data += chunk));
+        req.on('end', () => {
+            const body = JSON.parse(data || '{}');
+            if (body.store === 'default' && defaultStatus) {
+                res.writeHead(defaultStatus, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ detail: 'nope' }));
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ results: [
+                { memory: { content: 'private fact', content_hash: 'h1' }, similarity_score: 0.9 },
+            ] }));
+        });
+    });
+    try {
+        const client = new MemoryClient({
+            protocol: 'http', http: { endpoint, apiKey: 'test-key' }, writeStore: 'claude',
+        });
+        client.activeProtocol = 'http';
+        // A store the key cannot read (403) is skipped, the other still answers.
+        const memories = await client.queryMemories('fact', 5);
+        assert.strictEqual(memories.length, 1);
+        // A server error must surface instead of looking like an empty store.
+        defaultStatus = 500;
+        await assert.rejects(() => client.queryMemories('fact', 5), /HTTP 500/);
+    } finally {
+        await stopServer(server);
+    }
+}
+
+async function testHttpStoreAndSearchUseConfiguredStores() {
+    const bodies = [];
+    const { server, endpoint } = await startMockServer((req, res) => {
+        let data = '';
+        req.on('data', (chunk) => (data += chunk));
+        req.on('end', () => {
+            bodies.push({ url: req.url, body: JSON.parse(data || '{}') });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            if (req.url === '/api/search') {
+                res.end(JSON.stringify({ results: [
+                    { memory: { content: 'shared fact', content_hash: 'h1' }, similarity_score: 0.9 },
+                ] }));
+            } else {
+                res.end(JSON.stringify({ success: true, content_hash: 'abc123' }));
+            }
+        });
+    });
+    try {
+        const client = new MemoryClient({
+            protocol: 'http', http: { endpoint, apiKey: 'test-key' }, writeStore: 'claude',
+        });
+        client.activeProtocol = 'http';
+        await client.storeMemory('hello', { tags: [] });
+        const memories = await client.queryMemories('fact', 5);
+        const writes = bodies.filter((b) => b.url === '/api/memories');
+        assert.strictEqual(writes[0].body.store, 'claude');
+        const searches = bodies.filter((b) => b.url === '/api/search');
+        assert.deepStrictEqual(searches.map((b) => b.body.store), ['default', 'claude']);
+        // Same hit from both stores is deduplicated.
+        assert.strictEqual(memories.length, 1);
+    } finally {
+        await stopServer(server);
+    }
+}
+
 async function run() {
     const results = [];
     results.push(await runTest('testHttpStoreSuccess', testHttpStoreSuccess));
     results.push(await runTest('testMcpStoreSuccess', testMcpStoreSuccess));
     results.push(await runTest('testStoreNoActiveProtocol', testStoreNoActiveProtocol));
     results.push(await runTest('testMcpClientMetadataPrecedence', testMcpClientMetadataPrecedence));
+    results.push(await runTest('testStoreConfigDefaults', testStoreConfigDefaults));
+    results.push(await runTest('testHttpStoreAndSearchUseConfiguredStores', testHttpStoreAndSearchUseConfiguredStores));
+    results.push(await runTest('testInvalidWriteStoreSkipsCapture', testInvalidWriteStoreSkipsCapture));
+    results.push(await runTest('testMergeStoresSkipsOnly403', testMergeStoresSkipsOnly403));
 
     const passed = results.filter(Boolean).length;
     const total = results.length;
