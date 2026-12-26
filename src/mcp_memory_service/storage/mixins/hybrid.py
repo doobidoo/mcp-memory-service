@@ -15,6 +15,8 @@ from ..base import StorageError
 logger = logging.getLogger(__name__)
 
 _MIN_HYBRID_CANDIDATE_POOL = 30
+# Leave room for up to 100 tags and visibility filters on 999-variable builds.
+_BM25_BACKFILL_BATCH_SIZE = 800
 
 
 def _bm25_match_query(query: str) -> str:
@@ -49,11 +51,13 @@ class HybridMixin:
         as_of: Optional[float] = None,
         tags: Optional[List[str]] = None,
         store: Optional[str] = None,
+        content_hashes: Optional[List[str]] = None,
     ) -> List[Tuple[str, float]]:
         """Perform BM25 keyword search using FTS5.
 
         ``tags`` keeps rows holding any of them, as ``retrieve()`` does. Without
         tags, search-hidden types are left out (#2117).
+        ``content_hashes`` restricts scoring to a batch of vector candidates.
         """
         try:
             if not self.conn:
@@ -99,15 +103,31 @@ class HybridMixin:
             store_filter = " AND m.store = ?" if effective_store is not None else ""
             store_params = (effective_store,) if effective_store is not None else ()
 
+            candidate_filter = ""
+            params = [fts_query, *scope_params, *store_params]
+            if content_hashes is not None:
+                if not content_hashes:
+                    return []
+                placeholders = ",".join("?" for _ in content_hashes)
+                # Unary + keeps SQLite from restarting FTS5 MATCH for each
+                # rowid. Scan the matches once and test batch membership.
+                candidate_filter = (
+                    " AND +f.rowid IN (SELECT id FROM memories "
+                    f"WHERE content_hash IN ({placeholders}))"
+                )
+                params.extend(content_hashes)
+            params.append(n_results)
+
             def search_fts():
                 cursor = self.conn.execute(f'''
                     SELECT m.content_hash, bm25(memory_content_fts) as rank
                     FROM memory_content_fts f
                     JOIN memories m ON f.rowid = m.id
                     WHERE memory_content_fts MATCH ? AND m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{scope_filter}{store_filter}
+                    {candidate_filter}
                     ORDER BY rank
                     LIMIT ?
-                ''', (fts_query, *scope_params, *store_params, n_results))
+                ''', params)
                 return cursor.fetchall()
 
             results = await self._execute_with_retry(search_fts)
@@ -264,6 +284,33 @@ class HybridMixin:
             logger.warning("Hybrid store filter failed, returning no results (fail-closed): %s", _sanitize_log_value(e))
             return []
         return [r for r in results if r.memory.content_hash in in_store]
+
+    async def _hybrid_keyword_scores(
+        self,
+        query: str,
+        bm25_results: List[Tuple[str, float]],
+        vector_results: List[MemoryQueryResult],
+        pool_k: int,
+        bm25_options: dict,
+    ) -> dict[str, float]:
+        """Include vector hits whose keyword matches fell below the cutoff (#2427)."""
+        scores = {h: self._normalize_bm25_score(rank) for h, rank in bm25_results}
+        if len(bm25_results) < pool_k:
+            return scores  # Every keyword match is already in the pool.
+
+        missing = [
+            r.memory.content_hash for r in vector_results
+            if r.memory.content_hash not in scores
+        ]
+        size = _BM25_BACKFILL_BATCH_SIZE
+        for start in range(0, len(missing), size):
+            batch = missing[start:start + size]
+            matches = await self._search_bm25(
+                query, len(batch), content_hashes=batch, **bm25_options
+            )
+            for content_hash, rank in matches:
+                scores[content_hash] = self._normalize_bm25_score(rank)
+        return scores
 
     async def _backfill_semantic_scores(
         self,
@@ -475,9 +522,9 @@ class HybridMixin:
                     len(bm25_results) + len(vector_results), as_of=as_of,
                 )
             else:
-                bm25_scores = {
-                    h: self._normalize_bm25_score(rank) for h, rank in bm25_results
-                }
+                bm25_scores = await self._hybrid_keyword_scores(
+                    query, bm25_results, vector_results, pool_k, options
+                )
                 candidates = {r.memory.content_hash: r for r in vector_results}
                 bm25_only = [h for h in bm25_scores if h not in candidates]
                 candidates.update(
