@@ -8,6 +8,8 @@
     "searchTags": [],
     "includeProjectTag": false,
     "allowSelfSignedCerts": false,
+    "writeStore": "default",
+    "readStores": ["default"],
     "projectQueries": [
       "{project} architecture decisions",
       "{project} recent work",
