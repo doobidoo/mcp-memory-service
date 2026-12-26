@@ -30,6 +30,7 @@ def _load(name):
 
 
 data = _load("fourway_head_data")
+harness = _load("export_band_pairs")
 
 
 class TestGeneratorInvariants:
@@ -127,6 +128,110 @@ def test_score_accepts_fourway_labels(tmp_path):
                                 "neutral": 1, "entailment": 0}
 
 
+class TestScoreMaxLen:
+    """--max-len reads a head at another length than the one saved with it."""
+
+    HEAD = {"id2label": {"0": "changes", "1": "ends", "2": "repeats",
+                         "3": "unrelated"}, "fourway_max_len": 256}
+
+    def _head(self, tmp_path):
+        head = tmp_path / "head"
+        head.mkdir(exist_ok=True)
+        for name in ("model.onnx", "tokenizer.json"):
+            (head / name).write_text("", encoding="utf-8")
+        (head / "config.json").write_text(json.dumps(self.HEAD), encoding="utf-8")
+        return str(head)
+
+    def _score(self, tmp_path, *extra):
+        pairs = tmp_path / "pairs.jsonl"
+        pairs.write_text(json.dumps({"older": "a", "newer": "b",
+                                     "label": "updates"}) + "\n", encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(HARNESS), "score", "--pairs", str(pairs),
+             "--backend", "heuristic", *extra],
+            capture_output=True, text=True, cwd=str(HARNESS.parents[2]),
+        )
+
+    def test_the_head_is_read_at_the_length_asked_for(self, tmp_path, monkeypatch):
+        np = pytest.importorskip("numpy")
+        from types import SimpleNamespace
+        read_at = []
+
+        class Tokenizer:
+            @classmethod
+            def from_file(cls, path):
+                return cls()
+
+            def enable_truncation(self, max_length):
+                read_at.append(max_length)
+
+            def enable_padding(self):
+                pass
+
+            def encode_batch(self, pairs):
+                return [SimpleNamespace(ids=[1, 2], attention_mask=[1, 1],
+                                        type_ids=[0, 0]) for _ in pairs]
+
+        class Session:
+            def get_inputs(self):
+                return [SimpleNamespace(name="input_ids")]
+
+            def run(self, _, feed):
+                return [np.zeros((len(feed["input_ids"]), 4))]
+
+        # the head's tokenizer and runtime, reduced to what _head_probs asks
+        fake_runtime = SimpleNamespace(InferenceSession=lambda *a, **k: Session())
+        fake_tokenizers = SimpleNamespace(Tokenizer=Tokenizer)
+        monkeypatch.setitem(sys.modules, "onnxruntime", fake_runtime)
+        monkeypatch.setitem(sys.modules, "tokenizers", fake_tokenizers)
+        head = self._head(tmp_path)
+        rows = [{"older": "a", "newer": "b"}]
+        harness._head_probs(head, rows, "--fourway-head")
+        harness._head_probs(head, rows, "--fourway-head", 512)
+        # the limit saved with the head, then the one asked for
+        assert read_at == [256, 512]
+
+    def test_score_hands_the_length_to_the_head_and_says_so(
+            self, tmp_path, monkeypatch, capsys):
+        asked = []
+
+        def stub(head_dir, rows, flag, max_len=None):
+            asked.append(max_len)
+            labels = {0: "changes", 1: "ends", 2: "repeats", 3: "unrelated"}
+            return [[0.95, 0.0, 0.0, 0.05] for _ in rows], labels, 1.5
+
+        monkeypatch.setattr(harness, "_head_probs", stub)
+        pairs = tmp_path / "pairs.jsonl"
+        pairs.write_text(json.dumps({"older": "a", "newer": "b",
+                                     "label": "updates"}) + "\n", encoding="utf-8")
+
+        def score(*extra):
+            monkeypatch.setattr(sys, "argv", [
+                str(HARNESS), "score", "--pairs", str(pairs),
+                "--backend", "heuristic", "--fourway-head", self._head(tmp_path),
+                *extra])
+            harness.main()
+            return json.loads(capsys.readouterr().out)["fourway"]
+
+        # a run that did not use the head's own limit says which it used
+        assert score("--max-len", "512")["max_len"] == 512
+        assert asked[-1] == 512
+        assert "max_len" not in score()
+        assert asked[-1] is None
+
+    def test_the_length_needs_a_head(self, tmp_path):
+        # the 3-way run reads 512 and carries no saved limit to replace
+        proc = self._score(tmp_path, "--max-len", "256")
+        assert proc.returncode != 0
+        assert "--max-len goes with --fourway-head" in proc.stderr
+
+    def test_a_length_under_one_is_refused(self, tmp_path):
+        proc = self._score(tmp_path, "--fourway-head", str(tmp_path / "head"),
+                           "--max-len", "0")
+        assert proc.returncode != 0
+        assert "--max-len must be 1 or more" in proc.stderr
+
+
 def test_train_script_help_works_without_torch():
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / "train_fourway_head.py"), "--help"],
@@ -155,10 +260,11 @@ class TestAdaptPairs:
             {"older": "f1", "newer": "f2"},  # unlabeled, its own bucket
         ]
         f.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-        pairs, skips = mod.read_adapt_pairs(str(f))
+        pairs, skips, partial = mod.read_adapt_pairs(str(f))
         assert [p[0] for p in pairs] == [
             "changes", "unrelated", "repeats", "changes"]
         assert skips == {"contradiction": 1, "unlabeled": 1}
+        assert partial == 0
 
     def test_typo_labels_are_rejected_with_the_row(self, tmp_path):
         mod = self._train_mod()
@@ -171,6 +277,48 @@ class TestAdaptPairs:
         with pytest.raises(SystemExit) as e:
             mod.read_adapt_pairs(str(f))
         assert "line 2" in str(e.value) and "unknown label" in str(e.value)
+
+    def test_a_partial_correction_trains_as_neutral(self, tmp_path):
+        """The partial corrections a store sat out of training because they
+        carry the contradiction label: the older note is still right in
+        part, so for the head the pair is a non-update."""
+        mod = self._train_mod()
+        f = tmp_path / "p.jsonl"
+        rows = [
+            {"older": "a1", "newer": "a2", "label": "contradiction",
+             "note": "declared partial"},
+            {"older": "b1", "newer": "b2", "label": "contradiction"},
+            {"older": "c1", "newer": "c2", "label": "neutral", "note": "partial"},
+            {"older": "d1", "newer": "d2", "label": "unrelated", "note": "partial"},
+        ]
+        f.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        pairs, skips, partial = mod.read_adapt_pairs(str(f))
+        assert [p[0] for p in pairs] == ["unrelated", "unrelated", "unrelated"]
+        assert skips == {"contradiction": 1, "unlabeled": 0}
+        # the contradiction that became neutral, not the rows that were neutral
+        assert partial == 1
+
+    def test_partial_on_an_update_is_refused_with_the_row(self, tmp_path):
+        mod = self._train_mod()
+        f = tmp_path / "p.jsonl"
+        f.write_text(json.dumps({"older": "a", "newer": "b", "label": "updates",
+                                 "note": "partial"}) + "\n", encoding="utf-8")
+        with pytest.raises(SystemExit) as e:
+            mod.read_adapt_pairs(str(f))
+        assert "line 1" in str(e.value) and "partial goes with" in str(e.value)
+
+    def test_a_word_that_is_not_a_mark_stops_the_run_with_the_row(self, tmp_path):
+        # read as no mark, the row would sit out of training as a plain
+        # contradiction, and nothing would say so
+        mod = self._train_mod()
+        f = tmp_path / "p.jsonl"
+        rows = [{"older": "a", "newer": "b", "label": "updates"},
+                {"older": "a", "newer": "c", "label": "contradiction",
+                 "note": "partail"}]
+        f.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        with pytest.raises(SystemExit) as e:
+            mod.read_adapt_pairs(str(f))
+        assert "line 2" in str(e.value) and "unknown note value" in str(e.value)
 
     def test_balance_weights_inverse_frequency_mean_one(self):
         mod = self._train_mod()
