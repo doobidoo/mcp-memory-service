@@ -89,7 +89,7 @@ except ImportError:
     SENTENCE_TRANSFORMERS_AVAILABLE = False
     SentenceTransformer = None  # type: ignore
 
-from .base import MemoryStorage, UntaggedCountChanged
+from .base import MemoryStorage, UntaggedCountChanged, _matches_tag_filter
 from .semantic_dedup import (
     NEAR_IDENTICAL_DEFAULT,
     SUPERSEDE_REASON,
@@ -2931,12 +2931,9 @@ class MilvusMemoryStorage(MemoryStorage):
         if refused:
             return 0, f"Store-scoped delete is not supported by this collection", []
 
-        tag_filter, matched = self._tag_like_clauses(tags, joiner="or")
-        if not matched:
-            return 0, f"No memories found matching any of the {len(tags)} tags", []
-
+        # ``like`` is case-sensitive, so _collect_hashes compares the tags (#2399).
         hashes = await self._collect_hashes(
-            self._combine_filter(tag_filter, self._store_filter(confine_to)),
+            self._combine_filter('tags != ""', self._store_filter(confine_to)),
             any_of_tags=tags,
         )
         if not hashes:
@@ -3096,14 +3093,13 @@ class MilvusMemoryStorage(MemoryStorage):
         a ``like`` pattern, and Milvus has not handled escaped wildcards the
         same way in every server version (milvus-io/milvus#43864). On a read an
         over-match shows one extra row; on a delete it removes one, so the
-        delete paths do not rely on the server alone (#1684).
+        delete paths do not rely on the server alone (#1684). The re-check
+        ignores letter case, as ``delete_memories()`` does (#2399).
         """
         output_fields = ["id"]
         if require_live:
             output_fields.append("metadata")
-        wanted = None
         if any_of_tags is not None:
-            wanted = {t.strip() for t in any_of_tags if isinstance(t, str) and t.strip()}
             output_fields.append("tags")
         rows = await self._drain_rows(filter_expr, output_fields)
         return [
@@ -3111,7 +3107,10 @@ class MilvusMemoryStorage(MemoryStorage):
             for row in rows
             if row.get("id")
             and (not require_live or self._row_is_live(row))
-            and (wanted is None or not wanted.isdisjoint(_string_to_tags(row.get("tags"))))
+            and (
+                any_of_tags is None
+                or _matches_tag_filter(_string_to_tags(row.get("tags")), any_of_tags, "any")
+            )
         ]
 
     # -- Reads ---------------------------------------------------------------

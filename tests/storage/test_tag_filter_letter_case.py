@@ -99,10 +99,3 @@ async def test_memory_search_tool_finds_the_tag_as_typed(server):
     response = await handle_memory_search(server, {"tags": ["ProjectAtlas"]})
     assert CONTENT in response[0].text
     assert OTHER not in response[0].text
-
-
-@pytest.mark.asyncio
-async def test_delete_with_combined_filters_stays_case_sensitive(storage):
-    result = await storage.delete_memories(tags=["projectatlas"], after="2020-01-01")
-    assert result["deleted_count"] == 0, result
-    assert len(await storage.get_all_memories()) == 2

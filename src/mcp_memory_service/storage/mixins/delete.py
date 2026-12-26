@@ -1,5 +1,6 @@
 """DeleteMixin: delete, soft-delete, purge, cleanup operations."""
 
+import json
 import sqlite3
 import logging
 import math
@@ -7,7 +8,7 @@ import time
 from datetime import datetime, date
 from typing import List, Tuple, Optional
 
-from ..base import UntaggedCountChanged
+from ..base import UntaggedCountChanged, _matches_tag_filter
 from ..source_retraction import retract_sources_for_deleted_hashes
 
 
@@ -460,7 +461,12 @@ class DeleteMixin:
             return 0, error_msg
 
     async def delete_by_tags(self, tags: List[str], store: Optional[str] = None) -> Tuple[int, str, List[str]]:
-        """Soft-delete memories matching ANY of the given tags. Scoped to store partition when given (#1465)."""
+        """Soft-delete memories matching ANY of the given tags, ignoring letter case.
+
+        Scoped to store partition when given (#1465). The tags are compared in
+        Python: ``LIKE`` ignores case for ASCII letters only, so it would skip
+        memories that the dry run of ``delete_memories()`` lists (#2399).
+        """
         try:
             if not self.conn:
                 return 0, "Database not initialized", []
@@ -468,22 +474,26 @@ class DeleteMixin:
             if not tags:
                 return 0, "No tags provided", []
 
-            stripped_tags = [tag.strip() for tag in tags]
-            conditions = " OR ".join(["(',' || tags || ',') LIKE ? ESCAPE '\\'" for _ in stripped_tags])
-            params = [f"%,{_escape_like(tag)},%" for tag in stripped_tags]
-
             store_clause = ""
             store_param = []
             if store is not None:
                 store_clause = " AND store = ?"
                 store_param = [store]
 
-            select_query = f'SELECT id, content_hash FROM memories WHERE ({conditions}){store_clause} AND deleted_at IS NULL'
-            update_query = f'UPDATE memories SET deleted_at = ? WHERE ({conditions}){store_clause} AND deleted_at IS NULL'
+            select_query = f"SELECT id, content_hash, tags FROM memories WHERE tags != ''{store_clause} AND deleted_at IS NULL"
+            update_query = (
+                'UPDATE memories SET deleted_at = ? '
+                'WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL'
+            )
 
             def _delete_by_tags():
-                cursor = self.conn.execute(select_query, params + store_param)
-                rows = cursor.fetchall()
+                cursor = self.conn.execute(select_query, store_param)
+                rows = [
+                    row for row in cursor.fetchall()
+                    if _matches_tag_filter(
+                        [tag.strip() for tag in row[2].split(",") if tag.strip()], tags, "any"
+                    )
+                ]
                 memory_ids = [row[0] for row in rows]
                 hashes = [row[1] for row in rows]
 
@@ -509,7 +519,7 @@ class DeleteMixin:
                     )
 
                 deleted_at = time.time()
-                cursor = self.conn.execute(update_query, [deleted_at] + params + store_param)
+                cursor = self.conn.execute(update_query, (deleted_at, json.dumps(memory_ids)))
                 if cursor.rowcount > 0:
                     retract_sources_for_deleted_hashes(self.conn, hashes, sync=self)
 
