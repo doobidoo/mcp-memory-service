@@ -29,6 +29,7 @@ from jwt.exceptions import PyJWTError as JWTError, ExpiredSignatureError, Invali
 from ...config import (
     OAUTH_ISSUER,
     API_KEY,
+    API_KEYS,
     ALLOW_ANONYMOUS_ACCESS,
     ANONYMOUS_ACCESS_SCOPE,
     OAUTH_ENABLED,
@@ -389,8 +390,8 @@ def authenticate_api_key(api_key: str) -> AuthenticationResult:
             error="invalid_api_key"
         )
 
-    # Check if API key is configured
-    if not API_KEY:
+    # Check if any API key is configured
+    if not API_KEY and not API_KEYS:
         logger.debug("API key authentication failed: no API key configured")
         return AuthenticationResult(
             authenticated=False,
@@ -398,13 +399,21 @@ def authenticate_api_key(api_key: str) -> AuthenticationResult:
             error="api_key_not_configured"
         )
 
-    # Validate API key using constant-time comparison to prevent timing attacks
-    if secrets.compare_digest(api_key.encode(), API_KEY.encode()):
+    # Validate API key using constant-time comparison to prevent timing
+    # attacks. Every configured key is compared, with no early exit on a
+    # match, so timing does not reveal which entry matched.
+    matched = None
+    if API_KEY and secrets.compare_digest(api_key.encode(), API_KEY.encode()):
+        matched = ("api_key_client", "read write admin")
+    for name, key, scope in API_KEYS:
+        if secrets.compare_digest(api_key.encode(), key.encode()):
+            matched = (name, scope)
+    if matched is not None:
         logger.debug("API key authentication successful")
         return AuthenticationResult(
             authenticated=True,
-            client_id="api_key_client",
-            scope="read write admin",  # API key gets full access
+            client_id=matched[0],
+            scope=matched[1],
             auth_method="api_key"
         )
 
@@ -443,7 +452,7 @@ async def get_current_user(
             logger.debug("OAuth Bearer token validation failed for enabled OAuth system")
 
         # Try API key authentication as fallback (works regardless of OAuth state)
-        if API_KEY:
+        if API_KEY or API_KEYS:
             # Some clients might send API key as Bearer token
             api_key_result = authenticate_api_key(credentials.credentials)
             if api_key_result.authenticated:
@@ -469,7 +478,7 @@ async def get_current_user(
 
     # Check for API key authentication without Bearer token
     # Try X-API-Key header first (recommended for security)
-    if API_KEY:
+    if API_KEY or API_KEYS:
         api_key_header = request.headers.get("X-API-Key")
         if api_key_header:
             api_key_result = authenticate_api_key(api_key_header)
@@ -552,7 +561,7 @@ async def get_current_user(
         )
 
     # No credentials provided and anonymous access not allowed
-    if API_KEY or OAUTH_ENABLED:
+    if API_KEY or API_KEYS or OAUTH_ENABLED:
         logger.debug("No valid authentication provided")
         if OAUTH_ENABLED and API_KEY:
             error_msg = "Authorization required. Provide valid OAuth Bearer token or API key (via X-API-Key header or api_key query parameter)."

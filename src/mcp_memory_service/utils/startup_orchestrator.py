@@ -68,21 +68,24 @@ def _assert_bind_is_authenticated(host: str, port: int) -> None:
     is not a control. Refusing to start is.
     """
     # A key printed in the docs must not count as "authentication configured".
-    from ..config.transport import reject_placeholder_api_key  # inline import: mirrors _auth_configured
+    from ..config.transport import reject_invalid_api_keys, reject_placeholder_api_key  # inline import: mirrors _auth_configured
     reject_placeholder_api_key()
+    # Same reasoning: MCP_API_KEYS set but nothing parsed must not fall
+    # through to the loopback shortcut and serve /sse unauthenticated.
+    reject_invalid_api_keys()
     if _is_loopback_host(host) or _auth_configured():
         return
     raise RuntimeError(
         f"Refusing to start an MCP transport on {host}:{port} with no authentication "
-        "configured. Its endpoints expose the full MCP tool surface. Set MCP_API_KEY, "
-        "or enable OAuth with MCP_OAUTH_ENABLED=true, or bind to 127.0.0.1."
+        "configured. Its endpoints expose the full MCP tool surface. Set MCP_API_KEY "
+        "or MCP_API_KEYS, or enable OAuth with MCP_OAUTH_ENABLED=true, or bind to 127.0.0.1."
     )
 
 
 def _auth_configured() -> bool:
     """True when the HTTP transports check a credential on every MCP request."""
-    from ..config import OAUTH_ENABLED, API_KEY
-    return bool(OAUTH_ENABLED or API_KEY)
+    from ..config import OAUTH_ENABLED, API_KEY, API_KEYS
+    return bool(OAUTH_ENABLED or API_KEY or API_KEYS)
 
 
 def _configured_cors_origins() -> list:
@@ -281,7 +284,7 @@ async def _credentials_authenticate(scope) -> bool:
     so `MemoryServer` can refuse write tools to a read-only token on this
     message (GHSA-9x7v-2vjj-xghg). Authenticating alone did not do that.
     """
-    from ..config import OAUTH_ENABLED, API_KEY
+    from ..config import OAUTH_ENABLED, API_KEY, API_KEYS
     from ..web.oauth.middleware import (
         authenticate_bearer_token,
         authenticate_api_key,
@@ -297,9 +300,9 @@ async def _credentials_authenticate(scope) -> bool:
     result = None
     if is_bearer and OAUTH_ENABLED:
         result = await authenticate_bearer_token(token)
-    if not (result and result.authenticated) and api_key_header and API_KEY:
+    if not (result and result.authenticated) and api_key_header and (API_KEY or API_KEYS):
         result = authenticate_api_key(api_key_header)
-    if not (result and result.authenticated) and is_bearer and API_KEY:
+    if not (result and result.authenticated) and is_bearer and (API_KEY or API_KEYS):
         result = authenticate_api_key(token)
     if not (result and result.authenticated):
         return False

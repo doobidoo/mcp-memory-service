@@ -82,10 +82,18 @@ The delta-sync client can be pointed at a private CA on its own, see
 ### One key, full access
 
 `MCP_API_KEY` is a **single key**, and a request that presents it gets the scope
-`read write admin` (`web/oauth/middleware.py`, `authenticate_api_key`). There is no read-only
-API key: every client that can sync can also delete on the hub, and can call the admin
-endpoints. Treat the hub key like a database password — one shared secret for a set of
-machines you trust equally, rotated by changing it on the hub and on every client.
+`read write admin` (`web/oauth/middleware.py`, `authenticate_api_key`). Treat the hub key
+like a database password — one shared secret for a set of machines you trust equally,
+rotated by changing it on the hub and on every client. It is also the only key the OAuth
+consent page accepts.
+
+For clients that should not have full access, `MCP_API_KEYS` adds scoped keys:
+`name:key:scope1,scope2;name2:key2:scope...`, where a scope is `read`, `write` or
+`admin`, optionally store-qualified (`read:shared`). A scoped key gets exactly its listed
+scopes and its bound name as client id, nothing implicit. A key must not contain `:` or
+`;` — both are separators in this format. A malformed entry is skipped with a warning;
+if `MCP_API_KEYS` is set but no entry parses, the server refuses to start rather than
+run unauthenticated.
 
 Do **not** set `MCP_ALLOW_ANONYMOUS_ACCESS=true` on a hub that is reachable from outside your
 network: anonymous callers get `read write`.

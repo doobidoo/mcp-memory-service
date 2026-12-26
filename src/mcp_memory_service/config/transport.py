@@ -58,6 +58,79 @@ PLACEHOLDER_API_KEYS = frozenset({
 })
 
 
+import re as _re
+
+_SCOPE_TOKEN = _re.compile(r"^(read|write|admin)(:[A-Za-z0-9][A-Za-z0-9._-]*)?$")
+_KEY_NAME = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def parse_api_keys(raw: str) -> tuple:
+    """Parse MCP_API_KEYS into (name, key, scope) entries.
+
+    Format: ``name:key:scope1,scope2;name2:key2:scope...`` where a scope is
+    ``read``, ``write`` or ``admin``, optionally store-qualified
+    (``read:shared``). A key must not contain ``:`` or ``;`` — both are
+    separators here, so such a key makes its entry malformed. Malformed
+    entries are skipped with a warning that never includes the key
+    material; a skipped entry grants nothing. Duplicate names or keys keep
+    the first entry only.
+    """
+    entries = []
+    seen_names = set()
+    seen_keys = set()
+    for chunk in (raw or "").split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        parts = chunk.split(":", 2)
+        if len(parts) != 3:
+            logger.warning("MCP_API_KEYS: skipping malformed entry (expected name:key:scopes)")
+            continue
+        name, key, scope_raw = (part.strip() for part in parts)
+        scopes = [token.strip() for token in scope_raw.split(",") if token.strip()]
+        if not _KEY_NAME.match(name) or not key or not scopes:
+            logger.warning("MCP_API_KEYS: skipping entry with empty name, key or scopes")
+            continue
+        if key.lower() in PLACEHOLDER_API_KEYS:
+            logger.warning("MCP_API_KEYS: skipping entry %r with a placeholder key", name)
+            continue
+        if not all(_SCOPE_TOKEN.match(token) for token in scopes):
+            logger.warning("MCP_API_KEYS: skipping entry %r with an invalid scope", name)
+            continue
+        if name in seen_names or key in seen_keys:
+            logger.warning("MCP_API_KEYS: skipping duplicate entry %r", name)
+            continue
+        seen_names.add(name)
+        seen_keys.add(key)
+        entries.append((name, key, " ".join(scopes)))
+    return tuple(entries)
+
+
+# Additional scoped API keys (issue #2390). Each entry binds a name and a
+# scope set to one key; unlike MCP_API_KEY they get no implicit admin.
+# The raw value is kept (private: it contains key material) so startup can
+# tell "not set" apart from "set, but nothing in it parsed".
+_API_KEYS_RAW = os.getenv('MCP_API_KEYS', '')
+API_KEYS = parse_api_keys(_API_KEYS_RAW)
+
+
+def reject_invalid_api_keys() -> None:
+    """Abort startup when MCP_API_KEYS is set but no entry in it is valid.
+
+    Skipping one malformed entry is fine. Skipping all of them is not:
+    with no master key and no OAuth the transports would then run with no
+    authentication at all, loopback included, while the operator believes
+    scoped keys are in force. Refuse to start instead.
+    """
+    if _API_KEYS_RAW.strip() and not API_KEYS:
+        raise RuntimeError(
+            "MCP_API_KEYS is set, but none of its entries parsed, so no scoped "
+            "key would be in force. Entries look like name:key:scope1,scope2 "
+            "separated by ';', and a key must not contain ':' or ';'. Fix "
+            "MCP_API_KEYS, or unset it."
+        )
+
+
 def reject_placeholder_api_key() -> None:
     """Abort HTTP startup when MCP_API_KEY is a documented example value."""
     if API_KEY and API_KEY.strip().lower() in PLACEHOLDER_API_KEYS:
