@@ -172,13 +172,10 @@ class TestOAuthStorageBackends:
     @pytest.mark.asyncio
     async def test_authorization_code_expiration(self, storage):
         """Test that expired authorization codes return None."""
-        # Store code with 1 second expiration
+        # Store an already expired code
         await storage.store_authorization_code(
-            code="expired_code", client_id="client_1", expires_in=1
+            code="expired_code", client_id="client_1", expires_in=-1
         )
-
-        # Wait for expiration
-        await asyncio.sleep(1.1)
 
         # Try to retrieve expired code
         code_data = await storage.get_authorization_code("expired_code")
@@ -228,13 +225,10 @@ class TestOAuthStorageBackends:
     @pytest.mark.asyncio
     async def test_access_token_expiration(self, storage):
         """Test that expired access tokens return None."""
-        # Store token with 1 second expiration
+        # Store an already expired token
         await storage.store_access_token(
-            token="expired_token", client_id="client_1", expires_in=1
+            token="expired_token", client_id="client_1", expires_in=-1
         )
-
-        # Wait for expiration
-        await asyncio.sleep(1.1)
 
         # Try to retrieve expired token
         token_data = await storage.get_access_token("expired_token")
@@ -280,17 +274,14 @@ class TestOAuthStorageBackends:
 
         # Store expired code and token
         await storage.store_authorization_code(
-            code="expired_code", client_id="client_1", expires_in=1
+            code="expired_code", client_id="client_1", expires_in=-1
         )
         await storage.store_access_token(
-            token="expired_token", client_id="client_1", expires_in=1
+            token="expired_token", client_id="client_1", expires_in=-1
         )
         await storage.store_refresh_token(
-            token="expired_refresh", client_id="client_1", expires_in=1
+            token="expired_refresh", client_id="client_1", expires_in=-1
         )
-
-        # Wait for expiration
-        await asyncio.sleep(1.1)
 
         # Run cleanup
         result = await storage.cleanup_expired()
@@ -422,9 +413,8 @@ class TestOAuthStorageBackends:
     async def test_refresh_token_expiration(self, storage):
         """Expired refresh tokens must not be returned."""
         await storage.store_refresh_token(
-            token="rt_expired", client_id="client_1", expires_in=1
+            token="rt_expired", client_id="client_1", expires_in=-1
         )
-        await asyncio.sleep(1.1)
         assert await storage.get_refresh_token("rt_expired") is None
 
     @pytest.mark.asyncio
