@@ -86,10 +86,14 @@ def _agent_may_read(agent_id: Optional[str], memory: "Memory") -> bool:
     return memory.agent_id == agent_id or f"agent:{agent_id}" in (memory.tags or [])
 
 
-async def _is_superseded(scope: _Scope, content_hash: str) -> bool:
+async def _is_superseded(scope: _Scope, memory: "Memory") -> bool:
     """Superseded at the moment the search looks at (now, or as_of)."""
+    content_hash = memory.content_hash
     mapping = await scope.storage._get_supersession_map([content_hash], store=scope.store)
-    superseded_by, superseded_at = mapping.get(content_hash, (None, None))
+    # Milvus stores the pointer in metadata without a replacement timestamp.
+    superseded_by, superseded_at = mapping.get(
+        content_hash, ((memory.metadata or {}).get("superseded_by"), None)
+    )
     if not superseded_by:
         return False
     return scope.as_of is None or superseded_at is None or superseded_at <= scope.as_of
@@ -102,7 +106,7 @@ async def _load_visible(scope: _Scope, content_hash: str) -> Optional[dict]:
     created_at = memory.created_at
     if scope.as_of is not None and created_at is not None and created_at > scope.as_of:
         return None
-    superseded = await _is_superseded(scope, content_hash)
+    superseded = await _is_superseded(scope, memory)
     if superseded and not scope.include_superseded:
         return None
     return {"content": memory.content, "superseded": superseded}

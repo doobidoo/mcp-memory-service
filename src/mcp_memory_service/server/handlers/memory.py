@@ -30,6 +30,7 @@ import socket as _socket
 import time
 import traceback
 import uuid
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Callable, List, Optional
 
@@ -47,6 +48,7 @@ from ...models.origin import (
     without_origin,
 )
 from .search_expand import attach_related, format_related
+from .store_reference import StoreReference, attach_corrections
 
 logger = logging.getLogger(__name__)
 
@@ -488,27 +490,36 @@ async def handle_store_memory(server, arguments: dict) -> List[types.TextContent
         store = arguments.get("store", "default")
 
         # Call shared MemoryService business logic
-        result = await server.memory_service.store_memory(
-            content=content,
-            tags=metadata.get("tags", ""),
-            memory_type=memory_type,
-            metadata=metadata,
-            # RFC mcp-hostname-stamping: resolve server host when the client did
-            # not supply one and the flag is on (best-effort; see _resolve_hostname).
-            client_hostname=_resolve_hostname(arguments.get("client_hostname")),
-            conversation_id=conversation_id,
-            agent_id=arguments.get("agent_id"),
-            store=store,
-            restore_deleted=_restore_deleted_flag(arguments),
-            origin=DIRECT,
-        )
+        reference = None
+        if "reference" in arguments:
+            reference = StoreReference(
+                server.memory_service.storage, store, arguments["reference"]
+            )
+            await reference.resolve()
+        with reference.exclude_conflict() if reference else nullcontext():
+            result = await server.memory_service.store_memory(
+                content=content,
+                tags=metadata.get("tags", ""),
+                memory_type=memory_type,
+                metadata=metadata,
+                # RFC mcp-hostname-stamping: resolve server host when the client did
+                # not supply one and the flag is on (best-effort; see _resolve_hostname).
+                client_hostname=_resolve_hostname(arguments.get("client_hostname")),
+                conversation_id=conversation_id,
+                agent_id=arguments.get("agent_id"),
+                store=store,
+                restore_deleted=_restore_deleted_flag(arguments),
+                origin=DIRECT,
+                **({"skip_semantic_dedup": True} if reference else {}),
+            )
 
-        # Convert MemoryService result to MCP response format
         if not result.get("success"):
             return _not_stored_response(result)
         _raise_on_failed_chunks(result)
 
         message = _store_result_message(result, memory_type, type_was_explicit)
+        if reference:
+            message += await reference.report(result)
         message += await _on_store_checks_note(server, content, result, store)
         message += await _auto_capture_note(server, arguments, content, result, conversation_id)
         return [types.TextContent(type="text", text=message)]
@@ -1662,7 +1673,8 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     details = neutralize_origin_lines(
         f"   Hash: {content_hash}\n"
         f"   Created: {created_at}{tags_display}{match_info}\n"
-        f"{status_info}".rstrip("\n") + format_related(memory)
+        f"{status_info}".rstrip("\n")
+        + memory.get("_corrections", "") + format_related(memory)
     )
     return (
         f"{index}. {neutralize_origin_lines(memory.get('content', ''))}\n"
@@ -1682,7 +1694,10 @@ async def _format_truncated_memory_search(
         {
             # Neighbours from expand_hops ride in the content so the limiter
             # counts them and drops them with their memory (#2162).
-            "content": memory.get("content", "") + format_related(memory),
+            "content": (
+                memory.get("content", "") + memory.get("_corrections", "")
+                + format_related(memory)
+            ),
             "origin": origin_label(memory),
             "content_hash": memory.get("content_hash", ""),
             "created_at": memory.get("created_at_iso")
@@ -1856,6 +1871,7 @@ async def _finish_memory_search(
     # Graph expansion (#2162): opt-in, after every narrowing stage and only
     # when raw results are returned. A summary replaces the memories, so it
     # has nothing to hang neighbours on.
+    await attach_corrections(storage, arguments, memories)
     related_error = await attach_related(
         storage, arguments, memories, may_truncate=max_response_chars > 0
     )
