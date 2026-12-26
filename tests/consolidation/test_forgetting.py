@@ -557,8 +557,10 @@ class TestControlledForgettingEngine:
         assert stats["archive_size_bytes"] >= 0
 
     @pytest.mark.asyncio
-    async def test_forgetting_statistics_does_not_double_count_log_and_files(self, forgetting_engine):
-        """Archive stats must not count both archive files and forgetting_log.jsonl entries."""
+    async def test_forgetting_statistics_does_not_double_count_log_and_files(
+        self, forgetting_engine
+    ):
+        """Archive stats must not count both archive files and log entries."""
         score = RelevanceScore(
             memory_hash="stats_test_hash",
             total_score=0.2,
@@ -619,7 +621,7 @@ class TestControlledForgettingEngine:
         assert stats["total_compressed"] == 1
         assert stats["archive_size_bytes"] > 0
 
-        # Blank lines in a valid log must still parse cleanly without double-counting.
+        # Blank lines in a valid log must parse cleanly without double-counting.
         log_file = forgetting_engine.metadata_archive / "forgetting_log.jsonl"
         original_log = log_file.read_text(encoding="utf-8")
         log_file.write_text(f"\n{original_log}\n", encoding="utf-8")
@@ -630,7 +632,7 @@ class TestControlledForgettingEngine:
         assert blank_stats["oldest_archive"] is not None
         assert blank_stats["newest_archive"] is not None
 
-        # Empty or whitespace-only log falls back cleanly to disk counts without dates.
+        # Empty or whitespace-only log falls back to disk counts without dates.
         log_file.write_text("  \n\n", encoding="utf-8")
         empty_stats = await forgetting_engine.get_forgetting_statistics()
         assert empty_stats["total_archived"] == 2
@@ -639,13 +641,14 @@ class TestControlledForgettingEngine:
         assert empty_stats["oldest_archive"] is None
         assert empty_stats["newest_archive"] is None
 
-        # Corrupt log falls back cleanly to disk file counts without partial log counts or dates.
+        # Corrupt log falls back to disk counts, dropping partial counts/dates.
         deleted_entry = json.dumps({
             "memory_hash": "stats_deleted_hash",
             "action": "deleted",
             "timestamp": "2020-01-01T00:00:00",
         })
-        log_file.write_text(f"{original_log}{deleted_entry}\n{{not valid json\n", encoding="utf-8")
+        corrupt_log = f"{original_log}{deleted_entry}\n{{not valid json\n"
+        log_file.write_text(corrupt_log, encoding="utf-8")
         corrupt_stats = await forgetting_engine.get_forgetting_statistics()
         assert corrupt_stats["total_archived"] == 2
         assert corrupt_stats["total_compressed"] == 1
@@ -653,8 +656,9 @@ class TestControlledForgettingEngine:
         assert corrupt_stats["oldest_archive"] is None
         assert corrupt_stats["newest_archive"] is None
 
-        # Non-string timestamp in a sole entry triggers fallback instead of leaking a raw value.
-        log_file.write_text(json.dumps({"action": "archived", "timestamp": 123}) + "\n", encoding="utf-8")
+        # Non-string timestamp in a sole entry falls back instead of leaking.
+        bad_ts_entry = json.dumps({"action": "archived", "timestamp": 123})
+        log_file.write_text(f"{bad_ts_entry}\n", encoding="utf-8")
         bad_ts_stats = await forgetting_engine.get_forgetting_statistics()
         assert bad_ts_stats["total_archived"] == 2
         assert bad_ts_stats["total_compressed"] == 1
@@ -662,7 +666,7 @@ class TestControlledForgettingEngine:
         assert bad_ts_stats["oldest_archive"] is None
         assert bad_ts_stats["newest_archive"] is None
 
-        # Unreadable log (read failure) falls back cleanly to disk file counts without dates.
+        # Unreadable log (read failure) falls back to disk counts without dates.
         log_file.unlink()
         log_file.mkdir()
         try:
