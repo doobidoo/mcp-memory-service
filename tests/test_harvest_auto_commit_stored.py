@@ -99,3 +99,28 @@ async def test_client_commit_stores_belief_updates_as_direct(server):
     assert "Rotation is cheap" in belief.content
     assert belief.metadata["confidence"] == 0.8
     assert origin_of({"metadata": belief.metadata}) == "direct"
+
+
+@pytest.mark.asyncio
+async def test_repeated_belief_is_counted_once(server):
+    """store_memory refuses the duplicate without raising; the count must follow it."""
+    commit = {"session_id": "s1", "agent_id": "tester", "task_summary": "Rotate the keys", "outcome": "success"}
+    belief = {"belief": "Rotation is cheap", "new_confidence": 0.8}
+    result = await server.handle_commit_session_legacy({**commit, "belief_updates": [belief, dict(belief)]})
+    assert len(await _committed(server, "belief_update")) == 1
+    # The session summary and one belief.
+    assert json.loads(result[0].text)["observations_created"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confidence", ["0.8", True, [1], 7, -0.1, float("nan")])
+async def test_unusable_confidence_is_left_out(server, confidence):
+    """The belief is kept, and a search with min_confidence still works."""
+    await server.handle_commit_session_legacy({
+        "session_id": "s1", "agent_id": "tester", "task_summary": "Rotate the keys", "outcome": "success",
+        "belief_updates": [{"belief": "Rotation is cheap", "new_confidence": confidence}],
+    })
+    [belief] = await _committed(server, "belief_update")
+    assert "confidence" not in belief.metadata
+    found = await server.storage.retrieve("Rotation is cheap", 5, min_confidence=0.5)
+    assert belief.content_hash in [hit.memory.content_hash for hit in found]

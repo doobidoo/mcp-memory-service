@@ -2493,9 +2493,12 @@ class MemoryServer:
                 "agent_id": agent_id,
                 "source": "observation",
             }
-            if update.get("new_confidence") is not None:
-                metadata["confidence"] = update["new_confidence"]
-            await self.memory_service.store_memory(
+            confidence = update.get("new_confidence")
+            # Clients send this untyped. min_confidence searches compare it with
+            # a float, so anything but a number from 0 to 1 is left out.
+            if type(confidence) in (int, float) and 0 <= confidence <= 1:
+                metadata["confidence"] = confidence
+            result = await self.memory_service.store_memory(
                 content=f"Belief update: {belief}",
                 tags="belief-update",
                 memory_type="observation",
@@ -2503,7 +2506,11 @@ class MemoryServer:
                 agent_id=agent_id,
                 origin=origin,
             )
-            stored += 1
+            # A duplicate or a storage error is returned, not raised.
+            if result.get("success"):
+                stored += 1
+            else:
+                logger.warning("Belief update not stored: %s", _sanitize_log_value(result.get("error")))
         return stored
 
     async def handle_commit_session_legacy(
