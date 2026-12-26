@@ -2657,6 +2657,22 @@ class HybridMemoryStorage(MemoryStorage):
 
         return success, message
 
+    async def reference_candidates(self, prefix: str, store: str) -> list[str]:
+        """Resolve replacements against the primary store."""
+        return await self.primary.reference_candidates(prefix, store)
+
+    async def apply_reference(
+        self, old: str, new: str, store: str, reference: dict
+    ) -> bool:
+        """Like conflict resolution, link on the primary only."""
+        return await self.primary.apply_reference(old, new, store, reference)
+
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Read correction hints from the primary graph."""
+        return await self.primary.partial_references(hashes, store)
+
     async def mark_superseded_batch(self, pairs: list[tuple[str, str]]) -> int:
         """Mark memories as superseded in primary storage.
 

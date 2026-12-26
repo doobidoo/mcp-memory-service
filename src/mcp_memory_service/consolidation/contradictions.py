@@ -12,6 +12,7 @@ import logging
 import os
 
 from .base import is_protected_memory
+from ..storage.shared import partial_correction_partners
 
 logger = logging.getLogger(__name__)
 
@@ -100,10 +101,24 @@ async def _loser_protected(older_hash: str, state: dict) -> bool:
     return older is None or is_protected_memory(older)
 
 
+async def _unresolved_candidates(
+    storage, content_hash: str, memory_type, similar: list
+) -> list[tuple]:
+    """Keep explicit partial corrections out of temporal supersession."""
+    band = list(_band_candidates(content_hash, memory_type, similar))
+    corrections = await partial_correction_partners(
+        storage, content_hash, {h for h, _, _ in band}
+    )
+    return [item for item in band if item[0] not in corrections]
+
+
 async def _collect_pairs(memory, similar: list, state: dict, results: dict) -> None:
     """Append this memory's contradiction pairs, each pair and each loser at most once."""
     losers = state["losers"]
-    for cand_hash, similarity, candidate in _band_candidates(memory.content_hash, memory.memory_type, similar):
+    candidates = await _unresolved_candidates(
+        state["storage"], memory.content_hash, memory.memory_type, similar
+    )
+    for cand_hash, similarity, candidate in candidates:
         key = frozenset((memory.content_hash, cand_hash))
         if key in state["seen_pairs"]:
             continue
@@ -246,7 +261,8 @@ async def check_contradiction_on_store(storage, content: str, content_hash: str,
         search_result = await storage.search_memories(query=content, limit=KNN_K)
         similar = search_result.get("memories", []) if isinstance(search_result, dict) else []
 
-        for cand_hash, similarity, _ in _band_candidates(content_hash, None, similar):
+        candidates = await _unresolved_candidates(storage, content_hash, None, similar)
+        for cand_hash, similarity, _ in candidates:
             if await _supersede_on_store(storage, graph, content_hash, cand_hash, similarity):
                 return {
                     "contradicts": cand_hash[:12],
