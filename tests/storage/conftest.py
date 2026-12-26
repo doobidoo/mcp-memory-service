@@ -6,10 +6,33 @@ import tempfile
 import shutil
 import os
 import sqlite3
+import sys
+import time
+from types import SimpleNamespace
 from typing import Dict, Any
 from datetime import datetime
 
 from mcp_memory_service.storage.graph import GraphStorage
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _short_pymilvus_poll_interval():
+    """Let pymilvus poll every 10 ms instead of every 500 ms.
+
+    It sleeps before the first look at an index, and every new storage builds
+    three of them. Milvus Lite has them ready at once, so that was 1.5 s of
+    waiting per test. The polling itself is unchanged. Only a test module that
+    needs pymilvus imports it, so without one there is nothing to patch.
+    """
+    grpc_handler = sys.modules.get("pymilvus.client.grpc_handler")
+    if grpc_handler is None:
+        yield
+        return
+    fast_time = SimpleNamespace(**vars(time))
+    fast_time.sleep = lambda seconds: time.sleep(min(seconds, 0.01))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(grpc_handler, "time", fast_time)
+        yield
 
 
 @pytest.fixture
