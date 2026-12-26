@@ -32,10 +32,19 @@ from ..config import (
     ENABLE_AUTO_SPLIT,
     MCP_QUALITY_BOOST_ENABLED
 )
-from ..storage.base import MemoryStorage, RecreateRefused, recreate_kwargs
+from ..storage.base import (
+    MemoryStorage,
+    RecreateRefused,
+    _matches_tag_filter,
+    recreate_kwargs,
+)
 from ..storage.semantic_dedup import SemanticDedupResult
 from ..models.memory import Memory
-from ..models.ontology import coerce_memory_type
+from ..models.ontology import (
+    canonicalize_memory_type,
+    coerce_memory_type,
+    validate_memory_type,
+)
 from ..models.origin import DIRECT, origin_of, with_origin
 from ..plugins import PluginContext, PluginRegistry
 from ..utils.content_splitter import split_content
@@ -352,6 +361,17 @@ class HealthCheckFailure(TypedDict):
     error: str
 
 
+def _memory_type_filter(memory_type: Optional[str]) -> Optional[str]:
+    """Spell a read filter the way ``Memory`` stores the type (#2409).
+
+    Unknown types are stored as written, so they are left alone. Unlike
+    ``coerce_memory_type``, nothing becomes ``observation``.
+    """
+    if memory_type and validate_memory_type(memory_type):
+        return canonicalize_memory_type(memory_type)
+    return memory_type
+
+
 class MemoryService:
     """
     Shared service for memory operations with consistent business logic.
@@ -420,6 +440,7 @@ class MemoryService:
             # Use database-level filtering for optimal performance
             # Support both legacy single tag and new tags list
             tags_list = tags if tags else ([tag] if tag else None)
+            memory_type = _memory_type_filter(memory_type)
             memories = await self.storage.get_all_memories(
                 limit=page_size,
                 offset=offset,
@@ -939,6 +960,7 @@ class MemoryService:
             # so a rare type is not crowded out by nearer memories of other
             # types (#2117). The post-filter below still checks both filters,
             # and the over-fetch keeps a tag filter from coming up short.
+            memory_type = _memory_type_filter(memory_type)
             fetch_n = n_results
             if tags or memory_type:
                 fetch_n = max(n_results * 10, n_results + 50)
@@ -957,7 +979,7 @@ class MemoryService:
                     # Filter by tags if specified
                     if tags:
                         memory_tags = query_result.memory.tags or []
-                        if not any(tag in memory_tags for tag in tags):
+                        if not _matches_tag_filter(memory_tags, tags, "any"):
                             continue
 
                     # Filter by memory_type if specified
