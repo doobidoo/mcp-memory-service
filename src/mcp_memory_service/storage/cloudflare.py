@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import string
 import time
 import uuid
@@ -33,7 +34,7 @@ import httpx
 from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
-from .base import MemoryStorage
+from .base import MemoryStorage, _matches_tag_filter
 from .shared import _access_metadata_merge_sql, _search_visible_predicate
 
 logger = logging.getLogger(__name__)
@@ -245,6 +246,11 @@ _TAG_MATCH_SQL = (
 def _tag_match_params(tag: str) -> List[str]:
     escaped = _escape_like(tag)
     return [f"{escaped},%", f"%,{escaped},%", f"%,{escaped}", tag]
+
+
+def _longest_ascii_run(tag: str) -> str:
+    """Longest part of a tag whose case D1's ``LOWER()`` folds like Python does."""
+    return max(re.split(r"[^\x00-\x7f]+", tag.strip().lower()), key=len)
 
 
 class CloudflareStorage(MemoryStorage):
@@ -1823,22 +1829,16 @@ class CloudflareStorage(MemoryStorage):
             if not tags:
                 return 0, "No tags provided", []
 
-            # Build OR condition for tag matching
-            # Pattern matches: tag at start, middle, end, or exact match
-            conditions = []
-            params = []
-            for tag in tags:
-                stripped_tag = tag.strip()
-                conditions.append(_TAG_MATCH_SQL)
-                params.extend(_tag_match_params(stripped_tag))
-
-            where_clause = " OR ".join(conditions)
+            # SQL narrows the rows down, Python decides (#2399): D1 folds the case
+            # of ASCII letters only, and the dry run of delete_memories() of all.
+            params = [_longest_ascii_run(tag) for tag in tags]
+            where_clause = " OR ".join("INSTR(LOWER(tags), ?) > 0" for _ in tags)
             store_sql, store_params = _store_clause(store)
             params.extend(store_params)
 
             # Find matching memories
             sql = f'''
-                SELECT content_hash FROM memories
+                SELECT content_hash, tags FROM memories
                 WHERE ({where_clause})
                 AND deleted_at IS NULL{store_sql}
             '''
@@ -1847,10 +1847,16 @@ class CloudflareStorage(MemoryStorage):
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
             result = response.json()
 
-            if not result.get("success") or not result.get("result", [{}])[0].get("results"):
+            rows = result.get("result", [{}])[0].get("results") if result.get("success") else None
+            hashes = [
+                row["content_hash"]
+                for row in rows or []
+                if _matches_tag_filter(
+                    [tag.strip() for tag in row["tags"].split(",")], tags, "any"
+                )
+            ]
+            if not hashes:
                 return 0, f"No memories found matching tags: {tags}", []
-
-            hashes = [row["content_hash"] for row in result["result"][0]["results"]]
 
             # Delete each matching memory
             deleted_count = 0
