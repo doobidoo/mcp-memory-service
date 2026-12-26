@@ -69,9 +69,11 @@ def parse_api_keys(raw: str) -> tuple:
 
     Format: ``name:key:scope1,scope2;name2:key2:scope...`` where a scope is
     ``read``, ``write`` or ``admin``, optionally store-qualified
-    (``read:shared``). Malformed entries are skipped with a warning that
-    never includes the key material; a skipped entry grants nothing.
-    Duplicate names or keys keep the first entry only.
+    (``read:shared``). A key must not contain ``:`` or ``;`` — both are
+    separators here, so such a key makes its entry malformed. Malformed
+    entries are skipped with a warning that never includes the key
+    material; a skipped entry grants nothing. Duplicate names or keys keep
+    the first entry only.
     """
     entries = []
     seen_names = set()
@@ -106,7 +108,27 @@ def parse_api_keys(raw: str) -> tuple:
 
 # Additional scoped API keys (issue #2390). Each entry binds a name and a
 # scope set to one key; unlike MCP_API_KEY they get no implicit admin.
-API_KEYS = parse_api_keys(os.getenv('MCP_API_KEYS', ''))
+# The raw value is kept (private: it contains key material) so startup can
+# tell "not set" apart from "set, but nothing in it parsed".
+_API_KEYS_RAW = os.getenv('MCP_API_KEYS', '')
+API_KEYS = parse_api_keys(_API_KEYS_RAW)
+
+
+def reject_invalid_api_keys() -> None:
+    """Abort startup when MCP_API_KEYS is set but no entry in it is valid.
+
+    Skipping one malformed entry is fine. Skipping all of them is not:
+    with no master key and no OAuth the transports would then run with no
+    authentication at all, loopback included, while the operator believes
+    scoped keys are in force. Refuse to start instead.
+    """
+    if _API_KEYS_RAW.strip() and not API_KEYS:
+        raise RuntimeError(
+            "MCP_API_KEYS is set, but none of its entries parsed, so no scoped "
+            "key would be in force. Entries look like name:key:scope1,scope2 "
+            "separated by ';', and a key must not contain ':' or ';'. Fix "
+            "MCP_API_KEYS, or unset it."
+        )
 
 
 def reject_placeholder_api_key() -> None:

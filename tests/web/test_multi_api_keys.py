@@ -107,3 +107,144 @@ def test_duplicate_name_or_key_skipped():
 
 def test_placeholder_key_rejected():
     assert parse_api_keys("codex:your-api-key:read:shared") == ()
+
+
+# --- Maintainer review points on #2390 -------------------------------------
+#
+# 1. MCP_API_KEYS set but every entry malformed must refuse startup, not
+#    silently run unauthenticated (loopback /sse included).
+# 2. mDNS must advertise auth_required for a scoped-keys-only server.
+# 3. The OAuth consent page accepts only the master key, never a scoped key.
+
+
+def _set_raw_api_keys(monkeypatch, raw):
+    from mcp_memory_service.config import transport
+
+    monkeypatch.setattr(transport, "_API_KEYS_RAW", raw)
+    monkeypatch.setattr(transport, "API_KEYS", parse_api_keys(raw))
+    return transport
+
+
+def test_all_malformed_api_keys_refused(monkeypatch):
+    transport = _set_raw_api_keys(monkeypatch, "broken-entry;also:broken")
+    with pytest.raises(RuntimeError, match="MCP_API_KEYS"):
+        transport.reject_invalid_api_keys()
+
+
+def test_one_valid_entry_among_malformed_passes(monkeypatch):
+    transport = _set_raw_api_keys(
+        monkeypatch, "broken-entry;codex:codex-secret:read:shared"
+    )
+    transport.reject_invalid_api_keys()
+
+
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_unset_api_keys_pass(monkeypatch, raw):
+    transport = _set_raw_api_keys(monkeypatch, raw)
+    transport.reject_invalid_api_keys()
+
+
+def test_mcp_transport_bind_refuses_all_malformed_keys_even_on_loopback(monkeypatch):
+    from mcp_memory_service.utils import startup_orchestrator
+
+    _set_raw_api_keys(monkeypatch, "broken-entry")
+    with pytest.raises(RuntimeError, match="MCP_API_KEYS"):
+        startup_orchestrator._assert_bind_is_authenticated("127.0.0.1", 8765)
+
+
+def test_http_app_refuses_to_load_with_all_malformed_keys(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    env = {
+        **os.environ,
+        "MCP_API_KEY": "",
+        "MCP_API_KEYS": "broken-entry",
+        "MCP_MEMORY_STORAGE_BACKEND": "sqlite_vec",
+        "MCP_MEMORY_SQLITE_PATH": str(tmp_path / "malformed-keys.db"),
+        "PYTHONPATH": str(repo_root / "src"),
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", "import mcp_memory_service.web.app"],
+        env=env, capture_output=True, text=True, timeout=110,
+    )
+    assert result.returncode != 0
+    assert "MCP_API_KEYS" in result.stderr
+
+
+def test_mdns_advertises_auth_for_scoped_keys_only(monkeypatch):
+    from mcp_memory_service.discovery import mdns_service
+
+    monkeypatch.setattr(mdns_service, "API_KEY", None)
+    monkeypatch.setattr(
+        mdns_service, "API_KEYS", parse_api_keys("codex:codex-secret:read:shared")
+    )
+    assert mdns_service.ServiceAdvertiser().api_key_required is True
+
+    monkeypatch.setattr(mdns_service, "API_KEYS", ())
+    assert mdns_service.ServiceAdvertiser().api_key_required is False
+    # An explicit argument still wins over the configured keys.
+    assert mdns_service.ServiceAdvertiser(api_key_required=True).api_key_required is True
+
+
+def test_oauth_consent_page_accepts_only_master_key(monkeypatch):
+    import asyncio
+    import base64
+    import hashlib
+    import time
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from mcp_memory_service.web.oauth import authorization
+    from mcp_memory_service.web.oauth.models import RegisteredClient
+    from mcp_memory_service.web.oauth.storage.memory import MemoryOAuthStorage
+
+    store = MemoryOAuthStorage()
+    monkeypatch.setattr(authorization, "get_oauth_storage", lambda: store)
+    monkeypatch.setattr(authorization, "API_KEY", "master-secret-key")
+
+    verifier = "v" * 64
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
+    asyncio.run(
+        store.store_client(
+            RegisteredClient(
+                client_id="c1",
+                client_secret="unused-secret",
+                redirect_uris=["https://client.example/cb"],
+                token_endpoint_auth_method="none",
+                client_name="Scoped Key Test",
+                created_at=time.time(),
+                allowed_scope="read write",
+            )
+        )
+    )
+
+    app = FastAPI()
+    app.include_router(authorization.router, prefix="/oauth")
+    http = TestClient(app, follow_redirects=False)
+    params = {
+        "response_type": "code",
+        "client_id": "c1",
+        "redirect_uri": "https://client.example/cb",
+        "scope": "read write",
+        "state": "x",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+
+    # A scoped key is a valid API credential elsewhere, but consent is the
+    # owner's decision: only the master key may approve.
+    scoped = http.post("/oauth/authorize", params=params, data={"api_key": "codex-secret-key"})
+    assert scoped.status_code == 403
+    assert "Invalid API key" in scoped.text
+
+    master = http.post("/oauth/authorize", params=params, data={"api_key": "master-secret-key"})
+    assert master.status_code == 200, master.text

@@ -68,14 +68,17 @@ def _assert_bind_is_authenticated(host: str, port: int) -> None:
     is not a control. Refusing to start is.
     """
     # A key printed in the docs must not count as "authentication configured".
-    from ..config.transport import reject_placeholder_api_key  # inline import: mirrors _auth_configured
+    from ..config.transport import reject_invalid_api_keys, reject_placeholder_api_key  # inline import: mirrors _auth_configured
     reject_placeholder_api_key()
+    # Same reasoning: MCP_API_KEYS set but nothing parsed must not fall
+    # through to the loopback shortcut and serve /sse unauthenticated.
+    reject_invalid_api_keys()
     if _is_loopback_host(host) or _auth_configured():
         return
     raise RuntimeError(
         f"Refusing to start an MCP transport on {host}:{port} with no authentication "
-        "configured. Its endpoints expose the full MCP tool surface. Set MCP_API_KEY, "
-        "or enable OAuth with MCP_OAUTH_ENABLED=true, or bind to 127.0.0.1."
+        "configured. Its endpoints expose the full MCP tool surface. Set MCP_API_KEY "
+        "or MCP_API_KEYS, or enable OAuth with MCP_OAUTH_ENABLED=true, or bind to 127.0.0.1."
     )
 
 
