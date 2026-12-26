@@ -88,3 +88,49 @@ test('English length behavior is unchanged', () => {
     const short = 'We decided to go with the new plan and that is final.';
     assert.strictEqual(detectPatterns(short).isValuable, false);
 });
+
+// Maintainer review on #2391: with CJK double-counting the floor drops to
+// ~150 Chinese chars, so everyday phrases wrapped in ~190 chars of neutral
+// text must not be captured. These four were all captured before the
+// lexicon was tightened.
+for (const phrase of ['不要再问我了', '你来决定吧', '这个还没决定', '测试没有失败']) {
+    test(`neutral Chinese text containing "${phrase}" is not captured`, () => {
+        const content = phrase + '。' + ZH_FILLER + ZH_FILLER;
+        const result = detectPatterns(content);
+        assert.strictEqual(result.isValuable, false,
+            `expected no capture, got "${result.matchedPattern}"`);
+    });
+}
+
+test('a stated Chinese decision with 决定 is still captured as decision', () => {
+    const content = '我们决定采用多把钥匙隔离的路子，共享分区加各自的私有分区，旧的主钥匙先保留不动。' + ZH_FILLER + ZH_FILLER;
+    const result = detectPatterns(content);
+    assert.strictEqual(result.matchedPattern, 'decision',
+        `expected "decision", got "${result.matchedPattern}" (${result.reason || ''})`);
+});
+
+// The dsh hooks carry a second copy of the lexicon
+// (dsh/memory-hooks/patterns.js); the two must not drift apart.
+test('dsh patterns copy matches the claude-hooks lexicon', async () => {
+    const { PATTERNS, effectiveLength } = require('../utilities/auto-capture-patterns');
+    const dsh = await import('../../dsh/memory-hooks/patterns.js');
+    assert.deepStrictEqual(Object.keys(dsh.PATTERNS).sort(), Object.keys(PATTERNS).sort());
+    for (const [name, pattern] of Object.entries(PATTERNS)) {
+        assert.strictEqual(dsh.PATTERNS[name].regex.source, pattern.regex.source,
+            `regex drift in "${name}"`);
+        assert.strictEqual(dsh.PATTERNS[name].priority, pattern.priority,
+            `priority drift in "${name}"`);
+    }
+    assert.strictEqual(dsh.effectiveLength('你好世界 hello'), effectiveLength('你好世界 hello'));
+    const samples = [
+        '讨论完了，就这么定了：以后都走多把钥匙隔离的路子。' + ZH_FILLER + ZH_FILLER,
+        '不要再问我了。' + ZH_FILLER + ZH_FILLER,
+        '你来决定吧。' + ZH_FILLER + ZH_FILLER,
+    ];
+    for (const sample of samples) {
+        assert.strictEqual(dsh.detectPatterns(sample).matchedPattern,
+            detectPatterns(sample).matchedPattern);
+        assert.strictEqual(dsh.detectPatterns(sample).isValuable,
+            detectPatterns(sample).isValuable);
+    }
+});

@@ -18,17 +18,22 @@
  * - priority: Lower = higher priority (first match wins)
  * - minLength: Optional minimum content length for this pattern
  * - confidence: Base confidence score for this pattern
+ *
+ * The Chinese (Simplified) branch of each regex has no \b anchor - Chinese
+ * has no word boundaries - so its terms are kept to stated forms: bare
+ * 决定 also matches 你来决定吧 / 还没决定, and 不要再 is everyday speech,
+ * so neither is a trigger on its own (#2391).
  */
 const PATTERNS = {
     decision: {
-        regex: /\b(decided|chose|will use|let's go with|i'll use|we'll use|settled on|going with|picked|selected|opting for|entschieden|gewählt|nehmen wir|verwenden wir|machen wir|nutzen wir|ausgewählt)|(?:就这么定了|定了|决定|采用|选用|选定|以后都|不要再|批准)/i,
+        regex: /\b(decided|chose|will use|let's go with|i'll use|we'll use|settled on|going with|picked|selected|opting for|entschieden|gewählt|nehmen wir|verwenden wir|machen wir|nutzen wir|ausgewählt)|(?:就这么定了|定了|决定了|已经决定|已决定|决定采用|决定用|我们决定|就这么决定|采用|选用|选定|以后都|批准)/i,
         memoryType: 'decision',
         priority: 1,
         confidence: 0.9,
         description: 'Decision-making statements'
     },
     error: {
-        regex: /\b(error|exception|failed|fixed|bug|issue|crash|broken|resolved|solved|debugging|debugged|patched|fehler|behoben|gefixt|problem|kaputt|gelöst|repariert|fehlerbehebung)|(?:报错|失败|已修复|修复了|查清了|根源是|故障|回滚|崩了)/i,
+        regex: /\b(error|exception|failed|fixed|bug|issue|crash|broken|resolved|solved|debugging|debugged|patched|fehler|behoben|gefixt|problem|kaputt|gelöst|repariert|fehlerbehebung)|(?:报错|(?<!没有|没|未)失败|已修复|修复了|查清了|根源是|故障|回滚|崩了)/i,
         memoryType: 'error',
         priority: 2,
         confidence: 0.85,
