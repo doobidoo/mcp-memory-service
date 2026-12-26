@@ -100,7 +100,7 @@ elif [ $QUALITY_GATE_EXIT -eq 3 ]; then
     # Gemini CLI missing — the gate ran nothing. Reporting this as a pass made
     # the whole check meaningless on machines without the CLI.
     check_status "Quality gate (complexity, security, test coverage, breaking changes)" 3
-    echo -e "${YELLOW}   Complexity and security were not evaluated locally — CI still checks them${NC}"
+    echo -e "${YELLOW}   Complexity and security were not evaluated locally. CI scans Python with CodeQL, but does not check complexity${NC}"
 else
     check_status "Quality gate (complexity, security, test coverage, breaking changes)" 1
     echo -e "${RED}   See the FINDINGS list above - it names the check that failed${NC}"
