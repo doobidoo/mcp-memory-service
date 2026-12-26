@@ -136,8 +136,12 @@ async def test_window_larger_than_the_sqlite_parameter_cap_is_chunked(storage):
     stored = [m.content_hash for m in await _store_accessed(
         storage, [f"chunked {i}" for i in range(4)]
     )]
-    window = [hashlib.sha256(f"no row {i}".encode()).hexdigest() for i in range(_IN_CLAUSE_CHUNK + 25)]
-    for position, content_hash in zip((0, _IN_CLAUSE_CHUNK - 1, _IN_CLAUSE_CHUNK, -1), stored):
+    window = [
+        hashlib.sha256(f"no row {i}".encode()).hexdigest()
+        for i in range(_IN_CLAUSE_CHUNK + 25)
+    ]
+    positions = (0, _IN_CLAUSE_CHUNK - 1, _IN_CLAUSE_CHUNK, -1)
+    for position, content_hash in zip(positions, stored):
         window[position] = content_hash
 
     patterns = await storage.get_access_patterns(window)

@@ -31,7 +31,8 @@ async def _store_session(mcp_url: str, headers: dict[str, str], turn: str, sessi
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def service(tmp_path_factory):
-    svc = StreamableService(str(tmp_path_factory.mktemp("service") / "store_session_author.db"))
+    db_path = tmp_path_factory.mktemp("service") / "store_session_author.db"
+    svc = StreamableService(str(db_path))
     await svc.start()
     try:
         yield svc
