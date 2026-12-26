@@ -229,3 +229,67 @@ async def test_inferred_reverse_edge_cannot_erase_correction(server, temp_db_pat
         )
     finally:
         await worker.graph_storage.close()
+
+
+async def test_deleted_source_has_no_corrections(server):
+    await _store(server, OLD)
+    await _store(server, NEW, reference={"hash": OLD_HASH, "scope": "partial"})
+    db = server.storage
+    assert await db.partial_references({OLD_HASH}, "default")
+    db.conn.execute(
+        "UPDATE memories SET deleted_at = 1 WHERE content_hash = ?", (OLD_HASH,)
+    )
+    db.conn.commit()
+    assert not await db.partial_references({OLD_HASH}, "default")
+
+
+@pytest.mark.parametrize("check", ["nli", "maintenance", "on_store"])
+async def test_partial_pair_skips_contradiction_checks(server, temp_db_path, monkeypatch, check):
+    from mcp_memory_service.consolidation import contradictions
+    from mcp_memory_service.reasoning.nli import detect_contradictions_nli
+    from mcp_memory_service.server.handlers import graph
+
+    monkeypatch.setattr(graph, "SQLITE_VEC_PATH", f"{temp_db_path}/references.db")
+    monkeypatch.setattr(graph, "STORAGE_BACKEND", "sqlite_vec")
+    monkeypatch.setenv("MCP_NLI_ENABLED", "true")
+    monkeypatch.setenv("MCP_NLI_BACKEND", "heuristic")
+    monkeypatch.setattr(contradictions, "CONTRADICTION_ENABLED", True)
+    monkeypatch.setattr(contradictions, "CONTRADICTION_ON_STORE", True)
+    await _store(server, OLD)
+    await _store(
+        server, NEW, metadata={"entities": ["Zurich"]},
+        reference={"hash": OLD_HASH, "scope": "partial"},
+    )
+    db = server.storage
+    # A near-orthogonal vector scores about 0.5 in both detectors.
+    from sqlite_vec import serialize_float32
+
+    query = db._generate_embedding(NEW)
+    vector = [0.0] * len(query)
+    vector[min(range(len(query)), key=lambda i: abs(query[i]))] = 1.0
+    db.conn.execute(
+        "UPDATE memory_embeddings SET content_embedding = ? WHERE rowid = "
+        "(SELECT rowid FROM memories WHERE content_hash = ?)",
+        (serialize_float32(vector), OLD_HASH),
+    )
+    db.conn.commit()
+    hits = (await db.search_memories(query=NEW))["memories"]
+    score = next(m["similarity_score"] for m in hits if m["content_hash"] == OLD_HASH)
+    assert 0.4 <= score <= 0.75
+    edges = await graph.get_graph_storage()
+    try:
+        assert await edges.store_entity_link(OLD_HASH, "Zurich", "location")
+        if check == "nli":
+            result = await detect_contradictions_nli(db, NEW_HASH, False, "default")
+            assert result["nli_calls"] == 0
+        elif check == "maintenance":
+            result = await contradictions.detect_contradictions(db, False, edges)
+            assert result["pairs_detected"] == 0 and "error" not in result
+        else:
+            assert not await contradictions.check_contradiction_on_store(
+                db, NEW, NEW_HASH, edges
+            )
+        assert not _row(server, OLD_HASH)[0]
+        assert await edges.has_edge(OLD_HASH, NEW_HASH, "partially_superseded_by")
+    finally:
+        await edges.close()

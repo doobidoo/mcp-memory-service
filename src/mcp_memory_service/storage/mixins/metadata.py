@@ -650,6 +650,7 @@ class MetadataMixin:
                 "FROM memory_graph g JOIN memories a ON a.content_hash = g.source_hash "
                 "JOIN memories b ON b.content_hash = g.target_hash AND b.store = a.store "
                 f"WHERE g.source_hash IN ({marks}) AND (? IS NULL OR a.store = ?) "
+                "AND a.deleted_at IS NULL "
                 "AND g.relationship_type = 'partially_superseded_by' "
                 "AND b.deleted_at IS NULL AND COALESCE(b.embedding_pending, 0) = 0 "
                 "ORDER BY g.created_at DESC",
