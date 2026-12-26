@@ -15,6 +15,13 @@ pairs for a store you point it at, on a read-only basis, in three steps:
     #    ("updates" = the later statement updates the earlier one rather than
     #    refuting it — a schedule that changed, a version that moved; see the
     #    Hindsight note in #1460)
+    #    A labeled row may carry a "note" as well, words for what the label
+    #    cannot say. yield and score count each on its own line:
+    #      cross-project  the two notes belong to different projects
+    #      declared       the newer note names the older one as replaced
+    #      partial        the newer note corrects part of the older one and
+    #                     the rest stands: labeled contradiction or neutral,
+    #                     trained as neutral by --adapt-pairs
 
     # 3. score the labels against the NLI backend (local model) and print a
     #    summary table that carries counts, precision/recall, the 4-way
@@ -313,6 +320,13 @@ LABELS = ("contradiction", "updates", "neutral", "entailment")
 # scoring used to accept only the gold one)
 FOUR2GOLD = {"changes": "updates", "ends": "updates",
              "repeats": "entailment", "unrelated": "neutral"}
+# What the note on a labeled row may say (#1460), for what the label cannot:
+# a pair that crosses projects, a newer note that names the one it replaces,
+# a correction of part of a note whose rest stands.
+MARKS = ("cross-project", "declared", "partial")
+# the labels a partial correction never has: an update supersedes the older
+# note and a repeat sends it to dedup, and the older note is still right
+NEVER_PARTIAL = ("updates", "changes", "ends", "entailment", "repeats")
 
 # ── 4-way judgment (#1460) ───────────────────────────────────────────────────
 #
@@ -417,13 +431,49 @@ def _fourway_table(rows, fourway_preds):
     }
 
 
-def _head_probs(head_dir: str, rows: list, flag: str) -> tuple[list, dict, float]:
+def _by_mark(rows: list, fourway_preds: list) -> dict:
+    """The fold table's two columns for the labeled rows of each mark the
+    file carries, in MARKS order: {mark: {labeled, updates_superseded,
+    non_updates_retired}}. A row with two marks counts under both. {}
+    where no labeled row carries one.
+    """
+    by_mark = {}
+    for mark in MARKS:
+        carrying = [(r, p) for r, p in zip(rows, fourway_preds)
+                    if mark in r["marks"] and r.get("label") in LABELS]
+        if carrying:
+            by_mark[mark] = _mark_tally(carrying)
+    return by_mark
+
+
+def _mark_tally(carrying: list) -> dict:
+    """Labeled rows, and among those the judgment supersedes: the updates,
+    and the rest, which it retires."""
+    hit = [r["label"] == "updates" for r, p in carrying
+           if PRED_ACTIONS[p] == "supersede"]
+    return {"labeled": len(carrying), "updates_superseded": sum(hit),
+            "non_updates_retired": len(hit) - sum(hit)}
+
+
+def _head_limit(head_cfg: dict, asked: int | None) -> int:
+    """The length a head is read at: the one asked for, else the limit it
+    was trained at. train_fourway_head.py writes the limit next to the
+    weights; 128 predates that and stays the default."""
+    if asked is not None:
+        return asked
+    return int(head_cfg.get("fourway_max_len", 128))
+
+
+def _head_probs(head_dir: str, rows: list, flag: str,
+                max_len: int | None = None) -> tuple[list, dict, float]:
     """Per-pair class probabilities from a fine-tuned 4-way head: one inference.
 
-    ``flag`` is the option the head dir came from, for the refusals. Expects
-    the files scripts/nli/train_fourway_head.py writes into --out:
-    model.onnx, tokenizer.json, config.json. Returns (probs, id2label,
-    ms_per_pair), probs[i] a list in label-id order.
+    ``flag`` is the option the head dir came from, for the refusals, and
+    ``max_len`` replaces the limit saved with the head, to read the same
+    weights at another length. Expects the files
+    scripts/nli/train_fourway_head.py writes into --out: model.onnx,
+    tokenizer.json, config.json. Returns (probs, id2label, ms_per_pair),
+    probs[i] a list in label-id order.
     """
     missing = [f for f in ("model.onnx", "tokenizer.json", "config.json")
                if not os.path.isfile(os.path.join(head_dir, f))]
@@ -441,9 +491,7 @@ def _head_probs(head_dir: str, rows: list, flag: str) -> tuple[list, dict, float
     if set(id2label.values()) != set(FOURWAY_CLASSES):
         sys.exit(f"{flag} {head_dir}: id2label must be exactly "
                  f"{sorted(FOURWAY_CLASSES)}, got {sorted(id2label.values())}")
-    # truncate the way the head was trained to; train_fourway_head.py writes
-    # the limit next to the weights, 128 predates that and stays the default
-    max_len = int(head_cfg.get("fourway_max_len", 128))
+    max_len = _head_limit(head_cfg, max_len)
     session = ort.InferenceSession(
         os.path.join(head_dir, "model.onnx"), providers=["CPUExecutionProvider"])
     tok = Tokenizer.from_file(os.path.join(head_dir, "tokenizer.json"))
@@ -468,16 +516,18 @@ def _head_probs(head_dir: str, rows: list, flag: str) -> tuple[list, dict, float
     return probs, id2label, round(ms, 1)
 
 
-def _head_fourway(head_dir: str, rows: list) -> tuple[list, float]:
+def _head_fourway(head_dir: str, rows: list,
+                  max_len: int | None = None) -> tuple[list, float]:
     """Score every pair with a fine-tuned 4-way head: its top class.
 
     The head replaces the bidirectional 3-way run + fourway_decide — it was
     trained on ordered (older, newer) pairs to answer the store's question
     directly ("does B make A out of date?"), so the temporal order the rule
     machinery reconstructs is already what the model reads. Returns
-    (preds, ms_per_pair).
+    (preds, ms_per_pair). ``max_len`` is the length to read at, as in
+    _head_probs.
     """
-    probs, id2label, ms = _head_probs(head_dir, rows, "--fourway-head")
+    probs, id2label, ms = _head_probs(head_dir, rows, "--fourway-head", max_len)
     return [id2label[max(range(len(p)), key=p.__getitem__)] for p in probs], ms
 
 
@@ -564,6 +614,42 @@ def _refuse_unknown_labels(rows: list) -> None:
                  f"label must be one of: " + ", ".join(known))
 
 
+def row_marks(row: dict, where: str) -> frozenset:
+    """The marks in a row's ``note``, which is words off MARKS, or none.
+
+    Anything else is refused with the row, as a typo'd label is: a
+    ``partail`` that read as no mark would train a partial correction as
+    nothing at all. So is ``partial`` on a row labeled an update or a
+    repeat.
+    """
+    note = row.get("note") or ""
+    marks = frozenset(note.split()) if isinstance(note, str) else None
+    if marks is None:
+        sys.exit(f"{where}: note must be words, one of: " + ", ".join(MARKS))
+    unknown = sorted(marks.difference(MARKS))
+    if unknown:
+        sys.exit(f"{where}: unknown note value (e.g. {unknown[0]!r}); note "
+                 f"must be words from: " + ", ".join(MARKS))
+    if "partial" in marks and row.get("label") in NEVER_PARTIAL:
+        sys.exit(f"{where}: partial goes with contradiction or neutral, not "
+                 f"{row.get('label')!r}: the older note is still right in part")
+    return marks
+
+
+def _read_pairs(path: str) -> list:
+    """The rows of a pairs file, each with its note read into ``marks``
+    (row_marks). A bad note stops the run at its row, here as in the
+    trainer."""
+    rows = []
+    with open(path, encoding="utf-8") as fh:
+        for n, line in enumerate(fh, 1):
+            if line.strip():
+                row = json.loads(line)
+                row["marks"] = row_marks(row, f"{path}, line {n}")
+                rows.append(row)
+    return rows
+
+
 def _queue_labeled(rows: list) -> list:
     """The labeled rows of a queue, their labels in the gold scheme."""
     return [{**r, "label": FOUR2GOLD.get(r["label"], r["label"])}
@@ -572,9 +658,21 @@ def _queue_labeled(rows: list) -> list:
             and isinstance(r.get("queue_rank"), int)]
 
 
+def _marked(labeled: list) -> dict:
+    """{mark: {labeled, updates}} for the marks the labeled rows carry, in
+    MARKS order. {} where none carries one."""
+    marked = {}
+    for mark in MARKS:
+        carrying = [r for r in labeled if mark in r["marks"]]
+        if carrying:
+            marked[mark] = {
+                "labeled": len(carrying),
+                "updates": sum(r["label"] == "updates" for r in carrying)}
+    return marked
+
+
 async def cmd_yield(args: argparse.Namespace) -> None:
-    with open(args.pairs, encoding="utf-8") as fh:
-        rows = [json.loads(line) for line in fh if line.strip()]
+    rows = _read_pairs(args.pairs)
     _refuse_unknown_labels(rows)
     labeled = _queue_labeled(rows)
     if not labeled:
@@ -585,17 +683,28 @@ async def cmd_yield(args: argparse.Namespace) -> None:
         "labeled_with_rank": len(labeled),
         "updates": sum(r["label"] == "updates" for r in labeled),
         "by_rank": _queue_yield(labeled),
+        "marked": _marked(labeled),
     }, indent=2))
+
+
+def _asked_len(args) -> int | None:
+    """``--max-len`` as given, after its two refusals: only a head carries a
+    limit to replace, and a length is 1 or more."""
+    if args.max_len is None:
+        return None
+    if not args.fourway_head:
+        sys.exit("--max-len goes with --fourway-head: only a head carries a "
+                 "limit to replace, the 3-way run reads 512")
+    if args.max_len < 1:
+        sys.exit("--max-len must be 1 or more")
+    return args.max_len
 
 
 async def cmd_score(args):
     from mcp_memory_service.reasoning.nli import NLIClassifier
 
-    rows = [
-        json.loads(line)
-        for line in open(args.pairs, encoding="utf-8")
-        if line.strip()
-    ]
+    max_len = _asked_len(args)
+    rows = _read_pairs(args.pairs)
     for r in rows:
         if r.get("label") in FOUR2GOLD:
             r["label"] = FOUR2GOLD[r["label"]]
@@ -659,12 +768,16 @@ async def cmd_score(args):
     # into changes, so the table shows whether the "both sides claim to be
     # current" class lands where the policy sends it to review.
     if args.fourway_head:
-        fourway_preds, head_ms = _head_fourway(args.fourway_head, rows)
+        fourway_preds, head_ms = _head_fourway(args.fourway_head, rows, max_len)
         report["fourway"] = {
             **_fourway_table(rows, fourway_preds),
+            "by_mark": _by_mark(rows, fourway_preds),
             "head_model": args.fourway_head,
             "per_pair_ms_head": head_ms,
         }
+        if max_len is not None:
+            # says that the head did not read at its own limit
+            report["fourway"]["max_len"] = max_len
     elif classifier.backend == "transformers" and not classifier.degraded:
         t0 = time.perf_counter()
         reverse = await classifier.classify_batch([(r["newer"], r["older"]) for r in rows])
@@ -687,6 +800,7 @@ async def cmd_score(args):
         ]
         report["fourway"] = {
             **_fourway_table(rows, fourway_preds),
+            "by_mark": _by_mark(rows, fourway_preds),
             "per_pair_ms_second_direction": round(fourway_ms, 1),
         }
     else:
@@ -743,6 +857,11 @@ def main():
                          help="score the 4-way table with a fine-tuned head (dir written "
                               "by scripts/nli/train_fourway_head.py) instead of the "
                               "bidirectional 3-way run + fourway_decide")
+    p_score.add_argument("--max-len", metavar="N", type=int, default=None,
+                         help="with --fourway-head: read the head at N tokens "
+                              "instead of the limit saved with it, to score the "
+                              "same weights at another length; the report then "
+                              "says max_len")
 
     p_yield = sub.add_parser("yield",
                              help="updates found per stretch of a labeled queue")
