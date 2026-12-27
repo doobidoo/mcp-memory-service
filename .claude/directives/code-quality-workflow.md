@@ -127,3 +127,4 @@ See `.claude/agents/code-quality-guard.md` (local developer config, untracked si
 The pre-commit hook, PR gate and CI use `scripts/pr/lib/check_complexity.py`.
 Keep Radon cyclomatic complexity at 8 or below per Python function or method.
 An inherited score above 8 may stay the same or decrease.
+Everything the gate reports blocks; there is no "warning" tier below it.
