@@ -34,19 +34,43 @@ on:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
+    inputs:
+      pypi_version:
+        description: "PyPI recovery only. Run on main for an existing merged tag X.Y.Z"
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   test:
     name: Test
+    outputs:
+      commit: ${{ steps.ver.outputs.commit }}
+      version: ${{ steps.ver.outputs.version }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install package + test deps
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release tag, commit and distribution targets
+        id: ver
+        env:
+          PYPI_VERSION: ${{ inputs.pypi_version }}
+        run: python3 scripts/release/release_gate.py
+      # Older recovery tags predate bootstrap_pip.py and its TLS helper.
+      - name: Bootstrap pip from main
         run: |
           sudo apt-get update
           sudo apt-get install -y --only-upgrade ca-certificates
           python3 scripts/ci/bootstrap_pip.py --cert /etc/ssl/certs/ca-certificates.crt
-          python3 -m pip install -e ".[sqlite]" pytest pytest-asyncio
+      - name: Check out the resolved tag
+        run: git checkout --detach "${{ steps.ver.outputs.commit }}"
+      - name: Install package + test deps
+        run: python3 -m pip install -e ".[sqlite]" pytest pytest-asyncio
       - name: Run unit tests
         run: python3 -m pytest -m unit -q
 
@@ -56,12 +80,18 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install build tooling
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install build tooling from main
         run: |
           sudo apt-get update
           sudo apt-get install -y --only-upgrade ca-certificates
           python3 scripts/ci/bootstrap_pip.py --cert /etc/ssl/certs/ca-certificates.crt
           python3 -m pip install build hatchling twine
+      - name: Check out the exact commit that passed tests
+        run: git checkout --detach "${{ needs.test.outputs.commit }}"
 
       # --- Main package (with PyTorch) ---
       - name: Build main package
@@ -77,13 +107,9 @@ jobs:
         run: |
           cp pyproject.toml pyproject-main.toml
           cp pyproject-lite.toml pyproject.toml
-          # Single source of truth: force the lite version to match the main package
-          # (_version.py). Without this, pyproject-lite.toml's static version drifts and
-          # `twine upload --skip-existing` silently skips an already-published version —
-          # the lite package was stuck at 10.39.1 for many releases this way.
-          VERSION=$(grep -E '^__version__' src/mcp_memory_service/_version.py | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION="${{ needs.test.outputs.version }}"
           sed -i "s/^version = .*/version = \"$VERSION\"/" pyproject.toml
-          echo "Lite version synced to $VERSION"
+          python3 -c 'import tomllib, sys; assert tomllib.load(open("pyproject.toml", "rb"))["project"]["version"] == sys.argv[1]' "$VERSION"
           rm -rf dist/ build/ ./*.egg-info
       - name: Build lite package
         run: python3 -m build
@@ -150,56 +176,95 @@ jobs:
     name: Publish Docker images
     runs-on: ubuntu-latest
     needs: test
-    # Only on a real version tag. The image tags are derived from github.ref_name, so a
-    # manual workflow_dispatch (ref_name = "main") would push junk "main" tags and clobber
-    # "latest". Manual dispatch is for PyPI catch-up only.
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push'
+    concurrency:
+      group: release-docker
+      cancel-in-progress: false
     env:
       IMAGE: docker.io/doobidoo/mcp-memory-service
     steps:
+      # Recompute after acquiring the slot, even on a failed-job rerun.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Derive version tags from the git tag
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release tag, commit and distribution targets
         id: ver
-        # REF comes in through env, not string interpolation: a ref name reaching the
-        # shell via ${{ }} is the standard Actions injection sink. Only the maintainer
-        # can push tags here, so this is defence in depth rather than an open hole.
         env:
-          REF: ${{ github.ref_name }}
+          PYPI_VERSION: ${{ inputs.pypi_version }}
+        run: python3 scripts/release/release_gate.py
+      - name: Select the checked commit and derive aliases
+        if: steps.ver.outputs.historical == 'false'
         run: |
-          case "$REF" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "Refusing to build image tags from unexpected ref: $REF" >&2; exit 1 ;;
-          esac
-          V="${REF#v}"
-          echo "v=$V"          >> "$GITHUB_OUTPUT"
-          echo "minor=${V%.*}" >> "$GITHUB_OUTPUT"
-          echo "major=${V%%.*}" >> "$GITHUB_OUTPUT"
-          echo "Building tags for version: $V"
+          git checkout --detach "${{ steps.ver.outputs.commit }}"
+          V="${{ steps.ver.outputs.version }}"
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          echo "MINOR=${V%.*}" >> "$GITHUB_ENV"
+          echo "MAJOR=${V%%.*}" >> "$GITHUB_ENV"
 
       - name: Docker Hub login
-        run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login docker.io -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
+        if: steps.ver.outputs.historical == 'false'
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+        run: echo "$DOCKER_PASSWORD" | docker login docker.io -u "$DOCKER_USERNAME" --password-stdin
 
       - name: Create buildx builder
+        if: steps.ver.outputs.historical == 'false'
         run: docker buildx create --use --name cb-builder 2>/dev/null || docker buildx use cb-builder
 
       # Standard (full, torch) image: amd64-only by design. ARM users who need the full
       # image build it locally on native ARM hardware (no emulation). See runbook.
       - name: Build + push Standard (amd64)
+        if: steps.ver.outputs.historical == 'false'
         run: |
           docker buildx build --platform linux/amd64 --push \
             -f tools/docker/Dockerfile --build-arg SKIP_MODEL_DOWNLOAD=true \
-            -t "$IMAGE:${{ steps.ver.outputs.v }}" \
-            -t "$IMAGE:${{ steps.ver.outputs.minor }}" \
-            -t "$IMAGE:${{ steps.ver.outputs.major }}" \
+            -t "$IMAGE:$VERSION" \
+            -t "$IMAGE:$MINOR" \
+            -t "$IMAGE:$MAJOR" \
             -t "$IMAGE:latest" .
 
       # Slim (ONNX) image — light enough for multi-arch under emulation.
       - name: Build + push Slim (amd64 + arm64)
+        if: steps.ver.outputs.historical == 'false'
         run: |
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             -f tools/docker/Dockerfile.slim --build-arg SKIP_MODEL_DOWNLOAD=true \
-            -t "$IMAGE:${{ steps.ver.outputs.v }}-slim" \
-            -t "$IMAGE:${{ steps.ver.outputs.minor }}-slim" \
-            -t "$IMAGE:${{ steps.ver.outputs.major }}-slim" \
+            -t "$IMAGE:$VERSION-slim" \
+            -t "$IMAGE:$MINOR-slim" \
+            -t "$IMAGE:$MAJOR-slim" \
             -t "$IMAGE:slim" .
+  verify-artifacts:
+    name: Verify published artifacts
+    needs: [test, publish-pypi, publish-docker]
+    # A PyPI-only repair still has to confirm the existing Docker artifacts.
+    if: >-
+      !cancelled() && needs.publish-pypi.result == 'success' &&
+      (needs.publish-docker.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && needs.publish-docker.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release tag, commit and distribution targets
+        id: ver
+        env:
+          PYPI_VERSION: ${{ inputs.pypi_version }}
+        run: python3 scripts/release/release_gate.py
+      - name: Verify both PyPI distributions and Docker Hub
+        env:
+          EXPECTED: ${{ needs.test.outputs.commit }}
+          COMMIT: ${{ steps.ver.outputs.commit }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          HISTORICAL: ${{ steps.ver.outputs.historical }}
+        run: |
+          [[ "$EXPECTED" == "$COMMIT" ]] || { echo "::error::Release tag moved"; exit 1; }
+          args=()
+          if [[ "$HISTORICAL" == true ]]; then args+=(--historical); fi
+          bash scripts/release/verify_artifacts.sh "$VERSION" "${args[@]}"

@@ -563,7 +563,7 @@ coding agent to read it directly. No installation is required.
   evidence from the code or tests. Check that your reply is visible and leave
   unsettled discussions open.
 - If you work with a coding agent, Greptile's
-  [greploop skill](https://github.com/greptileai/skills/blob/main/greploop/SKILL.md)
+  [greploop skill](https://github.com/greptileai/skills/blob/main/skills/greploop/SKILL.md)
   automates the review-fix-resolve cycle. Two deviations apply here: reply to every
   thread before resolving it, false positives included (the skill resolves those
   silently), and stop once all threads are resolved and the checks are green. A 5/5

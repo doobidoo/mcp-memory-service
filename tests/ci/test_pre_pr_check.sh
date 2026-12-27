@@ -145,6 +145,48 @@ test_docs_only_matches_ci_paths_ignore() {
   return 0
 }
 
+# ProtectMain looks up the job names. Even on docs-only PRs the ML result
+# must run, and it must reject shards skipped for any other reason.
+test_required_checks_report_on_docs_prs() {
+  local ci="$REPO_ROOT/.github/workflows/ci.yml"
+  local ql="$REPO_ROOT/.github/workflows/codeql.yml"
+  local wf step
+  for wf in "$ci" "$ql"; do
+    grep -qxF '  pull_request:' "$wf" || return 1
+  done
+  grep -qxF '    name: Tests + Coverage' "$ci" || return 1
+  grep -qxF '    name: Analyze Python Code' "$ql" || return 1
+  grep -qxF '    name: Tests with ML Extras (transformers paths)' "$ci" || return 1
+  step=$(awk '/^  ml-extras-result:/{job=1; next}
+              job && /^  [a-z0-9_-]+:/{exit}
+              job && /^    if: .*always\(\)/{always=1}
+              job && always && /^      run: \|$/{run=1; next}
+              run && /^ {8}/{sub(/^ {8}/,""); print; next} run{exit}' "$ci")
+  [ -n "$step" ] || { echo "   missing unconditional ML result step"; return 1; }
+  CODE=false SHARDS=skipped bash -e -c "$step" >/dev/null || return 1
+  CODE=true SHARDS=success bash -e -c "$step" >/dev/null || return 1
+  CODE=true SHARDS=skipped bash -e -c "$step" >/dev/null && return 1
+  CODE=false SHARDS=failure bash -e -c "$step" >/dev/null && return 1
+  return 0
+}
+
+test_frozen_lock_checked_once() {
+  awk '/^  [a-z0-9_-]+:$/ {job=$1}
+       /^[[:space:]]+python3 -m uv lock --check$/ {checks++; checked=job}
+       job=="test:" && /python3 -m uv sync --frozen/ {ready=(checked==job)}
+       END {exit !(ready && checks==1)}' "$REPO_ROOT/.github/workflows/ci.yml" \
+    || { echo "   check uv.lock once before Tests + Coverage installs it"; return 1; }
+}
+
+test_codeql_concurrency() {
+  local wf="$REPO_ROOT/.github/workflows/codeql.yml"
+  # Separate event types so even a colliding PR number and run ID cannot cancel.
+  grep -qxF '  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}' "$wf" \
+    || { echo "   group PRs by number and all other events by run ID"; return 1; }
+  grep -qxF "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$wf" \
+    || { echo "   cancel superseded PR analysis only"; return 1; }
+}
+
 # --- Test: CodeQL skips only a pull_request positively classified as docs or site ---
 # `Analyze Python Code` is a required check and a skipped job reports success to it, so a
 # wrong skip looks like a clean analysis and a merge to main would not correct it. The
@@ -318,6 +360,9 @@ run_test "quality_gate.sh exits 3 when it skips" test_quality_gate_skip_uses_exi
 run_test "gate maps exit 3 to SKIP, not PASS" test_gate_maps_exit_3_to_skip
 run_test "local test selection matches CI" test_selection_matches_ci
 run_test "docs-only detection matches ci.yml paths-ignore" test_docs_only_matches_ci_paths_ignore
+run_test "required checks report even on docs-only PRs" test_required_checks_report_on_docs_prs
+run_test "frozen lock checked once" test_frozen_lock_checked_once
+run_test "CodeQL cancels only superseded PR runs" test_codeql_concurrency
 run_test "CodeQL skips only a positively classified docs or site PR" test_codeql_skips_only_on_positive_classification
 run_test "committed code plus a staged doc is not docs-only" test_pr_changed_files_sees_committed_code
 run_test "gate wires docs-only detection to SKIP" test_gate_wires_docs_only_skip
