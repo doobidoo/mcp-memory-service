@@ -35,7 +35,7 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 
 ### What pre_pr_check.sh covers
 
-1. `quality_gate.sh --staged --with-pyscn` — complexity ≤8, security scan, PEP 8
+1. `quality_gate.sh --staged --with-pyscn` — Radon budget, security scan, PEP 8
 2. Test suite
 3. Import ordering
 4. Debug-code detection (stray prints, breakpoints)
@@ -46,13 +46,12 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 
 Blocking conditions: any security finding, or a health score below 50.
 
-Checks 1 and 2 of the quality gate (complexity, security) need a text model. They call a
-local OpenAI-compatible endpoint through `scripts/pr/lib/llm_prompt.py` — default
-`http://127.0.0.1:11437/v1`, override with `MCP_QUALITY_LLM_URL`,
-`MCP_QUALITY_LLM_MODEL`, `MCP_QUALITY_LLM_API_KEY`. With no endpoint reachable the gate
-exits 3 and `pre_pr_check.sh` reports SKIP, so those two checks are simply not evaluated —
-that is the `PASS`-hides-`SKIP` case above, and it was the standing state on this machine
-until the local backend was wired up. `MCP_QUALITY_LLM=gemini` uses the Gemini CLI instead.
+The Radon check runs before model selection. Security and breaking-change checks
+use the local endpoint through `scripts/pr/lib/llm_prompt.py` (default
+`http://127.0.0.1:11437/v1`). Configure it with `MCP_QUALITY_LLM_URL`,
+`MCP_QUALITY_LLM_MODEL` and `MCP_QUALITY_LLM_API_KEY`. If the endpoint is
+unavailable after Radon passes, the gate exits 3 and reports skipped model
+checks. `MCP_QUALITY_LLM=gemini` uses the Gemini CLI instead.
 
 ### Manual fallback (if the script is unavailable)
 
@@ -159,7 +158,7 @@ against what will actually land — every release commit rewrites the same lines
 
 ### PR Checklist
 
-- [ ] Pre-PR gate passed (complexity ≤8, no security findings, health ≥50)
+- [ ] Pre-PR gate passed (Radon budget, no security findings, health ≥50)
 - [ ] Tests pass locally, with the command output to show for it
 - [ ] `Memory` fields accessed by attribute, never via `metadata.get(...)`
 - [ ] User-provided values in `logger.*` wrapped with `_sanitize_log_value()`

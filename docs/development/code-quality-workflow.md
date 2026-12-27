@@ -35,8 +35,8 @@ Layer 3: Periodic       → Deep (60s)      → Weekly review
 
 | Tool | Purpose | Speed | Blocking | When |
 |------|---------|-------|----------|------|
-| **Groq API** | LLM complexity checks | <5s | Yes (>8) | Pre-commit |
-| **Gemini CLI** | LLM fallback | ~3s | Yes (>8) | Pre-commit |
+| **Radon** | Cyclomatic complexity | <5s | Yes (budget) | Pre-commit, PR, CI |
+| **Groq / Gemini** | Security scan | ~3s | Yes (findings) | Pre-commit |
 | **pyscn** | Static analysis | 30-60s | Yes (<50) | PR + weekly |
 | **code-quality-guard** | Manual review | Variable | No | On-demand |
 
@@ -53,10 +53,10 @@ Catch quality issues before they enter the codebase.
    - Check version consistency (source vs installed)
    - Prevent stale package issues
 
-2. **Complexity Analysis** (Groq/Gemini)
-   - Rate functions 1-10
-   - Block if any function >8
-   - Warn if any function =7
+2. **Cyclomatic complexity** (Radon)
+   - Keep new Python functions and methods at 8 or below.
+   - A score above 8 may stay the same or decrease.
+   - This runs even without a model.
 
 3. **Security Scanning**
    - SQL injection (raw SQL queries)
@@ -81,38 +81,14 @@ export GROQ_API_KEY="your-groq-api-key"
 npm install -g @google/generative-ai-cli
 ```
 
-**Example Output:**
-```
-Running pre-commit quality checks...
+### Check the staged complexity budget
 
-✓ Using Groq API (fast mode)
-
-Verifying development environment...
-✓ Development environment OK
-
-=== Checking: src/mcp_memory_service/storage/sqlite_vec.py ===
-Checking complexity...
-⚠️  High complexity detected (score 7)
-initialize: Score 7 - Multiple nested conditions and error handling paths
-
-Checking for security issues...
-✓ No security issues
-
-=== Pre-commit Check Summary ===
-
-⚠️  HIGH COMPLEXITY WARNING
-
-Some functions have high complexity (score 7).
-Consider refactoring to improve maintainability.
-
-Continue with commit anyway? (y/n)
+```bash
+.venv/bin/python scripts/pr/lib/check_complexity.py --staged
 ```
 
-### Thresholds
-
-- **Block**: Complexity >8, any security issues
-- **Warn**: Complexity =7
-- **Pass**: Complexity <7, no security issues
+See [CONTRIBUTING.md](../../CONTRIBUTING.md#cyclomatic-complexity) for the
+rule and the command to inspect individual scores.
 
 ## Layer 2: PR Quality Gates
 
@@ -122,14 +98,14 @@ Comprehensive checks before code review and merge.
 
 ### Standard Checks
 
-Run automatically on PR creation:
+CI enforces the Radon budget. To run the full gate locally for a PR:
 
 ```bash
 bash scripts/pr/quality_gate.sh <PR_NUMBER>
 ```
 
 **Checks:**
-1. Code complexity (Gemini CLI)
+1. Cyclomatic complexity (Radon)
 2. Security vulnerabilities
 3. Test coverage (code files vs test files)
 4. Breaking changes detection
@@ -225,9 +201,8 @@ Quality Metrics:
 
 ### Thresholds
 
-- **Block PR**: Security issues, health score <50
-- **Warn**: Complexity >7, health score 50-69
-- **Pass**: No security issues, health score ≥70
+- The Radon budget and security findings block the gate.
+- The optional pyscn check blocks on a health score below 50.
 
 ## Layer 3: Periodic Reviews
 
