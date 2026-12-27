@@ -592,6 +592,75 @@ class MetadataMixin:
             "hashes": [h[:12] for h in stale_hashes[:20]],
         }
 
+    async def reference_candidates(self, prefix: str, store: str) -> list[str]:
+        """Find up to two current hashes in one store to establish uniqueness."""
+        def lookup() -> list[str]:
+            rows = self.conn.execute(
+                "SELECT content_hash FROM memories WHERE content_hash GLOB ? "
+                "AND store = ? AND deleted_at IS NULL "
+                "AND COALESCE(superseded_by, '') = '' LIMIT 2",
+                (prefix + "*", store),
+            )
+            return [row[0] for row in rows]
+
+        return await self._execute_with_retry(lookup)
+
+    async def apply_reference(
+        self, old: str, new: str, store: str, reference: dict
+    ) -> bool:
+        """Recheck both endpoints under the writer lock before linking them."""
+        def link() -> bool:
+            with self.conn:
+                self.conn.execute("BEGIN IMMEDIATE")
+                current = self.conn.execute(
+                    "SELECT COUNT(*) FROM memories WHERE content_hash IN (?, ?) "
+                    "AND store = ? AND deleted_at IS NULL "
+                    "AND COALESCE(superseded_by, '') = ''",
+                    (old, new, store),
+                ).fetchone()[0]
+                if current != 2:
+                    return False
+                now = time.time()
+                if reference["scope"] == "full":
+                    self._supersede_with_event(new, old, now)
+                else:
+                    self.conn.execute(
+                        "INSERT INTO memory_graph (source_hash, target_hash, "
+                        "similarity, connection_types, metadata, created_at, "
+                        "relationship_type) VALUES (?, ?, 1.0, ?, ?, ?, ?)",
+                        (old, new, '["explicit"]', json.dumps(reference), now,
+                         "partially_superseded_by"),
+                    )
+                return True
+
+        async with self._savepoint_lock:
+            return await self._execute_with_retry(link)
+
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Read outgoing corrections for one page, scoped to both endpoints."""
+        if not hashes:
+            return []
+
+        def lookup() -> list[dict]:
+            marks = ",".join("?" for _ in hashes)
+            rows = self.conn.execute(
+                "SELECT g.source_hash, g.target_hash, g.metadata, g.created_at "
+                "FROM memory_graph g JOIN memories a ON a.content_hash = g.source_hash "
+                "JOIN memories b ON b.content_hash = g.target_hash AND b.store = a.store "
+                f"WHERE g.source_hash IN ({marks}) AND (? IS NULL OR a.store = ?) "
+                "AND a.deleted_at IS NULL "
+                "AND g.relationship_type = 'partially_superseded_by' "
+                "AND b.deleted_at IS NULL AND COALESCE(b.embedding_pending, 0) = 0 "
+                "ORDER BY g.created_at DESC",
+                (*hashes, store, store),
+            )
+            columns = [column[0] for column in rows.description]
+            return [dict(zip(columns, row)) for row in rows]
+
+        return await self._execute_with_retry(lookup)
+
     async def mark_superseded_batch(self, pairs: list[tuple[str, str]]) -> int:
         """Mark memories as superseded in a single transaction."""
         if not pairs or not self.conn:

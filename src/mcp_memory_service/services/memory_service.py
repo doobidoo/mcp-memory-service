@@ -664,6 +664,7 @@ class MemoryService:
         restore_deleted: bool = False,
         created_at: Optional[float] = None,
         origin: Optional[str] = None,
+        skip_semantic_dedup: bool = False,
     ) -> Union[StoreMemorySingleSuccess, StoreMemoryChunkedSuccess, StoreMemoryFailure]:
         """
         Store a new memory with validation and content processing.
@@ -692,6 +693,8 @@ class MemoryService:
                 purges the tombstone and stamps the create as a deliberate re-create
                 (ADR-0012 v2 ``recreate_of``). Direct ``storage.store()`` callers are
                 untouched: they keep ``recreate=None``, today's behaviour.
+            skip_semantic_dedup: An explicit reference takes precedence over
+                inferred replacements. Exact duplicate checks still apply.
             created_at: #2312. Unix timestamp for a memory that carries an earlier
                 memory's date, such as a distill rewrite of a source note. Every chunk
                 of a split memory gets it. ``None`` (the default) means now.
@@ -712,7 +715,9 @@ class MemoryService:
             )
             fields = {"tags": final_tags, "memory_type": memory_type, "created_at": created_at}
             write_options = {
-                "skip_semantic_dedup": bool(conversation_id) or (memory_type == "session"),
+                "skip_semantic_dedup": (
+                    skip_semantic_dedup or bool(conversation_id) or memory_type == "session"
+                ),
                 "store": store,
                 **recreate_kwargs(self.storage, bool(restore_deleted)),
             }

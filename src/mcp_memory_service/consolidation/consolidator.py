@@ -177,6 +177,12 @@ class StorageProtocol(Protocol):
     ) -> Tuple[bool, str]:
         pass
 
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Return outgoing partial corrections, or none without graph support."""
+        pass
+
     async def mark_superseded_batch(self, pairs: List[Tuple[str, str]]) -> int:
         pass
 
@@ -1269,6 +1275,24 @@ class DreamInspiredConsolidator:
         else:
             self.logger.info("Stored %d associations as memories", stored_count)
 
+    async def _correction_pairs(self, associations: Sequence) -> set[frozenset[str]]:
+        """Protect explicit corrections from inferred edges in either direction."""
+        if not hasattr(type(self.storage), "partial_references"):
+            return set()
+        hashes = list({
+            h for pair in associations
+            for h in (getattr(pair, "source_memory_hashes", None) or [])[:2]
+        })
+        protected = set()
+        for start in range(0, len(hashes), 500):
+            edges = await self.storage.partial_references(
+                set(hashes[start:start + 500]), store=None
+            )
+            protected.update(
+                frozenset((edge["source_hash"], edge["target_hash"])) for edge in edges
+            )
+        return protected
+
     async def _store_associations_in_graph_table(self, associations) -> None:
         """Store associations in graph table using GraphStorage."""
         if self.graph_storage is None:
@@ -1285,6 +1309,9 @@ class DreamInspiredConsolidator:
         all_memories = await self.storage.get_all_memories()
         memory_map = {m.content_hash: m for m in all_memories}
 
+        # A symmetric inferred edge would replace the explicit row even
+        # when discovery presented the newer memory first.
+        protected = await self._correction_pairs(associations)
         for association in associations:
             try:
                 source_hashes = association.source_memory_hashes
@@ -1299,6 +1326,8 @@ class DreamInspiredConsolidator:
                 target_hash = source_hashes[1]
 
                 # Get source and target memories for relationship inference
+                if frozenset((source_hash, target_hash)) in protected:
+                    continue
                 source_memory = memory_map.get(source_hash)
                 target_memory = memory_map.get(target_hash)
 

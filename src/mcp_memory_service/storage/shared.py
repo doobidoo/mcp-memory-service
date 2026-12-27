@@ -221,3 +221,20 @@ def _search_visible_predicate(column: str = "m.memory_type") -> tuple[str, list[
     hidden = sorted(SEARCH_HIDDEN_TYPES)
     placeholders = ", ".join("?" for _ in hidden)
     return f"({column} IS NULL OR {column} NOT IN ({placeholders}))", hidden
+
+
+async def partial_correction_partners(
+    storage: Any, source: str, candidates: set[str], store: Optional[str] = None
+) -> set[str]:
+    """Find declared corrections in either direction before inferring conflicts."""
+    if not candidates or not hasattr(type(storage), "partial_references"):
+        return set()
+    edges = await storage.partial_references(candidates | {source}, store=store)
+    partners = set()
+    for edge in edges:
+        old, new = edge["source_hash"], edge["target_hash"]
+        if old == source:
+            partners.add(new)
+        elif new == source:
+            partners.add(old)
+    return partners
