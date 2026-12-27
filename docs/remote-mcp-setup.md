@@ -234,7 +234,7 @@ services:
       - MCP_OAUTH_STORAGE_BACKEND=sqlite
       - MCP_OAUTH_SQLITE_PATH=/data/oauth.db
       - MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
-      - MCP_MEMORY_SQLITE_PRAGMAS=journal_mode=WAL,busy_timeout=15000
+      - MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000
     ports:
       - "8765:8765"
     volumes:

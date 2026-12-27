@@ -196,7 +196,7 @@ to lose.
 ### Storage Characteristics
 
 - **Database File**: Single `.db` file (easy backup/restore)
-- **Concurrent Access**: SQLite-level locking (single writer, multiple readers) — enable WAL via `MCP_MEMORY_SQLITE_PRAGMAS=journal_mode=WAL,busy_timeout=15000`
+- **Concurrent Access**: SQLite-level locking (single writer, multiple readers) — WAL is on by default; raise the lock timeout via `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000`
 
 ## Advanced Configuration
 
@@ -261,7 +261,7 @@ export MCP_MEMORY_SQLITE_PRAGMAS="synchronous=FULL,busy_timeout=60000,cache_size
       "args": ["--directory", "/path/to/mcp-memory-service", "run", "memory"],
       "env": {
         "MCP_MEMORY_STORAGE_BACKEND": "sqlite_vec",
-        "MCP_MEMORY_SQLITE_PRAGMAS": "journal_mode=WAL,busy_timeout=15000,cache_size=20000"
+        "MCP_MEMORY_SQLITE_PRAGMAS": "busy_timeout=15000,cache_size=20000"
       }
     }
   }
@@ -471,9 +471,9 @@ For production with multi-device sync, use the **Hybrid** backend instead (local
 1. **Same machine, several MCP clients**
    ```bash
    export MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
-   export MCP_MEMORY_SQLITE_PRAGMAS="journal_mode=WAL,busy_timeout=15000,cache_size=20000"
+   export MCP_MEMORY_SQLITE_PRAGMAS="busy_timeout=15000,cache_size=20000"
    ```
-   Every client opens the same file; WAL lets them coexist, `busy_timeout` keeps a waiting
+   Every client opens the same file; WAL (the default) lets them coexist, `busy_timeout` keeps a waiting
    writer from failing with "database is locked".
 
 2. **Shared server**

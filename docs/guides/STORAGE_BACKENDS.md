@@ -304,8 +304,8 @@ Full environment variable list: see [`.env.example`](../../.env.example).
 export MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
 export MCP_MEMORY_SQLITE_PATH="$HOME/.mcp-memory/memory.db"
 
-# CRITICAL when running HTTP + MCP servers concurrently
-export MCP_MEMORY_SQLITE_PRAGMAS="journal_mode=WAL,busy_timeout=15000,cache_size=20000"
+# Recommended when running HTTP + MCP servers concurrently (WAL is already the default)
+export MCP_MEMORY_SQLITE_PRAGMAS="busy_timeout=15000,cache_size=20000"
 
 # Optional: use an external embedding API (sqlite_vec only)
 # export MCP_EXTERNAL_EMBEDDING_URL=http://localhost:8890/v1/embeddings
@@ -451,7 +451,7 @@ Start: Choose Storage Backend
 
 | Issue | Backend | Fix |
 |-------|---------|-----|
-| `database is locked` under concurrent HTTP + MCP access | sqlite_vec, hybrid | Add `journal_mode=WAL` to `MCP_MEMORY_SQLITE_PRAGMAS`, restart both servers |
+| `database is locked` under concurrent HTTP + MCP access | sqlite_vec, hybrid | Set `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,cache_size=20000` (WAL is already the default), restart both servers |
 | Cloudflare 401 on MCP server startup | hybrid | Set `MCP_HYBRID_SYNC_OWNER=http` so MCP server skips Cloudflare init entirely |
 | Cloudflare 403 / sync stopped working | cloudflare, hybrid | IPv6 token allowlist mismatch — see [cloudflare-ipv6-issue](../troubleshooting/cloudflare-authentication.md) |
 | Token rotation didn't take effect | cloudflare, hybrid | Rotating the token in the Cloudflare dashboard does **not** update local `.env` — update `CLOUDFLARE_API_TOKEN` manually and restart |

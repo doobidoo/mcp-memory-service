@@ -29,7 +29,7 @@ Regression tests ensure that:
 **Setup:**
 1. Close all Claude Desktop instances
 2. Ensure SQLite database exists at `~/Library/Application Support/mcp-memory/sqlite_vec.db` (macOS)
-3. Verify `.env` contains `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,journal_mode=WAL`
+3. Verify `.env` contains `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000`
 
 **Execution:**
 1. Open 3 Claude Desktop instances simultaneously (within 5 seconds)
@@ -576,7 +576,7 @@ cat tools_schema.json | jq '.tools[] | {name, inputSchema}'
 ```bash
 # 1. Set up test environment
 export MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
-export MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,journal_mode=WAL
+export MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000
 
 # 2. Clear test data
 python scripts/database/reset_database.py --confirm

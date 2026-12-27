@@ -16,7 +16,7 @@ Pick the deployment topology that fits your setup. All topologies use the same s
 These apply regardless of topology:
 
 - [ ] **Storage backend chosen and tested** — see [Storage Backends](../guides/STORAGE_BACKENDS.md). Hybrid is recommended for production (5 ms local reads + Cloudflare sync).
-- [ ] **WAL mode enabled for SQLite-Vec / Hybrid** — set `MCP_MEMORY_SQLITE_PRAGMAS=journal_mode=WAL,busy_timeout=15000,cache_size=20000`. Without this, concurrent HTTP + MCP access causes "database is locked" errors.
+- [ ] **Lock timeout raised for SQLite-Vec / Hybrid** — set `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,cache_size=20000` when HTTP and MCP servers share a database. WAL mode is already the default; the longer `busy_timeout` (default 5000 ms) helps avoid "database is locked" errors.
 - [ ] **API key set via environment** — never commit keys to docs or config. Example: `export MCP_API_KEY="$(openssl rand -hex 16 | sed 's/^/mcp-/')"` then put it in `.env` (gitignored) or your secrets manager.
 - [ ] **OAuth storage backend** for production — `MCP_OAUTH_STORAGE_BACKEND=sqlite` (not `memory`), so tokens survive restarts. See [oauth-storage-backends.md](../oauth-storage-backends.md).
 - [ ] **Health check wired up** — `curl -fsS https://your-host/api/health` from a monitoring system. Returns 200 + JSON when ready.
