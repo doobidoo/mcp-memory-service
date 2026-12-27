@@ -92,6 +92,7 @@ from .utils.agent_context import (
 from .utils.tool_rate_limit import ToolRateLimiter, resolve_caller_identity
 from .config import (
     BACKUPS_PATH,
+    safe_get_bool_env,
     SERVER_NAME,
     STORAGE_BACKEND,
     EMBEDDING_MODEL_NAME,
@@ -263,7 +264,12 @@ class MemoryServer:
         (`async_main`) calls `MemoryServer()` with no args and gets the
         existing lazy-init behavior.
         """
-        self.server = Server(SERVER_NAME)
+        self.skills = None
+        if safe_get_bool_env("MCP_MEMORY_ENABLE_SKILLS", False):
+            from .server.skills import SkillServer
+
+            self.skills = SkillServer(SERVER_NAME)
+        self.server = self.skills or Server(SERVER_NAME)
         self.system_info = get_system_info()
 
         # Whether this instance is reachable by a caller who does not already
@@ -1020,6 +1026,9 @@ class MemoryServer:
                 ),
             ]
             
+            if self.skills:
+                resources.append(self.skills.resource)
+
             # Add tag-specific resources for existing tags. Tags span every
             # store, so, as in handle_read_resource, a store-restricted caller
             # (a read:<store> token without global `read`) gets none of them:
