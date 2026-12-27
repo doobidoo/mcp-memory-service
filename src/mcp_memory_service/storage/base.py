@@ -1020,6 +1020,12 @@ class MemoryStorage(ABC):
                 final_results.append(res)
         return final_results
 
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Return outgoing partial corrections, or none without graph support."""
+        return []
+
     async def mark_superseded_batch(self, pairs: list[tuple[str, str]]) -> int:
         """Mark memories as superseded in a single batch operation.
 
