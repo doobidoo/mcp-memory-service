@@ -1,1 +1,0 @@
-- **Limited memory searches keep version labels (@linhongyu510).** With `include_superseded`, setting `max_response_chars` or `MCP_MAX_RESPONSE_CHARS` used to hide which memories had been replaced. Each result now keeps its status, replacement hash prefix and replacement time when available, within the response limit.
