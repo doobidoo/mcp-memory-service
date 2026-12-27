@@ -203,12 +203,12 @@ jobs:
     # missing gh, so the runner image is enough.
     # tests/ci/test_check_tests_prove_fix.sh runs pytest inside a stub repo and
     # the script it covers passes --timeout, hence the two packages.
-    - name: Install pytest for the prove-fix shell test
+    - name: Install shell test dependencies and Radon
       run: |
         sudo apt-get update
         sudo apt-get install -y --only-upgrade ca-certificates
         python3 scripts/ci/bootstrap_pip.py --cert /etc/ssl/certs/ca-certificates.crt
-        python3 -m pip install --quiet pytest pytest-timeout
+        python3 -m pip install --quiet pytest pytest-timeout radon==6.0.1
     - name: Run the shell test suites
       run: |
         status=0
@@ -346,6 +346,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 2
 
     # uv venv and download cache, per job: see tests-prove-fix.
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -370,6 +372,10 @@ jobs:
         echo "$HOME/venv/bin" >> "$GITHUB_PATH"
         export UV_PROJECT_ENVIRONMENT="$HOME/venv"
         python3 -m uv sync --frozen --python python3 --extra dev --extra sqlite
+
+    # On pull requests HEAD is the test merge and its first parent is the base.
+    - name: Check cyclomatic complexity
+      run: python3 scripts/pr/lib/check_complexity.py --base HEAD^1
 
     - name: Verify install
       run: |
