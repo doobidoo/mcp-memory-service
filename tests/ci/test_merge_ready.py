@@ -33,6 +33,108 @@ def test_exact_head_approved():
     assert ready.blocker(candidate(), REQUIRED) is None
 
 
+def greptile_candidate():
+    review = dict(APPROVAL, author={"login": "greptile-apps", "id": "BOT_kgDOCeDqhg"})
+    check = dict(CHECK, name="Greptile Review", checkSuite={
+        "app": {"id": "A_kwHOCFqEf84ADT0_"}, "commit": {"oid": SHA},
+    })
+    return candidate(
+        latestOpinionatedReviews=connection(review),
+        statusCheckRollup={"contexts": connection(CHECK, check)},
+    )
+
+
+def test_greptile_approval_and_app_check_on_same_head(monkeypatch, capsys):
+    pr = greptile_candidate()
+    assert ready.blocker(pr, REQUIRED, preview=True) is None
+    assert ready.blocker(pr, REQUIRED)
+    monkeypatch.setattr(ready, "gh", lambda *args: pytest.fail("unexpected write"))
+    assert not ready.process(pr, REQUIRED, apply=False)
+    assert "Greptile preview only" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("changes", [
+    {"author": {"login": "greptile-apps", "id": "other"}},
+    {"author": {"login": "greptile-apps"}},
+    {"commit": {"oid": "previous"}}, {"state": "DISMISSED"},
+])
+def test_greptile_check_alone_cannot_approve(changes):
+    pr = greptile_candidate()
+    pr["latestOpinionatedReviews"]["nodes"][0].update(changes)
+    assert ready.blocker(pr, REQUIRED, preview=True)
+
+
+@pytest.mark.parametrize("changes", [
+    {"name": "Other"}, {"conclusion": "SKIPPED"}, {"conclusion": "NEUTRAL"},
+    {"status": "IN_PROGRESS"}, {"checkSuite": None},
+    {"checkSuite": {"app": None, "commit": {"oid": SHA}}},
+    {"checkSuite": {"app": {"id": "other"}, "commit": {"oid": SHA}}},
+    {"checkSuite": {"app": {"id": "A_kwHOCFqEf84ADT0_"}, "commit": {"oid": "old"}}},
+])
+def test_greptile_needs_its_own_successful_check(changes):
+    pr = greptile_candidate()
+    pr["statusCheckRollup"]["contexts"]["nodes"][1].update(changes)
+    assert ready.blocker(pr, REQUIRED, preview=True)
+
+
+@pytest.mark.parametrize("changes", [
+    {"author": {"login": "doobidoo"}}, {"reviewDecision": "REVIEW_REQUIRED"},
+    {"labels": connection({"name": "do-not-merge"})},
+    {"reviewThreads": connection({"isResolved": False})},
+    {"reviewThreads": connection({"isResolved": True, "comments": connection(
+        {"author": {"login": "greptile-apps"}})})},
+])
+def test_greptile_cannot_bypass_other_rules(changes):
+    assert ready.blocker({**greptile_candidate(), **changes}, REQUIRED, preview=True)
+
+
+def test_greptile_cannot_override_requested_changes():
+    pr = greptile_candidate()
+    bot = pr["latestOpinionatedReviews"]["nodes"][0]
+    veto = dict(APPROVAL, state="CHANGES_REQUESTED")
+    pr["latestOpinionatedReviews"] = connection(bot, veto)
+    assert ready.blocker(pr, REQUIRED, preview=True)
+
+
+def test_bot_alone_never_authorizes_a_write(monkeypatch):
+    pr = greptile_candidate()
+    monkeypatch.setattr(ready, "read_pr", lambda n: deepcopy(pr))
+    monkeypatch.setattr(ready, "gh", lambda *args: pytest.fail("unexpected write"))
+    assert not ready.process(pr, REQUIRED, apply=True)
+
+
+def test_maintainer_approval_must_survive_final_read(monkeypatch):
+    pr = greptile_candidate()
+    fresh = deepcopy(pr)
+    bot = pr["latestOpinionatedReviews"]["nodes"][0]
+    pr["latestOpinionatedReviews"] = connection(APPROVAL, bot)
+    reads = []
+    monkeypatch.setattr(ready, "read_pr", lambda n: reads.append(n) or fresh)
+    monkeypatch.setattr(ready, "gh", lambda *args: pytest.fail("unexpected write"))
+    assert not ready.process(pr, REQUIRED, apply=True)
+    assert reads == [42]
+
+
+@pytest.mark.parametrize("bot_first", [True, False])
+def test_newest_qualifying_review_covers_reply_in_preview(bot_first):
+    pr = greptile_candidate()
+    bot = pr["latestOpinionatedReviews"]["nodes"][0]
+    bot["submittedAt"] = "2026-12-27T10:00:00Z"
+    owner = dict(APPROVAL, submittedAt="2026-12-27T08:00:00Z")
+    reviews = (bot, owner) if bot_first else (owner, bot)
+    pr["latestOpinionatedReviews"] = connection(*reviews)
+    comments = connection(
+        {"author": {"login": "greptile-apps"}, "createdAt": "2026-12-27T08:30:00Z"},
+        {"author": {"login": "someone"}, "bodyText": "Added a missing value test.",
+         "createdAt": "2026-12-27T09:00:00Z"},
+    )
+    pr["reviewThreads"] = connection({"isResolved": True, "comments": comments})
+    assert ready.blocker(pr, REQUIRED, preview=True) is None
+    assert ready.blocker(pr, REQUIRED)
+    pr["statusCheckRollup"]["contexts"] = connection(CHECK)
+    assert ready.blocker(pr, REQUIRED, preview=True)
+
+
 @pytest.mark.parametrize("changes", [
     {"author": {"login": "doobidoo"}}, {"author": None},
     {"baseRefName": "dev"}, {"state": "CLOSED"}, {"isDraft": True},
@@ -112,10 +214,19 @@ def test_approval_after_ci_wakes_only_trusted_main():
 
     workflows = Path(__file__).parents[2] / ".github/workflows"
     signal = (workflows / "maintainer-approval.yml").read_text()
-    train = (workflows / "merge-train.yml").read_text()
     assert "permissions: {}" in signal
     assert "github.event.review.state == 'approved'" in signal
     assert "github.event.review.user.login == 'doobidoo'" in signal
+    assert "github.event.review.user.id == 165735046" in signal
     assert "uses:" not in signal and "secrets." not in signal
+
+
+def test_train_accepts_approval_signal_from_both_reviewers():
+    from pathlib import Path
+
+    workflows = Path(__file__).parents[2] / ".github/workflows"
+    train = (workflows / "merge-train.yml").read_text()
+    assert "github.event.workflow_run.actor.id == 165735046" in train
+    assert "github.event.workflow_run.actor.login == 'doobidoo'" in train
     assert "workflows: [CI, Maintainer Approval]" in train
     assert "github.event.workflow_run.event == 'pull_request_review'" in train
