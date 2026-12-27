@@ -58,19 +58,20 @@ test_gate_guards_the_coverage_run() {
 
 # --- Test: quality_gate.sh signals "skipped" distinctly when Gemini is absent ---
 test_quality_gate_skip_uses_exit_3() {
-  local tmpbin out code
-  tmpbin="$(mktemp -d)"
+  local work out code tool
+  work=$(mktemp -d) || return 1
+  mkdir "$work/bin"
   # Keep Python for Radon but hide Gemini to exercise the skip path.
-  for tool in gh git bash grep sed awk dirname python3; do
-    command -v "$tool" >/dev/null 2>&1 && ln -sf "$(command -v "$tool")" "$tmpbin/$tool"
+  for tool in git bash dirname python3; do
+    ln -s "$(command -v "$tool")" "$work/bin/$tool"
   done
-  out=$(PATH="$tmpbin" MCP_QUALITY_LLM=gemini bash "$QUALITY_GATE" --staged 2>&1)
+  out=$(
+    cd "$work" && git init -q &&
+    printf 'def example(): pass\n' > example.py && git add example.py &&
+    PATH="$work/bin" MCP_QUALITY_LLM=gemini bash "$QUALITY_GATE" --staged 2>&1
+  )
   code=$?
-  rm -rf "$tmpbin"
-  if [[ "$out" == *"GitHub CLI (gh) is not installed"* ]]; then
-    echo "   skipped: gh not available in this environment"
-    return 0
-  fi
+  rm -rf "$work"
   [ "$code" -eq 3 ] || { echo "   expected exit 3 for a skipped gate, got $code"; return 1; }
   [[ "$out" == *"Skipped, NOT passed"* ]] || { echo "   skip message missing"; return 1; }
 }

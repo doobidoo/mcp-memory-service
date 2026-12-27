@@ -28,9 +28,15 @@ run_test() {
 
 # --- Test: no backend reachable is reported as skipped, not passed ---
 test_unreachable_backend_exits_3() {
-  local out code
-  out=$(cd "$REPO_ROOT" && MCP_QUALITY_LLM_URL="http://127.0.0.1:1/v1" bash "$GATE" --staged 2>&1)
+  local work out code
+  work=$(mktemp -d) || return 1
+  out=$(
+    cd "$work" && git init -q &&
+    printf 'def example(): pass\n' > example.py && git add example.py &&
+    MCP_QUALITY_LLM=local MCP_QUALITY_LLM_URL="http://127.0.0.1:1/v1" bash "$GATE" --staged 2>&1
+  )
   code=$?
+  rm -rf "$work"
   [ "$code" -eq 3 ] || { echo "   expected exit 3, got $code"; return 1; }
   [[ "$out" == *"Skipped, NOT passed"* ]] || { echo "   skip message missing: $out"; return 1; }
 }
