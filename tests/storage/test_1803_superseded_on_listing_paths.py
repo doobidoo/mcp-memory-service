@@ -105,6 +105,30 @@ async def test_include_superseded_still_returns_old_versions(storage, versioned)
     assert set(_hashes(exact)) == {v1, v2}
 
 
+def _assert_version_blocks(text, versioned, replaced):
+    v1, v2 = versioned
+    blocks = text.split("=== Memory ")[1:]
+    assert len(blocks) == 2
+    previous = next(block for block in blocks if f"Hash: {v1}" in block)
+    current = next(block for block in blocks if f"Hash: {v2}" in block)
+    assert replaced in previous
+    assert "Status: current" in current
+
+
+async def _assert_tight_budget(server, versioned, limit):
+    v1, v2 = versioned
+    args = {"tags": ["demo"], "include_superseded": True, "max_response_chars": limit}
+    limited = (await server.handle_memory_search(args))[0].text
+    assert len(limited) <= limit
+    assert "Showing 1 of 2" in limited
+    assert limited.count("Status: ") == 1
+
+    args["include_superseded"] = False
+    normal = (await server.handle_memory_search(args))[0].text
+    assert v2 in normal and v1 not in normal
+    assert "Status:" not in normal
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("via_env", [False, True])
 async def test_bounded_search_keeps_version_status(
@@ -120,28 +144,12 @@ async def test_bounded_search_keeps_version_status(
 
     result = await storage.search_memories(tags=["demo"], include_superseded=True)
     old = next(m for m in result["memories"] if m["content_hash"] == v1)
-    text = (await server.handle_memory_search(args))[0].text
-    blocks = text.split("=== Memory ")[1:]
-    assert len(blocks) == 2
-    previous = next(block for block in blocks if f"Hash: {v1}" in block)
-    current = next(block for block in blocks if f"Hash: {v2}" in block)
     replaced = f"Status: superseded by {v2[:12]} at {old['superseded_at_iso']}"
-    assert replaced in previous
-    assert "Status: current" in current
+    text = (await server.handle_memory_search(args))[0].text
+    _assert_version_blocks(text, versioned, replaced)
     full = (await server.handle_memory_search({**args, "max_response_chars": 0}))[0]
     assert replaced in full.text and "Status: current" in full.text
-
-    # A tighter budget drops the entire second record, including its status.
-    args["max_response_chars"] = len(text) - 1
-    limited = (await server.handle_memory_search(args))[0].text
-    assert len(limited) <= args["max_response_chars"]
-    assert "Showing 1 of 2" in limited
-    assert limited.count("Status: ") == 1
-
-    args["include_superseded"] = False
-    normal = (await server.handle_memory_search(args))[0].text
-    assert v2 in normal and v1 not in normal
-    assert "Status:" not in normal
+    await _assert_tight_budget(server, versioned, len(text) - 1)
 
 
 @pytest.mark.asyncio
