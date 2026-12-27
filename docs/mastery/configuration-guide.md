@@ -60,9 +60,22 @@ and check each result. A session groups turns from one conversation.
 
 ## Serve remember-session over MCP
 
-Set `MCP_MEMORY_ENABLE_SKILLS=true` in the server environment, restart the
-server and reconnect the client. The default is off. This works with clients
-that support the [Skills extension](https://github.com/modelcontextprotocol/ext-skills)
+Set `MCP_MEMORY_ENABLE_SKILLS=true` in the server environment. The default
+is off. Restart the server with the command for your transport, then
+reconnect the client.
+
+| Transport | Command |
+|---|---|
+| stdio | `memory server` |
+| Streamable HTTP | `memory server --streamable-http` |
+| Server-sent events (SSE) | `memory server --sse` |
+| Dashboard's `/mcp` endpoint | `memory launch` or `memory server --http` |
+
+The separate `mcp-memory-server` command starts a FastMCP server that ignores
+`MCP_MEMORY_ENABLE_SKILLS`. For skill discovery over Streamable HTTP, use
+`memory server --streamable-http`.
+
+The client must support the [Skills extension](https://github.com/modelcontextprotocol/ext-skills)
 through the MCP 1.x SDK's [initialize handshake](https://modelcontextprotocol.io/extensions/overview).
 The extension is in beta. This setting does not upgrade the base protocol
 to the 2026-07-28 revision or add `server/discover`.
