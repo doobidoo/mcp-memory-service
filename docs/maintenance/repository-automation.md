@@ -84,8 +84,10 @@ review reconciliation and daily health jobs together for the pilot.
   Delivery is at least once if a process stops between posting and acknowledging.
 - The daily check detects missing starts, repeated access failures, stale scans,
   overdue reports, incomplete security coverage and failed maintenance runs.
-  Only acknowledge a private report after delivery. A stopped host can only
-  detect its own downtime after it returns.
+  After delivering the private report from `health.py show`, run
+  `health.py ack --report-id ID` with that report's `report_id`. A stale ID
+  exits with status 2 and leaves the newer report pending for delivery.
+  A stopped host can only detect its own downtime after it returns.
 - Claims use the existing assignment policy. An empty query is distinct from
   failed access. The digest only suggests follow-up. Only the maintainer's
   exact unedited question including the marker on the issue starts the

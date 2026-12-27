@@ -2,6 +2,7 @@
 """ORCA daily precheck and weekly security ledger. Only local state is written."""
 
 import argparse
+import fcntl
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import time
 from urllib.parse import urlencode
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 REPO = "doobidoo/mcp-memory-service"
@@ -222,22 +224,20 @@ def main(argv: list[str] | None = None, root: Path = STATE) -> int:
         "action", choices=("check", "show", "ack", "pending", "confirm")
     )
     parser.add_argument("prs", type=int, nargs="*")
+    parser.add_argument("--report-id")
     args = parser.parse_args(argv)
+    if (args.report_id is not None) != (args.action == "ack") or args.report_id == "":
+        parser.error("Only ack requires --report-id from show")
     if bool(args.prs) != (args.action == "confirm"):
         parser.error("Only confirm takes one or more PR numbers")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    weekly = args.action in ("pending", "confirm")
-    path = root / ("security.json" if weekly else "daily.json")
+    if args.action not in ("pending", "confirm"):
+        # Lock a stable sibling because _save atomically replaces the JSON inode.
+        with (root / "daily.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return _daily_action(root / "daily.json", args.action, args.report_id)
+    path = root / "security.json"
     state = json.loads(path.read_text()) if path.exists() else {}
-    if args.action == "ack":
-        state["sent"] = state["open"]
-        _save(path, state)
-        return 0
-    if args.action == "show":
-        print(json.dumps(state.get("report", {})))
-        return 0
-    if not weekly:
-        return _daily(path, state)
     try:
         result = security(state, args.prs)
         _save(path, state)
@@ -245,6 +245,21 @@ def main(argv: list[str] | None = None, root: Path = STATE) -> int:
         return 0
     except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
         return 2
+
+
+def _daily_action(path: Path, action: str, report_id: str | None) -> int:
+    state = json.loads(path.read_text()) if path.exists() else {}
+    if action == "check":
+        return _daily(path, state)
+    report = state.get("report", {})
+    if action == "show":
+        print(json.dumps(report))
+        return 0
+    if not report_id or report.get("report_id") != report_id:
+        return 2
+    state["sent"] = report["open"]
+    _save(path, state)
+    return 0
 
 
 def _daily(path: Path, state: dict) -> int:
@@ -262,7 +277,11 @@ def _daily(path: Path, state: dict) -> int:
             return 2
         issues = dict(state.get("open", {}), access="unverified")
     sent = state.get("sent", {})
-    report = {"open": issues, "recovered": sorted(sent.keys() - issues.keys())}
+    recovered = sorted(sent.keys() - issues.keys())
+    report = state.get("report", {})
+    if (not report.get("report_id") or report.get("open") != issues
+            or report.get("recovered") != recovered):
+        report = {"report_id": uuid4().hex, "open": issues, "recovered": recovered}
     state.update(open=issues, report=report)
     _save(path, state)
     if sent == issues:

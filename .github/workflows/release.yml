@@ -61,14 +61,16 @@ jobs:
         env:
           PYPI_VERSION: ${{ inputs.pypi_version }}
         run: python3 scripts/release/release_gate.py
-      - name: Test the resolved tag
-        run: git checkout --detach "${{ steps.ver.outputs.commit }}"
-      - name: Install package + test deps
+      # Older recovery tags predate bootstrap_pip.py and its TLS helper.
+      - name: Bootstrap pip from main
         run: |
           sudo apt-get update
           sudo apt-get install -y --only-upgrade ca-certificates
           python3 scripts/ci/bootstrap_pip.py --cert /etc/ssl/certs/ca-certificates.crt
-          python3 -m pip install -e ".[sqlite]" pytest pytest-asyncio
+      - name: Check out the resolved tag
+        run: git checkout --detach "${{ steps.ver.outputs.commit }}"
+      - name: Install package + test deps
+        run: python3 -m pip install -e ".[sqlite]" pytest pytest-asyncio
       - name: Run unit tests
         run: python3 -m pytest -m unit -q
 
@@ -79,14 +81,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.test.outputs.commit }}
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
-      - name: Install build tooling
+      - name: Install build tooling from main
         run: |
           sudo apt-get update
           sudo apt-get install -y --only-upgrade ca-certificates
           python3 scripts/ci/bootstrap_pip.py --cert /etc/ssl/certs/ca-certificates.crt
           python3 -m pip install build hatchling twine
+      - name: Check out the exact commit that passed tests
+        run: git checkout --detach "${{ needs.test.outputs.commit }}"
 
       # --- Main package (with PyTorch) ---
       - name: Build main package

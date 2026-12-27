@@ -204,9 +204,22 @@ def test_dispatch_requires_explicit_pypi_target(release):
     assert release(ref, event="workflow_dispatch")[0] != 0
     status, outputs = release(ref, event="workflow_dispatch", recovery="1.9.0")
     assert status == 0 and outputs["version"] == "1.9.0"
-    assert jobs("release.yml")["publish-pypi"]["steps"][0]["with"]["ref"] == (
-        "${{ needs.test.outputs.commit }}"
-    )
+
+
+@pytest.mark.parametrize("job,commit,command", [
+    ("test", "steps.ver.outputs.commit", 'python3 -m pip install -e ".[sqlite]"'),
+    ("publish-pypi", "needs.test.outputs.commit", "python3 -m build"),
+])
+def test_recovery_bootstraps_before_switching_to_older_release(job, commit, command):
+    steps = jobs("release.yml")[job]["steps"]
+    checkout = steps[0]["with"]
+    assert checkout["ref"] == "main" and checkout["fetch-depth"] == 0
+    assert checkout["persist-credentials"] is False
+    commands = "\n".join(step.get("run", "") for step in steps)
+    switch = 'git checkout --detach "${{ ' + commit + ' }}"'
+    before, found, after = commands.partition(switch)
+    assert found and "python3 scripts/ci/bootstrap_pip.py --cert" in before
+    assert "bootstrap_pip.py" not in after and command in after
 
 
 def test_docker_rechecks_history_on_job_rerun(release):

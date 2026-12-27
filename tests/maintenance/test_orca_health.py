@@ -87,6 +87,40 @@ def test_actions_include_scheduled_not_pr_and_preserve_failed_runs(health, monke
     assert sorted(health.failed_runs(NOW)) == [3, 4, 5, 6]
 
 
+def test_stale_ack_cannot_hide_a_new_report(health, tmp_path, monkeypatch, capsys):
+    def report(action):
+        assert health.main([action], tmp_path) == 0
+        return json.loads(capsys.readouterr().out)
+
+    findings = {"actions": [42]}
+    monkeypatch.setattr(health, "inspect_health", lambda *_: findings)
+    first = report("check")
+    assert report("show") == first
+    findings = {"actions": [42, 43]}
+    second = report("check")
+    assert first["report_id"] != second["report_id"]
+    assert health.main(["ack", "--report-id", first["report_id"]], tmp_path) == 2
+    assert report("check") == second
+    assert health.main(["ack", "--report-id", second["report_id"]], tmp_path) == 0
+    assert health.main(["check"], tmp_path) == 1
+
+
+def test_ack_requires_report_id(health, tmp_path, monkeypatch):
+    monkeypatch.setattr(health, "inspect_health", lambda *_: {"actions": [42]})
+    assert health.main(["check"], tmp_path) == 0
+    with pytest.raises(SystemExit) as error:
+        health.main(["ack"], tmp_path)
+    assert error.value.code == 2
+    assert health.main(["check"], tmp_path) == 0
+
+
+def acknowledge(health, root, capsys):
+    capsys.readouterr()
+    assert health.main(["show"], root) == 0
+    report = json.loads(capsys.readouterr().out)
+    return health.main(["ack", "--report-id", report["report_id"]], root)
+
+
 def test_daily_retries_until_ack_escalates_once_then_recovers(
     health, tmp_path, monkeypatch, capsys
 ):
@@ -95,7 +129,7 @@ def test_daily_retries_until_ack_escalates_once_then_recovers(
 
     monkeypatch.setattr(health, "inspect_health", lambda *_: {"security": "missed"})
     assert call() == call() == 0
-    assert call("ack") == 0
+    assert acknowledge(health, tmp_path, capsys) == 0
     assert call() == 1
     assert call("show") == 0
     assert "missed" in capsys.readouterr().out
@@ -112,7 +146,7 @@ def test_daily_escalates_only_once_per_outage(health, tmp_path, monkeypatch, cap
     assert call() == 2
     assert call() == 0
     assert "sensitive" not in capsys.readouterr().out
-    assert call("ack") == 0
+    assert acknowledge(health, tmp_path, capsys) == 0
     assert call() == 1
 
 
@@ -122,11 +156,11 @@ def test_daily_announces_recovery_once(health, tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(health, "inspect_health", lambda *_: {"security": "missed"})
     assert call() == 0
-    assert call("ack") == 0
+    assert acknowledge(health, tmp_path, capsys) == 0
     monkeypatch.setattr(health, "inspect_health", lambda *_: {})
     assert call() == 0
     assert "recovered" in capsys.readouterr().out
-    assert call("ack") == 0
+    assert acknowledge(health, tmp_path, capsys) == 0
     assert call() == 1
 
 

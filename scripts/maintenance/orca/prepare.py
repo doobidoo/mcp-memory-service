@@ -36,7 +36,9 @@ Nur lokal bestätigen. GitHub ausschließlich lesen. Keine weiteren Bots starten
 HEALTH_PROMPT = f"""Führe {HEALTH} show aus. Berichte neue oder geänderte
 Lücken und Erholungen privat. Verlinke nur numerische Lauf-IDs unter
 https://github.com/doobidoo/mcp-memory-service/actions/runs/. Fehlender Zugriff
-bleibt ungeprüft. Erst nach dem Bericht {HEALTH} ack ausführen. Keine externen
+bleibt ungeprüft. Erst nach der Zustellung {HEALTH} ack --report-id REPORT_ID
+mit der report_id aus genau diesem show ausführen. Bei abgelehnter Bestätigung
+keinen neueren Bericht bestätigen. Keine externen
 Schreibzugriffe, Wiederholungen oder Bot-Aufträge. Security check holt wöchentlich auf."""
 
 
