@@ -386,3 +386,16 @@ What manual releases have actually cost:
 The workflow keeps every version file, the CHANGELOG, and the release notes in step,
 which is exactly what goes wrong when the bump is done by hand. That holds for "simple"
 hotfixes too.
+
+## Which Document to Update
+
+- **CLAUDE.md** - rules most tasks need. Detail goes into `.claude/directives/`.
+- **README.md** - new features, installation changes, user-facing updates.
+- **CHANGELOG.md** - every version bump, via the release workflow.
+- **site/index.html** - landing page, MINOR/MAJOR releases only (title, og:title, hero
+  badge, "What's New" cards, test count, release link). Exact test count:
+  `.venv/bin/pytest --collect-only -q | tail -1`. Merging to main deploys it; there is no
+  manual publish step. Never put version strings or content in `docs/index.html`;
+  `site/index.html` is canonical. Why GitHub Pages stays enabled:
+  [`forge-topology.md`](forge-topology.md).
+- **Wiki** - detailed guides, troubleshooting, tutorials.

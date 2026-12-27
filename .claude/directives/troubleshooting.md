@@ -21,7 +21,7 @@ pull, the wrong backend shows up, or Cloudflare sync is misbehaving.
 | Wrong backend showing | `python scripts/validation/diagnose_backend_config.py` |
 | Port mismatch (hooks timeout) | Verify same port in `~/.claude/hooks/config.json` and server (default: 8000) |
 | Schema validation errors after PR merge | Run `/mcp` in Claude Code to reconnect with the new schema |
-| Database lock errors | Add `journal_mode=WAL` to `MCP_MEMORY_SQLITE_PRAGMAS` in `.env`, restart servers |
+| Database lock errors | Set `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,cache_size=20000` in `.env`, restart servers. WAL is already the default |
 | Tests failing after git pull | Run `memory restart` or `./scripts/update_and_restart.sh` (installs deps, restarts server) |
 | MCP fails on every session (Windows) | Set `MCP_INIT_TIMEOUT=120` in your MCP server env config (issue #474) |
 | Cloudflare 401 on MCP server startup (hybrid mode) | Set `MCP_HYBRID_SYNC_OWNER=http` in `.env` — the MCP server then uses SQLite-Vec only, no Cloudflare token needed in Claude Desktop config |
