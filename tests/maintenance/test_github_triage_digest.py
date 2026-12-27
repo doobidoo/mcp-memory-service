@@ -337,3 +337,222 @@ def test_rotation_counts_reports_beyond_five_pages(digest):
 
     digest.post_rotating(api, [digest_thread()], "today")
     assert writes[:2] == ["/issues", "/issues/2000/comments"]
+
+
+def test_daily_window_covers_21_issues_in_two_days(digest):
+    aged = [issue(n, comments=1) for n in range(1, 22)]
+    checked = set()
+    for day in (0, 1):
+        get = fake_get(aged, [])
+        data = digest.collect(get, 14, NOW + dt.timedelta(days=day))
+        assert len([path for path in get.calls if "/comments?" in path]) == 20
+        assert data["stale_unchecked"] == 1
+        checked.update(i["number"] for i in data["stale"])
+    assert checked == set(range(1, 22))
+
+
+def test_one_action_per_pr_even_if_also_new_and_open(digest):
+    pr = issue(81, days_old=0.2, pr=True)
+    data = digest.collect(fake_get([], [pr]), 14, NOW)
+    data["waiting_reviewer"] = [dict(pr, threads=["https://x/81#r1"])]
+    data["takeover"] = [pr]
+    text = digest.render(data, 14, NOW)
+    assert text.count("`#81`") == 1
+    assert "Ready for maintainer takeover" in text
+    assert "1 open PRs" in text
+
+
+def comment(days, body, actor="contributor"):
+    return {
+        "event": "commented", "user": {"login": actor}, "body": body,
+        "created_at": stamp(days), "updated_at": stamp(days),
+    }
+
+
+def claim_history(days=6):
+    return [
+        comment(days + 1, "I'd like to work on this."),
+        {"event": "assigned", "assignee": {"login": "contributor"},
+         "created_at": stamp(days)},
+    ]
+
+
+def claim_digest(digest, events, **overrides):
+    item = issue(41, days_old=12, labels=["bug"])
+    item.update(assignees=[{"login": "contributor"}],
+                comments=sum(e["event"] == "commented" for e in events))
+    item.update(overrides)
+    get = fake_get([item], [], {41: events})
+    data = digest.collect(get, 14, NOW)
+    return digest.render(data, 14, NOW)
+
+
+def test_claim_deadline_starts_at_assignment_and_draft_does_not_expire(digest):
+    assert "Claim follow-up" not in claim_digest(digest, claim_history(2.99))
+    for age in (3, 8):
+        text = claim_digest(digest, claim_history(age))
+        assert "Claim follow-up" in text
+        assert text.count("Are you still working on this?") == 1
+        assert "`#41`" in text and "contributor" not in text
+        assert "release" not in text
+
+
+def test_only_confirmed_maintainer_question_starts_two_day_clock(digest):
+    for days, actor, due in ((1.99, "doobidoo", False), (2, "doobidoo", True),
+                            (2, "stranger", False)):
+        events = claim_history() + [comment(days, digest.CLAIM_QUESTION, actor)]
+        text = claim_digest(digest, events)
+        assert ("decide whether to release" in text) is due
+        if actor == "doobidoo":
+            assert digest.CLAIM_QUESTION not in text
+    events = claim_history() + [comment(2, "Thanks!", "doobidoo")]
+    assert "decide whether to release" not in claim_digest(digest, events)
+
+
+@pytest.mark.parametrize("days", [1, 3])
+def test_update_restarts_three_days_after_a_question(digest, days):
+    events = claim_history(9) + [
+        comment(5, digest.CLAIM_QUESTION, "doobidoo"), comment(days, "Private detail"),
+    ]
+    text = claim_digest(digest, events)
+    assert "decide whether to release" not in text
+    assert "Private detail" not in text
+    assert (digest.CLAIM_QUESTION in text) is (days == 3)
+
+
+@pytest.mark.parametrize("extra, overrides", [
+    ([], {"comments": 5}),
+    ([], {"title": "[RFC] proposal"}),
+    ([], {"labels": [{"name": "claim-pending"}]}),
+    ([], {"assignees": [{"login": "contributor"}, {"login": "other"}]}),
+    ([{"event": "cross-referenced", "source": {"issue": {
+        "state": "closed", "pull_request": {"merged_at": stamp(3)}}}}], {}),
+    ([{"event": "unassigned"}], {}),
+    ([comment(4, "I withdraw.")], {}),
+    ([{"event": "labeled"}] * 98, {}),
+])
+def test_uncertain_claims_require_manual_review(digest, extra, overrides):
+    text = claim_digest(digest, claim_history() + extra, **overrides)
+    assert "review manually" in text
+    assert digest.CLAIM_QUESTION not in text
+    assert "decide whether to release" not in text
+
+
+def test_assignment_without_claim_and_open_draft_are_not_overdue(digest):
+    events = claim_history()
+    for history in (events[1:], [comment(7, "> /claim"), events[1]],
+                    events + [{"event": "cross-referenced", "source": {"issue": {
+                        "state": "open", "draft": True, "pull_request": {}}}}]):
+        assert digest.CLAIM_QUESTION not in claim_digest(digest, history)
+
+
+def timeline_numbers(paths):
+    return [int(p.split("/")[2]) for p in paths if "/timeline?" in p]
+
+
+def test_claim_lookup_budget_rotates_and_excludes_unassigned(digest):
+    assigned = [dict(issue(n, days_old=12), assignees=[{"login": "dev"}])
+                for n in range(1, 12)]
+    checked = set()
+    for day in (0, 1):
+        get = fake_get(assigned + [issue(12, days_old=9)], [])
+        data = digest.collect(get, 14, NOW + dt.timedelta(days=day))
+        numbers = timeline_numbers(get.calls)
+        assert len(numbers) == 10
+        assert "1 claim history unchecked" in digest.render(data, 14, NOW)
+        checked.update(numbers)
+    assert checked == set(range(1, 12))
+
+
+def test_exclude_edited_questions_and_commands_with_arguments(digest):
+    events = claim_history() + [
+        dict(comment(2, digest.CLAIM_QUESTION, "doobidoo"), updated_at=stamp(1)),
+    ]
+    assert "review manually" in claim_digest(digest, events)
+    assert "review manually" in claim_digest(
+        digest, [comment(7, "/claim @someone"), claim_history()[1]]
+    )
+
+
+def test_missing_pull_listing_cannot_be_treated_as_no_pr(digest):
+    item = dict(issue(41, comments=1), assignees=[{"login": "contributor"}])
+
+    def get(path):
+        if path.startswith("/pulls?"):
+            return None
+        return [item] if path.startswith("/issues?") else claim_history()
+
+    with pytest.raises(SystemExit, match="Incomplete"):
+        digest.collect(get, 14, NOW)
+
+
+def test_no_draft_on_open_pr_before_timeline_is_updated(digest):
+    item = dict(issue(41, days_old=12, comments=1), assignees=[{"login": "contributor"}])
+    pr = dict(issue(42, pr=True), body="Fixes #41", draft=True)
+    get = fake_get([item], [pr], {41: claim_history()})
+    assert not digest.collect(get, 14, NOW)["claims"]
+
+
+def test_dry_run_handles_failed_timeline_without_disclosing_details(
+    digest, monkeypatch, capsys
+):
+    item = dict(issue(41, days_old=12, comments=1), assignees=[{"login": "contributor"}])
+
+    def get(path):
+        if "/timeline?" in path:
+            raise SystemExit("private API details")
+        return [item] if path.startswith("/issues?") else []
+
+    monkeypatch.setattr(digest, "make_api", lambda token: get)
+    monkeypatch.setattr(digest, "resolve_token", lambda: "unused")
+    monkeypatch.setattr("sys.argv", ["github_triage_digest.py", "--rotate"])
+    assert digest.main() == 0
+    out, err = capsys.readouterr()
+    assert "review manually" in out and "nothing posted" in err
+    assert "private API details" not in out + err
+
+
+def test_early_question_never_triggers_a_second_draft_or_release(digest):
+    events = claim_history() + [comment(4, digest.CLAIM_QUESTION, "doobidoo")]
+    text = claim_digest(digest, events)
+    assert "review manually" in text
+    assert digest.CLAIM_QUESTION not in text
+
+
+def test_update_after_free_form_discussion_restarts_deadline(digest):
+    events = claim_history() + [comment(3, "Checking in", "doobidoo"),
+                                comment(1, "Working on the fix now.")]
+    assert "Claim follow-up" not in claim_digest(digest, events)
+
+
+@pytest.mark.parametrize("reference", [
+    "someone/else#7",
+    "https://github.com/other/repo/issues/7",
+    "https://github.com/other/repo/issues/7#issuecomment-42",
+])
+def test_foreign_references_do_not_suppress_claim_follow_up(digest, reference):
+    item = dict(issue(7, days_old=12, comments=1), assignees=[{"login": "contributor"}])
+    pr = dict(issue(8, pr=True), body=f"Fixes {reference}")
+    get = fake_get([item], [pr], {7: claim_history()})
+    text = digest.render(digest.collect(get, 14, NOW), 14, NOW)
+    assert digest.CLAIM_QUESTION in text
+
+
+@pytest.mark.parametrize("reference", [
+    "someone/else#7", "https://github.com/other/repo/issues/7", "#7",
+])
+def test_takeover_review_precedes_pr_references(digest, reference):
+    item = dict(issue(7, days_old=12, labels=["claim-pending"]),
+                assignees=[{"login": "contributor"}])
+    pr = dict(issue(8, pr=True), body=f"Fixes {reference}")
+    get = fake_get([item], [pr])
+    text = digest.render(digest.collect(get, 14, NOW), 14, NOW)
+    assert "`#7` review manually (possible takeover)" in text
+
+
+def test_qualified_local_references_also_suppress_drafts(digest):
+    item = dict(issue(7, days_old=12, comments=1), assignees=[{"login": "contributor"}])
+    for reference in (f"{digest.REPO.upper()}#7", f"https://github.com/{digest.REPO}/issues/7"):
+        pr = dict(issue(8, pr=True), body=f"Fixes {reference}")
+        get = fake_get([item], [pr], {7: claim_history()})
+        assert not digest.collect(get, 14, NOW)["claims"]

@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Squash at most one ready main PR with a maintainer approval on its exact head.
+
+Read-only unless --apply is explicit. This is separate from the queue for PRs
+that already have a GitHub auto-merge request. Never update branches here.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+
+REPO = "doobidoo/mcp-memory-service"
+OWNER = "doobidoo"
+QUERY = """
+query($number: Int!) {
+  repository(owner:"doobidoo",name:"mcp-memory-service") {
+    pullRequest(number:$number) {
+      number state baseRefName headRefOid author {login} isDraft
+      mergeStateStatus mergeable reviewDecision autoMergeRequest {enabledAt}
+      labels(first:100) { totalCount nodes {name} }
+      latestOpinionatedReviews(first:100) {
+        totalCount nodes {author {login} state submittedAt commit {oid}}
+      }
+      reviewThreads(first:100) { totalCount nodes {
+        isResolved comments(first:30) {
+          totalCount nodes {author {login} bodyText createdAt}
+        }
+      }}
+      commits(last:1) {nodes {commit {oid statusCheckRollup {
+        contexts(first:100) {totalCount nodes {
+          ... on CheckRun {name status conclusion}
+          ... on StatusContext {context state}
+        }}
+      }}}}
+    }
+  }
+}
+"""
+
+
+def gh(*args: str) -> dict | list:
+    """Use the workflow's GitHub App identity, without any admin bypass."""
+    return json.loads(subprocess.check_output(
+        ["gh", "api", "--hostname", "github.com", *args], timeout=30,
+        stderr=subprocess.PIPE,
+    ))
+
+
+def read_pr(number: int) -> dict:
+    """Bind checks to the head commit, never to the temporary merge commit."""
+    result = gh("graphql", "-f", f"query={QUERY}", "-F", f"number={number}")
+    if result.get("errors"):
+        raise ValueError("Incomplete graph response")
+    pr = result["data"]["repository"]["pullRequest"]
+    commit = pr.pop("commits")["nodes"][0]["commit"]
+    if commit["oid"] != pr["headRefOid"]:
+        raise ValueError("Head changed while reading")
+    pr["statusCheckRollup"] = commit["statusCheckRollup"]
+    return pr
+
+
+def complete(page: dict) -> bool:
+    """Conservatively leave oversized or incomplete records for manual review."""
+    return len(page["nodes"]) == page["totalCount"] and all(page["nodes"])
+
+
+def login(item: dict) -> str:
+    """Return an account identifier, treating deleted authors as unknown."""
+    return (item.get("author") or {}).get("login", "")
+
+
+def _eligibility(pr: dict) -> str | None:
+    if pr["state"] != "OPEN" or pr["baseRefName"] != "main" or pr["isDraft"]:
+        return "not an open main PR ready for review"
+    if not login(pr) or login(pr) == OWNER:
+        return "explicit maintainer action required"
+    if pr["autoMergeRequest"]:
+        return "already queued"
+    return None
+
+
+def _held(labels: dict) -> bool:
+    holds = {"deferred", "unclaimed", "no-issue", "do-not-merge"}
+    return not complete(labels) or any(
+        label["name"].lower() in holds for label in labels["nodes"]
+    )
+
+
+def _approval(pr: dict) -> dict | None:
+    reviews = pr["latestOpinionatedReviews"]
+    if pr["reviewDecision"] != "APPROVED" or not complete(reviews):
+        return None
+    for review in reviews["nodes"]:
+        if login(review) != OWNER or review["state"] != "APPROVED":
+            continue
+        if (review["commit"] or {}).get("oid") == pr["headRefOid"]:
+            return review
+    return None
+
+
+def _complete_comments(comments: dict) -> bool:
+    return bool(comments["nodes"]) and complete(comments)
+
+
+def _answered(comments: dict, author: str, approval: dict) -> bool:
+    # A mechanical filter for missing acknowledgements. The maintainer judges
+    # the explanation and must approve after the last Greptile exchange.
+    if not _complete_comments(comments):
+        return False
+    pending = False
+    for comment in comments["nodes"]:
+        if login(comment) == "greptile-apps":
+            pending = True
+        elif pending and login(comment) in {OWNER, author}:
+            text = comment["bodyText"].strip().casefold().rstrip(".!")
+            if text in {"", "ok", "done", "fixed", "thanks", "resolved"}:
+                continue
+            if comment["createdAt"] > approval["submittedAt"]:
+                return False
+            pending = False
+    return not pending
+
+
+def _discussion(pr: dict) -> str | None:
+    approval = _approval(pr)
+    if not approval:
+        return "missing maintainer approval on this head"
+    threads = pr["reviewThreads"]
+    if not complete(threads):
+        return "incomplete thread list"
+    for thread in threads["nodes"]:
+        if not thread["isResolved"]:
+            return "open thread"
+        if not _answered(thread["comments"], login(pr), approval):
+            return "Greptile exchange needs maintainer review"
+    return None
+
+
+def _successful(check: dict) -> str | None:
+    if "name" in check:
+        if check["status"] == "COMPLETED" and check["conclusion"] in {
+            "SUCCESS", "SKIPPED", "NEUTRAL"
+        }:
+            return check["name"]
+    elif check["state"] == "SUCCESS":
+        return check["context"]
+    return None
+
+
+def _checks(pr: dict, required: set[str]) -> str | None:
+    rollup = pr["statusCheckRollup"]
+    if not required or not rollup or not complete(rollup["contexts"]):
+        return "incomplete checks or rules"
+    seen = {_successful(check) for check in rollup["contexts"]["nodes"]}
+    if None in seen:
+        return "pending or unsuccessful check"
+    return None if required <= seen else "missing required checks"
+
+
+def blocker(pr: dict, required: set[str]) -> str | None:
+    """Return one reason to wait, or None for a fully approved current head."""
+    if reason := _eligibility(pr):
+        return reason
+    if _held(pr["labels"]):
+        return "claim or hold label"
+    if pr["mergeable"] != "MERGEABLE" or pr["mergeStateStatus"] != "CLEAN":
+        return "GitHub has not confirmed a clean merge"
+    return _discussion(pr) or _checks(pr, required)
+
+
+def process(pr: dict, required: set[str], *, apply: bool) -> bool:
+    """Revalidate immediately before the conditional squash. Never queue it."""
+    number, head = pr["number"], pr["headRefOid"]
+    reason = blocker(pr, required)
+    if reason or not apply:
+        print(f"#{number} {head[:8]}: {reason or 'eligible (dry run)'}")
+        return False
+    fresh = read_pr(number)
+    if fresh["headRefOid"] != head or blocker(fresh, required):
+        print(f"#{number}: eligibility changed")
+        return False
+    result = gh("-X", "PUT", f"repos/{REPO}/pulls/{number}/merge",
+                "-f", f"sha={head}", "-f", "merge_method=squash")
+    if result.get("merged") is not True:
+        raise ValueError("Merge unconfirmed")
+    print(f"#{number} {head[:8]}: merged")
+    return True
+
+
+def main() -> None:
+    """Scan main PRs. A successful merge invalidates the remaining snapshots."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    rules = gh(f"repos/{REPO}/rules/branches/main")
+    required = {c["context"] for r in rules if r["type"] == "required_status_checks"
+                for c in r["parameters"]["required_status_checks"]}
+    if not required:
+        raise ValueError("Required checks missing")
+    pages = gh("--paginate", "--slurp", f"repos/{REPO}/pulls?base=main&state=open&per_page=100")
+    for page in pages:
+        for item in page:
+            if process(read_pr(item["number"]), required, apply=args.apply):
+                return
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Ready merge stopped ({type(exc).__name__}). Verify GitHub before retry.")
