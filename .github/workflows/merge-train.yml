@@ -44,7 +44,7 @@ jobs:
        ((github.event.workflow_run.event == 'pull_request' ||
          (github.event.workflow_run.event == 'pull_request_review' &&
           (github.event.workflow_run.actor.login == 'doobidoo' ||
-           github.event.workflow_run.actor.id == 165735046))) &&
+           (vars.MAINTAINER_MERGE_MODE == 'preview' && github.event.workflow_run.actor.id == 165735046)))) &&
         github.event.workflow_run.conclusion == 'success' &&
         (vars.MAINTAINER_MERGE_MODE == 'preview' || vars.MAINTAINER_MERGE_MODE == 'enabled')))
     runs-on: ubuntu-latest
@@ -75,7 +75,7 @@ jobs:
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
       run: python3 scripts/ci/merge_train.py
 
-    - name: Check ready PRs with current maintainer or Greptile approval
+    - name: Check maintainer approvals and optionally preview Greptile decisions
       if: >-
         steps.app-token.outcome == 'success' &&
         (vars.MAINTAINER_MERGE_MODE == 'preview' || vars.MAINTAINER_MERGE_MODE == 'enabled')

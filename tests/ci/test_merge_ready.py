@@ -46,14 +46,11 @@ def greptile_candidate():
 
 def test_greptile_approval_and_app_check_on_same_head(monkeypatch, capsys):
     pr = greptile_candidate()
-    assert ready.blocker(pr, REQUIRED) is None
+    assert ready.blocker(pr, REQUIRED, preview=True) is None
+    assert ready.blocker(pr, REQUIRED)
     monkeypatch.setattr(ready, "gh", lambda *args: pytest.fail("unexpected write"))
     assert not ready.process(pr, REQUIRED, apply=False)
-    assert "eligible (dry run)" in capsys.readouterr().out
-    changed = deepcopy(pr)
-    changed["statusCheckRollup"]["contexts"] = connection(CHECK)
-    monkeypatch.setattr(ready, "read_pr", lambda n: changed)
-    assert not ready.process(pr, REQUIRED, apply=True)
+    assert "Greptile preview only" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("changes", [
@@ -64,7 +61,7 @@ def test_greptile_approval_and_app_check_on_same_head(monkeypatch, capsys):
 def test_greptile_check_alone_cannot_approve(changes):
     pr = greptile_candidate()
     pr["latestOpinionatedReviews"]["nodes"][0].update(changes)
-    assert ready.blocker(pr, REQUIRED)
+    assert ready.blocker(pr, REQUIRED, preview=True)
 
 
 @pytest.mark.parametrize("changes", [
@@ -77,7 +74,7 @@ def test_greptile_check_alone_cannot_approve(changes):
 def test_greptile_needs_its_own_successful_check(changes):
     pr = greptile_candidate()
     pr["statusCheckRollup"]["contexts"]["nodes"][1].update(changes)
-    assert ready.blocker(pr, REQUIRED)
+    assert ready.blocker(pr, REQUIRED, preview=True)
 
 
 @pytest.mark.parametrize("changes", [
@@ -88,7 +85,7 @@ def test_greptile_needs_its_own_successful_check(changes):
         {"author": {"login": "greptile-apps"}})})},
 ])
 def test_greptile_cannot_bypass_other_rules(changes):
-    assert ready.blocker({**greptile_candidate(), **changes}, REQUIRED)
+    assert ready.blocker({**greptile_candidate(), **changes}, REQUIRED, preview=True)
 
 
 def test_greptile_cannot_override_requested_changes():
@@ -96,7 +93,46 @@ def test_greptile_cannot_override_requested_changes():
     bot = pr["latestOpinionatedReviews"]["nodes"][0]
     veto = dict(APPROVAL, state="CHANGES_REQUESTED")
     pr["latestOpinionatedReviews"] = connection(bot, veto)
+    assert ready.blocker(pr, REQUIRED, preview=True)
+
+
+def test_bot_alone_never_authorizes_a_write(monkeypatch):
+    pr = greptile_candidate()
+    monkeypatch.setattr(ready, "read_pr", lambda n: deepcopy(pr))
+    monkeypatch.setattr(ready, "gh", lambda *args: pytest.fail("unexpected write"))
+    assert not ready.process(pr, REQUIRED, apply=True)
+
+
+def test_maintainer_approval_must_survive_final_read(monkeypatch):
+    pr = greptile_candidate()
+    fresh = deepcopy(pr)
+    bot = pr["latestOpinionatedReviews"]["nodes"][0]
+    pr["latestOpinionatedReviews"] = connection(APPROVAL, bot)
+    reads = []
+    monkeypatch.setattr(ready, "read_pr", lambda n: reads.append(n) or fresh)
+    monkeypatch.setattr(ready, "gh", lambda *args: pytest.fail("unexpected write"))
+    assert not ready.process(pr, REQUIRED, apply=True)
+    assert reads == [42]
+
+
+@pytest.mark.parametrize("bot_first", [True, False])
+def test_newest_qualifying_review_covers_reply_in_preview(bot_first):
+    pr = greptile_candidate()
+    bot = pr["latestOpinionatedReviews"]["nodes"][0]
+    bot["submittedAt"] = "2026-12-27T10:00:00Z"
+    owner = dict(APPROVAL, submittedAt="2026-12-27T08:00:00Z")
+    reviews = (bot, owner) if bot_first else (owner, bot)
+    pr["latestOpinionatedReviews"] = connection(*reviews)
+    comments = connection(
+        {"author": {"login": "greptile-apps"}, "createdAt": "2026-12-27T08:30:00Z"},
+        {"author": {"login": "someone"}, "bodyText": "Added a missing value test.",
+         "createdAt": "2026-12-27T09:00:00Z"},
+    )
+    pr["reviewThreads"] = connection({"isResolved": True, "comments": comments})
+    assert ready.blocker(pr, REQUIRED, preview=True) is None
     assert ready.blocker(pr, REQUIRED)
+    pr["statusCheckRollup"]["contexts"] = connection(CHECK)
+    assert ready.blocker(pr, REQUIRED, preview=True)
 
 
 @pytest.mark.parametrize("changes", [

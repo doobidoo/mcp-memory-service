@@ -27,14 +27,16 @@ Only enable this on the canonical repository with the main rules in place.
    Enable only after the results have been checked. To stop new automatic
    decisions remove the variable and cancel outstanding ready-merge runs.
 
-For a contributor PR, GitHub must report APPROVED and the current head must
-have one of these approvals:
+To merge a contributor PR, GitHub must report APPROVED and `doobidoo` must
+have approved the current head. The job checks that approval again immediately
+before writing. Greptile cannot authorize a merge, even in `enabled` mode.
 
-- A review from `doobidoo`.
-- A review from the Greptile bot plus a completed, successful `Greptile Review`
-  check from the Greptile App on the same commit. Both identities are pinned
-  by GitHub node ID. A matching check name or a score in the PR body is
-  insufficient. A skipped or neutral review check cannot qualify this path.
+Preview compares the live policy with the newest qualifying approval on the
+current head. It also considers a Greptile approval if the Greptile App's
+`Greptile Review` check succeeded on that same commit. Both identities are
+pinned by GitHub node ID. A skipped or neutral review check does not qualify.
+`Greptile preview only` identifies cases where a maintainer review is still
+needed. Only `eligible (dry run)` passes the live policy.
 
 An outstanding request for changes blocks either path. The owner explicitly
 merges or requests GitHub auto-merge on their own PRs. The workflow never
@@ -53,8 +55,8 @@ GitHub checks the expected SHA at write time. Label and comment changes are
 not atomic with that write.
 
 The CI completion trigger only reads main code. It does not check out a PR
-or download artifacts. A maintainer or Greptile approval after CI signals
-the unprivileged Maintainer Approval workflow. The merge job verifies the
+or download artifacts. A maintainer approval after CI signals the unprivileged
+Maintainer Approval workflow. Greptile can also signal in preview. The job verifies the
 actual approval and head independently. A missed signal is retried after
 the next main push, schedule or manual dispatch. Schedules can be delayed.
 Use the separate normal auto-merge request for a branch that needs updating.

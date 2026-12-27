@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Squash at most one ready main PR with a trusted approval on its exact head.
+"""Squash at most one ready main PR with maintainer approval on its exact head.
 
 Read-only unless --apply is explicit. This is separate from the queue for PRs
 that already have a GitHub auto-merge request. Never update branches here.
@@ -108,17 +108,20 @@ def _greptile_passed(pr: dict) -> bool:
     return False
 
 
-def _trusted_review(pr: dict, approvals: list[dict]) -> dict | None:
-    bot_review = None
-    for review in approvals:
-        if login(review) == OWNER:
-            return review
-        if (review.get("author") or {}).get("id") == GREPTILE_BOT:
-            bot_review = review
-    return bot_review if bot_review and _greptile_passed(pr) else None
+def _trusted_review(
+    pr: dict, approvals: list[dict], *, preview: bool
+) -> dict | None:
+    trusted = [review for review in approvals if login(review) == OWNER]
+    if preview and _greptile_passed(pr):
+        trusted.extend(
+            review for review in approvals
+            if (review.get("author") or {}).get("id") == GREPTILE_BOT
+        )
+    # GitHub returns submittedAt in UTC, independently of the review list order.
+    return max(trusted, key=lambda r: r.get("submittedAt", ""), default=None)
 
 
-def _approval(pr: dict) -> dict | None:
+def _approval(pr: dict, *, preview: bool) -> dict | None:
     reviews = pr["latestOpinionatedReviews"]
     if pr["reviewDecision"] != "APPROVED" or not complete(reviews):
         return None
@@ -130,7 +133,7 @@ def _approval(pr: dict) -> dict | None:
             continue
         if (review["commit"] or {}).get("oid") == pr["headRefOid"]:
             approvals.append(review)
-    return _trusted_review(pr, approvals)
+    return _trusted_review(pr, approvals, preview=preview)
 
 
 def _complete_comments(comments: dict) -> bool:
@@ -155,10 +158,10 @@ def _answered(comments: dict, author: str, approval: dict) -> bool:
     return not pending
 
 
-def _discussion(pr: dict) -> str | None:
-    approval = _approval(pr)
+def _discussion(pr: dict, *, preview: bool) -> str | None:
+    approval = _approval(pr, preview=preview)
     if not approval:
-        return "need current maintainer approval or Greptile approval and check"
+        return "need maintainer approval on this head"
     threads = pr["reviewThreads"]
     if not complete(threads):
         return "incomplete thread list"
@@ -191,23 +194,34 @@ def _checks(pr: dict, required: set[str]) -> str | None:
     return None if required <= seen else "missing required checks"
 
 
-def blocker(pr: dict, required: set[str]) -> str | None:
-    """Return one reason to wait, or None for a fully approved current head."""
+def blocker(pr: dict, required: set[str], *, preview: bool = False) -> str | None:
+    """Check the live policy by default. Only previews may count a bot review."""
     if reason := _eligibility(pr):
         return reason
     if _held(pr["labels"]):
         return "claim or hold label"
     if pr["mergeable"] != "MERGEABLE" or pr["mergeStateStatus"] != "CLEAN":
         return "GitHub has not confirmed a clean merge"
-    return _discussion(pr) or _checks(pr, required)
+    return _discussion(pr, preview=preview) or _checks(pr, required)
+
+
+def _preview(pr: dict, required: set[str], reason: str | None) -> str:
+    if not reason:
+        return "eligible (dry run)"
+    if blocker(pr, required, preview=True) is None:
+        return f"Greptile preview only ({reason})"
+    return reason
 
 
 def process(pr: dict, required: set[str], *, apply: bool) -> bool:
     """Revalidate immediately before the conditional squash. Never queue it."""
     number, head = pr["number"], pr["headRefOid"]
     reason = blocker(pr, required)
-    if reason or not apply:
-        print(f"#{number} {head[:8]}: {reason or 'eligible (dry run)'}")
+    if not apply:
+        print(f"#{number} {head[:8]}: {_preview(pr, required, reason)}")
+        return False
+    if reason:
+        print(f"#{number} {head[:8]}: {reason}")
         return False
     fresh = read_pr(number)
     if fresh["headRefOid"] != head or blocker(fresh, required):

@@ -14,7 +14,7 @@ jobs:
     if: >-
       github.event.review.state == 'approved' &&
       (github.event.review.user.login == 'doobidoo' ||
-       github.event.review.user.id == 165735046) &&
+       (vars.MAINTAINER_MERGE_MODE == 'preview' && github.event.review.user.id == 165735046)) &&
       github.event.pull_request.base.ref == 'main' &&
       (vars.MAINTAINER_MERGE_MODE == 'preview' || vars.MAINTAINER_MERGE_MODE == 'enabled')
     runs-on: ubuntu-latest
