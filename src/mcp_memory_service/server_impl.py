@@ -2506,11 +2506,12 @@ class MemoryServer:
                 agent_id=agent_id,
                 origin=origin,
             )
-            # A duplicate or a storage error is returned, not raised.
+            # A duplicate or a storage error is returned, not raised. A duplicate
+            # is normal after a harvest, which has already stored the same sentence.
             if result.get("success"):
                 stored += 1
             else:
-                logger.warning("Belief update not stored: %s", _sanitize_log_value(result.get("error")))
+                logger.info("Belief update not stored: %s", _sanitize_log_value(result.get("error")))
         return stored
 
     async def handle_commit_session_legacy(
