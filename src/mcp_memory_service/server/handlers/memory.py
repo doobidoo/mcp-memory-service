@@ -1650,6 +1650,18 @@ def _format_rerank_timing(timing) -> str:
     return text
 
 
+def _format_search_status(memory: dict) -> str:
+    """Show the version status evaluated by storage at the requested time."""
+    if not memory.get("status"):
+        return ""
+    line = f"\n   Status: {memory['status']}"
+    if memory.get("superseded_by"):
+        line += f" by {memory['superseded_by'][:12]}"
+        if memory.get("superseded_at_iso"):
+            line += f" at {memory['superseded_at_iso']}"
+    return line
+
+
 def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     """Format one raw memory and its retrieval metadata."""
     created_at = memory.get("created_at_iso") or str(memory.get("created_at", ""))
@@ -1659,21 +1671,11 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     match_info = ""
     if fallback_used and memory.get("match_method"):
         match_info = f" (via {memory['match_method']})"
-    # Issue #1724: surface the point-in-time status flag when the backend
-    # attached one (include_superseded=true).
-    status_info = ""
-    if memory.get("status"):
-        status_info = f"   Status: {memory['status']}"
-        if memory.get("superseded_by"):
-            status_info += f" by {memory['superseded_by'][:12]}"
-            if memory.get("superseded_at_iso"):
-                status_info += f" at {memory['superseded_at_iso']}"
-        status_info += "\n"
     # Tags and other fields hold client text too, not only the content (#2333).
     details = neutralize_origin_lines(
         f"   Hash: {content_hash}\n"
-        f"   Created: {created_at}{tags_display}{match_info}\n"
-        f"{status_info}".rstrip("\n")
+        f"   Created: {created_at}{tags_display}{match_info}"
+        + _format_search_status(memory)
         + memory.get("_corrections", "") + format_related(memory)
     )
     return (
@@ -1692,10 +1694,11 @@ async def _format_truncated_memory_search(
 
     memory_dicts = [
         {
-            # Neighbours from expand_hops ride in the content so the limiter
-            # counts them and drops them with their memory (#2162).
+            # Count status, corrections and neighbours in the same block so
+            # the limiter can only drop them together with their memory.
             "content": (
-                memory.get("content", "") + memory.get("_corrections", "")
+                memory.get("content", "") + _format_search_status(memory)
+                + memory.get("_corrections", "")
                 + format_related(memory)
             ),
             "origin": origin_label(memory),
