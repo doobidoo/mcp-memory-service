@@ -36,6 +36,26 @@ from ..utils.directory_ingestion import DirectoryFileDiscovery
 logger = logging.getLogger(__name__)
 
 
+def _parse_cli_tags(tags: tuple[str, ...]) -> list[str]:
+    """Split comma-separated CLI --tags values, strip blanks, and dedupe in order.
+
+    Click's ``multiple=True`` collects each ``--tags``/``-t`` as one string, so
+    ``--tags documentation,manual -t documentation`` arrives as
+    ``("documentation,manual", "documentation")``. Help documents the comma
+    form (mirroring ``--extensions pdf,md``).
+    """
+    parsed: list[str] = []
+    seen: set[str] = set()
+    for value in tags:
+        for tag in value.split(","):
+            tag = tag.strip()
+            if not tag or tag in seen:
+                continue
+            seen.add(tag)
+            parsed.append(tag)
+    return parsed
+
+
 def add_ingestion_commands(cli_group):
     """Add ingestion commands to a Click CLI group."""
     cli_group.add_command(ingest_document)
@@ -110,6 +130,7 @@ def ingest_document(
             chunks_processed = 0
             chunks_stored = 0
             errors = []
+            cli_tags = _parse_cli_tags(tags)
             
             # Extract and store chunks
             with click.progressbar(length=0, label='Processing chunks') as bar:
@@ -120,7 +141,7 @@ def ingest_document(
                     
                     try:
                         # Combine CLI tags with chunk metadata tags
-                        all_tags = list(tags)
+                        all_tags = list(cli_tags)
                         if chunk.metadata.get('tags'):
                             # Handle tags from chunk metadata (can be string or list)
                             chunk_tags = chunk.metadata['tags']
@@ -277,6 +298,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
             files_processed = 0
             files_failed = 0
             all_errors = []
+            cli_tags = _parse_cli_tags(tags)
             
             # Process each file with progress bar
             with click.progressbar(files_to_process, label='Processing files') as files_bar:
@@ -309,7 +331,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                                 chunk,
                                 storage,
                                 file_path.name,
-                                base_tags=list(tags),
+                                base_tags=cli_tags,
                                 context_tags={
                                     "source_dir": directory_path.name,
                                     "file_type": file_path.suffix.lstrip('.')
