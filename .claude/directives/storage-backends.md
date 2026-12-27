@@ -35,6 +35,13 @@ export CLOUDFLARE_D1_DATABASE_ID="your-d1-id"
 export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
 ```
 
+### Sync ownership
+
+Set `MCP_HYBRID_SYNC_OWNER=http`. Then only the HTTP server syncs to Cloudflare; the MCP
+server skips Cloudflare initialization entirely and talks to SQLite-Vec directly. Claude
+Desktop gets memory access while the HTTP server owns sync, so
+`claude_desktop_config.json` needs no Cloudflare credentials.
+
 ### Key Benefits
 
 - ✅ **5ms read/write performance** (SQLite-vec speed)
@@ -67,6 +74,8 @@ memory restart
 # Verify
 # Check logs for: "Custom pragma from env: busy_timeout=15000"
 ```
+
+**Defaults**: custom pragmas are merged over `journal_mode=WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `cache_size=10000` and `temp_store=MEMORY`. WAL therefore needs no entry of its own. Never override it: without WAL, the HTTP server plus MCP server running together produce "database is locked".
 
 **Why restart is required**: SQLite pragmas are **per-connection**, not global. Long-running servers (days/weeks old) won't pick up new `.env` settings automatically.
 
@@ -124,3 +133,19 @@ See [`.claude/directives/README.md`](README.md) for multi-PC sync guidelines. Ke
 - SQLite pragmas (adjust per machine specs)
 - Archive paths (OS-specific)
 - Cache directories (local storage)
+
+## Initialization Timeout
+
+The automatic timeout starts at 30s on Windows and 15s elsewhere and doubles on first run,
+but is capped at 5s for every client except LM Studio; storage then loads lazily on the
+first tool call. An explicit `MCP_INIT_TIMEOUT` bypasses all of this. Slow Windows machines
+need it raised.
+
+## External Embedding APIs
+
+Only supported on the `sqlite_vec` backend, not on `hybrid` or `cloudflare`. Set
+`MCP_EXTERNAL_EMBEDDING_URL` and `MCP_EXTERNAL_EMBEDDING_MODEL`, optionally
+`MCP_EXTERNAL_EMBEDDING_API_KEY`. Works with vLLM, Ollama, TEI, OpenAI or any
+OpenAI-compatible `/v1/embeddings` endpoint. Embedding dimensions must match the
+database schema, and changing them requires re-embedding every memory. Details:
+[`docs/deployment/external-embeddings.md`](../../docs/deployment/external-embeddings.md).
