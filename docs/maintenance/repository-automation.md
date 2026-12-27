@@ -27,11 +27,19 @@ Only enable this on the canonical repository with the main rules in place.
    Enable only after the results have been checked. To stop new automatic
    decisions remove the variable and cancel outstanding ready-merge runs.
 
-Only an APPROVED review by `doobidoo` on the current head of a contributor
-PR qualifies. The owner explicitly merges or requests GitHub auto-merge on
-their own PRs. A bot approval alone cannot authorize a ready merge. No code
-path here approves reviews, replies to reviewers, resolves threads, lifts
-holds, updates an unapproved head or overrides branch rules.
+For a contributor PR, GitHub must report APPROVED and the current head must
+have one of these approvals:
+
+- A review from `doobidoo`.
+- A review from the Greptile bot plus a completed, successful `Greptile Review`
+  check from the Greptile App on the same commit. Both identities are pinned
+  by GitHub node ID. A matching check name or a score in the PR body is
+  insufficient. A skipped or neutral review check cannot qualify this path.
+
+An outstanding request for changes blocks either path. The owner explicitly
+merges or requests GitHub auto-merge on their own PRs. The workflow never
+approves reviews, replies to reviewers, resolves threads, lifts holds,
+updates an unapproved head or overrides branch rules.
 
 GitHub must report CLEAN and MERGEABLE on main. Drafts, held PRs, queued
 PRs, missing required contexts, failed or running checks, incomplete response
@@ -39,13 +47,13 @@ pages and unresolved discussions are excluded. GitHub's skipped and neutral
 job results remain acceptable, including the intentional docs-only skips.
 The last Greptile question in a thread must have a visible author or owner
 reply before approval. Short acknowledgements can be rejected mechanically.
-The maintainer must judge whether the explanation is substantive before
-approving. The automation re-reads the PR before the conditional merge.
+If the reply came after the qualifying review, a fresh approval is needed.
+The automation re-reads the PR before the conditional merge.
 GitHub checks the expected SHA at write time. Label and comment changes are
 not atomic with that write.
 
 The CI completion trigger only reads main code. It does not check out a PR
-or download artifacts. An approval after CI sends a second signal through
+or download artifacts. A maintainer or Greptile approval after CI signals
 the unprivileged Maintainer Approval workflow. The merge job verifies the
 actual approval and head independently. A missed signal is retried after
 the next main push, schedule or manual dispatch. Schedules can be delayed.

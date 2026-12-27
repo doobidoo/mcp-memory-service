@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Squash at most one ready main PR with a maintainer approval on its exact head.
+"""Squash at most one ready main PR with a trusted approval on its exact head.
 
 Read-only unless --apply is explicit. This is separate from the queue for PRs
 that already have a GitHub auto-merge request. Never update branches here.
@@ -12,6 +12,9 @@ import sys
 
 REPO = "doobidoo/mcp-memory-service"
 OWNER = "doobidoo"
+# GitHub node IDs for the review author and the app that owns the check suite.
+GREPTILE_BOT = "BOT_kgDOCeDqhg"
+GREPTILE_APP = "A_kwHOCFqEf84ADT0_"
 QUERY = """
 query($number: Int!) {
   repository(owner:"doobidoo",name:"mcp-memory-service") {
@@ -20,7 +23,7 @@ query($number: Int!) {
       mergeStateStatus mergeable reviewDecision autoMergeRequest {enabledAt}
       labels(first:100) { totalCount nodes {name} }
       latestOpinionatedReviews(first:100) {
-        totalCount nodes {author {login} state submittedAt commit {oid}}
+        totalCount nodes {author {login ... on Bot {id}} state submittedAt commit {oid}}
       }
       reviewThreads(first:100) { totalCount nodes {
         isResolved comments(first:30) {
@@ -29,7 +32,9 @@ query($number: Int!) {
       }}
       commits(last:1) {nodes {commit {oid statusCheckRollup {
         contexts(first:100) {totalCount nodes {
-          ... on CheckRun {name status conclusion}
+          ... on CheckRun {
+            name status conclusion checkSuite {app {id} commit {oid}}
+          }
           ... on StatusContext {context state}
         }}
       }}}}
@@ -87,16 +92,45 @@ def _held(labels: dict) -> bool:
     )
 
 
+def _greptile_passed(pr: dict) -> bool:
+    # A matching name, a commit status or a skipped run cannot attest a review.
+    rollup = pr["statusCheckRollup"]
+    if not rollup or not complete(rollup["contexts"]):
+        return False
+    for check in rollup["contexts"]["nodes"]:
+        match check:
+            case {
+                "name": "Greptile Review", "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "checkSuite": {"app": {"id": app}, "commit": {"oid": head}},
+            } if app == GREPTILE_APP and head == pr["headRefOid"]:
+                return True
+    return False
+
+
+def _trusted_review(pr: dict, approvals: list[dict]) -> dict | None:
+    bot_review = None
+    for review in approvals:
+        if login(review) == OWNER:
+            return review
+        if (review.get("author") or {}).get("id") == GREPTILE_BOT:
+            bot_review = review
+    return bot_review if bot_review and _greptile_passed(pr) else None
+
+
 def _approval(pr: dict) -> dict | None:
     reviews = pr["latestOpinionatedReviews"]
     if pr["reviewDecision"] != "APPROVED" or not complete(reviews):
         return None
+    approvals = []
     for review in reviews["nodes"]:
-        if login(review) != OWNER or review["state"] != "APPROVED":
+        if review["state"] == "CHANGES_REQUESTED":
+            return None
+        if review["state"] != "APPROVED":
             continue
         if (review["commit"] or {}).get("oid") == pr["headRefOid"]:
-            return review
-    return None
+            approvals.append(review)
+    return _trusted_review(pr, approvals)
 
 
 def _complete_comments(comments: dict) -> bool:
@@ -104,8 +138,7 @@ def _complete_comments(comments: dict) -> bool:
 
 
 def _answered(comments: dict, author: str, approval: dict) -> bool:
-    # A mechanical filter for missing acknowledgements. The maintainer judges
-    # the explanation and must approve after the last Greptile exchange.
+    # The qualifying approval must cover the last Greptile exchange.
     if not _complete_comments(comments):
         return False
     pending = False
@@ -125,7 +158,7 @@ def _answered(comments: dict, author: str, approval: dict) -> bool:
 def _discussion(pr: dict) -> str | None:
     approval = _approval(pr)
     if not approval:
-        return "missing maintainer approval on this head"
+        return "need current maintainer approval or Greptile approval and check"
     threads = pr["reviewThreads"]
     if not complete(threads):
         return "incomplete thread list"
