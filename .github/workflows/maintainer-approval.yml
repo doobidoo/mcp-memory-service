@@ -1,0 +1,22 @@
+name: Maintainer Approval
+
+# A review may arrive after CI. This signal runs in the PR context, including
+# forks, without a checkout or any privileges. Only the default-branch
+# workflow can make a merge decision, after querying GitHub independently.
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  signal:
+    if: >-
+      github.event.review.state == 'approved' &&
+      github.event.review.user.login == 'doobidoo' &&
+      github.event.pull_request.base.ref == 'main' &&
+      (vars.MAINTAINER_MERGE_MODE == 'preview' || vars.MAINTAINER_MERGE_MODE == 'enabled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo 'Recheck eligibility from main'
