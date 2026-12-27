@@ -54,7 +54,9 @@ async def _harvest(server, tmp_path):
         {"kind": "Response", "data": {"content": text}} for text in (DECISION, LEARNING)
     ]
     transcript = tmp_path / "session-001.jsonl"
-    transcript.write_text("\n".join(json.dumps(line) for line in lines), encoding="utf-8")
+    transcript.write_text(
+        "\n".join(json.dumps(line) for line in lines), encoding="utf-8"
+    )
     result = await server.handle_memory_harvest({
         "sessions": 1, "dry_run": False, "auto_commit": True,
         "agent_id": "tester", "project_path": str(tmp_path),
@@ -84,12 +86,13 @@ async def test_harvested_text_is_not_a_direct_write(server, tmp_path):
     await _harvest(server, tmp_path)
     for observation_type in ("session_legacy", "decision", "belief_update"):
         for memory in await _committed(server, observation_type):
-            assert origin_of({"metadata": memory.metadata}) == "harvest", observation_type
+            origin = origin_of({"metadata": memory.metadata})
+            assert origin == "harvest", observation_type
 
 
 @pytest.mark.asyncio
 async def test_client_commit_stores_belief_updates_as_direct(server):
-    """Same handler, called as the tool: beliefs are kept, the origin is not the client's to pick."""
+    """Called as the tool: beliefs are kept, and the client can't pick the origin."""
     await server.handle_commit_session_legacy({
         "session_id": "s1", "agent_id": "tester", "task_summary": "Rotate the keys",
         "outcome": "success", "origin": "harvest",
@@ -104,9 +107,11 @@ async def test_client_commit_stores_belief_updates_as_direct(server):
 @pytest.mark.asyncio
 async def test_repeated_belief_is_counted_once(server):
     """store_memory refuses the duplicate without raising; the count must follow it."""
-    commit = {"session_id": "s1", "agent_id": "tester", "task_summary": "Rotate the keys", "outcome": "success"}
     belief = {"belief": "Rotation is cheap", "new_confidence": 0.8}
-    result = await server.handle_commit_session_legacy({**commit, "belief_updates": [belief, dict(belief)]})
+    result = await server.handle_commit_session_legacy({
+        "session_id": "s1", "agent_id": "tester", "task_summary": "Rotate the keys",
+        "outcome": "success", "belief_updates": [belief, dict(belief)],
+    })
     assert len(await _committed(server, "belief_update")) == 1
     # The session summary and one belief.
     assert json.loads(result[0].text)["observations_created"] == 2
@@ -117,8 +122,11 @@ async def test_repeated_belief_is_counted_once(server):
 async def test_unusable_confidence_is_left_out(server, confidence):
     """The belief is kept, and a search with min_confidence still works."""
     await server.handle_commit_session_legacy({
-        "session_id": "s1", "agent_id": "tester", "task_summary": "Rotate the keys", "outcome": "success",
-        "belief_updates": [{"belief": "Rotation is cheap", "new_confidence": confidence}],
+        "session_id": "s1", "agent_id": "tester", "task_summary": "Rotate the keys",
+        "outcome": "success",
+        "belief_updates": [
+            {"belief": "Rotation is cheap", "new_confidence": confidence}
+        ],
     })
     [belief] = await _committed(server, "belief_update")
     assert "confidence" not in belief.metadata

@@ -2239,7 +2239,9 @@ class MemoryServer:
                     "belief_updates": belief_updates,
                 }
                 try:
-                    commit_result = await self.handle_commit_session_legacy(commit_args, origin=HARVEST)
+                    commit_result = await self.handle_commit_session_legacy(
+                        commit_args, origin=HARVEST
+                    )
                     auto_commit_results.append({
                         "session_id": r.session_id,
                         "committed": True,
@@ -2481,7 +2483,7 @@ class MemoryServer:
     async def _store_belief_updates(
         self, belief_updates: list, session_id: str, agent_id: str, origin: str
     ) -> int:
-        """Store each belief update of a session commit; returns how many were stored."""
+        """Store a session commit's belief updates; returns how many were stored."""
         stored = 0
         for update in belief_updates:
             belief = update.get("belief")
@@ -2511,7 +2513,10 @@ class MemoryServer:
             if result.get("success"):
                 stored += 1
             else:
-                logger.info("Belief update not stored: %s", _sanitize_log_value(result.get("error")))
+                logger.info(
+                    "Belief update not stored: %s",
+                    _sanitize_log_value(result.get("error")),
+                )
         return stored
 
     async def handle_commit_session_legacy(
