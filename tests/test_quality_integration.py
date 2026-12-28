@@ -1,6 +1,7 @@
 """Integration tests for quality-based consolidation and search."""
 import pytest
 import asyncio
+import random
 import time
 from datetime import datetime, timedelta
 from typing import List
@@ -211,7 +212,6 @@ async def test_quality_boosted_search(storage):
 async def test_quality_boost_performance(storage):
     """Test that quality boost doesn't add excessive latency."""
     # Store 100 memories with random quality scores
-    import random
     for i in range(100):
         memory = create_memory(
             f"Test memory {i} with some content about Python and async patterns",
@@ -220,15 +220,19 @@ async def test_quality_boost_performance(storage):
         )
         await storage.store(memory)
 
-    # Measure latency
-    start = time.time()
-    results = await storage.retrieve_with_quality_boost(
-        query="Python async",
-        n_results=10,
-        quality_boost=True,
-        quality_weight=0.3
-    )
-    latency = time.time() - start
+    # Fastest of three: with tests running in parallel, a single run can be slow
+    # because the machine is busy.
+    latencies = []
+    for _ in range(3):
+        start = time.perf_counter()
+        results = await storage.retrieve_with_quality_boost(
+            query="Python async",
+            n_results=10,
+            quality_boost=True,
+            quality_weight=0.3
+        )
+        latencies.append(time.perf_counter() - start)
+    latency = min(latencies)
 
     # Should be fast (<200ms target for 100 memories)
     assert latency < 0.2, f"Quality boost too slow: {latency:.3f}s"

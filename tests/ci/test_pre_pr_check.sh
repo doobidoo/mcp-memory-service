@@ -314,6 +314,31 @@ test_gate_wires_test_selection() {
     || { echo "   selected tests/ci harnesses are not run with bash"; return 1; }
 }
 
+# --- Test: long runs use all cores, short ones and a venv without xdist do not ---
+test_gate_runs_long_suites_in_parallel() {
+  local block
+  block=$(awk '/^PARALLEL_ARGS=\(\)$/{p=1} p{print} p && /^fi$/{exit}' "$GATE")
+  [ -n "$block" ] || { echo "   could not extract the PARALLEL_ARGS block"; return 1; }
+  grep -q '^    "${PARALLEL_ARGS\[@\]}" \\$' "$GATE" \
+    || { echo "   pytest does not get PARALLEL_ARGS"; return 1; }
+  local targets count python expected got
+  while read -r targets count python expected; do
+    got=$(
+      YELLOW="" NC="" TEST_TARGETS="$targets" PYTHON_BIN="$python" TEST_ARGS=()
+      for ((i = 0; i < count; i++)); do TEST_ARGS+=("t$i"); done
+      eval "$block" >/dev/null
+      echo "${PARALLEL_ARGS[*]:-serial}"
+    )
+    [ "$got" = "$expected" ] \
+      || { echo "   $targets, $count targets, xdist=$python: expected '$expected', got '$got'"; return 1; }
+  done <<'CASES'
+ALL 1 true -n auto
+some 51 true -n auto
+some 50 true serial
+ALL 1 false serial
+CASES
+}
+
 # --- Test: a failing selected harness shows why, not just its name ---
 # Runs the gate's own selection loop against fake harnesses: one passing, one
 # reporting "not ok" with detail, one crashing before it reports anything.
@@ -367,6 +392,7 @@ run_test "CodeQL skips only a positively classified docs or site PR" test_codeql
 run_test "committed code plus a staged doc is not docs-only" test_pr_changed_files_sees_committed_code
 run_test "gate wires docs-only detection to SKIP" test_gate_wires_docs_only_skip
 run_test "gate runs the selected tests, full suite on request" test_gate_wires_test_selection
+run_test "gate runs long suites in parallel" test_gate_runs_long_suites_in_parallel
 run_test "a failing selected harness shows its output" test_gate_shows_failing_harness_output
 run_test "link check runs in the gate and on every PR" test_link_check_is_wired
 
