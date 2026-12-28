@@ -247,9 +247,11 @@ _COLUMN_UPDATE_KEYS = frozenset(
 # False for a row whose metadata text SQLite's JSON functions reject
 _METADATA_MERGED_SQL = "(metadata_json IS NULL OR json_valid(metadata_json))"
 
-# json_each() returns SQL values; this turns one back into JSON text.
+# Read numbers from the source JSON. SQLite rounds large integers and precise
+# fractions when they pass through a REAL and json_quote().
 _JSON_EACH_TEXT = (
     "CASE WHEN type IN ('object', 'array') THEN value "
+    "WHEN type IN ('integer', 'real') THEN json -> fullkey "
     "WHEN type IN ('true', 'false', 'null') THEN type ELSE json_quote(value) END"
 )
 

@@ -158,6 +158,8 @@ async def test_merge_keeps_types_and_unusual_keys(d1):
         "off": False,
         "ratio": 0.25,
         "big": 1798440000,
+        "external_id": 18446744073709551615,
+        "fraction": 0.12345678901234567,
         "empty": None,
         "text": "true",
         "nested": {"ü": "ß"},
