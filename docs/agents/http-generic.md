@@ -257,17 +257,18 @@ curl http://localhost:8000/api/health
 
 ### Store each commit from a git hook
 
-Save as `.git/hooks/post-commit` and make it executable. It needs `jq`, and `MCP_API_KEY` in the environment unless the server allows anonymous access. The commit succeeds even if the server is down.
+Save as `.git/hooks/post-commit` and make it executable. It needs `jq`, and `MCP_API_KEY` in the environment unless the server allows anonymous access. The commit succeeds even if the server is down. The `conversation_id` turns off the check for similar content, so that commits with similar messages are all stored.
 
 ```bash
 #!/bin/bash
 URL="${MEMORY_URL:-http://127.0.0.1:8000}"
 jq -n --arg content "$(git log -1 --pretty=format:'%h %s%n%n%b')" \
       --arg repo "$(basename "$(git rev-parse --show-toplevel)")" \
-      '{content: $content, tags: ["git-commit", $repo]}' |
+      --arg sha "$(git rev-parse HEAD)" \
+      '{content: $content, tags: ["git-commit", $repo], conversation_id: $sha}' |
   curl -sf --max-time 5 -X POST "$URL/api/memories" \
-    -H "Content-Type: application/json" -H "X-API-Key: $MCP_API_KEY" \
-    -d @- >/dev/null || echo "memory service not reachable, commit not stored" >&2
+    -H "Content-Type: application/json" -H "X-API-Key: $MCP_API_KEY" -d @- |
+  jq -e '.success' >/dev/null || echo "commit not stored in the memory service" >&2
 ```
 
 The same call works as a CI step if the runner can reach the server. Keep the key in the CI secret store.

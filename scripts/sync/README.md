@@ -69,7 +69,7 @@ python import_memories.py --db-path /path/to/central.db exports/*.json
 
 ### sync_memory_backends.py
 
-Copies memories between a Cloudflare backend and a SQLite-vec database. It needs the `CLOUDFLARE_*` variables.
+Copies memories between a Cloudflare backend and a SQLite-vec database. It needs `MCP_MEMORY_STORAGE_BACKEND` set to `cloudflare` or `hybrid` and the `CLOUDFLARE_*` variables; with any other backend the credentials are ignored.
 
 **Usage:**
 ```bash
