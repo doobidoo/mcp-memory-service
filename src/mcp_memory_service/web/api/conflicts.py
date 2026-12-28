@@ -20,11 +20,13 @@ but textually divergent memories, and to resolve them by picking a winner.
 """
 
 import logging
+import traceback
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from ...compat import _sanitize_log_value
 from ...storage.base import MemoryStorage
 from ..dependencies import get_storage
 from ..oauth.middleware import require_read_access, require_write_access, AuthenticationResult
@@ -83,7 +85,10 @@ async def list_conflicts(
             count=len(conflicts),
         )
     except Exception:
-        logger.error("Failed to list conflicts", exc_info=True)
+        logger.error(
+            "Failed to list conflicts\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Failed to retrieve conflicts")
 
 
@@ -109,5 +114,8 @@ async def resolve_conflict(
     except HTTPException:
         raise
     except Exception:
-        logger.error("Failed to resolve conflict", exc_info=True)
+        logger.error(
+            "Failed to resolve conflict\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Failed to resolve conflict")

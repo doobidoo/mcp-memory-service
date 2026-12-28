@@ -138,7 +138,7 @@ class HybridMixin:
 
         except Exception as e:
             logger.error("BM25 search failed: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     def _fuse_scores(
@@ -547,5 +547,5 @@ class HybridMixin:
 
         except Exception as e:
             logger.error("Hybrid search failed: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
