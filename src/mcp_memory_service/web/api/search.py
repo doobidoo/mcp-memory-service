@@ -19,6 +19,7 @@ Provides semantic search, tag-based search, and time-based recall functionality.
 """
 
 import logging
+from collections.abc import Callable
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -149,6 +150,18 @@ def memory_to_search_result(memory: Memory, reason: str = None) -> SearchResult:
         similarity_score=None,
         relevance_reason=reason
     )
+
+
+def _matched_tags_reason(
+    memory_tags: list[str],
+    requested_tags: list[str],
+    match_type: str,
+    tag_key: Callable[[str], str],
+) -> str:
+    """Format matched tags using the active storage backend's comparison."""
+    wanted = {tag_key(tag) for tag in requested_tags}
+    matched = dict.fromkeys(tag for tag in memory_tags if tag_key(tag) in wanted)
+    return f"Tags match ({match_type}): {', '.join(matched)}"
 
 
 def _search_result_to_plugin_row(result: SearchResult) -> dict[str, Any]:
@@ -371,7 +384,9 @@ async def tag_search(
         search_results = [
             memory_to_search_result(
                 memory,
-                reason=f"Tags match ({match_type}): {', '.join(set(memory.tags) & set(request.tags))}"
+                reason=_matched_tags_reason(
+                    memory.tags, request.tags, match_type, storage.listing_tag_key
+                ),
             )
             for memory in memories
         ]

@@ -19,6 +19,7 @@ Licensed under the MIT License. See LICENSE file in the project root for full li
 """
 import asyncio
 import logging
+import string
 import time
 from abc import ABC, abstractmethod
 from typing import List, Optional, Dict, Any, Sequence, Tuple, Set
@@ -28,6 +29,8 @@ from ..models.memory import Memory, MemoryQueryResult
 from ..models.ontology import SEARCH_HIDDEN_TYPES
 
 logger = logging.getLogger(__name__)
+
+_ASCII_LOWER_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 def _without_search_hidden(results: list[MemoryQueryResult]) -> list[MemoryQueryResult]:
@@ -1095,6 +1098,10 @@ class MemoryStorage(ABC):
     async def search(self, query: str, n_results: int = 5) -> List[MemoryQueryResult]:
         """Search memories. Default implementation uses retrieve."""
         return await self.retrieve(query, n_results)
+
+    def listing_tag_key(self, tag: str) -> str:
+        """Return the comparison key used when get_all_memories filters tags."""
+        return tag.strip().translate(_ASCII_LOWER_TABLE)
 
     # NOTE: ``include_embeddings`` is a new kwarg (see #881). The three
     # overriding subclasses (sqlite_vec, hybrid, cloudflare) still carry
