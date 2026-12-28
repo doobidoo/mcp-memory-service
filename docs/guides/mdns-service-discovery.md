@@ -53,12 +53,7 @@ That's it! The client will automatically find and connect to available services.
 
 ### Server Configuration
 
-| Environment Variable | Default | Description |
-|---------------------|---------|-------------|
-| `MCP_MDNS_ENABLED` | `true` | Enable/disable mDNS advertisement |
-| `MCP_MDNS_SERVICE_NAME` | `"MCP Memory Service"` | Display name for the service |
-| `MCP_MDNS_SERVICE_TYPE` | `"_mcp-memory._tcp.local."` | RFC-compliant service type |
-| `MCP_MDNS_DISCOVERY_TIMEOUT` | `5` | Discovery timeout in seconds |
+The server settings and their defaults are in the [configuration guide](../mastery/configuration-guide.md#mdns-service-discovery).
 
 ### Client Configuration
 

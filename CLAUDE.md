@@ -133,7 +133,7 @@ for automatic cleanup. Never use that tag for real data.
 
 ## Configuration
 
-Full variable list: `.env.example`. Precedence: environment variables, then `.env`, then global Claude config, then defaults. After changing `.env`, run `memory restart`.
+Every setting with its default: [configuration guide](docs/mastery/configuration-guide.md). Document a default there and link to it from elsewhere; `scripts/ci/check_doc_settings.py` checks it. Template: `.env.example`. Precedence: environment variables, then `.env`, then global Claude config, then defaults. After changing `.env`, run `memory restart`.
 
 Settings that cause real incidents when wrong (values and reasons: [`storage-backends`](.claude/directives/storage-backends.md)):
 

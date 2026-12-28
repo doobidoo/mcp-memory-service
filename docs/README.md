@@ -7,6 +7,7 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 - **New Users**: Start with the [Setup Guide](setup-guide.md)
 - **Multi-Client Setup**: See [Multi-Client Integration](integration/multi-client.md)
 - **Docker Users**: Check out [Docker Deployment](deployment/docker.md)
+- **Settings**: Every environment variable is in the [Configuration Guide](mastery/configuration-guide.md)
 - **Troubleshooting**: Visit [General Troubleshooting](troubleshooting/general.md)
 
 ## Documentation Structure
@@ -14,6 +15,7 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 ### 📦 Installation & Setup
 
 - **[Setup Guide](setup-guide.md)** - Comprehensive installation instructions for all platforms
+- **[Configuration Guide](mastery/configuration-guide.md)** - Every environment variable with its default
 
 ### 🔗 Integration & Connectivity
 
@@ -128,7 +130,7 @@ Every release is in [CHANGELOG.md](../CHANGELOG.md); older entries live in
 ### Quick Links
 
 - **Installation Issues**: Check the [Setup Guide](setup-guide.md) and platform-specific guides
-- **Configuration Problems**: See [Troubleshooting](troubleshooting/general.md)
+- **Configuration Problems**: See the [Configuration Guide](mastery/configuration-guide.md) and [Troubleshooting](troubleshooting/general.md)
 - **Multi-Client Setup**: Follow the [Multi-Client Guide](integration/multi-client.md)
 - **Performance Issues**: Review [Performance Tuning](implementation/performance.md)
 
