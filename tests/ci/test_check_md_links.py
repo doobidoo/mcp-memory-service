@@ -51,6 +51,16 @@ def test_fence_with_a_language_does_not_close_a_block():
         (6, "c.md"), (11, "e.md"), (15, "g.md"), (22, "j.md")]
 
 
+@pytest.mark.parametrize("marker", ["-", "1.", "10.", "100)"])
+def test_block_in_a_list_item_ends_at_its_indented_fence(marker):
+    pad = " " * (len(marker) + 1)
+    text = (
+        f"{marker} ```\n{pad}[code](a.md)\n{pad}```\n\n"
+        "[text](b.md)\n\n```\n[code](c.md)\n```\n"
+    )
+    assert links.extract_links(text) == [(5, "b.md")]
+
+
 @pytest.mark.parametrize("target, expected", [
     ("../x.md#part", "x.md"),
     ("/docs/y.md", "docs/y.md"),

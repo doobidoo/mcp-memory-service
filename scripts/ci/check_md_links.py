@@ -51,8 +51,10 @@ PLACEHOLDER = re.compile(r"[<>{}$]|your[-_]")
 # An unclosed fence is read as text unless a later bare fence pairs with it: a false
 # alarm is visible, a skipped link is not.
 FENCE = re.compile(
-    r"^ {0,3}(?:(?:[-*+]|\d+[.)]) +)?(`{3,}(?![^\n`]*`)|~{3,}(?!~))[^\n]*\n"
-    r".*?^ {0,3}\1(?:(?<=`)`*|(?<=~)~*)[ \t]*$",
+    r"^ {0,3}(?P<item>(?:[-*+]|\d+[.)]) +)?"
+    r"(?P<fence>`{3,}(?![^\n`]*`)|~{3,}(?!~))[^\n]*\n"
+    # In a list item the closing fence is indented as deep as the item's text.
+    r".*?^(?(item) *| {0,3})(?P=fence)(?:(?<=`)`*|(?<=~)~*)[ \t]*$",
     re.S | re.M)
 INLINE_CODE = re.compile(r"`[^`\n]+`")
 INLINE_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)")
