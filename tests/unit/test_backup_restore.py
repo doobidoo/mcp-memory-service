@@ -1,7 +1,9 @@
 """Restoring a backup replaces a WAL database, including one that is open or damaged."""
 
+import asyncio
 import os
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -157,6 +159,33 @@ async def test_backup_removed_during_the_restore_leaves_the_database_alone(
     assert not result["success"]
     assert _values(db_path) == ["in backup"]
     assert not backup_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_restores_do_not_overlap(service, db_path, live, monkeypatch):
+    """They share the temporary files next to the database."""
+    backup = await service.create_backup()
+    restore = scheduler_module._restore_database
+    running = 0
+    most_running = 0
+
+    def slow_restore(*args: Path) -> None:
+        nonlocal running, most_running
+        running += 1
+        most_running = max(most_running, running)
+        time.sleep(0.05)
+        try:
+            restore(*args)
+        finally:
+            running -= 1
+
+    monkeypatch.setattr(scheduler_module, "_restore_database", slow_restore)
+    results = await asyncio.gather(
+        *(service.restore_backup(backup["filename"]) for _ in range(3))
+    )
+
+    assert all(result["success"] for result in results), results
+    assert most_running == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")

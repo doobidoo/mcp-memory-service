@@ -439,13 +439,15 @@ class BackupService:
             }
 
         try:
-            # Use asyncio.to_thread to avoid blocking the event loop
-            await asyncio.to_thread(
-                _restore_database,
-                backup_path,
-                self.db_path,
-                self.db_path.with_suffix('.db.pre_restore'),
-            )
+            # Restores share their temporary files, so only one may run at a time
+            async with self._lock:
+                # Use asyncio.to_thread to avoid blocking the event loop
+                await asyncio.to_thread(
+                    _restore_database,
+                    backup_path,
+                    self.db_path,
+                    self.db_path.with_suffix('.db.pre_restore'),
+                )
 
             logger.info("Restored database from backup: %s", _sanitize_log_value(filename))
 
