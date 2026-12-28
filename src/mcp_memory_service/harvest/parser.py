@@ -18,6 +18,15 @@ logger = logging.getLogger(__name__)
 _KIRO = load_agent_profile("kiro")
 
 
+def claude_project_dir_name(cwd: str) -> str:
+    """Name of the directory Claude Code keeps the transcripts of ``cwd`` in.
+
+    It replaces every character that is not a letter or a digit, not only the
+    path separators: ``/home/me/my_app.web`` becomes ``-home-me-my-app-web``.
+    """
+    return re.sub(r"[^a-zA-Z0-9]", "-", cwd)
+
+
 @dataclass
 class ParsedMessage:
     """A single extracted text message from a transcript."""

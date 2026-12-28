@@ -2075,6 +2075,7 @@ class MemoryServer:
         from pathlib import Path as _Path
         from .harvest.harvester import SessionHarvester
         from .harvest.models import HarvestConfig, MAX_CANDIDATE_PREVIEW_LENGTH
+        from .harvest.parser import claude_project_dir_name
 
         # Resolve project directory
         project_path = arguments.get("project_path")
@@ -2087,7 +2088,7 @@ class MemoryServer:
                 # Default: Claude Code project dir from cwd
                 cwd = _Path.cwd()
                 claude_projects = _Path.home() / ".claude" / "projects"
-                project_dir_name = str(cwd).replace(os.sep, "-")
+                project_dir_name = claude_project_dir_name(str(cwd))
                 project_path = claude_projects / project_dir_name
                 # Fallback: Kiro CLI sessions if Claude path doesn't exist
                 if not project_path.exists():
