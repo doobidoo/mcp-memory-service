@@ -1648,6 +1648,10 @@ class HybridMemoryStorage(MemoryStorage):
         """Hybrid backend supports content chunking with metadata linking."""
         return True
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count memories before a date in primary storage."""
+        return await self.primary.count_memories_before_date(before_date)
+
     async def count_untagged_memories(self) -> int:
         """Count untagged memories in primary storage."""
         return await self.primary.count_untagged_memories()
