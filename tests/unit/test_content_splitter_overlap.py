@@ -50,3 +50,11 @@ def test_boundary_after_the_overlap_is_still_used() -> None:
 def test_trailing_whitespace_does_not_repeat_the_overlap() -> None:
     """Whitespace past the limit leaves only overlap, which is already stored."""
     assert split_content(INTRO + "\n" * 400, max_length=800, overlap=50) == [INTRO]
+
+
+def test_whitespace_longer_than_the_limit_does_not_repeat_the_overlap() -> None:
+    """New text beyond the window must not leave a chunk of overlap alone."""
+    chunks = split_content("a" * 100 + ". " + " " * 900 + BODY, max_length=800, overlap=50)
+
+    assert chunks[0] == "a" * 100 + "."
+    assert chunks[1].startswith("body0 ")

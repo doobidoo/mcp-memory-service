@@ -129,32 +129,32 @@ def _split_preserving_boundaries(content: str, max_length: int, overlap: int) ->
             continue
         chunks.append(chunk)
 
-        # Calculate overlap start to prevent infinite loop
-        if split_point <= overlap:
-            # Not enough text to overlap, or overlap would cause an infinite loop.
-            # Advance past the current chunk without creating an overlap.
-            next_start = split_point
-        else:
-            # Calculate overlap start (go back overlap characters but respect boundaries)
-            overlap_start = max(0, split_point - overlap)
-            # Find a good boundary for overlap start if possible
-            if overlap > 0 and overlap_start > 0:
-                # Try to start overlap at a space
-                space_pos = remaining[overlap_start:split_point].find(' ')
-                if space_pos != -1:
-                    overlap_start += space_pos + 1
-            next_start = overlap_start
-
         # Everything up to split_point is stored, and so is any whitespace after it
-        unseen = len(remaining[split_point:].lstrip())
-        remaining = remaining[next_start:].lstrip()
-        carried = len(remaining) - unseen
+        unseen = remaining[split_point:].lstrip()
+        remaining = remaining[_next_start(remaining, split_point, overlap):].lstrip()
+        carried = len(remaining) - len(unseen)
+        if carried >= max_length:
+            # A long run of whitespace would push all new text out of the window
+            remaining, carried = unseen, 0
 
         # Only overlap is left, and the previous chunk already holds it
         if not unseen:
             break
 
     return chunks
+
+
+def _next_start(text: str, split_point: int, overlap: int) -> int:
+    """Offset where the next chunk starts: split_point, less the overlap."""
+    if split_point <= overlap:
+        # Not enough text to overlap, or overlap would cause an infinite loop.
+        # Advance past the current chunk without creating an overlap.
+        return split_point
+
+    start = split_point - overlap
+    # Try to start overlap at a space
+    space_pos = text[start:split_point].find(' ')
+    return start + space_pos + 1 if space_pos != -1 else start
 
 
 def _find_best_split_point(text: str, max_length: int, carried: int = 0) -> int:
