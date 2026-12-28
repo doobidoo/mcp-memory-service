@@ -5,7 +5,7 @@ Use mcp-memory-service as the persistent memory backend for AutoGen 0.4+ multi-a
 ## Setup
 
 ```bash
-pip install mcp-memory-service autogen-agentchat httpx
+pip install "mcp-memory-service[sqlite]" autogen-agentchat httpx
 MCP_ALLOW_ANONYMOUS_ACCESS=true memory server --http
 ```
 

@@ -5,7 +5,7 @@ Use mcp-memory-service as the persistent shared memory backend for CrewAI agents
 ## Setup
 
 ```bash
-pip install mcp-memory-service crewai httpx
+pip install "mcp-memory-service[sqlite]" crewai httpx
 MCP_ALLOW_ANONYMOUS_ACCESS=true memory server --http
 ```
 

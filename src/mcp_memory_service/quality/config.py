@@ -46,7 +46,7 @@ class QualityConfig:
     # Fallback scoring (DeBERTa primary, MS-MARCO rescue for technical content)
     # NOTE: Fallback mode not recommended - MS-MARCO is query-relevance model, not quality classifier
     fallback_enabled: bool = False
-    deberta_threshold: float = 0.4  # Lowered from 0.6 to accept more technical content (v8.50.0)
+    deberta_threshold: float = 0.6  # Same default as MCP_QUALITY_DEBERTA_THRESHOLD
     ms_marco_threshold: float = 0.7  # If DeBERTa low AND MS-MARCO >= this, use MS-MARCO (rescue)
 
     @classmethod
