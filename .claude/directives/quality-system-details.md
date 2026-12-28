@@ -8,7 +8,7 @@
 # Quality System (Local-First Defaults)
 MCP_QUALITY_SYSTEM_ENABLED=true         # Default: enabled
 MCP_QUALITY_AI_PROVIDER=local           # local|openai-compatible|groq|gemini|auto|none
-MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta  # Default v8.49.0+
+MCP_QUALITY_LOCAL_MODEL=ms-marco-MiniLM-L-6-v2  # Default; nvidia-quality-classifier-deberta is opt-in
 MCP_QUALITY_LOCAL_DEVICE=auto           # auto|cpu|cuda|mps|directml
 
 # OpenAI-compatible provider (homelab / self-hosted LLM — no cloud key required)
@@ -17,11 +17,11 @@ MCP_QUALITY_LOCAL_DEVICE=auto           # auto|cpu|cuda|mps|directml
 # MCP_QUALITY_AI_MODEL=qwen2.5:7b-instruct            # required
 # MCP_QUALITY_AI_API_KEY=ollama                       # optional
 
-# Legacy model (backward compatible, not recommended)
-# MCP_QUALITY_LOCAL_MODEL=ms-marco-MiniLM-L-6-v2
+# Opt-in classifier (scores without a query)
+# MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta
 
-# Quality-Boosted Search (Recommended with DeBERTa)
-MCP_QUALITY_BOOST_ENABLED=true          # More accurate with DeBERTa
+# Quality-Boosted Search (default: false; more accurate with DeBERTa)
+MCP_QUALITY_BOOST_ENABLED=true
 MCP_QUALITY_BOOST_WEIGHT=0.3            # 0.3 = 30% quality, 70% semantic
 
 # Quality-Based Retention
@@ -32,10 +32,10 @@ MCP_QUALITY_RETENTION_LOW_MIN=30        # Min days for <0.5
 
 ## MCP Tools
 
-- `rate_memory(content_hash, rating, feedback)` - Manual quality rating (-1/0/1)
-- `get_memory_quality(content_hash)` - Retrieve quality metrics
-- `analyze_quality_distribution(min_quality, max_quality)` - System-wide analytics
-- `retrieve_with_quality_boost(query, n_results, quality_weight)` - Quality-boosted search
+- `memory_quality(action="rate", content_hash, rating, feedback)` - Manual quality rating ("-1"/"0"/"1")
+- `memory_quality(action="get", content_hash)` - Retrieve quality metrics
+- `memory_quality(action="analyze", min_quality, max_quality)` - System-wide analytics
+- `memory_search(query, limit, quality_boost)` - Quality-boosted search
 
 ## Migration from MS-MARCO to DeBERTa
 

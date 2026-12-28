@@ -47,7 +47,7 @@ python tests/integration/test_oauth_flow.py http://localhost:8000
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MCP_OAUTH_ENABLED` | `true` | Enable/disable OAuth 2.1 endpoints |
+| `MCP_OAUTH_ENABLED` | `false` | Enable/disable OAuth 2.1 endpoints |
 | `MCP_OAUTH_SECRET_KEY` | Auto-generated | JWT signing key (set for persistence) |
 | `MCP_OAUTH_ISSUER` | Auto-detected | OAuth issuer URL |
 | `MCP_OAUTH_ACCESS_TOKEN_EXPIRE_MINUTES` | `60` | Access token lifetime |
@@ -93,7 +93,7 @@ Claude Code will automatically discover and register with the OAuth server:
 
 1. **Discovery**: Claude Code requests `/.well-known/oauth-authorization-server/mcp`
 2. **Registration**: Automatically registers as an OAuth client
-3. **Authorization**: Redirects user for authorization (auto-approved in MVP)
+3. **Authorization**: Redirects the user to a page that requires the server API key
 4. **Token Exchange**: Exchanges authorization code for access token
 5. **API Access**: Uses Bearer token for all HTTP transport requests
 
@@ -327,15 +327,12 @@ python tests/integration/test_oauth_flow.py
 
 # Full test suite
 pytest tests/ -k oauth
-
-# Manual testing with curl
-./scripts/test_oauth_flow.sh
 ```
 
 ### Adding New Scopes
 
-1. Update scope definitions in `oauth/models.py`
-2. Add scope validation in `oauth/middleware.py`
+1. Update scope definitions in `web/oauth/models.py`
+2. Add scope validation in `web/oauth/middleware.py`
 3. Apply scope requirements to endpoints using `require_scope()`
 
 For more information, see the [OAuth 2.1 specification](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1) and [RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591).

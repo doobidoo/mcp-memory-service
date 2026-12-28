@@ -1,6 +1,6 @@
 # Remote MCP Setup for claude.ai
 
-mcp-memory-service supports **Remote MCP**, allowing native integration with claude.ai (browser) without requiring Claude Desktop. All 12 memory tools work directly in your browser conversations.
+mcp-memory-service supports **Remote MCP**, allowing native integration with claude.ai (browser) without requiring Claude Desktop. The 11 remote memory tools work directly in your browser conversations.
 
 ---
 
@@ -18,7 +18,7 @@ mcp-memory-service supports **Remote MCP**, allowing native integration with cla
                                     │            │             │
                                     │  ┌─────────▼─────────┐  │
                                     │  │ MCP Server         │  │
-                                    │  │ (12 Tools)         │  │
+                                    │  │ (11 Tools)         │  │
                                     │  └─────────┬─────────┘  │
                                     │            │             │
                                     │  ┌─────────▼─────────┐  │
@@ -110,7 +110,7 @@ https://random-name.trycloudflare.com
 3. Click **Add Connector**
 4. Paste the URL: `https://random-name.trycloudflare.com/mcp`
 5. Complete the OAuth flow (automatic)
-6. All 12 memory tools are now available in your conversations!
+6. All 11 memory tools are now available in your conversations!
 
 > **Note:** Temporary Cloudflare Tunnels change URL on restart. For persistent access, create a [named tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/get-started/).
 
@@ -133,9 +133,9 @@ allowlist built for claude.ai alone will block it. See
 
 ## Production Setup
 
-### Option A: Let's Encrypt + Direct HTTPS
+### Option A: Let's Encrypt + Local Server
 
-For a server with a public domain name:
+For a server with a public domain name. The Streamable HTTP transport does not terminate TLS itself:
 
 ```bash
 # 1. Get SSL certificate
@@ -143,22 +143,16 @@ sudo certbot certonly --standalone -d memory.yourdomain.com
 
 # 2. Configure .env
 MCP_STREAMABLE_HTTP_MODE=1
-MCP_SSE_HOST=0.0.0.0
+MCP_SSE_HOST=127.0.0.1
 MCP_SSE_PORT=8765
-MCP_HTTPS_ENABLED=true
-MCP_SSL_CERT_FILE=/etc/letsencrypt/live/memory.yourdomain.com/fullchain.pem
-MCP_SSL_KEY_FILE=/etc/letsencrypt/live/memory.yourdomain.com/privkey.pem
 MCP_OAUTH_ENABLED=true
 MCP_OAUTH_STORAGE_BACKEND=sqlite
 MCP_OAUTH_SQLITE_PATH=./data/oauth.db
 
-# 3. Open firewall port
-sudo ufw allow 8765/tcp
-
-# 4. Start server
+# 3. Start server
 python -m mcp_memory_service.server
 
-# 5. In claude.ai: Add https://memory.yourdomain.com:8765/mcp
+# 4. In claude.ai: Add https://memory.yourdomain.com/mcp (through the reverse proxy of Option B or C)
 ```
 
 ### Option B: Reverse Proxy (nginx)
@@ -225,7 +219,7 @@ MCP_OAUTH_ENABLED=true python -m mcp_memory_service.server
 # docker-compose.yml
 services:
   mcp-memory:
-    image: ghcr.io/doobidoo/mcp-memory-service:latest
+    image: doobidoo/mcp-memory-service:latest
     environment:
       - MCP_STREAMABLE_HTTP_MODE=1
       - MCP_SSE_HOST=0.0.0.0
@@ -239,6 +233,7 @@ services:
       - "8765:8765"
     volumes:
       - ./data:/data
+      - ./memory:/app/sqlite_db
     restart: unless-stopped
 ```
 
@@ -296,22 +291,21 @@ OpenAI's published egress ranges for connectors.
 
 ## Available Tools
 
-Once connected, these 12 tools become available in claude.ai conversations:
+Once connected, these 11 tools become available in claude.ai conversations:
 
 | Tool | Annotation | Description |
 |------|-----------|-------------|
-| `memory_store` | destructiveHint | Store new memories with tags and metadata |
+| `memory_store` | destructiveHint: false | Store new memories with tags and metadata |
 | `memory_search` | readOnlyHint | Semantic search across all memories |
 | `memory_delete` | destructiveHint | Delete specific memories |
 | `memory_update` | destructiveHint | Update existing memory content |
 | `memory_list` | readOnlyHint | List memories with filtering |
-| `memory_stats` | readOnlyHint | Storage statistics and metrics |
+| `memory_session` | destructiveHint | Bootstrap an agent profile or commit a session summary |
 | `memory_health` | readOnlyHint | System health check |
-| `memory_consolidate` | destructiveHint | Run memory consolidation |
-| `memory_graph` | readOnlyHint | Query knowledge graph |
-| `memory_quality` | readOnlyHint | Quality scoring and analytics |
-| `memory_cleanup` | destructiveHint | Clean up low-quality memories |
-| `memory_ingest` | destructiveHint | Ingest documents into memory |
+| `memory_maintain` | destructiveHint | Consolidation, distillation and duplicate cleanup |
+| `memory_graph` | destructiveHint | Query and update the knowledge graph |
+| `memory_quality` | destructiveHint | Quality scoring, conflicts and resolution |
+| `memory_detail` | readOnlyHint | Ranked chunks for one entity |
 
 > **Limit:** claude.ai enforces a maximum of 25,000 tokens per tool result. Large search results may be truncated — use filters and pagination to stay within limits.
 
@@ -372,7 +366,7 @@ If you allowlist IPs, the proxy's requests are blocked like any other unlisted c
 - [ ] OAuth flow completes without errors
 - [ ] `memory_store` works in a claude.ai conversation
 - [ ] `memory_search` returns results
-- [ ] All 12 tools appear in Claude's tool list
+- [ ] All 11 tools appear in Claude's tool list
 
 ---
 
@@ -393,7 +387,7 @@ If you allowlist IPs, the proxy's requests are blocked like any other unlisted c
 
 ```bash
 # Start with verbose logging
-MCP_STREAMABLE_HTTP_MODE=1 MCP_LOG_LEVEL=DEBUG \
+MCP_STREAMABLE_HTTP_MODE=1 LOG_LEVEL=DEBUG \
 python -m mcp_memory_service.server 2>&1 | grep -i "connect\|oauth\|error\|mcp"
 ```
 
@@ -401,10 +395,10 @@ python -m mcp_memory_service.server 2>&1 | grep -i "connect\|oauth\|error\|mcp"
 
 ```bash
 # Check certificate validity
-openssl s_client -connect your-domain.com:8765 -servername your-domain.com < /dev/null 2>/dev/null | openssl x509 -noout -dates
+openssl s_client -connect your-domain.com:443 -servername your-domain.com < /dev/null 2>/dev/null | openssl x509 -noout -dates
 
 # Check certificate chain
-curl -vI https://your-domain.com:8765/mcp 2>&1 | grep -i "ssl\|cert\|expire"
+curl -vI https://your-domain.com/mcp 2>&1 | grep -i "ssl\|cert\|expire"
 ```
 
 ---

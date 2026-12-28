@@ -96,7 +96,7 @@ async def retrieve_memory_node(state: AgentState) -> dict:
     # Scope to this agent with by-tag, which returns every memory it wrote. Ranking
     # with /api/search first and filtering by tag afterwards would only see the top
     # of the list, so in a shared store a match below that window disappears.
-    # by-tag ignores the query and caps nothing, so cap here.
+    # by-tag ignores the query and returns everything unless given limit (1-100), so cap here.
     async with httpx.AsyncClient() as client:
         response = await client.post(
             f"{MEMORY_URL}/api/search/by-tag",
@@ -177,7 +177,7 @@ async with httpx.AsyncClient() as client:
         f"{MEMORY_URL}/api/search/by-tag",
         json={"tags": ["agent:researcher"]},  # Read from researcher's memory
     )
-    # by-tag takes no limit: it returns every memory the researcher wrote, so cap
+    # by-tag returns every memory the researcher wrote unless you pass limit (1-100), so cap
     # it before this reaches a context window.
     shared_context = [h["memory"] for h in response.json()["results"]][:10]
 

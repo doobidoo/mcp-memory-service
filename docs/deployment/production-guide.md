@@ -38,7 +38,7 @@ with an auth gateway in front:
 
 - Verify health: `curl -fsS https://<your-host>/api/health`
 - Verify mDNS (Linux, optional): `avahi-browse -t _mcp-memory._tcp`
-- Confirm storage backend and version: `curl -fsS https://<your-host>/api/health/detailed | jq '.backend,.version'`
+- Confirm storage backend and version: `curl -fsS https://<your-host>/api/health/detailed | jq '.storage.backend,.version'`
 
 ## Related
 

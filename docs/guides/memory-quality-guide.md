@@ -137,13 +137,13 @@ implicit_signals = (
 
 ## 🎯 Local SLM Models (Tier 1 - Primary)
 
-**Update (v8.49.0)**: DeBERTa quality classifier is now the default model, eliminating self-matching bias and providing absolute quality assessment.
+The default local model is ms-marco-MiniLM-L-6-v2; the DeBERTa quality classifier is opt-in.
 
 ### Model Options
 
 The quality system supports multiple ONNX models for different use cases:
 
-#### **NVIDIA DeBERTa Quality Classifier** (Default, Recommended)
+#### **NVIDIA DeBERTa Quality Classifier** (Opt-in)
 
 **Model**: `nvidia-quality-classifier-deberta` (450MB)
 **Architecture**: 3-class text classifier (Low/Medium/High quality)
@@ -168,8 +168,8 @@ The quality system supports multiple ONNX models for different use cases:
 
 **Usage**:
 ```bash
-# Default model (no configuration needed)
-export MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta  # Already default in v8.49.0+
+# Opt in to DeBERTa
+export MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta
 
 # Quality boost works better with DeBERTa (more accurate scores)
 export MCP_QUALITY_BOOST_ENABLED=true
@@ -184,7 +184,7 @@ export MCP_QUALITY_BOOST_WEIGHT=0.3
 | High Quality (≥0.7) | 32.2% | 40-50% | More accurate |
 | Distribution | Bimodal | Uniform | Better spread |
 
-#### **MS-MARCO Cross-Encoder** (Legacy, Backward Compatible)
+#### **MS-MARCO Cross-Encoder** (Default)
 
 **Model**: `ms-marco-MiniLM-L-6-v2` (23MB)
 **Architecture**: Cross-encoder (query-document relevance ranking)
@@ -205,9 +205,9 @@ export MCP_QUALITY_BOOST_WEIGHT=0.3
 - GPU (CUDA/MPS/DirectML): 10-20ms per evaluation
 - Model size: 23MB
 
-**Usage** (opt-in for legacy compatibility):
+**Usage** (this is the default):
 ```bash
-# Override to use MS-MARCO (not recommended)
+# Default; no override needed
 export MCP_QUALITY_LOCAL_MODEL=ms-marco-MiniLM-L-6-v2
 ```
 
@@ -372,7 +372,7 @@ python scripts/quality/export_deberta_onnx.py
 python scripts/quality/migrate_to_deberta.py
 
 # Verify new distribution
-curl -ks https://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
+curl -ks http://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
 ```
 
 **Migration preserves**:
@@ -462,7 +462,7 @@ export MCP_QUALITY_RETENTION_LOW_MAX=90        # Max days for quality <0.5
 
 # Memory Type Specific Relevance Decay Periods (v11.15.0+)
 # Note: These values control relevance decay periods, not guaranteed storage or deletion deadlines.
-export MCP_RETENTION_DECISION=730              # Decision relevance decay period in days
+export MCP_RETENTION_DECISION=365             # Decision relevance decay period in days
 export MCP_RETENTION_TEMPORARY=7               # Temporary relevance decay period in days
 ```
 
@@ -486,12 +486,13 @@ Override AI scores with manual ratings:
 ```bash
 # Rate a memory (MCP tool)
 memory_quality(
+    action="rate",
     content_hash="abc123...",
-    rating=1,  # -1 (bad), 0 (neutral), 1 (good)
+    rating="1",  # "-1" (bad), "0" (neutral), "1" (good)
     feedback="This was very helpful!"
 )
 
-# Manual ratings weighted 60%, AI scores weighted 40%
+# A manual rating overrides the AI score
 ```
 
 **HTTP API**:
@@ -514,10 +515,10 @@ claude /memory-recall "search query"  # Uses quality boost
 **Method 2: Per-Query (MCP Tool)**
 ```bash
 # Search with quality boost (MCP tool)
-retrieve_with_quality_boost(
+memory_search(
     query="search query",
-    n_results=10,
-    quality_weight=0.3  # 30% quality, 70% semantic
+    limit=10,
+    quality_boost=0.3  # 30% quality, 70% semantic
 )
 ```
 
@@ -532,7 +533,7 @@ retrieve_with_quality_boost(
 
 **MCP Tool**:
 ```bash
-get_memory_quality(content_hash="abc123...")
+memory_quality(action="get", content_hash="abc123...")
 
 # Returns:
 # - quality_score: Current composite score (0.0-1.0)
@@ -552,7 +553,7 @@ curl http://127.0.0.1:8000/api/quality/memories/{hash}
 
 **MCP Tool**:
 ```bash
-analyze_quality_distribution(min_quality=0.0, max_quality=1.0)
+memory_quality(action="analyze", min_quality=0.0, max_quality=1.0)
 
 # Returns:
 # - total_memories: Total count
@@ -712,7 +713,7 @@ claude /memory-recall "any search query"
 
 2. Use explicit MCP tool:
    ```bash
-   retrieve_with_quality_boost(query="test", quality_weight=0.5)
+   memory_search(query="test", quality_boost=0.5)
    ```
 
 3. Check debug info in results:
@@ -751,7 +752,7 @@ export MCP_QUALITY_BOOST_WEIGHT=0.3  # 30% quality (recommended)
 
 Check analytics regularly, but interpret with awareness of limitations:
 ```bash
-analyze_quality_distribution()
+memory_quality(action="analyze")
 
 # Current observed distribution (v8.48.3):
 # - High quality (≥0.7): 32.2% (includes ~25% false positives from self-matching)
@@ -771,13 +772,13 @@ analyze_quality_distribution()
 Rate important memories manually:
 ```bash
 # After finding a very helpful memory
-memory_quality(content_hash="abc123...", rating=1, feedback="Critical info!")
+memory_quality(action="rate", content_hash="abc123...", rating="1", feedback="Critical info!")
 
 # After finding unhelpful memory
-memory_quality(content_hash="def456...", rating=-1, feedback="Outdated")
+memory_quality(action="rate", content_hash="def456...", rating="-1", feedback="Outdated")
 ```
 
-Manual ratings weighted 60%, AI scores 40%.
+A manual rating overrides the AI score.
 
 ### 5. Periodic Review (Updated for v8.48.3)
 
@@ -876,7 +877,7 @@ From Issue #260 and #261 roadmap:
 
 ### Q: Can I use my own quality scoring model?
 
-**A**: Yes! Implement the `QualityEvaluator` interface and configure via `MCP_QUALITY_AI_PROVIDER`.
+**A**: Point `MCP_QUALITY_AI_PROVIDER=openai-compatible` at your own model (`MCP_QUALITY_AI_BASE_URL`, `MCP_QUALITY_AI_MODEL`); there is no plug-in interface for custom evaluator classes.
 
 ### Q: Does this work offline?
 

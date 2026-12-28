@@ -18,7 +18,7 @@
 | **Scale ceiling** | ~100K+ memories | Vectorize-limited (millions) | Same as Cloudflare | ~1M (Lite) / billions (server, Zilliz Cloud) |
 | **External embedding APIs** | Supported (Ollama, vLLM, TEI, OpenAI-compatible) | Not supported | Not supported | Not supported (uses local sentence-transformers) |
 
-All four backends implement the same `BaseStorage` interface and expose identical MCP tools and REST endpoints. The choice is about where data lives, not what you can do with it.
+All four backends implement the same `MemoryStorage` interface and expose identical MCP tools and REST endpoints. The choice is about where data lives, not what you can do with it.
 
 ## When to Choose SQLite-vec
 
@@ -73,7 +73,7 @@ pip install -e ".[full]"
 - Local SQLite-vec handles all reads → ~5ms latency, same as pure SQLite-vec
 - Background worker syncs writes to Cloudflare (D1 + Vectorize) on a configurable interval
 - Survives Cloudflare outages (keeps serving local reads) and local disk loss (can restore from Cloudflare)
-- Default configuration: sync every 5 minutes, batch size 50
+- Default configuration: sync every 5 minutes, batch size 100
 
 ### Recommended Configuration:
 Set `MCP_HYBRID_SYNC_OWNER=http` so that **only the HTTP server** performs Cloudflare sync. The MCP server (Claude Desktop) then runs in pure SQLite-vec mode and doesn't need Cloudflare credentials in `claude_desktop_config.json`. This is the correct separation of concerns: Claude Desktop = memory access, HTTP server = sync infrastructure.
@@ -251,7 +251,7 @@ Config (Zilliz Cloud):
 
 ## Feature Parity
 
-All three backends expose identical capabilities via the `BaseStorage` interface:
+All four backends expose identical capabilities via the `MemoryStorage` interface:
 - Semantic search (KNN over embeddings)
 - Tag-based filtering
 - Natural-language time queries ("yesterday", "last week")
@@ -361,7 +361,7 @@ export MCP_HYBRID_SYNC_OWNER=http
 
 # Optional sync tuning
 # export MCP_HYBRID_SYNC_INTERVAL=300     # seconds
-# export MCP_HYBRID_BATCH_SIZE=50
+# export MCP_HYBRID_BATCH_SIZE=100
 # export MCP_HYBRID_SYNC_ON_STARTUP=true
 ```
 

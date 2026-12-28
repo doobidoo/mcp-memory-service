@@ -11,15 +11,15 @@ This document provides an overview of the available scripts in the `scripts/` di
   ```
 
 ### Environment Verification
-- `verify_environment.py`: Verifies the installation environment and dependencies
+- `validation/verify_environment.py`: Verifies the installation environment and dependencies
   ```bash
-  python scripts/verify_environment.py
+  python scripts/validation/verify_environment.py
   ```
 
 ### Installation Testing
-- `test_installation.py`: Tests the installation and basic functionality
+- `testing/test_installation.py`: Tests the installation and basic functionality
   ```bash
-  python scripts/test_installation.py
+  python scripts/testing/test_installation.py
   ```
 
 ### Memory Management
@@ -35,13 +35,13 @@ list. Legacy ChromaDB data is converted on the `chromadb-legacy-final` (v7.6.0)
 tag, as described in [`chromadb-migration.md`](chromadb-migration.md).
 
 ## Troubleshooting Scripts
-- `verify_pytorch_windows.py`: Verifies PyTorch installation on Windows
+- `validation/verify_pytorch_windows.py`: Verifies PyTorch installation on Windows
   ```bash
-  python scripts/verify_pytorch_windows.py
+  python scripts/validation/verify_pytorch_windows.py
   ```
-- `verify_torch.py`: General PyTorch verification
+- `validation/verify_torch.py`: General PyTorch verification
   ```bash
-  python scripts/verify_torch.py
+  python scripts/validation/verify_torch.py
   ```
 
 ## Usage Notes

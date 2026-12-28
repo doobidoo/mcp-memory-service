@@ -54,7 +54,7 @@ memory launch                   # HTTP server (background, recommended)
 # python -m mcp_memory_service.server  # MCP stdio (module form)
 ```
 
-> **⚠️ Important**: Cloudflare backend uses Workers AI for embedding generation, so do NOT use `scripts/memory_offline.py` which sets offline mode. Use the standard startup methods above instead.
+> **⚠️ Important**: Cloudflare backend uses Workers AI for embedding generation, so do not force offline mode. Use the standard startup methods above instead.
 
 ## Prerequisites
 
@@ -214,11 +214,11 @@ LOG_LEVEL=INFO
 
 ## Step 4: Install Dependencies
 
-The Cloudflare backend requires additional dependencies:
+The Cloudflare backend dependencies ship with the package:
 
 ```bash
-# Install additional requirements
-pip install -r requirements-cloudflare.txt
+# Install the package
+pip install mcp-memory-service
 
 # Or install manually
 pip install httpx>=0.24.0
@@ -254,7 +254,7 @@ INFO:mcp_memory_service.storage.cloudflare:Cloudflare storage backend initialize
 **Option A: Comprehensive Test Suite**
 ```bash
 # Run comprehensive automated tests
-python scripts/test_cloudflare_backend.py
+python scripts/testing/test_cloudflare_backend.py
 ```
 
 **Option B: Manual API Testing**
@@ -282,7 +282,7 @@ curl http://localhost:8000/api/memory-stats
 **Option C: Automated Resource Setup**
 ```bash
 # Set up Cloudflare resources automatically
-python scripts/setup_cloudflare_resources.py
+python scripts/installation/setup_cloudflare_resources.py
 ```
 
 ## Architecture Details
@@ -324,13 +324,13 @@ python scripts/setup_cloudflare_resources.py
 
 ```bash
 # Export existing data
-python scripts/export_sqlite_vec.py --output cloudflare_export.json
+python scripts/migration/migrate_to_cloudflare.py export --source sqlite_vec --source-path /path/to/sqlite_vec.db --output cloudflare_export.json
 
 # Switch to Cloudflare backend
 export MCP_MEMORY_STORAGE_BACKEND=cloudflare
 
 # Import data
-python scripts/import_to_cloudflare.py --input cloudflare_export.json
+python scripts/migration/migrate_to_cloudflare.py import --input cloudflare_export.json
 ```
 
 ### From Legacy ChromaDB Data
@@ -488,7 +488,7 @@ curl http://localhost:8000/api/health/detailed
 
 ```bash
 # Export memories from existing machine
-memory export /path/to/export.json
+python scripts/migration/migrate_to_cloudflare.py export --source sqlite_vec --source-path /path/to/sqlite_vec.db --output /path/to/export.json
 
 # Set up Cloudflare environment
 export CLOUDFLARE_API_TOKEN="your-token"
@@ -498,7 +498,7 @@ export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
 export MCP_MEMORY_STORAGE_BACKEND="cloudflare"
 
 # Import to Cloudflare
-python scripts/import_to_cloudflare.py /path/to/export.json
+python scripts/migration/migrate_to_cloudflare.py import --input /path/to/export.json
 ```
 
 #### 2. Configure Each Machine
@@ -571,9 +571,6 @@ Error: "id too long; max is 64 bytes, got 68 bytes"
 ```bash
 # Check memory count on each machine
 memory status
-
-# Test cross-machine visibility
-memory retrieve "test query from other machine"
 ```
 
 ## Support

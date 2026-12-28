@@ -271,7 +271,7 @@ export MCP_GRAPH_STORAGE_MODE=dual_write  # Default (recommended)
 | `dual_write` | ✅ Yes | ✅ Yes | ~103% (3% graph overhead) | Both available |
 | `graph_only` | ❌ No | ✅ Yes | 3% (97% reduction) | Graph queries |
 
-**Configuration Validation** (`config.py`):
+**Configuration Validation** (`config/graph.py`):
 ```python
 GRAPH_STORAGE_MODE = os.getenv('MCP_GRAPH_STORAGE_MODE', 'dual_write').lower()
 
@@ -742,7 +742,7 @@ async def test_query_performance_benchmark(graph_storage, sample_graph_data):
 python scripts/maintenance/backfill_graph_table.py --dry-run
 
 # Or manually run migration
-sqlite3 ~/.local/share/mcp-memory-service/memory.db < \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db < \
   src/mcp_memory_service/storage/migrations/008_add_graph_table.sql
 ```
 
@@ -771,7 +771,7 @@ ANALYZE memory_graph;
 python scripts/maintenance/backfill_graph_table.py --apply
 
 # Check for associations with incomplete metadata
-sqlite3 ~/.local/share/mcp-memory-service/memory.db \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db \
   "SELECT COUNT(*) FROM memories WHERE tags LIKE '%association%' \
    AND (content_hash IS NULL OR metadata IS NULL);"
 ```

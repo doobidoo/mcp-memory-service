@@ -81,7 +81,7 @@ memory server --help
 ### 4. Next Steps
 
 - [Store your first memory](https://github.com/doobidoo/mcp-memory-service/wiki)
-- [See what else it works with](README.md#works-with-your-favorite-ai-tools)
+- [See what else it works with](../README.md#-works-with-your-favorite-ai-tools)
 - Want OpenCode integration? → [Path 1A](#path-1a-opencode-plugin)
 - Want the dashboard? → [Path 2](#path-2-mcp--http-dashboard)
 
@@ -211,13 +211,6 @@ configuration, `#skip` / `#remember`, and verification steps.
 
 ### 1. Start the HTTP server
 
-> **Note:** The HTTP dashboard requires the repository source code. If you installed via PyPI only, clone it first:
-> ```bash
-> git clone https://github.com/doobidoo/mcp-memory-service.git
-> cd mcp-memory-service
-> pip install -e .
-> ```
-
 ```bash
 memory launch
 ```
@@ -247,10 +240,8 @@ curl http://localhost:8000/api/health
 Expected response:
 
 ```json
-{"status": "healthy", "storage_backend": "sqlite_vec"}
+{"status": "healthy"}
 ```
-
-> The response may include additional fields such as `version`, `uptime`, and backend details.
 
 ### 5. Next Steps
 

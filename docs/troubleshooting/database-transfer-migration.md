@@ -40,7 +40,7 @@ The sqlite-vec extension uses binary format that can be corrupted during network
 ```bash
 # Include all DB files (main DB + WAL + SHM)
 cd ~/.local/share/mcp-memory
-tar czf /tmp/sqlite_vec.tar.gz sqlite_vec.db*
+memory stop && tar czf /tmp/sqlite_vec.tar.gz sqlite_vec.db*
 ```
 
 **Step 2: Transfer archive**
@@ -62,10 +62,10 @@ sqlite3 sqlite_vec.db "PRAGMA integrity_check;"
 **Step 4: Move to target location**
 ```bash
 # macOS
-cp sqlite_vec.db* ~/Library/Application\ Support/mcp-memory/
+memory stop && rm -f ~/Library/Application\ Support/mcp-memory/sqlite_vec.db-{wal,shm} && cp sqlite_vec.db* ~/Library/Application\ Support/mcp-memory/
 
 # Linux
-cp sqlite_vec.db* ~/.local/share/mcp-memory/
+memory stop && rm -f ~/.local/share/mcp-memory/sqlite_vec.db-{wal,shm} && cp sqlite_vec.db* ~/.local/share/mcp-memory/
 ```
 
 ### Why tar+gzip Works
@@ -196,7 +196,7 @@ If you see:
 
 ```bash
 # Create backup
-cp ~/.local/share/mcp-memory/sqlite_vec.db ~/.local/share/mcp-memory/sqlite_vec.db.backup-$(date +%Y%m%d)
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db ".backup '$HOME/.local/share/mcp-memory/sqlite_vec.db.backup'"
 ```
 
 **Add missing columns (if needed):**
@@ -254,7 +254,7 @@ BACKUP_DIR=~/.local/share/mcp-memory/backups/manual_$(date +%Y%m%d_%H%M%S)
 mkdir -p "$BACKUP_DIR"
 
 cd ~/.local/share/mcp-memory
-tar czf "$BACKUP_DIR/sqlite_vec.tar.gz" sqlite_vec.db*
+memory stop && tar czf "$BACKUP_DIR/sqlite_vec.tar.gz" sqlite_vec.db*
 
 # Verify backup integrity
 cd "$BACKUP_DIR"

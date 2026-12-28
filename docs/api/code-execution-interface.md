@@ -353,7 +353,7 @@ info = health()
 if info.status == 'error':
     print(f"Storage backend {info.backend} not available")
     # Check configuration:
-    # - DATABASE_PATH set correctly
+    # - MCP_MEMORY_SQLITE_PATH set correctly
     # - Storage backend initialized
     # - Permissions on database directory
 ```
