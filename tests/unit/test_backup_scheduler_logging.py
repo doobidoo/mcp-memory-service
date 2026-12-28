@@ -25,7 +25,7 @@ def service(tmp_path, monkeypatch):
     db_path = tmp_path / "memory.db"
     with sqlite3.connect(db_path) as connection:
         connection.execute("CREATE TABLE t (x)")
-    (backups_dir / FORGED).write_bytes(b"")
+    (backups_dir / FORGED).write_bytes(db_path.read_bytes())
     monkeypatch.setattr(scheduler_module, "BACKUP_MAX_COUNT", 0)
     monkeypatch.setattr(scheduler_module, "BACKUP_RETENTION", 3650)
     return BackupService(backups_dir=str(backups_dir), db_path=str(db_path))

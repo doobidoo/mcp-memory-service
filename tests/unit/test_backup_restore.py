@@ -12,6 +12,9 @@ import mcp_memory_service.backup.scheduler as scheduler_module
 from mcp_memory_service.backup.scheduler import BackupService
 
 
+NOT_A_DATABASE = b"not a database" * 1000
+
+
 def _values(db_path: Path) -> list[str]:
     with closing(sqlite3.connect(db_path)) as connection:
         return [row[0] for row in connection.execute("SELECT v FROM t ORDER BY rowid")]
@@ -58,25 +61,83 @@ async def test_restore_replaces_commits_still_in_the_wal(service, db_path, live)
 async def test_restore_replaces_a_database_sqlite_cannot_read(service, db_path, live):
     backup = await service.create_backup()
     live.close()
-    db_path.write_bytes(b"not a database" * 1000)
+    db_path.write_bytes(NOT_A_DATABASE)
 
     result = await service.restore_backup(backup["filename"])
 
     assert result["success"], result
     assert _values(db_path) == ["in backup"]
     saved = db_path.with_suffix(".db.pre_restore")
-    assert saved.read_bytes().startswith(b"not a database")
+    assert saved.read_bytes() == NOT_A_DATABASE
 
 
+def _damage_pages(backup_path: Path) -> bytes:
+    """Overwrite pages after the schema, which SQLite only notices on reading."""
+    with closing(sqlite3.connect(backup_path)) as connection:
+        connection.executemany("INSERT INTO t VALUES (?)", [("x" * 500,)] * 100)
+        connection.commit()
+    content = bytearray(backup_path.read_bytes())
+    content[4096 * 3 : 4096 * 6] = b"\xff" * 4096 * 3
+    return bytes(content)
+
+
+@pytest.mark.parametrize("damage", ["empty", "not a database", "damaged pages"])
+@pytest.mark.parametrize("damaged_saved_copy", [False, True])
 @pytest.mark.asyncio
-async def test_unreadable_backup_leaves_the_database_alone(service, db_path, live):
-    broken = service.backups_dir / "memory_backup_broken.db"
-    broken.write_bytes(b"not a database" * 1000)
+async def test_unusable_backup_leaves_the_database_alone(
+    service, db_path, live, damage, damaged_saved_copy
+):
+    backup_path = Path((await service.create_backup())["path"])
+    if damage == "damaged pages":
+        backup_path.write_bytes(_damage_pages(backup_path))
+    else:
+        backup_path.write_bytes(b"" if damage == "empty" else NOT_A_DATABASE)
+    saved = db_path.with_suffix(".db.pre_restore")
+    if damaged_saved_copy:
+        saved.write_bytes(NOT_A_DATABASE)
 
-    result = await service.restore_backup("memory_backup_broken.db")
+    result = await service.restore_backup(backup_path.name)
 
     assert not result["success"]
     assert _values(db_path) == ["in backup"]
+    assert live.execute("SELECT v FROM t").fetchall() == [("in backup",)]
+
+
+@pytest.mark.asyncio
+async def test_damaged_saved_copy_is_replaced(service, db_path, live):
+    """Damage in an old copy must not be taken for damage in the database."""
+    backup = await service.create_backup()
+    live.execute("INSERT INTO t VALUES ('after backup')")
+    live.commit()
+    saved = db_path.with_suffix(".db.pre_restore")
+    saved.write_bytes(NOT_A_DATABASE)
+
+    result = await service.restore_backup(backup["filename"])
+
+    assert result["success"], result
+    assert live.execute("SELECT v FROM t").fetchall() == [("in backup",)]
+    assert _values(saved) == ["in backup", "after backup"]
+
+
+@pytest.mark.asyncio
+async def test_failed_restore_keeps_an_unreadable_database_in_place(
+    service, db_path, live, monkeypatch
+):
+    backup_path = Path((await service.create_backup())["path"])
+    live.close()
+    db_path.write_bytes(NOT_A_DATABASE)
+    save = scheduler_module._save_before_restore
+
+    def lose_backup_then_save(*args: Path) -> None:
+        backup_path.unlink()
+        save(*args)
+
+    monkeypatch.setattr(scheduler_module, "_save_before_restore", lose_backup_then_save)
+    result = await service.restore_backup(backup_path.name)
+
+    assert not result["success"]
+    assert db_path.read_bytes() == NOT_A_DATABASE
+    assert not list(db_path.parent.glob("*.new*"))
 
 
 @pytest.mark.asyncio

@@ -76,6 +76,11 @@ def _match_mode(source_path: Path, copy_path: Path) -> None:
     shutil.copymode(source_path, copy_path)
 
 
+def _open_existing(db_path: Path) -> sqlite3.Connection:
+    """Open a database, failing if it is missing instead of creating it."""
+    return sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=rw", uri=True)
+
+
 def _copy_database(source_path: Path, dest_path: Path) -> None:
     """Copy a SQLite database with the online backup API.
 
@@ -88,7 +93,7 @@ def _copy_database(source_path: Path, dest_path: Path) -> None:
             permissions of the source, an existing one keeps its own.
     """
     # A plain connect creates a missing source, and copying that empties dest
-    source = sqlite3.connect(f"{source_path.absolute().as_uri()}?mode=rw", uri=True)
+    source = _open_existing(source_path)
     try:
         if not dest_path.exists():
             _match_mode(source_path, dest_path)
@@ -101,30 +106,96 @@ def _copy_database(source_path: Path, dest_path: Path) -> None:
         source.close()
 
 
+def _check_backup(backup_path: Path) -> None:
+    """Refuse a backup that would leave the live database empty or damaged.
+
+    SQLite opens a zero-byte file as a valid empty database, and the backup API
+    copies damaged pages without reading them.
+
+    Raises:
+        sqlite3.DatabaseError: If the backup has no tables or is damaged
+    """
+    backup = _open_existing(backup_path)
+    try:
+        if backup.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
+            raise sqlite3.DatabaseError("Backup contains no tables")
+        problem = backup.execute("PRAGMA quick_check(1)").fetchone()[0]
+        if problem != "ok":
+            problem = " ".join(problem.split())  # SQLite reports several lines
+            raise sqlite3.DatabaseError(f"Backup is damaged: {problem}")
+    finally:
+        backup.close()
+
+
+def _remove_database(db_path: Path) -> None:
+    """Remove a database file and anything SQLite could replay into a new one."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+
+
 def _save_before_restore(db_path: Path, saved_path: Path) -> None:
     """Keep the current database before a restore overwrites it.
 
-    A database too damaged for SQLite to read is moved aside with its ``-wal``
-    and ``-shm`` files, so it can still be replaced.
+    The copy is written to a new file first. A damaged copy from an earlier
+    restore can then neither fail this one nor pass for damage in the database.
 
     Args:
         db_path: Database about to be overwritten
         saved_path: Where to keep it
     """
+    new_path = Path(f"{saved_path}.new")
+    _remove_database(new_path)
     try:
-        _match_mode(db_path, saved_path)  # Also when an earlier restore left one
-        _copy_database(db_path, saved_path)
-    except sqlite3.OperationalError:
-        raise  # Locked, disk full, ...: says nothing about the file's content
-    except sqlite3.DatabaseError as e:
-        logger.warning(
-            "Current database is unreadable, moving it aside: %s",
-            _sanitize_log_value(e),
-        )
-        for suffix in ("", "-wal", "-shm"):
+        _copy_database(db_path, new_path)
+        _remove_database(saved_path)
+        new_path.replace(saved_path)
+    finally:
+        _remove_database(new_path)
+
+
+def _replace_unreadable(backup_path: Path, db_path: Path, saved_path: Path) -> None:
+    """Replace a database SQLite cannot read, keeping its files at saved_path.
+
+    The replacement is complete before the current files are touched.
+    """
+    new_path = Path(f"{db_path}.new")
+    _remove_database(new_path)
+    try:
+        _match_mode(db_path, new_path)
+        _copy_database(backup_path, new_path)
+        _remove_database(saved_path)
+        for suffix in ("-wal", "-shm", ""):
             part = Path(f"{db_path}{suffix}")
             if part.exists():
                 part.replace(f"{saved_path}{suffix}")
+        new_path.replace(db_path)
+    finally:
+        _remove_database(new_path)
+
+
+def _restore_database(backup_path: Path, db_path: Path, saved_path: Path) -> None:
+    """Replace a database with a backup, or raise and leave it as it was.
+
+    Args:
+        backup_path: Backup to restore
+        db_path: Database to replace, which may be missing or damaged
+        saved_path: Where to keep the current database
+    """
+    _check_backup(backup_path)
+    if db_path.exists():
+        try:
+            _save_before_restore(db_path, saved_path)
+        except sqlite3.OperationalError:
+            raise  # Locked, disk full, ...: says nothing about the file's content
+        except sqlite3.DatabaseError as e:
+            logger.warning(
+                "Current database is unreadable, moving it aside: %s",
+                _sanitize_log_value(e),
+            )
+            _replace_unreadable(backup_path, db_path, saved_path)
+            return
+        logger.info("Created pre-restore backup: %s", _sanitize_log_value(saved_path))
+    _copy_database(backup_path, db_path)
 
 
 class BackupService:
@@ -368,18 +439,13 @@ class BackupService:
             }
 
         try:
-            # Create a backup of current database first
-            if self.db_path.exists():
-                current_backup = self.db_path.with_suffix('.db.pre_restore')
-                # Use asyncio.to_thread to avoid blocking the event loop
-                await asyncio.to_thread(
-                    _save_before_restore, self.db_path, current_backup
-                )
-                logger.info("Created pre-restore backup: %s", _sanitize_log_value(current_backup))
-
-            # Restore from backup
             # Use asyncio.to_thread to avoid blocking the event loop
-            await asyncio.to_thread(_copy_database, backup_path, self.db_path)
+            await asyncio.to_thread(
+                _restore_database,
+                backup_path,
+                self.db_path,
+                self.db_path.with_suffix('.db.pre_restore'),
+            )
 
             logger.info("Restored database from backup: %s", _sanitize_log_value(filename))
 
