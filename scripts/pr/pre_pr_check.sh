@@ -196,6 +196,19 @@ elif [ -n "$TEST_TARGETS" ]; then
     fi
 fi
 
+# Spread a long run over the CPU cores, as CI does. Every worker first has to import
+# the package, so a small selection is faster in one process (measured: 2 s against
+# 7 s for 3 files, 163 s against 103 s for 184). PYTEST_XDIST_AUTO_NUM_WORKERS=N
+# sets the number of workers.
+PARALLEL_ARGS=()
+if [ "$TEST_TARGETS" = ALL ] || [ ${#TEST_ARGS[@]} -gt 50 ]; then
+    if "$PYTHON_BIN" -c "import xdist" 2>/dev/null; then
+        PARALLEL_ARGS=(-n auto)
+    else
+        echo -e "${YELLOW}   pytest-xdist is not installed; running in one process (slower)${NC}"
+    fi
+fi
+
 if [ ${#TEST_ARGS[@]} -eq 0 ]; then
     check_status "Test suite" 3
     check_status "Test coverage" 3
@@ -213,6 +226,7 @@ COVERAGE_OUTPUT=$("${PYTEST_CMD[@]}" "${TEST_ARGS[@]}" -q --tb=short \
     --ignore=tests/integration/test_cli_interfaces.py \
     -m "not benchmark" \
     --timeout=120 \
+    "${PARALLEL_ARGS[@]}" \
     "${COV_ARGS[@]}" 2>&1)
 TEST_EXIT_CODE=$?
 set -e
