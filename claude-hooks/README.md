@@ -53,10 +53,11 @@ The hooks are Node.js scripts, so `node` has to be on the PATH.
   would serve: if your memories live on another machine, set
   `codeExecution.enabled: false`, and every search goes to the configured
   service. `codeExecution.pythonPath` (default `python3`) and
-  `codeExecution.timeout` (default 5000 ms) control the Python call. If it
-  fails, the hook asks the configured service instead, unless
-  `codeExecution.fallbackToMCP` is `false`. `codeExecution.enableMetrics` only
-  affects the savings line in verbose output.
+  `codeExecution.timeout` (15000 ms in the shipped config, 5000 ms when
+  unset) control the Python call. If it fails, the hook asks the configured
+  service instead, unless `codeExecution.fallbackToMCP` is `false`.
+  `codeExecution.enableMetrics` only affects the savings line in verbose
+  output.
 - **pypi.org and files.pythonhosted.org.** `uvx` downloads the pinned package
   on the first start, and the session-start hook asks pypi.org for the latest
   version number of `mcp-memory-service` (turn off with
