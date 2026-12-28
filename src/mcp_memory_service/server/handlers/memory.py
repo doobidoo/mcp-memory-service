@@ -1972,6 +1972,24 @@ def _normalize_update_fields(updates: dict) -> None:
         updates["metadata"] = without_origin(updates["metadata"])
 
 
+# Shown when memory_update receives new content without versioned=true.
+_CONTENT_NOT_CHANGED = (
+    "content was not changed. To change it, set versioned=true and provide updates.content."
+)
+
+
+def _drop_versioned_only_fields(updates: dict) -> tuple[dict, str]:
+    """Return the fields an in-place update may write, and a note if new content was dropped.
+
+    content and reason apply to versioned updates only; strip them so they
+    cannot advance updated_at or leak into custom metadata on this path.
+    Tell the caller when new content was dropped: a plain success reads as
+    "the correction was saved" while search keeps returning the old text.
+    """
+    note = f" Note: {_CONTENT_NOT_CHANGED}" if updates.get("content") else ""
+    return {k: v for k, v in updates.items() if k not in ("content", "reason")}, note
+
+
 async def handle_update_memory_metadata(server, arguments: dict) -> List[types.TextContent]:
     """Handle memory metadata update requests."""
     try:
@@ -2090,9 +2108,9 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             else:
                 return [types.TextContent(type="text", text=f"Failed versioned update: {message}")]
 
-        # content and reason apply to versioned updates only; strip them so they
-        # cannot advance updated_at or leak into custom metadata on this path.
-        updates = {k: v for k, v in updates.items() if k not in ("content", "reason")}
+        updates, note = _drop_versioned_only_fields(updates)
+        if note and not updates:
+            return [types.TextContent(type="text", text=f"Error: {_CONTENT_NOT_CHANGED}")]
 
         # Call the storage method
         success, message = await storage.update_memory_metadata(
@@ -2106,7 +2124,7 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             logger.info("Successfully updated metadata for memory %s", _sanitize_log_value(content_hash))
             return [types.TextContent(
                 type="text",
-                text=f"Successfully updated memory metadata. {message}"
+                text=f"Successfully updated memory metadata. {message}{note}"
             )]
         else:
             logger.warning("Failed to update metadata for memory %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(message))
