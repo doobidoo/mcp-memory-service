@@ -445,9 +445,9 @@ Provider selection (shared by harvest, NLI `cascade` and search summaries):
 | `HARVEST_LLM_<NAME>_BASE_URL` | unset | OpenAI-compatible base URL of the provider. |
 | `HARVEST_LLM_<NAME>_MODEL` | unset | Model name of the provider. |
 | `HARVEST_LLM_<NAME>_API_KEY` | unset | API key of the provider; may stay unset for self-hosted endpoints. |
-| `HARVEST_LLM_PROVIDER` | `groq` | Legacy single provider; only `groq` works. Used when `HARVEST_LLM_PROVIDERS` is unset, or has no usable entry while `GROQ_API_KEY` is set. |
+| `HARVEST_LLM_PROVIDER` | `groq` | Legacy single provider; only `groq` works. Used only when `HARVEST_LLM_PROVIDERS` is unset. |
 | `HARVEST_LLM_MODEL` | `llama-3.3-70b-versatile` | Model of the legacy Groq provider. |
-| `GROQ_API_KEY` | unset | Key of the legacy Groq provider. When it is set, content goes to Groq if `HARVEST_LLM_PROVIDERS` has no usable entry. |
+| `GROQ_API_KEY` | unset | Key of the legacy Groq provider. Used only when `HARVEST_LLM_PROVIDERS` is unset; setting `HARVEST_LLM_PROVIDERS` without a usable entry stays unconfigured and does not fall back to Groq. |
 
 ## Machine Identification
 

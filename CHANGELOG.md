@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **fix(harvest): do not silently fall back to Groq when `HARVEST_LLM_PROVIDERS` has no usable entry (#2475).** `load_llm_providers()` now logs a sanitized warning naming missing `BASE_URL` or `MODEL` environment variables for incomplete `HARVEST_LLM_PROVIDERS` entries instead of dropping them silently. When `HARVEST_LLM_PROVIDERS` is set, `HarvestRewriter` (`is_configured` and `_call_llm`) and `HarvestClassifier._ensure_initialized()` stay unconfigured rather than routing session text to `GROQ_API_KEY`; the legacy `GROQ_API_KEY` path remains unchanged when `HARVEST_LLM_PROVIDERS` is unset.
+
 ## [14.1.0] - 2026-12-25
 
 ### Added

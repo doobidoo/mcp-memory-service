@@ -382,3 +382,33 @@ class TestOpenAICompatiblePayload:
         assert captured["max_completion_tokens"] == 1000
         assert "max_tokens" not in captured
         assert "temperature" not in captured
+
+
+class TestExplicitProviderChainNoGroqFallback:
+    """Issue #2475: setting HARVEST_LLM_PROVIDERS must never fall back to Groq silently."""
+
+    def test_incomplete_provider_warns_and_is_not_configured_even_with_groq_key(self, monkeypatch, caplog):
+        monkeypatch.setenv("HARVEST_LLM_PROVIDERS", "ollama")
+        monkeypatch.setenv("HARVEST_LLM_OLLAMA_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.delenv("HARVEST_LLM_OLLAMA_MODEL", raising=False)
+        monkeypatch.setenv("GROQ_API_KEY", "gsk-should-not-use")
+
+        with caplog.at_level("WARNING"):
+            rewriter = HarvestRewriter()
+
+        assert rewriter._providers == []
+        assert rewriter.is_configured is False
+        assert "HARVEST_LLM_OLLAMA_MODEL" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_call_llm_refuses_groq_fallback_when_providers_env_has_no_usable_entry(self, monkeypatch):
+        monkeypatch.setenv("HARVEST_LLM_PROVIDERS", "ollama")
+        monkeypatch.setenv("HARVEST_LLM_OLLAMA_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.delenv("HARVEST_LLM_OLLAMA_MODEL", raising=False)
+        monkeypatch.setenv("GROQ_API_KEY", "gsk-should-not-use")
+
+        rewriter = HarvestRewriter()
+        with patch.object(rewriter, "_call_groq", new_callable=AsyncMock) as mock_groq:
+            with pytest.raises(RuntimeError, match="no usable provider"):
+                await rewriter._call_llm("session text", timeout=5.0)
+            mock_groq.assert_not_called()

@@ -111,6 +111,11 @@ class LLMProvider:
     api_key: str = ""
 
 
+def has_explicit_provider_chain() -> bool:
+    """True when ``HARVEST_LLM_PROVIDERS`` is configured with a non-empty value."""
+    return bool(os.environ.get("HARVEST_LLM_PROVIDERS", "").strip())
+
+
 def load_llm_providers() -> list:
     """Load provider chain from env vars.
 
@@ -119,7 +124,7 @@ def load_llm_providers() -> list:
     GROQ_API_KEY only.
     """
     providers_str = os.environ.get("HARVEST_LLM_PROVIDERS", "")
-    if not providers_str:
+    if not providers_str.strip():
         # Legacy: single provider from HARVEST_LLM_PROVIDER
         provider = os.environ.get("HARVEST_LLM_PROVIDER", "groq")
         if provider == "groq":
@@ -132,14 +137,27 @@ def load_llm_providers() -> list:
         return []
 
     providers = []
-    for name in providers_str.split(","):
-        name = name.strip()
+    for raw_name in providers_str.split(","):
+        name = raw_name.strip()
+        if not name:
+            continue
         prefix = f"HARVEST_LLM_{name.upper()}_"
         base_url = os.environ.get(f"{prefix}BASE_URL", "")
         model = os.environ.get(f"{prefix}MODEL", "")
         api_key = os.environ.get(f"{prefix}API_KEY", "")
         if base_url and model:
             providers.append(LLMProvider(name=name, base_url=base_url, model=model, api_key=api_key))
+        else:
+            missing = [
+                key
+                for key, val in ((f"{prefix}BASE_URL", base_url), (f"{prefix}MODEL", model))
+                if not val
+            ]
+            logger.warning(
+                "Skipping incomplete HARVEST_LLM_PROVIDERS entry '%s': missing %s",
+                _sanitize_log_value(name),
+                ", ".join(_sanitize_log_value(key) for key in missing),
+            )
     return providers
 
 
@@ -282,6 +300,7 @@ class HarvestRewriter:
         # entry (synthesized by load_llm_providers when HARVEST_LLM_PROVIDERS
         # is unset) never reaches _call_llm's provider loop — mirrors
         # classifier.py's _ensure_initialized (#194).
+        self._explicit_provider_chain = has_explicit_provider_chain()
         self._providers = [p for p in load_llm_providers() if is_usable_provider(p)]
         # Legacy single-provider compat
         self._provider = os.environ.get("HARVEST_LLM_PROVIDER", "groq")
@@ -298,6 +317,8 @@ class HarvestRewriter:
         ``GROQ_API_KEY``. Callers used to check the Groq key alone, which
         disabled rewriting for every OpenAI-compatible endpoint (issue #178).
         """
+        if self._explicit_provider_chain:
+            return any(is_usable_provider(p) for p in self._providers)
         return any(is_usable_provider(p) for p in self._providers) or bool(self._api_key)
 
     def _build_locale_instruction(self) -> str:
@@ -506,6 +527,8 @@ class HarvestRewriter:
                     )
                     continue
             raise RuntimeError("All LLM providers exhausted")
+        if self._explicit_provider_chain:
+            raise RuntimeError("HARVEST_LLM_PROVIDERS is set but has no usable provider configured")
         # Legacy single-provider
         if self._provider == "groq":
             result = await self._call_groq(prompt, timeout)
