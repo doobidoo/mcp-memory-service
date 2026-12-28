@@ -1496,9 +1496,7 @@ def _fetch_resonance_candidates(conn, store: Optional[str]) -> list:
     return conn.execute(sql, params).fetchall()
 
 
-def _score_resonance_candidates(
-    rows: list, query_embedding: List[float], dimension: int, top_k: int, mode: str,
-) -> tuple[list, int]:
+def _score_resonance_candidates(rows: list, query_embedding: List[float], dimension: int, top_k: int, mode: str):
     """Score all rows in batches and keep the overall top_k. Returns (results, scored_count)."""
     best: list = []
     scored = 0
