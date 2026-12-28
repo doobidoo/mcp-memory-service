@@ -225,9 +225,10 @@ Option C — Node.js bridge, using the REST API. Copy
 }
 ```
 
-The endpoint has no default. On a local network, set
-`MCP_MEMORY_AUTO_DISCOVER=true` instead to find the server over mDNS; if that fails,
-use the endpoint. The bridge writes its log to stderr, which the client collects.
+Without an endpoint the bridge connects to `http://localhost:8000/api`, so always set it
+for a remote server. On a local network, `MCP_MEMORY_AUTO_DISCOVER=true` finds the server
+over mDNS instead; if that fails, set the endpoint. The bridge writes its log to stderr,
+which the client collects.
 
 ### Security Configuration
 
