@@ -183,7 +183,12 @@ test('bulk delete by date shows no overlay, disables its button and reports busy
     const deleteByDateBtn = button();
     const { app, island } = dashboard({ deleteByDateBtn, deleteDateInput: { value: '2026-01-01' } });
     let release;
-    app.apiCall = () => new Promise((resolve) => { release = resolve; });
+    const deletions = [];
+    app.apiCall = (path, method, body) => {
+        if (path === '/manage/before-date/count?before_date=2026-01-01') return Promise.resolve({ count: 3 });
+        deletions.push([path, method, { ...body }]);
+        return new Promise((resolve) => { release = resolve; });
+    };
     const pending = app.handleBulkDeleteByDate();
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(deleteByDateBtn.disabled, true);
@@ -193,6 +198,23 @@ test('bulk delete by date shows no overlay, disables its button and reports busy
     await pending;
     assert.equal(deleteByDateBtn.disabled, false);
     assert.ok(island.cleared.includes('bulk-delete-date'));
+    assert.deepEqual(deletions, [['/manage/bulk-delete', 'POST', { before_date: '2026-01-01', confirm_count: 3 }]]);
+});
+
+test('bulk delete by date sends nothing when there is no match or the user cancels', async () => {
+    for (const [count, questions] of [[0, 0], [3, 1]]) {
+        const deleteByDateBtn = button();
+        const { app, island } = dashboard({ deleteByDateBtn, deleteDateInput: { value: '2026-01-01' } });
+        const calls = [];
+        const asked = [];
+        app.apiCall = async (path) => { calls.push(path); return { count }; };
+        app.confirmBulkOperation = async (message) => { asked.push(message); return false; };
+        await app.handleBulkDeleteByDate();
+        assert.deepEqual(calls, ['/manage/before-date/count?before_date=2026-01-01']);
+        assert.equal(asked.length, questions);
+        assert.equal(island.reports.length, 0);
+        assert.equal(deleteByDateBtn.disabled, false);
+    }
 });
 
 test('delete untagged shows no overlay, disables its button and reports busy', async () => {

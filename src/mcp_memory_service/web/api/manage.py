@@ -22,7 +22,7 @@ import asyncio
 import logging
 import weakref
 from typing import Any, List, Optional
-from datetime import datetime
+from datetime import date, datetime
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
@@ -86,6 +86,63 @@ class SystemOperationRequest(BaseModel):
     operation: str = Field(..., description="Operation: 'cleanup_duplicates'")
 
 
+async def _count_before(storage: MemoryStorage, before_date: str) -> tuple[date, int]:
+    """Parse the date and count the live memories created before that day.
+
+    Midnight in the server's time zone, as in ``delete_before_date``.
+    """
+    try:
+        day = date.fromisoformat(before_date)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="Invalid date format. Use YYYY-MM-DD"
+        )
+    cutoff = datetime.combine(day, datetime.min.time()).timestamp()
+    timestamps = await storage.get_memory_timestamps()
+    return day, sum(timestamp < cutoff for timestamp in timestamps)
+
+
+@router.get("/before-date/count", tags=["management"])
+async def count_memories_before_date(
+    before_date: str,
+    storage: MemoryStorage = Depends(get_storage),
+    user: AuthenticationResult = Depends(require_write_access)
+):
+    """Count the memories that a bulk delete with this ``before_date`` removes."""
+    try:
+        _, count = await _count_before(storage, before_date)
+        return {"count": count}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Count before date failed: %s", _sanitize_log_value(e))
+        raise HTTPException(status_code=500, detail="Count before date failed")
+
+
+async def _delete_before(
+    storage: MemoryStorage, before_date: str, confirm_count: Optional[int]
+) -> BulkOperationResponse:
+    """Delete by date, only with the exact count: one wrong year can empty the store."""
+    day, count = await _count_before(storage, before_date)
+    if confirm_count != count:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation count mismatch. "
+            f"Expected {count}, got {confirm_count}. "
+            "Use GET /api/manage/before-date/count to get the current count."
+        )
+    message = f"No memories before {day}"
+    deleted = 0
+    if count:
+        deleted, message = await storage.delete_before_date(day)
+    return BulkOperationResponse(
+        success=deleted > 0 or count == 0,
+        message=message,
+        affected_count=deleted,
+        operation=f"Delete memories before {day}"
+    )
+
+
 @router.post("/bulk-delete", response_model=BulkOperationResponse, tags=["management"])
 async def bulk_delete_memories(
     request: BulkDeleteRequest,
@@ -95,10 +152,16 @@ async def bulk_delete_memories(
     """
     Perform bulk delete operations on memories.
 
-    Supports deletion by tag, date range, or memory type.
-    Requires confirmation count for safety.
+    Supports deletion by tag or by date. ``before_date`` needs the exact
+    ``confirm_count`` from ``GET /api/manage/before-date/count``; for a tag it is
+    optional. Deletion by memory type answers 501.
     """
     try:
+        if request.before_date and not request.tag:
+            return await _delete_before(
+                storage, request.before_date, request.confirm_count
+            )
+
         affected_count = 0
         operation_desc = ""
 
@@ -119,17 +182,6 @@ async def bulk_delete_memories(
                 tag_memories = await storage.search_by_tag([request.tag])
                 affected_count = len(tag_memories)
             operation_desc = f"Delete memories with tag '{request.tag}'"
-
-        elif request.before_date:
-            # Count memories before date
-            try:
-                datetime.fromisoformat(request.before_date)
-                # This would need a method to count by date range
-                # For now, we'll estimate or implement a simple approach
-                affected_count = 0  # Placeholder
-                operation_desc = f"Delete memories before {request.before_date}"
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
 
         elif request.memory_type:
             # Count memories by type
@@ -157,11 +209,6 @@ async def bulk_delete_memories(
                 affected_count = success_count
             else:
                 raise HTTPException(status_code=501, detail="Tag-based deletion not supported by storage backend")
-
-        elif request.before_date:
-            # Implement date-based deletion
-            # This would need to be implemented in the storage layer
-            raise HTTPException(status_code=501, detail="Date-based bulk deletion not yet implemented")
 
         elif request.memory_type:
             # Implement type-based deletion

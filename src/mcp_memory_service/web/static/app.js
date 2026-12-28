@@ -6709,24 +6709,30 @@ class MemoryDashboard {
             return;
         }
 
-        if (!await this.confirmBulkOperation(`Delete all memories before ${date}?`)) {
-            return;
-        }
-
         this._clearOperationError('bulk-delete-date');
-        // No page overlay: the island shows the deletion, the button shows it is running.
         const deleteDateBtn = document.getElementById('deleteByDateBtn');
         if (deleteDateBtn) deleteDateBtn.disabled = true;
-        this._reportOperation('bulk-delete-date', {
-            state: 'busy',
-            progress: 'unknown',
-            label: { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' },
-            text: { key: 'manage.bulk.deleting', fallback: 'Deleting memories' },
-        });
         try {
+            const { count } = await this.apiCall(`/manage/before-date/count?before_date=${encodeURIComponent(date)}`);
+            if (count === 0) {
+                this.showToast(this.t('toast.noMemoriesBeforeDate', 'No memories before {date}', { date }), 'info');
+                return;
+            }
+            if (!await this.confirmBulkOperation(this.t('manage.bulk.deleteDate.confirm', 'Delete {count} memories created before {date}?', { count, date }))) {
+                return;
+            }
+
+            // No page overlay: the island shows the deletion, the button shows it is running.
+            this._reportOperation('bulk-delete-date', {
+                state: 'busy',
+                progress: 'unknown',
+                label: { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' },
+                text: { key: 'manage.bulk.deleting', fallback: 'Deleting memories' },
+            });
             const result = await this.apiCall('/manage/bulk-delete', 'POST', {
-                    before_date: date
-                });
+                before_date: date,
+                confirm_count: count
+            });
 
             if (result.success) {
                 this.showToast(result.message, 'success');
