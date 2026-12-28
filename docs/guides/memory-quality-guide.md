@@ -390,7 +390,7 @@ curl -ks http://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
 
 ```bash
 # Install MCP Memory Service (if not already installed)
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 
 # Quality system is enabled by default with local SLM
 # No API keys needed, no external calls

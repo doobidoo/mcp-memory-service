@@ -6,11 +6,11 @@ We actively maintain and provide security updates for the following versions of 
 
 | Version | Supported          | Notes |
 | ------- | ------------------ | ----- |
-| 11.x.x  | :white_check_mark: | Current stable release - full support |
-| < 11.0  | :x:                | No longer supported - upgrade to 11.x |
+| Latest release | :white_check_mark: | Full support |
+| Older releases | :x: | No longer supported - upgrade to the latest release |
 
 There is no maintenance branch for older major versions. Security fixes land on
-`main` and ship in the next 11.x release; they are not backported.
+`main` and ship in the next release; they are not backported.
 
 ## Reporting a Vulnerability
 

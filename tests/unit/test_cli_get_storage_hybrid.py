@@ -112,7 +112,7 @@ class TestConstructionMatchesTheServer:
         await utils.get_storage("hybrid")
         kwargs = hybrid_cls.call_args.kwargs
         assert kwargs["sync_interval"] == 300
-        assert kwargs["batch_size"] == 50
+        assert kwargs["batch_size"] == 100
 
 
 class TestIncompleteCloudflareConfig:

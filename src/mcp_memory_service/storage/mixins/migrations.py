@@ -546,5 +546,5 @@ class MigrationsMixin:
         except Exception as e:
             error_msg = f"Failed to initialize SQLite-vec storage: {str(e)}"
             logger.error("Failed to initialize SQLite-vec storage: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             raise RuntimeError(error_msg)
