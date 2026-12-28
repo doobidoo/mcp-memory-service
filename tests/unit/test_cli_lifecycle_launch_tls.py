@@ -39,6 +39,7 @@ import pytest
 from click.testing import CliRunner
 
 from mcp_memory_service.cli import lifecycle
+from mcp_memory_service.cli.main import cli
 
 # Captured before the autouse fixture below replaces it, so the structural
 # test can still see the real search order.
@@ -326,6 +327,41 @@ class TestLaunchPassesTlsToUvicorn:
             result = CliRunner().invoke(lifecycle.launch, ["--port", "8000", "--detach"])
         assert result.exit_code != 0
         assert not mock_popen.called, "spawned a server despite unusable TLS config"
+
+
+class TestServerHttpServesTls:
+    """`memory server --http` applies the same TLS settings as `memory launch`."""
+
+    def _run(self, monkeypatch):
+        for var in ("MCP_HTTP_HOST", "MCP_HTTP_PORT"):
+            monkeypatch.delenv(var, raising=False)
+        with patch("uvicorn.run") as run:
+            return CliRunner().invoke(cli, ["server", "--http"]), run
+
+    def test_certificate_reaches_uvicorn(self, monkeypatch, certpair):
+        cert, key = certpair
+        monkeypatch.setenv("MCP_HTTPS_ENABLED", "true")
+        monkeypatch.setenv("MCP_SSL_CERT_FILE", str(cert))
+        monkeypatch.setenv("MCP_SSL_KEY_FILE", str(key))
+        result, run = self._run(monkeypatch)
+        assert result.exit_code == 0, result.output
+        assert run.call_args.kwargs["ssl_certfile"] == str(cert)
+        assert run.call_args.kwargs["ssl_keyfile"] == str(key)
+        assert "https://127.0.0.1:8000/api/docs" in result.output
+
+    def test_plain_http_without_the_setting(self, monkeypatch):
+        result, run = self._run(monkeypatch)
+        assert result.exit_code == 0, result.output
+        assert "ssl_certfile" not in run.call_args.kwargs
+        assert "http://127.0.0.1:8000/api/docs" in result.output
+
+    def test_missing_certificate_does_not_fall_back_to_http(self, monkeypatch):
+        monkeypatch.setenv("MCP_HTTPS_ENABLED", "true")
+        monkeypatch.setenv("MCP_SSL_CERT_FILE", "/nonexistent/cert.pem")
+        monkeypatch.setenv("MCP_SSL_KEY_FILE", "/nonexistent/key.pem")
+        result, run = self._run(monkeypatch)
+        assert result.exit_code != 0
+        run.assert_not_called()
 
 
 class TestLaunchRecordsScheme:

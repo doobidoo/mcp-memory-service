@@ -88,6 +88,9 @@ def test_cli_writes_queue_rows_and_no_text_to_stdout(tmp_path):
     assert [(r["queue_rank"], r["newer_hash"], r["older_hash"]) for r in rows] == [
         (1, _hash("new"), OLD), (2, _hash("ghost"), GONE)]
     assert rows[0]["older"] == NOTES["old"][0] and rows[0]["label"] == ""
+    # the mark yield and score count, so the row still says it once the
+    # declaration is cut from newer
+    assert rows[0]["note"] == "declared"
     assert "Supersedes the morning list" in rows[0]["declared"]
     assert "declared pairs: 2" in run.stdout
     assert "older note still live: 1" in run.stdout

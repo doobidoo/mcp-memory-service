@@ -323,6 +323,24 @@ Open a PR from your fork to the main repository with:
 - Write descriptive variable and function names
 - Add docstrings to all public functions/classes (Google style)
 
+#### Cyclomatic complexity
+
+Keep each new Python function or method at **8 or below** as measured by
+Radon. If a function already exceeds 8, you can change it as long as its
+score does not increase. For example, 10 to 9 passes and 10 to 11 fails.
+An unchanged function never blocks a change elsewhere in its file.
+
+With the development dependencies installed, check staged changes or inspect
+individual scores with:
+
+```bash
+.venv/bin/python scripts/pr/lib/check_complexity.py --staged
+.venv/bin/python -m radon cc -s path/to/file.py
+```
+
+The pre-commit hook and PR gate check the index against HEAD. CI checks the
+whole PR against its base. All three use the same script without a model.
+
 ### Design Principles: The Zen of Python
 
 The style guide says how code should look. Where it is silent,
@@ -336,9 +354,8 @@ reviewers cite it. Several rules in this project are one of its lines applied:
   [Error Handling](#error-handling).
 - **Explicit is better than implicit.** Type hints on every function signature,
   and specific exception types.
-- **Simple is better than complex. Flat is better than nested.** The complexity
-  budget is 8 per function, and `scripts/pr/pre_pr_check.sh` blocks on the
-  functions a change touches.
+- **Simple is better than complex. Flat is better than nested.** See the
+  [cyclomatic complexity budget](#cyclomatic-complexity).
 - **In the face of ambiguity, refuse the temptation to guess.** Download and
   inspect a real sample before writing a parser for external data.
 
@@ -460,9 +477,6 @@ When adding features or making significant changes:
 3. Update CHANGELOG.md following Keep a Changelog format
 4. Update AGENTS.md or CLAUDE.md if development workflow changes
 
-**Advanced Workflow Automation**:
-- See [Context Provider Workflow Automation](https://github.com/doobidoo/mcp-memory-service/wiki/Context-Provider-Workflow-Automation) for automating development workflows with intelligent patterns
-
 ### API Documentation
 
 - Document new MCP tools in `docs/api/tools.md`
@@ -522,7 +536,8 @@ coding agent to read it directly. No installation is required.
    ```
 
 3. **PR Checklist**:
-   - [ ] Tests pass locally (`bash scripts/pr/pre_pr_check.sh`)
+   - [ ] Report the focused tests you ran. Maintainers also run `bash scripts/pr/pre_pr_check.sh` before committing. The full local gate is optional for outside contributors.
+   - [ ] [Radon complexity](#cyclomatic-complexity) stays at 8 or below per function, or does not increase if already above 8.
    - [ ] Code follows style guidelines
    - [ ] Documentation updated
    - [ ] Changelog fragment added under `changelog.d/` if `src/` changed
@@ -545,7 +560,7 @@ coding agent to read it directly. No installation is required.
   evidence from the code or tests. Check that your reply is visible and leave
   unsettled discussions open.
 - If you work with a coding agent, Greptile's
-  [greploop skill](https://github.com/greptileai/skills/blob/main/greploop/SKILL.md)
+  [greploop skill](https://github.com/greptileai/skills/blob/main/skills/greploop/SKILL.md)
   automates the review-fix-resolve cycle. Two deviations apply here: reply to every
   thread before resolving it, false positives included (the skill resolves those
   silently), and stop once all threads are resolved and the checks are green. A 5/5
@@ -598,8 +613,8 @@ the advisory. See [SECURITY.md](SECURITY.md) for what to include.
 
 We welcome contributions from AI coding assistants and autonomous agents. However, transparency is required.
 
-For the project's own position — authorship, copyright, and the safeguards every
-change passes before it reaches `main` — see [AUTHORSHIP.md](AUTHORSHIP.md).
+For the project's own position — authorship, copyright, and how changes are reviewed
+and checked — see [AUTHORSHIP.md](AUTHORSHIP.md).
 
 ### Disclosure requirement
 
@@ -687,7 +702,6 @@ For feature requests, describe:
 If you're an AI coding assistant, also check:
 - [AGENTS.md](AGENTS.md) - Generic AI agent instructions
 - [CLAUDE.md](CLAUDE.md) - Claude-specific guidelines
-- [Context Provider Workflow Automation](https://github.com/doobidoo/mcp-memory-service/wiki/Context-Provider-Workflow-Automation) - Automate development workflows with intelligent patterns
 
 ## Recognition
 

@@ -34,7 +34,7 @@ async def test_quality_provider_choices_offer_openai_compatible_and_hide_gemini(
 
     provider = parameters["MCP_QUALITY_AI_PROVIDER"]
     assert provider.choices == ["local", "openai-compatible", "groq", "auto", "none"]
-    # _score_with_gemini raises NotImplementedError, so gemini is not offered.
+    # Gemini scoring was never implemented, so gemini is not offered.
     assert "gemini" not in provider.description
     for choice in provider.choices:
         assert choice in provider.description

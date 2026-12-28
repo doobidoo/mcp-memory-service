@@ -30,6 +30,16 @@ from ..storage.base import MemoryStorage
 logger = logging.getLogger(__name__)
 
 
+def _add_source_stats(
+    totals: dict[str, dict[str, int]], sources: dict[str, dict[str, int]]
+) -> None:
+    """Add one file's per-source counts to the totals, in place."""
+    for source_machine, counts in sources.items():
+        total = totals.setdefault(source_machine, dict.fromkeys(counts, 0))
+        for name, count in counts.items():
+            total[name] += count
+
+
 class MemoryImporter:
     """
     Imports memories from JSON format into a storage backend.
@@ -98,7 +108,8 @@ class MemoryImporter:
                 import_stats["duplicates_skipped"] += file_stats["duplicates"]
                 import_stats["rejected"] += file_stats["rejected"]
                 import_stats["rejections"].extend(file_stats["rejections"])
-                import_stats["sources"].update(file_stats["sources"])
+                import_stats["errors"] += file_stats["errors"]
+                _add_source_stats(import_stats["sources"], file_stats["sources"])
                 
                 logger.info(
                     "Processed %s: %s/%s imported",
@@ -153,6 +164,7 @@ class MemoryImporter:
             "duplicates": 0,
             "rejected": 0,
             "rejections": [],
+            "errors": 0,
             "sources": {
                 source_machine: {
                     "total": len(memories_data),
@@ -169,6 +181,7 @@ class MemoryImporter:
             
             if not content_hash:
                 logger.warning("Memory missing content_hash, skipping")
+                file_stats["errors"] += 1
                 continue
             
             # Check for duplicates
@@ -216,6 +229,7 @@ class MemoryImporter:
                 
             except Exception as e:
                 logger.error("Error creating memory from data: %s", _sanitize_log_value(e))
+                file_stats["errors"] += 1
                 continue
         
         return file_stats

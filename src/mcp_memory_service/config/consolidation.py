@@ -3,15 +3,15 @@ import os
 import logging
 
 from .base import BASE_DIR, safe_get_int_env, safe_get_float_env, safe_get_bool_env, validate_and_create_path
-from ..compat import _sanitize_log_value
+from ..compat import _sanitize_log_value, env_is_true
 
 logger = logging.getLogger(__name__)
 
 # Dream-inspired consolidation configuration
-CONSOLIDATION_ENABLED = os.getenv('MCP_CONSOLIDATION_ENABLED', 'false').lower() == 'true'
+CONSOLIDATION_ENABLED = env_is_true(os.getenv('MCP_CONSOLIDATION_ENABLED', 'false'))
 
 # Machine identification configuration
-INCLUDE_HOSTNAME = os.getenv('MCP_MEMORY_INCLUDE_HOSTNAME', 'false').lower() == 'true'
+INCLUDE_HOSTNAME = env_is_true(os.getenv('MCP_MEMORY_INCLUDE_HOSTNAME', 'false'))
 
 # Consolidation archive location
 consolidation_archive_path = None
@@ -35,7 +35,7 @@ except Exception as e:
 # Consolidation settings with environment variable overrides
 CONSOLIDATION_CONFIG = {
     # Decay settings
-    'decay_enabled': os.getenv('MCP_DECAY_ENABLED', 'true').lower() == 'true',
+    'decay_enabled': env_is_true(os.getenv('MCP_DECAY_ENABLED', 'true')),
     'retention_periods': {
         # Base ontology types (from Phase 0 Ontology Foundation): the values
         # _calculate_memory_relevance looks up by memory_type. Without these
@@ -54,33 +54,31 @@ CONSOLIDATION_CONFIG = {
     },
     
     # Association settings
-    'associations_enabled': os.getenv('MCP_ASSOCIATIONS_ENABLED', 'true').lower() == 'true',
+    'associations_enabled': env_is_true(os.getenv('MCP_ASSOCIATIONS_ENABLED', 'true')),
     'min_similarity': safe_get_float_env('MCP_ASSOCIATION_MIN_SIMILARITY', 0.3),
     'max_similarity': safe_get_float_env('MCP_ASSOCIATION_MAX_SIMILARITY', 0.7),
     'max_pairs_per_run': safe_get_int_env('MCP_ASSOCIATION_MAX_PAIRS', 1000),
     
     # Clustering settings
-    'clustering_enabled': os.getenv('MCP_CLUSTERING_ENABLED', 'true').lower() == 'true',
+    'clustering_enabled': env_is_true(os.getenv('MCP_CLUSTERING_ENABLED', 'true')),
     'min_cluster_size': safe_get_int_env('MCP_CLUSTERING_MIN_SIZE', 5),
     # 'auto' = dbscan when scikit-learn is installed, simple otherwise. Naming
     # 'dbscan'/'hierarchical' without scikit-learn is a hard error, not a downgrade.
     'clustering_algorithm': os.getenv('MCP_CLUSTERING_ALGORITHM', 'auto'),  # 'auto', 'dbscan', 'hierarchical', 'simple'
     
     # Compression settings
-    'compression_enabled': os.getenv('MCP_COMPRESSION_ENABLED', 'true').lower() == 'true',
+    'compression_enabled': env_is_true(os.getenv('MCP_COMPRESSION_ENABLED', 'true')),
     'max_summary_length': safe_get_int_env('MCP_COMPRESSION_MAX_LENGTH', 500),
-    'preserve_originals': os.getenv('MCP_COMPRESSION_PRESERVE_ORIGINALS', 'true').lower() == 'true',
     
     # Forgetting settings
-    'forgetting_enabled': os.getenv('MCP_FORGETTING_ENABLED', 'true').lower() == 'true',
+    'forgetting_enabled': env_is_true(os.getenv('MCP_FORGETTING_ENABLED', 'true')),
     'relevance_threshold': safe_get_float_env('MCP_FORGETTING_RELEVANCE_THRESHOLD', 0.1),
-    'access_threshold_days': safe_get_int_env('MCP_FORGETTING_ACCESS_THRESHOLD', 90),
     'forgetting_min_age_days': safe_get_int_env('MCP_FORGETTING_MIN_AGE_DAYS', 365),
     'archive_location': CONSOLIDATION_ARCHIVE_PATH,
 
     # Incremental consolidation settings
     'batch_size': safe_get_int_env('MCP_CONSOLIDATION_BATCH_SIZE', 500),
-    'incremental_mode': os.getenv('MCP_CONSOLIDATION_INCREMENTAL', 'true').lower() == 'true',
+    'incremental_mode': env_is_true(os.getenv('MCP_CONSOLIDATION_INCREMENTAL', 'true')),
 
     # Run log settings
     'run_log_keep': safe_get_int_env('MCP_CONSOLIDATION_RUN_LOG_KEEP', 50, min_value=1),
@@ -120,19 +118,12 @@ MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR = safe_get_float_env(
     'MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR', 1.2, min_value=1.0, max_value=2.0
 )
 
-# Minimum average quality of connected memories to trigger boost;
-# malformed, non-finite or out-of-range (0.0-1.0) values fall back.
-MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY = safe_get_float_env(
-    'MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY', 0.7, min_value=0.0, max_value=1.0
-)
-
 # Log association-based quality boost configuration
 if MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED:
     logger.info(
-        "Association Quality Boost: enabled, min_connections=%s, boost_factor=%s, min_connected_quality=%s",
+        "Association Quality Boost: enabled, min_connections=%s, boost_factor=%s",
         _sanitize_log_value(MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST),
         _sanitize_log_value(MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR),
-        _sanitize_log_value(MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY),
     )
 
 # =============================================================================

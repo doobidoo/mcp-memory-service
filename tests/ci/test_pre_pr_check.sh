@@ -58,21 +58,20 @@ test_gate_guards_the_coverage_run() {
 
 # --- Test: quality_gate.sh signals "skipped" distinctly when Gemini is absent ---
 test_quality_gate_skip_uses_exit_3() {
-  local tmpbin out code
-  tmpbin="$(mktemp -d)"
-  # PATH without python3 or gemini, so no analysis backend resolves. `gh` is kept
-  # available because PR mode requires it; --staged does not. Keep dirname for
-  # the gate's script-directory lookup before it checks the analysis backend.
-  for tool in gh git bash grep sed awk dirname; do
-    command -v "$tool" >/dev/null 2>&1 && ln -sf "$(command -v "$tool")" "$tmpbin/$tool"
+  local work out code tool
+  work=$(mktemp -d) || return 1
+  mkdir "$work/bin"
+  # Keep Python for Radon but hide Gemini to exercise the skip path.
+  for tool in git bash dirname python3; do
+    ln -s "$(command -v "$tool")" "$work/bin/$tool"
   done
-  out=$(PATH="$tmpbin" bash "$QUALITY_GATE" --staged 2>&1)
+  out=$(
+    cd "$work" && git init -q &&
+    printf 'def example(): pass\n' > example.py && git add example.py &&
+    PATH="$work/bin" MCP_QUALITY_LLM=gemini bash "$QUALITY_GATE" --staged 2>&1
+  )
   code=$?
-  rm -rf "$tmpbin"
-  if [[ "$out" == *"GitHub CLI (gh) is not installed"* ]]; then
-    echo "   skipped: gh not available in this environment"
-    return 0
-  fi
+  rm -rf "$work"
   [ "$code" -eq 3 ] || { echo "   expected exit 3 for a skipped gate, got $code"; return 1; }
   [[ "$out" == *"Skipped, NOT passed"* ]] || { echo "   skip message missing"; return 1; }
 }
@@ -144,6 +143,48 @@ test_docs_only_matches_ci_paths_ignore() {
   is_docs_only $'README.md\ndocs/a.md' || { echo "   multi-file docs change should count as docs-only"; return 1; }
   is_docs_only "" && { echo "   an empty file list must not count as docs-only"; return 1; }
   return 0
+}
+
+# ProtectMain looks up the job names. Even on docs-only PRs the ML result
+# must run, and it must reject shards skipped for any other reason.
+test_required_checks_report_on_docs_prs() {
+  local ci="$REPO_ROOT/.github/workflows/ci.yml"
+  local ql="$REPO_ROOT/.github/workflows/codeql.yml"
+  local wf step
+  for wf in "$ci" "$ql"; do
+    grep -qxF '  pull_request:' "$wf" || return 1
+  done
+  grep -qxF '    name: Tests + Coverage' "$ci" || return 1
+  grep -qxF '    name: Analyze Python Code' "$ql" || return 1
+  grep -qxF '    name: Tests with ML Extras (transformers paths)' "$ci" || return 1
+  step=$(awk '/^  ml-extras-result:/{job=1; next}
+              job && /^  [a-z0-9_-]+:/{exit}
+              job && /^    if: .*always\(\)/{always=1}
+              job && always && /^      run: \|$/{run=1; next}
+              run && /^ {8}/{sub(/^ {8}/,""); print; next} run{exit}' "$ci")
+  [ -n "$step" ] || { echo "   missing unconditional ML result step"; return 1; }
+  CODE=false SHARDS=skipped bash -e -c "$step" >/dev/null || return 1
+  CODE=true SHARDS=success bash -e -c "$step" >/dev/null || return 1
+  CODE=true SHARDS=skipped bash -e -c "$step" >/dev/null && return 1
+  CODE=false SHARDS=failure bash -e -c "$step" >/dev/null && return 1
+  return 0
+}
+
+test_frozen_lock_checked_once() {
+  awk '/^  [a-z0-9_-]+:$/ {job=$1}
+       /^[[:space:]]+python3 -m uv lock --check$/ {checks++; checked=job}
+       job=="test:" && /python3 -m uv sync --frozen/ {ready=(checked==job)}
+       END {exit !(ready && checks==1)}' "$REPO_ROOT/.github/workflows/ci.yml" \
+    || { echo "   check uv.lock once before Tests + Coverage installs it"; return 1; }
+}
+
+test_codeql_concurrency() {
+  local wf="$REPO_ROOT/.github/workflows/codeql.yml"
+  # Separate event types so even a colliding PR number and run ID cannot cancel.
+  grep -qxF '  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}' "$wf" \
+    || { echo "   group PRs by number and all other events by run ID"; return 1; }
+  grep -qxF "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$wf" \
+    || { echo "   cancel superseded PR analysis only"; return 1; }
 }
 
 # --- Test: CodeQL skips only a pull_request positively classified as docs or site ---
@@ -273,6 +314,31 @@ test_gate_wires_test_selection() {
     || { echo "   selected tests/ci harnesses are not run with bash"; return 1; }
 }
 
+# --- Test: long runs use all cores, short ones and a venv without xdist do not ---
+test_gate_runs_long_suites_in_parallel() {
+  local block
+  block=$(awk '/^PARALLEL_ARGS=\(\)$/{p=1} p{print} p && /^fi$/{exit}' "$GATE")
+  [ -n "$block" ] || { echo "   could not extract the PARALLEL_ARGS block"; return 1; }
+  grep -q '^    "${PARALLEL_ARGS\[@\]}" \\$' "$GATE" \
+    || { echo "   pytest does not get PARALLEL_ARGS"; return 1; }
+  local targets count python expected got
+  while read -r targets count python expected; do
+    got=$(
+      YELLOW="" NC="" TEST_TARGETS="$targets" PYTHON_BIN="$python" TEST_ARGS=()
+      for ((i = 0; i < count; i++)); do TEST_ARGS+=("t$i"); done
+      eval "$block" >/dev/null
+      echo "${PARALLEL_ARGS[*]:-serial}"
+    )
+    [ "$got" = "$expected" ] \
+      || { echo "   $targets, $count targets, xdist=$python: expected '$expected', got '$got'"; return 1; }
+  done <<'CASES'
+ALL 1 true -n auto
+some 51 true -n auto
+some 50 true serial
+ALL 1 false serial
+CASES
+}
+
 # --- Test: a failing selected harness shows why, not just its name ---
 # Runs the gate's own selection loop against fake harnesses: one passing, one
 # reporting "not ok" with detail, one crashing before it reports anything.
@@ -319,10 +385,14 @@ run_test "quality_gate.sh exits 3 when it skips" test_quality_gate_skip_uses_exi
 run_test "gate maps exit 3 to SKIP, not PASS" test_gate_maps_exit_3_to_skip
 run_test "local test selection matches CI" test_selection_matches_ci
 run_test "docs-only detection matches ci.yml paths-ignore" test_docs_only_matches_ci_paths_ignore
+run_test "required checks report even on docs-only PRs" test_required_checks_report_on_docs_prs
+run_test "frozen lock checked once" test_frozen_lock_checked_once
+run_test "CodeQL cancels only superseded PR runs" test_codeql_concurrency
 run_test "CodeQL skips only a positively classified docs or site PR" test_codeql_skips_only_on_positive_classification
 run_test "committed code plus a staged doc is not docs-only" test_pr_changed_files_sees_committed_code
 run_test "gate wires docs-only detection to SKIP" test_gate_wires_docs_only_skip
 run_test "gate runs the selected tests, full suite on request" test_gate_wires_test_selection
+run_test "gate runs long suites in parallel" test_gate_runs_long_suites_in_parallel
 run_test "a failing selected harness shows its output" test_gate_shows_failing_harness_output
 run_test "link check runs in the gate and on every PR" test_link_check_is_wired
 

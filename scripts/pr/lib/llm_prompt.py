@@ -16,7 +16,7 @@
 """Send a prompt to a local OpenAI-compatible endpoint and print the reply.
 
 Reads the prompt from stdin, writes the assistant text to stdout. Used by the
-shell quality gates so complexity and security analysis run against a local
+shell quality gates so security and breaking-change checks run against a local
 model instead of a paid API, and so a missing backend is reported as skipped
 rather than passed.
 

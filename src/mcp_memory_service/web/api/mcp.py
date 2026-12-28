@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional, Union
 from fastapi import APIRouter, Depends, Response, Request
 from fastapi.responses import JSONResponse
 import mcp.types as types
+from mcp import McpError
 from pydantic import BaseModel, ConfigDict
 
 from ..._version import __version__
@@ -300,6 +301,10 @@ async def mcp_endpoint(
 
         server = _get_memory_server()
 
+        # MemoryServer only creates this handler when the operator explicitly
+        # enables MCP_MEMORY_ENABLE_SKILLS. Keep the tools-only handshake and
+        # method-not-found responses unchanged for every other deployment.
+        skills = getattr(server, "skills", None)
         if request.method == "initialize":
             response = MCPResponse(
                 id=request.id,
@@ -312,6 +317,24 @@ async def mcp_endpoint(
                     },
                 },
             )
+            if skills is not None:
+                from ...server.skills import EXTENSION
+
+                response.result["capabilities"].update(
+                    resources={}, extensions={EXTENSION: {}},
+                )
+            return JSONResponse(content=response.model_dump(exclude_none=True))
+
+        elif skills is not None and request.method in {
+            "skills/list", "skills/get", "resources/list", "resources/read",
+        }:
+            # This shim serves only static resources. Memory reads still go
+            # through the existing scope-checked tool path.
+            try:
+                result = skills.response(request.method, request.params or {})
+                response = MCPResponse(id=request.id, result=result)
+            except McpError as exc:
+                response = MCPResponse(id=request.id, error=exc.error.model_dump())
             return JSONResponse(content=response.model_dump(exclude_none=True))
 
         elif request.method == "ping":

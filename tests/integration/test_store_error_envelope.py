@@ -11,16 +11,18 @@ exceção faz o SDK responder ``isError=True``.
 
 import uuid
 
+import mcp.types as types
 import pytest
+import pytest_asyncio
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from tests.integration.test_agent_id_streamable_header import StreamableService
 
 
-@pytest.fixture
-async def service(tmp_path):
-    svc = StreamableService(str(tmp_path / "store_error.db"))
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def service(tmp_path_factory):
+    svc = StreamableService(str(tmp_path_factory.mktemp("service") / "store_error.db"))
     await svc.start()
     try:
         yield svc
@@ -84,8 +86,6 @@ async def test_empty_session_reports_iserror(service):
 
 def test_wrap_tool_result_marks_error():
     """O caminho HTTP (sem wrapper do SDK) precisa poder marcar isError (Greptile P1)."""
-    import mcp.types as types
-
     from mcp_memory_service.web.api.mcp import _wrap_tool_result
 
     ok = _wrap_tool_result([types.TextContent(type="text", text="stored")])

@@ -119,6 +119,17 @@ os.environ['MCP_MEMORY_SQLITE_PATH'] = os.path.join(_test_db_dir, 'test.db')
 print(f"\n[Test Safety] Test database path: {os.environ['MCP_MEMORY_SQLITE_PATH']}")
 print(f"[Test Safety] Production databases are isolated and protected.")
 
+# The other data paths default to the host's real data directory, and the host's
+# .env may set them too. Tests that start the web app also start its backup
+# scheduler, which wrote test databases into the developer's real backup
+# directory, where they count towards MCP_BACKUP_MAX_COUNT and can push real
+# backups out. Each one is set explicitly, because a value from .env would win
+# over the base directory.
+os.environ['MCP_MEMORY_BASE_DIR'] = _test_db_dir
+os.environ['MCP_MEMORY_BACKUPS_PATH'] = os.path.join(_test_db_dir, 'backups')
+os.environ['MCP_CONSOLIDATION_ARCHIVE_PATH'] = os.path.join(_test_db_dir, 'consolidation_archive')
+os.environ['MCP_OAUTH_SQLITE_PATH'] = os.path.join(_test_db_dir, 'oauth.db')
+
 # Reserved tag for test memories - enables automatic cleanup
 TEST_MEMORY_TAG = "__test__"
 

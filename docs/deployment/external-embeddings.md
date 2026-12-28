@@ -89,16 +89,6 @@ export MCP_EXTERNAL_EMBEDDING_MODEL=text-embedding-3-small
 export MCP_EXTERNAL_EMBEDDING_API_KEY=sk-xxx
 ```
 
-### AssetFeed
-
-AssetFeed's embeddings endpoint uses the OpenAI request format and accepts up to 64 inputs per request. The adapter sends the full URL as given, so include `/embeddings`, and it sends 32 texts per request. It does not send `dimensions`, so vectors keep the default size of 1024. See the [embeddings page](https://assetfeed.com/models/embeddings) for details.
-
-```bash
-export MCP_EXTERNAL_EMBEDDING_URL=https://api.assetfeed.com/api/v1/models/embeddings
-export MCP_EXTERNAL_EMBEDDING_MODEL=assetfeed/assetfeed-embed-v1
-export MCP_EXTERNAL_EMBEDDING_API_KEY="YOUR_ASSETFEED_API_KEY"
-```
-
 ## Embedding Dimension Compatibility
 
 ⚠️ **Important**: The embedding dimension must match your database schema.
@@ -110,27 +100,19 @@ export MCP_EXTERNAL_EMBEDDING_API_KEY="YOUR_ASSETFEED_API_KEY"
 | text-embedding-3-large | 3072 |
 | all-MiniLM-L6-v2 | 384 |
 | all-mpnet-base-v2 | 768 |
-| assetfeed/assetfeed-embed-v1 | 1024 |
 
 If you're migrating from a local model to an external API (or vice versa), ensure the dimensions match or you'll need to re-embed your memories.
 
 ## Fallback Behavior
 
-If the external API is unavailable at startup, MCP Memory Service will fall back to local embedding models (ONNX → SentenceTransformer → Hash embeddings).
-
-To require external embeddings without fallback, you can set:
-
-```bash
-export MCP_MEMORY_USE_ONNX=false  # Disable ONNX fallback
-# Don't install sentence-transformers # Disable ST fallback
-```
+If the external API is unreachable at startup, the service refuses to start with a RuntimeError; it does not fall back to a local model.
 
 ## Performance Considerations
 
 - **Batching**: The adapter batches requests (default 32 sentences) for efficiency
 - **Caching**: Embedding models are cached per API URL + model combination
 - **Timeout**: Default 30 second timeout per request (configurable)
-- **Retry**: Currently no automatic retry; failures fall back to local models
+- **Retry**: No automatic retry; a failed request raises an error
 
 ## Troubleshooting
 

@@ -30,6 +30,7 @@ import socket as _socket
 import time
 import traceback
 import uuid
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Callable, List, Optional
 
@@ -47,11 +48,12 @@ from ...models.origin import (
     without_origin,
 )
 from .search_expand import attach_related, format_related
+from .store_reference import StoreReference, attach_corrections
 
 logger = logging.getLogger(__name__)
 
 
-from ...compat import _sanitize_log_value
+from ...compat import _sanitize_log_value, env_is_true
 
 def _resolve_hostname(client_hostname: Optional[str]) -> Optional[str]:
     """Resolve the hostname to stamp on a stored memory (RFC mcp-hostname-stamping).
@@ -457,7 +459,8 @@ async def _belief_note_after_store(server, content, result: dict, store: str) ->
 
 async def _on_store_checks_note(server, content, result: dict, store: str) -> str:
     """Phase 3: the opt-in contradiction checks on store, for single memories only."""
-    if os.environ.get("MCP_NLI_ON_STORE", "false").lower() != "true" or "memory" not in result:
+    nli_on_store = env_is_true(os.environ.get("MCP_NLI_ON_STORE"))
+    if not nli_on_store or "memory" not in result:
         return ""
     if os.environ.get("MCP_NLI_ON_STORE_ASYNC", "").strip().lower() in {"true", "1", "yes"}:
         scheduled = _schedule_background_checks(server, content, result, store)
@@ -488,33 +491,46 @@ async def handle_store_memory(server, arguments: dict) -> List[types.TextContent
         store = arguments.get("store", "default")
 
         # Call shared MemoryService business logic
-        result = await server.memory_service.store_memory(
-            content=content,
-            tags=metadata.get("tags", ""),
-            memory_type=memory_type,
-            metadata=metadata,
-            # RFC mcp-hostname-stamping: resolve server host when the client did
-            # not supply one and the flag is on (best-effort; see _resolve_hostname).
-            client_hostname=_resolve_hostname(arguments.get("client_hostname")),
-            conversation_id=conversation_id,
-            agent_id=arguments.get("agent_id"),
-            store=store,
-            restore_deleted=_restore_deleted_flag(arguments),
-            origin=DIRECT,
-        )
+        reference = None
+        if "reference" in arguments:
+            reference = StoreReference(
+                server.memory_service.storage, store, arguments["reference"]
+            )
+            await reference.resolve()
+        with reference.exclude_conflict() if reference else nullcontext():
+            result = await server.memory_service.store_memory(
+                content=content,
+                tags=metadata.get("tags", ""),
+                memory_type=memory_type,
+                metadata=metadata,
+                # RFC mcp-hostname-stamping: resolve server host when the client did
+                # not supply one and the flag is on (best-effort; see _resolve_hostname).
+                client_hostname=_resolve_hostname(arguments.get("client_hostname")),
+                conversation_id=conversation_id,
+                agent_id=arguments.get("agent_id"),
+                store=store,
+                restore_deleted=_restore_deleted_flag(arguments),
+                origin=DIRECT,
+                **({"skip_semantic_dedup": True} if reference else {}),
+            )
 
-        # Convert MemoryService result to MCP response format
         if not result.get("success"):
             return _not_stored_response(result)
         _raise_on_failed_chunks(result)
 
         message = _store_result_message(result, memory_type, type_was_explicit)
+        if reference:
+            message += await reference.report(result)
         message += await _on_store_checks_note(server, content, result, store)
         message += await _auto_capture_note(server, arguments, content, result, conversation_id)
         return [types.TextContent(type="text", text=message)]
 
     except Exception as e:
-        logger.error("Error storing memory: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error storing memory: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         # Re-raise: a failed write must reach the caller as isError=True (#1601).
         raise
 
@@ -576,7 +592,11 @@ async def handle_memory_observe(server, arguments: dict) -> List[types.TextConte
         return [types.TextContent(type="text", text=json.dumps(capture.to_dict(), indent=2))]
 
     except Exception as e:
-        logger.error("Error in memory_observe: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in memory_observe: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error in memory_observe: {str(e)}")]
 
 
@@ -674,7 +694,11 @@ async def handle_store_session(server, arguments: dict) -> List[types.TextConten
             text=f"Session stored successfully (session_id: {session_id}, chunks: {stored}/{len(chunks)}, turns: {len(lines)})"
         )]
     except Exception as e:
-        logger.error("Error storing session: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error storing session: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         # Re-raise: a failed write must reach the client as isError=True (#1601),
         # not as a successful envelope carrying error text.
         raise
@@ -781,7 +805,11 @@ async def handle_retrieve_memory(server, arguments: dict) -> List[types.TextCont
             text="Found the following memories:\n\n" + "\n".join(formatted_results)
         )]
     except Exception as e:
-        logger.error("Error retrieving memories: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error retrieving memories: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error retrieving memories: {str(e)}")]
 
 
@@ -880,7 +908,11 @@ async def handle_retrieve_with_quality_boost(server, arguments: dict) -> List[ty
         return [types.TextContent(type="text", text="\n".join(response_parts))]
 
     except Exception as e:
-        logger.error("Error in quality-boosted retrieval: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in quality-boosted retrieval: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(
             type="text",
             text=f"Error retrieving memories with quality boost: {str(e)}"
@@ -948,7 +980,11 @@ async def handle_memory_list(server, arguments: dict) -> List[types.TextContent]
 
     except Exception as e:
         error_msg = f"Error listing memories: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -1018,7 +1054,11 @@ async def handle_search_by_tag(server, arguments: dict) -> List[types.TextConten
             text="Found the following memories:\n\n" + "\n".join(formatted_results)
         )]
     except Exception as e:
-        logger.error("Error searching by tags: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error searching by tags: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error searching by tags: {str(e)}")]
 
 
@@ -1038,7 +1078,11 @@ async def handle_delete_memory(server, arguments: dict) -> List[types.TextConten
         else:
             return [types.TextContent(type="text", text=f"Failed to delete memory: {result.get('error', 'Unknown error')}")]
     except Exception as e:
-        logger.error("Error deleting memory: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error deleting memory: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting memory: {str(e)}")]
 
 
@@ -1061,7 +1105,11 @@ async def handle_delete_by_tag(server, arguments: dict) -> List[types.TextConten
         count, message, deleted_hashes = await storage.delete_by_tags(tags)
         return [types.TextContent(type="text", text=message)]
     except Exception as e:
-        logger.error("Error deleting by tag: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error deleting by tag: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting by tag: {str(e)}")]
 
 
@@ -1105,7 +1153,11 @@ async def handle_delete_by_tags(server, arguments: dict) -> List[types.TextConte
 
         return [types.TextContent(type="text", text=f"{message} (Operation ID: {operation_id})")]
     except Exception as e:
-        logger.error("Error deleting by tags: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error deleting by tags: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting by tags: {str(e)}")]
 
 
@@ -1124,7 +1176,11 @@ async def handle_delete_by_all_tags(server, arguments: dict) -> List[types.TextC
         count, message = await storage.delete_by_all_tags(tags)
         return [types.TextContent(type="text", text=message)]
     except Exception as e:
-        logger.error("Error deleting by all tags: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error deleting by all tags: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting by all tags: {str(e)}")]
 
 
@@ -1173,7 +1229,11 @@ async def handle_memory_delete(server, arguments: dict) -> List[types.TextConten
         return [types.TextContent(type="text", text=response)]
 
     except Exception as e:
-        logger.error("Error in memory_delete: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in memory_delete: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting memories: {str(e)}")]
 
 
@@ -1184,7 +1244,11 @@ async def handle_cleanup_duplicates(server, arguments: dict) -> List[types.TextC
         count, message = await storage.cleanup_duplicates()
         return [types.TextContent(type="text", text=message)]
     except Exception as e:
-        logger.error("Error cleaning up duplicates: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error cleaning up duplicates: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error cleaning up duplicates: {str(e)}")]
 
 
@@ -1639,6 +1703,18 @@ def _format_rerank_timing(timing) -> str:
     return text
 
 
+def _format_search_status(memory: dict) -> str:
+    """Show the version status evaluated by storage at the requested time."""
+    if not memory.get("status"):
+        return ""
+    line = f"\n   Status: {memory['status']}"
+    if memory.get("superseded_by"):
+        line += f" by {memory['superseded_by'][:12]}"
+        if memory.get("superseded_at_iso"):
+            line += f" at {memory['superseded_at_iso']}"
+    return line
+
+
 def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     """Format one raw memory and its retrieval metadata."""
     created_at = memory.get("created_at_iso") or str(memory.get("created_at", ""))
@@ -1648,21 +1724,12 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     match_info = ""
     if fallback_used and memory.get("match_method"):
         match_info = f" (via {memory['match_method']})"
-    # Issue #1724: surface the point-in-time status flag when the backend
-    # attached one (include_superseded=true).
-    status_info = ""
-    if memory.get("status"):
-        status_info = f"   Status: {memory['status']}"
-        if memory.get("superseded_by"):
-            status_info += f" by {memory['superseded_by'][:12]}"
-            if memory.get("superseded_at_iso"):
-                status_info += f" at {memory['superseded_at_iso']}"
-        status_info += "\n"
     # Tags and other fields hold client text too, not only the content (#2333).
     details = neutralize_origin_lines(
         f"   Hash: {content_hash}\n"
-        f"   Created: {created_at}{tags_display}{match_info}\n"
-        f"{status_info}".rstrip("\n") + format_related(memory)
+        f"   Created: {created_at}{tags_display}{match_info}"
+        + _format_search_status(memory)
+        + memory.get("_corrections", "") + format_related(memory)
     )
     return (
         f"{index}. {neutralize_origin_lines(memory.get('content', ''))}\n"
@@ -1680,9 +1747,13 @@ async def _format_truncated_memory_search(
 
     memory_dicts = [
         {
-            # Neighbours from expand_hops ride in the content so the limiter
-            # counts them and drops them with their memory (#2162).
-            "content": memory.get("content", "") + format_related(memory),
+            # Count status, corrections and neighbours in the same block so
+            # the limiter can only drop them together with their memory.
+            "content": (
+                memory.get("content", "") + _format_search_status(memory)
+                + memory.get("_corrections", "")
+                + format_related(memory)
+            ),
             "origin": origin_label(memory),
             "content_hash": memory.get("content_hash", ""),
             "created_at": memory.get("created_at_iso")
@@ -1833,7 +1904,11 @@ async def handle_memory_search(server, arguments: dict) -> List[types.TextConten
         return response
 
     except Exception as e:
-        logger.error("Error in memory_search: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in memory_search: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error searching memories: {str(e)}")]
 
 
@@ -1856,6 +1931,7 @@ async def _finish_memory_search(
     # Graph expansion (#2162): opt-in, after every narrowing stage and only
     # when raw results are returned. A summary replaces the memories, so it
     # has nothing to hang neighbours on.
+    await attach_corrections(storage, arguments, memories)
     related_error = await attach_related(
         storage, arguments, memories, may_truncate=max_response_chars > 0
     )
@@ -1895,6 +1971,24 @@ def _normalize_update_fields(updates: dict) -> None:
     updates.pop(ORIGIN_KEY, None)
     if isinstance(updates.get("metadata"), dict):
         updates["metadata"] = without_origin(updates["metadata"])
+
+
+# Shown when memory_update receives new content without versioned=true.
+_CONTENT_NOT_CHANGED = (
+    "content was not changed. To change it, set versioned=true and provide updates.content."
+)
+
+
+def _drop_versioned_only_fields(updates: dict) -> tuple[dict, str]:
+    """Return the fields an in-place update may write, and a note if new content was dropped.
+
+    content and reason apply to versioned updates only; strip them so they
+    cannot advance updated_at or leak into custom metadata on this path.
+    Tell the caller when new content was dropped: a plain success reads as
+    "the correction was saved" while search keeps returning the old text.
+    """
+    note = f" Note: {_CONTENT_NOT_CHANGED}" if updates.get("content") else ""
+    return {k: v for k, v in updates.items() if k not in ("content", "reason")}, note
 
 
 async def handle_update_memory_metadata(server, arguments: dict) -> List[types.TextContent]:
@@ -2015,9 +2109,9 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             else:
                 return [types.TextContent(type="text", text=f"Failed versioned update: {message}")]
 
-        # content and reason apply to versioned updates only; strip them so they
-        # cannot advance updated_at or leak into custom metadata on this path.
-        updates = {k: v for k, v in updates.items() if k not in ("content", "reason")}
+        updates, note = _drop_versioned_only_fields(updates)
+        if note and not updates:
+            return [types.TextContent(type="text", text=f"Error: {_CONTENT_NOT_CHANGED}")]
 
         # Call the storage method
         success, message = await storage.update_memory_metadata(
@@ -2031,7 +2125,7 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             logger.info("Successfully updated metadata for memory %s", _sanitize_log_value(content_hash))
             return [types.TextContent(
                 type="text",
-                text=f"Successfully updated memory metadata. {message}"
+                text=f"Successfully updated memory metadata. {message}{note}"
             )]
         else:
             logger.warning("Failed to update metadata for memory %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(message))
@@ -2043,7 +2137,11 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
         raise
     except Exception as e:
         error_msg = f"Error updating memory metadata: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -2294,7 +2392,11 @@ async def handle_recall_memory(server, arguments: dict) -> List[types.TextConten
         )]
 
     except Exception as e:
-        logger.error("Error in recall_memory: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in recall_memory: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error recalling memories: {str(e)}")]
 
 
@@ -2367,7 +2469,11 @@ async def handle_recall_by_timeframe(server, arguments: dict) -> List[types.Text
         )]
 
     except Exception as e:
-        logger.error("Error in recall_by_timeframe: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in recall_by_timeframe: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(
             type="text",
             text=f"Error recalling memories: {str(e)}"

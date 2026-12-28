@@ -50,15 +50,13 @@ def check_python_version():
 
 def run_platform_installer(platform_name, args):
     """Run the appropriate platform-specific installer."""
-    # Get the directory where this script is located
-    script_dir = Path(__file__).parent
-    # This script will be in scripts/installation/, so scripts_dir is parent
-    scripts_dir = script_dir.parent if script_dir.name == 'installation' else script_dir / 'scripts'
+    # The platform installers are next to this script
+    script_dir = Path(__file__).resolve().parent
     
     installers = {
-        'windows': scripts_dir / 'install_windows_service.py',
-        'darwin': scripts_dir / 'install_macos_service.py',
-        'linux': scripts_dir / 'install_linux_service.py'
+        'windows': script_dir / 'install_windows_service.py',
+        'darwin': script_dir / 'install_macos_service.py',
+        'linux': script_dir / 'install_linux_service.py'
     }
     
     installer = installers.get(platform_name)
@@ -67,35 +65,12 @@ def run_platform_installer(platform_name, args):
         print_error(f"No installer available for platform: {platform_name}")
         sys.exit(1)
     
-    if not installer.exists():
-        print_error(f"Platform installer not found: {installer}")
-        print_info("This installer may not be implemented yet.")
-        
-        # For Linux, fall back to the bash script if Python version doesn't exist
-        if platform_name == 'linux':
-            bash_installer = script_dir / 'install_service.sh'
-            if bash_installer.exists():
-                print_info("Falling back to bash installer for Linux...")
-                
-                # Make sure the script is executable
-                bash_installer.chmod(0o755)
-                
-                # Run the bash script
-                try:
-                    subprocess.run([str(bash_installer)], check=True)
-                    return
-                except subprocess.CalledProcessError as e:
-                    print_error(f"Installation failed: {e}")
-                    sys.exit(1)
-        
-        sys.exit(1)
-    
     # Build command with arguments
     cmd = [sys.executable, str(installer)]
     
     # Pass through command-line arguments
-    if args.command:
-        cmd.extend(['--command', args.command])
+    if args.command and args.command != 'install':  # installing is the default
+        cmd.append(f'--{args.command}')
     if args.uninstall:
         cmd.append('--uninstall')
     if args.start:
