@@ -43,6 +43,7 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 6. Docstring coverage
 7. Log-injection check — user-provided values in f-string `logger.*` calls must be
    wrapped with `_sanitize_log_value()`
+8. Line length — Python lines added since `origin/main` stay within 88 characters
 
 Blocking conditions: any security finding, or a health score below 50.
 
@@ -179,10 +180,13 @@ against what will actually land — every release commit rewrites the same lines
   `docs/` and `README.md`, so `CONTRIBUTING.md` and `SECURITY.md` are outside its reach.
   Widening the scan targets is still open.
 - **Links**: `scripts/ci/check_md_links.py` checks that every relative and own-repo
-  `blob/main` link in every tracked `.md` file still resolves (check 6.9 of
-  `pre_pr_check.sh`, and `links.yml` on every PR, docs-only ones included). External links
+  `blob/main` link in every tracked `.md` file, the archive included, still resolves
+  (check 6.9 of `pre_pr_check.sh`, and `links.yml` on every PR, docs-only ones included). External links
   are checked only weekly by the same workflow; there, only 404, 410 and connection
-  failures count, and the frozen Codeberg archive is skipped.
+  failures count, and archived documents and the frozen Codeberg archive are skipped.
+- **Line length**: `scripts/ci/check_line_length.py` reports added Python lines over 88
+  characters (check 6.13 of `pre_pr_check.sh`, not in CI). Older long lines, moved ones
+  and lines ending in `# noqa: E501` do not count.
 - **Settings**: `scripts/ci/check_doc_settings.py` fails when a document names an
   `MCP_*` or `CLOUDFLARE_*` variable that no code reads, or states a default that
   differs from `src/` (check 6.12 of `pre_pr_check.sh`, and `links.yml` on every PR).

@@ -78,9 +78,8 @@ async def test_update_metadata_error_message_is_sanitised(caplog):
     assert message.startswith("Error updating memory metadata: ")
     messages = _messages(caplog)
     assert len(messages) == 1
-    # The traceback that follows reproduces the exception text on its own
-    # lines, as it does everywhere this codebase logs format_exc(); what must
-    # not carry the newline is the message in front of it.
     head, _, trace = messages[0].partition("Traceback")
     assert head == "Error updating memory metadata: database is locked\\nINFO forged line\n"
-    assert trace
+    # The traceback repeats the exception text, so it is escaped as well.
+    assert "RuntimeError: database is locked\\nINFO forged line" in trace
+    assert "\n" not in trace

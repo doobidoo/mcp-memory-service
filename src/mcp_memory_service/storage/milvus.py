@@ -839,7 +839,12 @@ class MilvusMemoryStorage(MemoryStorage):
                     "Milvus Lite reconnect succeeded; %s retried OK", method_name,
                 )
                 return result
-            logger.exception("Milvus RPC failed on %s: %s", method_name, _sanitize_log_value(exc))
+            logger.error(
+                "Milvus RPC failed on %s: %s\n%s",
+                method_name,
+                _sanitize_log_value(exc),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             raise
 
     @staticmethod
@@ -2471,7 +2476,11 @@ class MilvusMemoryStorage(MemoryStorage):
             return True, annotate_store_message(message, supersede_hash)
 
         except Exception as exc:  # noqa: BLE001 — contract requires (bool, str) not a raise
-            logger.error("Failed to store memory: %s\n%s", _sanitize_log_value(exc), traceback.format_exc())
+            logger.error(
+                "Failed to store memory: %s\n%s",
+                _sanitize_log_value(exc),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return False, f"Failed to store memory: {exc}"
 
     async def _prepare_batch_entity(

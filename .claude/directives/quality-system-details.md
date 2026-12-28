@@ -20,9 +20,9 @@ MCP_QUALITY_LOCAL_DEVICE=auto           # auto|cpu|cuda|mps|directml
 # Opt-in classifier (scores without a query)
 # MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta
 
-# Quality-Boosted Search (default: false; more accurate with DeBERTa)
+# Background AI scoring (default: false). Does not rerank searches: pass quality_boost
 MCP_QUALITY_BOOST_ENABLED=true
-MCP_QUALITY_BOOST_WEIGHT=0.3            # 0.3 = 30% quality, 70% semantic
+MCP_QUALITY_BOOST_WEIGHT=0.3            # Default for MCP_QUALITY_IMPLICIT_WEIGHT
 
 # Quality-Based Retention
 MCP_QUALITY_RETENTION_HIGH=365          # Days for quality ≥0.7

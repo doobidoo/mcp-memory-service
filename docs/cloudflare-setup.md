@@ -106,6 +106,7 @@ wrangler r2 bucket create mcp-memory-content
    - **D1**: `Edit` (to manage database operations)
    - **R2**: `Edit` (if using R2 for large content)
    - **Workers AI**: `Read` (for embedding generation)
+5. If you set **Client IP Address Filtering**, allow your IPv6 /64 network as well as your IPv4 address. Python prefers IPv6, and Cloudflare answers 403 when only the IPv4 address is allowed. `curl -4 https://ifconfig.me` and `curl -6 https://ifconfig.me` show both addresses.
 
 ### 2.2 Get Account ID
 
@@ -375,9 +376,15 @@ ERROR: Unauthorized - Invalid API token
 - Check API token has correct permissions (Vectorize:Edit, D1:Edit, Workers AI:Read)
 - Ensure token is not expired
 - Verify account ID is correct
-- Ask Cloudflare whether the token is valid:
+- Ask Cloudflare whether the token is valid. The endpoint depends on the token type, see
+  [Cloudflare Authentication](troubleshooting/cloudflare-authentication.md):
 
 ```bash
+# Account-scoped token
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens/verify"
+
+# User token
 curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
   https://api.cloudflare.com/client/v4/user/tokens/verify
 ```

@@ -18,6 +18,7 @@ between the explicit argument and the ``MCP_AGENT_ID`` env var.
 
 import logging
 import os
+import traceback
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
@@ -158,4 +159,7 @@ def log_agent_id_resolution(resolution: AgentIdResolution, *, context: str) -> N
             _mask_agent_id(resolution.agent_id),
         )
     except Exception:  # pragma: no cover - logging must never break a write
-        logger.exception("failed to log agent_id resolution")
+        logger.error(
+            "failed to log agent_id resolution\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
