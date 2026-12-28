@@ -239,17 +239,13 @@ if STORAGE_BACKEND == 'hybrid':
     HYBRID_SYNC_INTERVAL = safe_get_int_env('MCP_HYBRID_SYNC_INTERVAL', 300, min_value=10)  # 5 minutes default
     HYBRID_BATCH_SIZE = safe_get_int_env('MCP_HYBRID_BATCH_SIZE', 100, min_value=1, max_value=10000)  # Increased from 50 for bulk operations
     HYBRID_QUEUE_SIZE = safe_get_int_env('MCP_HYBRID_QUEUE_SIZE', 2000, min_value=10)  # Increased from 1000 for bulk operations
-    HYBRID_MAX_QUEUE_SIZE = safe_get_int_env('MCP_HYBRID_MAX_QUEUE_SIZE', 1000, min_value=10)  # Legacy - use HYBRID_QUEUE_SIZE
-    HYBRID_MAX_RETRIES = safe_get_int_env('MCP_HYBRID_MAX_RETRIES', 3, min_value=0, max_value=10)
 
     # Sync ownership control (v8.27.0+) - Prevents duplicate sync queues
     # Values: "http" (HTTP server only), "mcp" (MCP server only), "both" (both servers sync)
     # Recommended: "http" to avoid duplicate sync work
     HYBRID_SYNC_OWNER = os.getenv('MCP_HYBRID_SYNC_OWNER', 'both').lower()
 
-    # Performance tuning
-    HYBRID_ENABLE_HEALTH_CHECKS = safe_get_bool_env('MCP_HYBRID_ENABLE_HEALTH_CHECKS', True)
-    HYBRID_HEALTH_CHECK_INTERVAL = safe_get_int_env('MCP_HYBRID_HEALTH_CHECK_INTERVAL', 60, min_value=10)  # 1 minute
+    # Startup behavior
     HYBRID_SYNC_ON_STARTUP = safe_get_bool_env('MCP_HYBRID_SYNC_ON_STARTUP', True)
 
     # Drift detection and metadata sync (v8.25.0+)
@@ -263,11 +259,6 @@ if STORAGE_BACKEND == 'hybrid':
 
     # Initial sync behavior tuning (v7.5.4+)
     HYBRID_MAX_EMPTY_BATCHES = safe_get_int_env('MCP_HYBRID_MAX_EMPTY_BATCHES', 20, min_value=1)  # Stop after N batches without new syncs
-    HYBRID_MIN_CHECK_COUNT = safe_get_int_env('MCP_HYBRID_MIN_CHECK_COUNT', 1000, min_value=1)  # Minimum memories to check before early stop
-
-    # Fallback behavior
-    HYBRID_FALLBACK_TO_PRIMARY = safe_get_bool_env('MCP_HYBRID_FALLBACK_TO_PRIMARY', True)
-    HYBRID_WARN_ON_SECONDARY_FAILURE = safe_get_bool_env('MCP_HYBRID_WARN_ON_SECONDARY_FAILURE', True)
 
     logger.info("Hybrid storage configuration: sync_interval=%ss, batch_size=%s", HYBRID_SYNC_INTERVAL, HYBRID_BATCH_SIZE)
 
@@ -301,20 +292,13 @@ else:
     HYBRID_SYNC_INTERVAL = None
     HYBRID_BATCH_SIZE = None
     HYBRID_QUEUE_SIZE = None
-    HYBRID_MAX_QUEUE_SIZE = None
-    HYBRID_MAX_RETRIES = None
     HYBRID_SYNC_OWNER = None
-    HYBRID_ENABLE_HEALTH_CHECKS = None
-    HYBRID_HEALTH_CHECK_INTERVAL = None
     HYBRID_SYNC_ON_STARTUP = None
     HYBRID_SYNC_UPDATES = None
     HYBRID_DRIFT_CHECK_INTERVAL = None
     HYBRID_DRIFT_BATCH_SIZE = None
     HYBRID_CAPACITY_CHECK_INTERVAL = None
     HYBRID_MAX_EMPTY_BATCHES = None
-    HYBRID_MIN_CHECK_COUNT = None
-    HYBRID_FALLBACK_TO_PRIMARY = None
-    HYBRID_WARN_ON_SECONDARY_FAILURE = None
 
     # HTTP Secondary backend variables (kept for backward compatibility, but main values are always available above)
     # Only the core HTTP secondary backend variables are set to None here, not the auth-specific ones

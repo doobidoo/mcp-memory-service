@@ -155,13 +155,6 @@ docker build -f tools/docker/Dockerfile -t mcp-memory-service \
 ### Using Specific Docker Images
 
 ```bash
-# Use pre-built Glama deployment image
-docker run -d -p 8000:8000 \
-  -v $(pwd)/data:/app/data \
-  -e MCP_API_KEY=your-api-key \
-  --name memory-service \
-  mcp-memory-service:glama
-
 # Use SQLite-vec optimized image
 docker run -d -p 8000:8000 \
   -v $(pwd)/data:/app/sqlite_db \

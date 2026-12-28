@@ -193,7 +193,7 @@ Current implementation boosts quality based on connection **count**, not connect
 - Memory B: 4 connections to high-quality memories
 - Result: A gets boosted, B doesn't (despite likely being more valuable)
 
-**Future Enhancement**: Track connected memory quality (see `MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY` config variable for future use).
+**Future Enhancement**: Track connected memory quality (see Phase 2 below).
 
 ### 2. **No Decay of Boosts**
 

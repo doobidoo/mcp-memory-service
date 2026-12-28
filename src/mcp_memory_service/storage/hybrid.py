@@ -91,9 +91,6 @@ HYBRID_MAX_CONTENT_LENGTH = _max_len if _max_len is not None else 800
 _max_empty = getattr(app_config, 'HYBRID_MAX_EMPTY_BATCHES', 20)
 HYBRID_MAX_EMPTY_BATCHES = _max_empty if _max_empty is not None else 20
 
-_min_check = getattr(app_config, 'HYBRID_MIN_CHECK_COUNT', 1000)
-HYBRID_MIN_CHECK_COUNT = _min_check if _min_check is not None else 1000
-
 logger = logging.getLogger(__name__)
 
 _tombstone_resolution_locks = weakref.WeakKeyDictionary()

@@ -47,7 +47,6 @@ async def test_quality_based_forgetting():
     """Test that high-quality memories are preserved longer."""
     config = ConsolidationConfig(
         relevance_threshold=0.1,
-        access_threshold_days=90,
         archive_location='/tmp/test_archive'
     )
     forgetting_engine = ControlledForgettingEngine(config)

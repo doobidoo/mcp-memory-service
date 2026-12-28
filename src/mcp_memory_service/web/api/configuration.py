@@ -96,19 +96,13 @@ PARAM_DESCRIPTIONS = {
     "MCP_HYBRID_SYNC_INTERVAL": "Sync interval for hybrid mode (seconds, default: 300)",
     "MCP_HYBRID_BATCH_SIZE": "Batch size for hybrid sync operations (default: 100)",
     "MCP_HYBRID_QUEUE_SIZE": "Maximum queue size for hybrid sync (default: 2000)",
-    "MCP_HYBRID_MAX_RETRIES": "Maximum retries for hybrid sync (default: 3)",
     "MCP_HYBRID_SYNC_OWNER": "Sync ownership control: http, mcp, or both "
     "(default: both); ignored by memory server",
-    "MCP_HYBRID_ENABLE_HEALTH_CHECKS": "Enable health checks for hybrid mode",
-    "MCP_HYBRID_HEALTH_CHECK_INTERVAL": "Health check interval (seconds)",
     "MCP_HYBRID_SYNC_ON_STARTUP": "Perform initial sync on startup",
     "MCP_HYBRID_SYNC_UPDATES": "Sync metadata updates to secondary backend",
     "MCP_HYBRID_DRIFT_CHECK_INTERVAL": "Drift detection interval (seconds)",
     "MCP_HYBRID_DRIFT_BATCH_SIZE": "Batch size for drift detection",
     "MCP_HYBRID_MAX_EMPTY_BATCHES": "Stop sync after N empty batches",
-    "MCP_HYBRID_MIN_CHECK_COUNT": "Minimum memories to check before early stop",
-    "MCP_HYBRID_FALLBACK_TO_PRIMARY": "Fallback to primary on secondary failure",
-    "MCP_HYBRID_WARN_ON_SECONDARY_FAILURE": "Warn on secondary backend failures",
 
     # Delta-Sync / Sync Hub
     "MCP_SYNC_EVENTLOG": "Enable the delta-sync event log (on, true, or 1)",
@@ -207,10 +201,8 @@ PARAM_DESCRIPTIONS = {
     "MCP_CLUSTERING_ALGORITHM": "Clustering algorithm: auto (best available), dbscan, hierarchical, simple",
     "MCP_COMPRESSION_ENABLED": "Enable memory compression",
     "MCP_COMPRESSION_MAX_LENGTH": "Maximum summary length for compression",
-    "MCP_COMPRESSION_PRESERVE_ORIGINALS": "Preserve original memories after compression",
     "MCP_FORGETTING_ENABLED": "Enable quality-based forgetting",
     "MCP_FORGETTING_RELEVANCE_THRESHOLD": "Relevance threshold for forgetting (0.0-1.0)",
-    "MCP_FORGETTING_ACCESS_THRESHOLD": "Access threshold for forgetting (days)",
     "MCP_CONSOLIDATION_BATCH_SIZE": "Batch size for consolidation operations",
     "MCP_CONSOLIDATION_INCREMENTAL": "Use incremental consolidation mode",
     "MCP_SCHEDULE_DAILY": "Daily consolidation schedule (HH:MM)",
@@ -221,7 +213,6 @@ PARAM_DESCRIPTIONS = {
     "MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED": "Enable association-based quality boost",
     "MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST": "Minimum connections for quality boost",
     "MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR": "Quality boost multiplier (1.0-2.0)",
-    "MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY": "Minimum quality of connected memories",
 
     # Authentication
     "MCP_API_KEY": "API key for HTTP authentication (optional)",
@@ -296,18 +287,12 @@ ENV_CATEGORIES = {
             ("MCP_HYBRID_SYNC_INTERVAL", "integer", None, False),
             ("MCP_HYBRID_BATCH_SIZE", "integer", None, False),
             ("MCP_HYBRID_QUEUE_SIZE", "integer", None, False),
-            ("MCP_HYBRID_MAX_RETRIES", "integer", None, False),
             ("MCP_HYBRID_SYNC_OWNER", "choice", ["http", "mcp", "both"], False),
-            ("MCP_HYBRID_ENABLE_HEALTH_CHECKS", "boolean", None, False),
-            ("MCP_HYBRID_HEALTH_CHECK_INTERVAL", "integer", None, False),
             ("MCP_HYBRID_SYNC_ON_STARTUP", "boolean", None, False),
             ("MCP_HYBRID_SYNC_UPDATES", "boolean", None, False),
             ("MCP_HYBRID_DRIFT_CHECK_INTERVAL", "integer", None, False),
             ("MCP_HYBRID_DRIFT_BATCH_SIZE", "integer", None, False),
             ("MCP_HYBRID_MAX_EMPTY_BATCHES", "integer", None, False),
-            ("MCP_HYBRID_MIN_CHECK_COUNT", "integer", None, False),
-            ("MCP_HYBRID_FALLBACK_TO_PRIMARY", "boolean", None, False),
-            ("MCP_HYBRID_WARN_ON_SECONDARY_FAILURE", "boolean", None, False),
         ]
     },
     "delta_sync": {
@@ -439,10 +424,8 @@ ENV_CATEGORIES = {
             ("MCP_CLUSTERING_ALGORITHM", "choice", ["auto", "dbscan", "hierarchical", "simple"], False),
             ("MCP_COMPRESSION_ENABLED", "boolean", None, False),
             ("MCP_COMPRESSION_MAX_LENGTH", "integer", None, False),
-            ("MCP_COMPRESSION_PRESERVE_ORIGINALS", "boolean", None, False),
             ("MCP_FORGETTING_ENABLED", "boolean", None, False),
             ("MCP_FORGETTING_RELEVANCE_THRESHOLD", "float", None, False),
-            ("MCP_FORGETTING_ACCESS_THRESHOLD", "integer", None, False),
             ("MCP_CONSOLIDATION_BATCH_SIZE", "integer", None, False),
             ("MCP_CONSOLIDATION_INCREMENTAL", "boolean", None, False),
             ("MCP_SCHEDULE_DAILY", "string", None, False),
@@ -451,7 +434,6 @@ ENV_CATEGORIES = {
             ("MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED", "boolean", None, False),
             ("MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST", "integer", None, False),
             ("MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR", "float", None, False),
-            ("MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY", "float", None, False),
         ]
     },
     "auth": {

@@ -1,6 +1,6 @@
 """
 AI-powered quality evaluator with multi-tier fallback.
-Coordinates between local SLM, Groq, Gemini, and implicit signals.
+Coordinates between local SLM, Groq, and implicit signals.
 """
 
 import asyncio
@@ -109,7 +109,7 @@ def _ranker_lacks_its_query(ranker: "ONNXRankerModel", query: str) -> bool:
 class QualityEvaluator:
     """
     Multi-tier AI quality evaluator with fallback chain.
-    Tries: Local ONNX → OpenAI-compatible → Groq → Gemini → Implicit Signals
+    Tries: Local ONNX → OpenAI-compatible → Groq → Implicit Signals
     """
 
     def __init__(self, config: Optional[QualityConfig] = None):
@@ -336,17 +336,7 @@ class QualityEvaluator:
                 logger.warning("Groq scoring failed: %s", _sanitize_log_value(str(e)))
                 score = None
 
-        # Tier 4: Gemini API (if available and previous tiers failed)
-        if score is None and self.config.can_use_gemini:
-            try:
-                score = await self._score_with_gemini(query, memory)
-                provider_used = 'gemini'
-                logger.debug("Gemini score: %.3f", score)
-            except Exception as e:
-                logger.warning("Gemini scoring failed: %s", _sanitize_log_value(str(e)))
-                score = None
-
-        # Tier 5: Implicit signals (always available as fallback)
+        # Tier 4: Implicit signals (always available as fallback)
         if score is None:
             score = self._implicit_evaluator.evaluate_quality(memory, query)
             provider_used = 'implicit_signals'
@@ -362,7 +352,7 @@ class QualityEvaluator:
         Evaluate quality for multiple memories in a single batch.
 
         Uses batched ONNX inference for local tiers. Non-ONNX tiers
-        (Groq/Gemini/implicit) fall back to sequential evaluation.
+        (Groq/implicit) fall back to sequential evaluation.
 
         Args:
             query: Search query for context
@@ -605,23 +595,6 @@ class QualityEvaluator:
                 continue
 
         raise RuntimeError(f"All Groq models rate-limited: {last_error}")
-
-    async def _score_with_gemini(self, query: str, memory: Memory) -> float:
-        """
-        Score quality using Gemini API.
-
-        Args:
-            query: Search query
-            memory: Memory to score
-
-        Returns:
-            Quality score between 0.0 and 1.0
-        """
-        # Placeholder for Gemini integration
-        # This would use Gemini CLI or API similar to Groq
-        # TODO: use _create_scoring_prompt(query, memory.content) to handle empty queries
-        logger.warning("Gemini scoring not yet implemented")
-        raise NotImplementedError("Gemini scoring tier not yet implemented")
 
     def _score_with_fallback(
         self,

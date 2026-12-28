@@ -280,6 +280,16 @@ async def test_tag_counts_and_timestamps_are_confined(cloudflare_storage, two_st
 
 
 @pytest.mark.asyncio
+async def test_tag_counts_leave_out_deleted_memories(cloudflare_storage, two_stores):
+    ok, msg = await cloudflare_storage.delete(two_stores["b"])
+    assert ok, msg
+
+    counts = {row["tag"]: row["count"] for row in
+              await cloudflare_storage.get_all_tags_with_counts()}
+    assert counts == {"shared": 1, "only-a": 1, "only-b": 0}
+
+
+@pytest.mark.asyncio
 async def test_delete_by_tags_leaves_other_stores_alone(cloudflare_storage, d1, two_stores):
     a, b = two_stores["a"], two_stores["b"]
 
