@@ -28,6 +28,13 @@ or `GET /api/memories` on the HTTP server. `scripts/utils/query_memories.py`
 ignores its arguments and reads a hardcoded database path, so it is not a
 supported command-line interface.
 
+### Tag Maintenance
+
+- `scripts/maintenance/auto_retag_memory.py <hash>` or `--search "query"`: generates tags for one memory and replaces the existing ones
+- `scripts/maintenance/auto_retag_memory_merge.py <hash>` or `--search "query"`: the same, but keeps the existing tags
+- `scripts/maintenance/retag_valuable_memories.py`: tags memories that have none; it writes without asking first
+- `scripts/maintenance/delete_test_memories.py`: deletes test memories after asking for confirmation
+
 ## Migration Scripts
 Active migration scripts live in `scripts/migration/`; see the
 [`scripts/README.md`](../../scripts/README.md) migration section for the current

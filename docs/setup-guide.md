@@ -44,6 +44,10 @@ pip install "mcp-memory-service[sqlite]"
 The `[sqlite]` extra installs the dependencies for local ONNX embeddings.
 Without it, a fresh install falls back to hash embeddings.
 
+To run from a source checkout instead, clone the repository, then run
+`uv sync --extra sqlite` and prefix the commands below with `uv run`, for example
+`uv run memory status`. [CONTRIBUTING.md](../CONTRIBUTING.md) covers the development setup.
+
 ### 2. Configure your AI client
 
 **Claude Desktop** — edit the config file:
@@ -331,7 +335,7 @@ MCP_DCR_REGISTRATION_KEY=your-secret-registration-key
 
 ### 3. (Optional) Docker deployment
 
-See [docs/docker-optimized-build.md](docker-optimized-build.md) for a production Docker Compose setup.
+See the [Docker deployment guide](deployment/docker.md) for Docker Compose configurations.
 
 ### 4. Verify
 
