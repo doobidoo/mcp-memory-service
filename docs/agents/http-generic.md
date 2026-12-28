@@ -261,6 +261,7 @@ Save as `.git/hooks/post-commit` and make it executable. It needs `jq`, and `MCP
 
 ```bash
 #!/bin/bash
+set -o pipefail
 URL="${MEMORY_URL:-http://127.0.0.1:8000}"
 jq -n --arg content "$(git log -1 --pretty=format:'%h %s%n%n%b')" \
       --arg repo "$(basename "$(git rev-parse --show-toplevel)")" \
