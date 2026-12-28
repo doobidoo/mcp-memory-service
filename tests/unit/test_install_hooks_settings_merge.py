@@ -19,6 +19,9 @@ Covers two bugs in HookInstaller.configure_claude_settings():
 
 import importlib.util
 import json
+import re
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,6 +33,7 @@ def _load_install_hooks_module():
     spec = importlib.util.spec_from_file_location("install_hooks", install_hooks_py)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -143,3 +147,95 @@ def test_opt_out_preserves_own_hook_sharing_a_group(installer):
     commands = [h["command"] for g in groups for h in g["hooks"]]
     assert "some-users-own-hook" in commands
     assert not any("permission-request.js" in c for c in commands)
+
+
+def _commands(settings_path):
+    hooks = json.loads(settings_path.read_text()).get("hooks", {})
+    groups = [group for event in hooks.values() for group in event]
+    return [hook["command"] for group in groups for hook in group["hooks"]]
+
+
+def _run(installer, monkeypatch, *options):
+    """Run the installer's main() without the claude CLI and the self-tests."""
+    cls = type(installer)
+    module = sys.modules[cls.__module__]
+    monkeypatch.setattr(module, "HookInstaller", lambda: installer)
+    monkeypatch.setattr(cls, "check_prerequisites", lambda self: True)
+    monkeypatch.setattr(cls, "detect_claude_mcp_configuration", lambda self: None)
+    monkeypatch.setattr(cls, "run_tests", lambda self, **_: True)
+    argv = ["install_hooks.py", "--no-permission-hook", *options]
+    monkeypatch.setattr(sys, "argv", argv)
+    module.main()
+
+
+@pytest.fixture
+def clean_installer(installer, tmp_path):
+    """An installer whose target directory is empty."""
+    shutil.rmtree(installer.claude_hooks_dir)
+    installer.settings = tmp_path / ".claude" / "settings.json"
+    installer.settings.parent.mkdir(exist_ok=True)
+    return installer
+
+
+@pytest.mark.parametrize(
+    "options", [["--basic"], ["--natural-triggers"], ["--auto-capture"], []]
+)
+def test_every_registered_hook_can_load(clean_installer, monkeypatch, options):
+    """No entry points to a missing file or a file with a missing import."""
+    _run(clean_installer, monkeypatch, *options)
+
+    commands = [c for c in _commands(clean_installer.settings) if c.startswith("node")]
+    assert commands
+    for command in commands:
+        script = Path(command.split('"')[1])
+        assert script.is_file(), command
+        for module in re.findall(r"require\('(\.\.?/[^']+)'\)", script.read_text()):
+            target = script.parent / module
+            assert target.is_file() or target.with_suffix(".js").is_file(), module
+
+
+def test_uninstall_removes_own_files_and_entries_only(clean_installer, monkeypatch):
+    own_hook = {"type": "command", "command": "some-users-own-hook"}
+    before = {
+        "model": "opus",
+        "hooks": {
+            "Stop": [{"hooks": [own_hook]}],
+            "PreCompact": [{"hooks": [own_hook]}],
+        },
+    }
+    clean_installer.settings.write_text(json.dumps(before))
+    _run(clean_installer, monkeypatch)
+    config = clean_installer.claude_hooks_dir / "config.json"
+    users_file = clean_installer.claude_hooks_dir / "core" / "my-hook.js"
+    users_file.write_text("// mine\n")
+    assert len(_commands(clean_installer.settings)) > 2
+
+    _run(clean_installer, monkeypatch, "--uninstall")
+
+    assert json.loads(clean_installer.settings.read_text()) == before
+    left = [p for p in clean_installer.claude_hooks_dir.rglob("*") if p.is_file()]
+    assert sorted(left) == sorted([config, users_file])
+
+
+def test_uninstall_cleans_settings_without_files(clean_installer, monkeypatch):
+    _run(clean_installer, monkeypatch, "--basic")
+    shutil.rmtree(clean_installer.claude_hooks_dir)
+
+    _run(clean_installer, monkeypatch, "--uninstall")
+
+    assert _commands(clean_installer.settings) == []
+
+
+def test_windows_entries_go_where_claude_code_reads_them(clean_installer, monkeypatch):
+    clean_installer.platform_name = "windows"
+    _run(clean_installer, monkeypatch, "--basic", "--auto-capture")
+
+    commands = _commands(clean_installer.settings)
+    assert any("session-end.js" in c for c in commands)
+    assert any("auto-capture-hook.ps1" in c for c in commands)
+    assert not any("session-start.js" in c for c in commands)
+
+
+def test_fallback_config_uses_the_default_address(installer):
+    http = installer.generate_basic_config()["memoryService"]["http"]
+    assert http["endpoint"] == "http://127.0.0.1:8000"
