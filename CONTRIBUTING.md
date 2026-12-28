@@ -613,8 +613,8 @@ the advisory. See [SECURITY.md](SECURITY.md) for what to include.
 
 We welcome contributions from AI coding assistants and autonomous agents. However, transparency is required.
 
-For the project's own position — authorship, copyright, and the safeguards every
-change passes before it reaches `main` — see [AUTHORSHIP.md](AUTHORSHIP.md).
+For the project's own position — authorship, copyright, and how changes are reviewed
+and checked — see [AUTHORSHIP.md](AUTHORSHIP.md).
 
 ### Disclosure requirement
 
