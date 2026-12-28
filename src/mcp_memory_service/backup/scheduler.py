@@ -76,10 +76,11 @@ def _copy_database(source_path: Path, dest_path: Path) -> None:
     and overwriting it leaves the old ``-wal`` in place to be replayed on top.
 
     Args:
-        source_path: Database to read
+        source_path: Database to read, which must exist
         dest_path: Database to create or overwrite
     """
-    source = sqlite3.connect(str(source_path))
+    # A plain connect creates a missing source, and copying that empties dest
+    source = sqlite3.connect(f"{source_path.absolute().as_uri()}?mode=rw", uri=True)
     try:
         dest = sqlite3.connect(str(dest_path))
         try:

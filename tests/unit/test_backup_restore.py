@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import mcp_memory_service.backup.scheduler as scheduler_module
 from mcp_memory_service.backup.scheduler import BackupService
 
 
@@ -72,3 +73,22 @@ async def test_unreadable_backup_leaves_the_database_alone(service, db_path, liv
 
     assert not result["success"]
     assert _values(db_path) == ["in backup"]
+
+
+@pytest.mark.asyncio
+async def test_backup_removed_during_the_restore_leaves_the_database_alone(
+    service, db_path, live, monkeypatch
+):
+    backup_path = Path((await service.create_backup())["path"])
+    save = scheduler_module._save_before_restore
+
+    def save_then_lose_backup(*args: Path) -> None:
+        save(*args)
+        backup_path.unlink()
+
+    monkeypatch.setattr(scheduler_module, "_save_before_restore", save_then_lose_backup)
+    result = await service.restore_backup(backup_path.name)
+
+    assert not result["success"]
+    assert _values(db_path) == ["in backup"]
+    assert not backup_path.exists()
