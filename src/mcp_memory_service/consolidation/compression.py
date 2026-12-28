@@ -67,7 +67,6 @@ class SemanticCompressionEngine(ConsolidationBase):
     def __init__(self, config: ConsolidationConfig):
         super().__init__(config)
         self.max_summary_length = config.max_summary_length
-        self.preserve_originals = config.preserve_originals
         
         # Word importance patterns
         self._important_patterns = {

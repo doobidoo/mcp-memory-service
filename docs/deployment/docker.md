@@ -155,13 +155,6 @@ docker build -f tools/docker/Dockerfile -t mcp-memory-service \
 ### Using Specific Docker Images
 
 ```bash
-# Use pre-built Glama deployment image
-docker run -d -p 8000:8000 \
-  -v $(pwd)/data:/app/data \
-  -e MCP_API_KEY=your-api-key \
-  --name memory-service \
-  mcp-memory-service:glama
-
 # Use SQLite-vec optimized image
 docker run -d -p 8000:8000 \
   -v $(pwd)/data:/app/sqlite_db \
@@ -179,7 +172,7 @@ docker run -d -p 8000:8000 \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | Storage backend (`sqlite_vec`, `cloudflare`, `hybrid`) |
-| `MCP_HTTP_HOST` | not used | In `http` mode the image always binds `0.0.0.0`. The setting applies to `memory launch` and defaults to `127.0.0.1` there |
+| `MCP_HTTP_HOST` | unset | Bind address in `http` mode; unset means all interfaces. With `127.0.0.1` a published port does not reach the server; use it only with host networking |
 | `MCP_HTTP_PORT` | `8000` | HTTP server port |
 | `MCP_HTTP_ROOT_PATH` | empty | External path prefix removed by a reverse proxy, such as `/memory` |
 | `MCP_MODE` | `mcp` | `mcp`, `http` or `streamable-http` |

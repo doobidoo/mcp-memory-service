@@ -69,12 +69,10 @@ CONSOLIDATION_CONFIG = {
     # Compression settings
     'compression_enabled': env_is_true(os.getenv('MCP_COMPRESSION_ENABLED', 'true')),
     'max_summary_length': safe_get_int_env('MCP_COMPRESSION_MAX_LENGTH', 500),
-    'preserve_originals': os.getenv('MCP_COMPRESSION_PRESERVE_ORIGINALS', 'true').lower() == 'true',
     
     # Forgetting settings
     'forgetting_enabled': env_is_true(os.getenv('MCP_FORGETTING_ENABLED', 'true')),
     'relevance_threshold': safe_get_float_env('MCP_FORGETTING_RELEVANCE_THRESHOLD', 0.1),
-    'access_threshold_days': safe_get_int_env('MCP_FORGETTING_ACCESS_THRESHOLD', 90),
     'forgetting_min_age_days': safe_get_int_env('MCP_FORGETTING_MIN_AGE_DAYS', 365),
     'archive_location': CONSOLIDATION_ARCHIVE_PATH,
 
@@ -120,19 +118,12 @@ MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR = safe_get_float_env(
     'MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR', 1.2, min_value=1.0, max_value=2.0
 )
 
-# Minimum average quality of connected memories to trigger boost;
-# malformed, non-finite or out-of-range (0.0-1.0) values fall back.
-MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY = safe_get_float_env(
-    'MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY', 0.7, min_value=0.0, max_value=1.0
-)
-
 # Log association-based quality boost configuration
 if MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED:
     logger.info(
-        "Association Quality Boost: enabled, min_connections=%s, boost_factor=%s, min_connected_quality=%s",
+        "Association Quality Boost: enabled, min_connections=%s, boost_factor=%s",
         _sanitize_log_value(MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST),
         _sanitize_log_value(MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR),
-        _sanitize_log_value(MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY),
     )
 
 # =============================================================================
