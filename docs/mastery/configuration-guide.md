@@ -1,6 +1,6 @@
 # MCP Memory Service — Configuration Guide
 
-All configuration is driven via environment variables and sensible defaults resolved in `src/mcp_memory_service/config.py`.
+All configuration is driven via environment variables and sensible defaults resolved in `src/mcp_memory_service/config/`.
 
 ## MCP tool profiles
 
@@ -106,7 +106,7 @@ Overrides:
 
 ## Storage Backend Selection
 
-- `MCP_MEMORY_STORAGE_BACKEND`: `sqlite_vec` (default), `cloudflare`, or `hybrid`.
+- `MCP_MEMORY_STORAGE_BACKEND`: `sqlite_vec` (default), `cloudflare`, `hybrid`, or `milvus`.
   - `sqlite-vec` aliases to `sqlite_vec`.
   - Unknown values default to `sqlite_vec` with a warning.
 
@@ -176,7 +176,7 @@ degrading into a silent fallback.
 - `MCP_HTTP_PORT`: Port (default `8000`).
 - `MCP_HTTP_ROOT_PATH`: External path prefix when a reverse proxy strips the
   prefix before forwarding (for example, `/memory`). Defaults to empty.
-- `MCP_CORS_ORIGINS`: Comma-separated origins (default `*`).
+- `MCP_CORS_ORIGINS`: Comma-separated origins (default `http://localhost:8000,http://127.0.0.1:8000`).
 - `MCP_SSE_HEARTBEAT`: SSE heartbeat interval seconds (default 30).
 - `MCP_API_KEY`: Optional API key for HTTP.
 
@@ -279,7 +279,7 @@ repeats the comparison and refuses to score a stage that degraded to fail-open.
   - Compression: `MCP_COMPRESSION_ENABLED`, `MCP_COMPRESSION_MAX_LENGTH`, `MCP_COMPRESSION_PRESERVE_ORIGINALS`.
   - Forgetting: `MCP_FORGETTING_ENABLED`, `MCP_FORGETTING_RELEVANCE_THRESHOLD`, `MCP_FORGETTING_ACCESS_THRESHOLD`.
 - Scheduling (APScheduler-ready):
-  - `MCP_SCHEDULE_DAILY` (default `02:00`), `MCP_SCHEDULE_WEEKLY` (default `SUN 03:00`), `MCP_SCHEDULE_MONTHLY` (default `01 04:00`), `MCP_SCHEDULE_QUARTERLY` (default `disabled`), `MCP_SCHEDULE_YEARLY` (default `disabled`).
+  - `MCP_SCHEDULE_DAILY`, `MCP_SCHEDULE_WEEKLY`, `MCP_SCHEDULE_MONTHLY`, `MCP_SCHEDULE_QUARTERLY`, `MCP_SCHEDULE_YEARLY` (all default `disabled`; set a time to enable).
 
 ## Scheduled Session Harvest (Optional)
 
@@ -337,7 +337,7 @@ Rate-limit handling for the harvest classifier (validates candidate memories via
 
 - SQLite-vec:
   - Defaults enable WAL, busy timeout, optimized cache; customize with `MCP_MEMORY_SQLITE_PRAGMAS`.
-  - For multi-client setups, the service auto-detects and may start/use an HTTP coordinator.
+  - For multi-client setups, run one HTTP server (`memory launch`) and point clients at it.
 - Cloudflare:
   - Ensure required variables are set or the process exits with a clear error and checklist.
 - Hybrid (recommended for production):

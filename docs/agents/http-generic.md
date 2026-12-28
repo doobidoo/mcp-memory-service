@@ -158,7 +158,7 @@ async def search_memory(query: str, n_results: int = 5) -> list[dict]:
 
 
 async def search_by_tag(tags: list[str], match_all: bool = True, limit: int = 50) -> list[dict]:
-    """Every memory carrying the tags. The endpoint has no limit of its own, so cap here.
+    """Every memory carrying the tags. Without "limit" (1-100) the endpoint returns all of them; this caps client-side.
 
     match_all=True means a memory must carry ALL the tags; the endpoint's own default
     is ANY, which quietly widens a two-tag scope into a union.
@@ -221,22 +221,10 @@ async def list_by_tag(tag: str, page: int = 1) -> list[dict]:
     async with httpx.AsyncClient() as client:
         response = await client.get(
             f"{BASE_URL}/api/memories",
-            params={"tags": tag, "page": page, "page_size": 20},
+            params={"tag": tag, "page": page, "page_size": 20},
         )
         response.raise_for_status()
         return response.json()["memories"]
-```
-
-### Query knowledge graph
-
-```python
-async def get_associations(content_hash: str) -> list[dict]:
-    async with httpx.AsyncClient() as client:
-        response = await client.get(
-            f"{BASE_URL}/api/graph/associations/{content_hash}",
-        )
-        response.raise_for_status()
-        return response.json()["associations"]
 ```
 
 ## cURL Examples
@@ -269,14 +257,20 @@ Subscribe to memory events for reactive agent coordination:
 ```python
 import httpx
 
+# Not needed when the server allows anonymous access
+HEADERS = {"Authorization": "Bearer your-secret-key"}
+
 async def subscribe_to_memory_events():
-    async with httpx.AsyncClient() as client:
-        async with client.stream("GET", f"{BASE_URL}/sse/events") as response:
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream("GET", f"{BASE_URL}/api/events", headers=HEADERS) as response:
+            response.raise_for_status()
             async for line in response.aiter_lines():
-                if line.startswith("data:"):
+                if line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
                     import json
                     event_data = json.loads(line[5:].strip())
-                    event_type = event_data.get("event_type")
+                    event_type = event_name
 
                     if event_type == "memory_stored":
                         print(f"New memory: {event_data['content_hash']}")

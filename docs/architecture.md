@@ -33,7 +33,6 @@ graph TB
         HYBRID[Hybrid Backend ⭐]
         CLOUDFLARE[Cloudflare Backend]
         SQLITE[SQLite-vec Backend]
-        REMOTE[HTTP Client Backend]
     end
 
     subgraph "Infrastructure"
@@ -59,15 +58,11 @@ graph TB
     ABS --> HYBRID
     ABS --> CLOUDFLARE
     ABS --> SQLITE
-    ABS --> REMOTE
-    ABS --> CHROMA
 
     HYBRID --> SQLITE
     HYBRID --> CLOUDFLARE
     CLOUDFLARE --> DB
     SQLITE --> DB
-    REMOTE --> HTTP
-    CHROMA --> DB
     
     DB --> FS
     SRV --> MDNS
@@ -75,7 +70,7 @@ graph TB
 
 ## Core Components
 
-### 1. Server Layer (`src/mcp_memory_service/server.py`)
+### 1. Server Layer (`src/mcp_memory_service/server_impl.py`)
 
 The main server implementation that handles MCP protocol communication:
 
@@ -124,7 +119,7 @@ class MemoryStorage(ABC):
 ```
 
 #### Hybrid Backend (`storage/hybrid.py`) ⭐ **RECOMMENDED**
-- **Production default** - Best performance with cloud synchronization
+- **Recommended for production** - Best performance with cloud synchronization (the default backend is sqlite_vec)
 - **Primary storage**: SQLite-vec for ultra-fast local reads (~5ms)
 - **Secondary storage**: Cloudflare for multi-device persistence and cloud backup
 - **Background sync**: Zero user-facing latency with async operation queue
@@ -165,35 +160,26 @@ Data structures and validation:
 ```python
 @dataclass
 class Memory:
-    id: str
     content: str
     content_hash: str
-    memory_type: str
+    memory_type: Optional[str]
     tags: List[str]
-    metadata: MemoryMetadata
-    created_at: datetime
-    updated_at: datetime
-
-@dataclass
-class MemoryMetadata:
-    source: Optional[str]
-    client_id: Optional[str]
-    session_id: Optional[str]
-    parent_memory_id: Optional[str]
-    child_memory_ids: List[str]
+    metadata: Dict[str, Any]
+    created_at: Optional[float]
+    updated_at: Optional[float]
 ```
 
 ### 4. Web Interface (`src/mcp_memory_service/web/`)
 
 Modern web dashboard for memory management:
 
-- **Frontend**: Responsive React-based UI
+- **Frontend**: Static HTML/JavaScript dashboard (web/static/)
 - **API Routes**: RESTful endpoints for memory operations
-- **WebSocket Support**: Real-time updates
+- **Server-Sent Events**: Real-time updates
 - **Authentication**: API key-based authentication
 - **Health Monitoring**: System status and metrics
 
-### 5. Configuration Management (`src/mcp_memory_service/config.py`)
+### 5. Configuration Management (`src/mcp_memory_service/config/`)
 
 Environment-based configuration with sensible defaults:
 
@@ -244,7 +230,7 @@ Automatic detection and optimization for different platforms:
 | Operation | Description | Parameters |
 |-----------|-------------|------------|
 | `memory_store` | Store new memory with tags | content, tags, metadata |
-| `memory_search` | Semantic, tag, and time-based search | query, tags, time_expression, n_results |
+| `memory_search` | Semantic, tag, and time-based search | query, tags, time_expr, limit |
 | `memory_delete` | Delete by hash or by tags | content_hash, tags[] |
 
 ### Utility Operations
@@ -252,17 +238,7 @@ Automatic detection and optimization for different platforms:
 | Operation | Description | Parameters |
 |-----------|-------------|------------|
 | `check_database_health` | Health status | - |
-| `optimize_db` | Database optimization | - |
-| `export_memories` | Export to JSON | output_path |
-| `import_memories` | Import from JSON | input_path |
-| `get_memory_stats` | Usage statistics | - |
-
-### Debug Operations
-
-| Operation | Description | Parameters |
-|-----------|-------------|------------|
-| `debug_retrieve` | Detailed similarity scores | query, n_results |
-| `exact_match_retrieve` | Exact content matching | query |
+| `memory_stats` | Cache statistics | - |
 
 ## Data Flow
 
@@ -330,7 +306,6 @@ as UTC epochs; only the calendar boundary is local. An explicit ISO datetime pas
 
 ### Data Privacy
 - Content hashing for deduplication
-- Optional encryption at rest
 - Client isolation in shared deployments
 
 ### Network Security
@@ -369,7 +344,7 @@ as UTC epochs; only the calendar boundary is local. An explicit ISO datetime pas
 - **Multiple clients** connect via API (Claude Desktop, VS Code, custom apps)
 - **Authentication**: API key-based access control
 - **Use cases**: Team collaboration, shared organizational memory
-- **Setup**: Enable HTTP server with `MCP_HTTP_ENABLED=true`, clients use HTTP Client backend
+- **Setup**: Enable HTTP server with `MCP_HTTP_ENABLED=true`, clients use the REST API or MCP-over-HTTP
 
 ## Extension Points
 
@@ -383,8 +358,8 @@ class CustomStorage(MemoryStorage):
 
 ### Custom Embedding Models
 Replace the default sentence transformer:
-```python
-EMBEDDING_MODEL = "your-model/name"
+```bash
+export MCP_EMBEDDING_MODEL="your-model/name"
 ```
 
 ### Protocol Extensions

@@ -212,7 +212,7 @@ The first memory operation (e.g. `memory_store`, `memory_search`) will take ~30s
 1. **Update to Latest Version (Recommended)**
    ```bash
    cd path/to/mcp-memory-service
-   git pull origin master
+   git pull origin main
    pip install -e .
    ```
 

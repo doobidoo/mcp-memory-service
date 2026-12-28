@@ -61,7 +61,7 @@ For local networks with shared storage, multiple clients can access the same SQL
 
 1. **Run the setup script:**
    ```bash
-   python setup_multi_client_complete.py
+   python examples/setup/setup_multi_client_complete.py
    ```
 
 2. **Configure shared database location:**
@@ -91,7 +91,7 @@ For Claude Desktop on each client machine:
   "mcpServers": {
     "memory": {
       "command": "python",
-      "args": ["/path/to/mcp-memory-service/src/mcp_memory_service/server.py"],
+      "args": ["-m", "mcp_memory_service.server"],
       "env": {
         "MCP_MEMORY_SQLITE_PATH": "/shared/network/mcp_memory/memory.db",
         "MCP_MEMORY_STORAGE_BACKEND": "sqlite_vec"
@@ -237,7 +237,7 @@ For containerized deployment:
 version: '3.8'
 services:
   mcp-memory-service:
-    build: .
+    image: doobidoo/mcp-memory-service:latest
     ports:
       - "8000:8000"
     environment:
@@ -245,8 +245,9 @@ services:
       - MCP_HTTP_PORT=8000
       - MCP_API_KEY=${MCP_API_KEY}
       - MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
+      - MCP_MODE=http
     volumes:
-      - ./data:/app/data
+      - ./data:/app/sqlite_db
     restart: unless-stopped
 ```
 
@@ -262,7 +263,7 @@ Note: For the HTTP server interface, use `MCP_HTTP_HOST`, `MCP_HTTP_PORT`, and `
 ### Client Environment Variables
 
 - mcp-proxy: set `API_ACCESS_TOKEN` to pass the bearer token automatically.
-- Memory MCP Bridge (`docker-compose/mcp-gateway/scripts/memory-mcp-bridge.js`): set `MCP_MEMORY_API_KEY` and optionally `MCP_MEMORY_HTTP_ENDPOINT`, `MCP_MEMORY_AUTO_DISCOVER`, `MCP_MEMORY_PREFER_HTTPS`.
+- Memory MCP Bridge (`examples/http-mcp-bridge.js`): set `MCP_MEMORY_API_KEY` and optionally `MCP_MEMORY_HTTP_ENDPOINT`, `MCP_MEMORY_AUTO_DISCOVER`, `MCP_MEMORY_PREFER_HTTPS`.
 - Direct Streamable HTTP clients: provide `Authorization: Bearer <MCP_API_KEY>` via headers (no special env var required).
 
 ### Environment Variables
@@ -270,15 +271,15 @@ Note: For the HTTP server interface, use `MCP_HTTP_HOST`, `MCP_HTTP_PORT`, and `
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_HTTP_ENABLED` | `false` | Enable HTTP mode (FastAPI + Streamable HTTP) |
-| `MCP_HTTP_HOST` | `0.0.0.0` | HTTP server bind address |
+| `MCP_HTTP_HOST` | `127.0.0.1` | HTTP server bind address |
 | `MCP_HTTP_PORT` | `8000` | HTTP server port |
 | `MCP_API_KEY` | `none` | API key for auth (sent as `Authorization: Bearer ...`) |
 | `MCP_HTTPS_ENABLED` | `false` | Enable HTTPS termination |
 | `MCP_SSL_CERT_FILE` | `none` | Path to TLS certificate |
 | `MCP_SSL_KEY_FILE` | `none` | Path to TLS private key |
-| `MCP_CORS_ORIGINS` | `*` | CSV list of allowed origins |
+| `MCP_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | CSV list of allowed origins |
 | `MCP_SSE_HEARTBEAT` | `30` | SSE heartbeat interval (seconds) |
-| `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | `sqlite_vec`, `chroma`, or `cloudflare` |
+| `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | `sqlite_vec`, `cloudflare`, `hybrid`, or `milvus` |
 | `MCP_MEMORY_SQLITE_PATH` | `<base>/sqlite_vec.db` | SQLite-vec database file path |
 | `MCP_MEMORY_SQLITEVEC_PATH` | `none` | Alternate var for SQLite path (if set, used) |
 | `MCP_MEMORY_SQLITE_PRAGMAS` | `none` | Override SQLite pragmas (e.g. `busy_timeout=15000,cache_size=20000`) |
@@ -308,15 +309,6 @@ export MCP_MEMORY_SQLITE_PRAGMAS="busy_timeout=15000,cache_size=20000"
 # These values are automatically configured by the installer for hybrid/sqlite_vec backends
 ```
 
-#### HTTP Server Tuning
-
-```bash
-# Adjust for high concurrency
-export MCP_HTTP_WORKERS=4
-export MCP_HTTP_TIMEOUT=30
-export MCP_HTTP_KEEPALIVE=true
-```
-
 ## Troubleshooting
 
 ### Common Issues
@@ -344,9 +336,9 @@ sqlite3 /path/to/memory.db "PRAGMA journal_mode;"
 # Should show: wal
 
 # Check file permissions
-chmod 666 /path/to/memory.db
-chmod 666 /path/to/memory.db-wal 2>/dev/null || true
-chmod 666 /path/to/memory.db-shm 2>/dev/null || true
+chmod 660 /path/to/memory.db
+chmod 660 /path/to/memory.db-wal 2>/dev/null || true
+chmod 660 /path/to/memory.db-shm 2>/dev/null || true
 ```
 
 #### 2. Network Access Issues
@@ -356,7 +348,7 @@ chmod 666 /path/to/memory.db-shm 2>/dev/null || true
 
 ```bash
 # Test server connectivity
-curl http://your-server:8000/health
+curl http://your-server:8000/api/health
 
 # Check firewall rules
 sudo ufw status
@@ -380,9 +372,6 @@ ls -la "$MCP_MEMORY_SQLITE_PATH"
 #### Check Multi-Client Status
 
 ```bash
-# Test multi-client setup
-python scripts/test_multi_client.py
-
 # Verify database access
 python -c "
 import os, sqlite3
@@ -397,7 +386,7 @@ conn and conn.close()
 
 ```bash
 # For HTTP server deployment
-curl http://your-server:8000/stats
+curl -H "Authorization: Bearer $MCP_API_KEY" http://your-server:8000/api/health/detailed
 
 # Check active connections
 netstat -an | grep :8000
@@ -421,17 +410,6 @@ netstat -an | grep :8000
    ```
 
 3. **Update client configurations** to point at `http://<host>:8000` as needed.
-
-### Data Migration
-
-The installer automatically handles data migration, but you can also run it manually:
-
-```bash
-# Migrate to shared database location
-python scripts/migrate_to_multi_client.py \
-  --source ~/.mcp_memory_chroma \
-  --target /shared/mcp_memory
-```
 
 ## Related Documentation
 
@@ -473,8 +451,6 @@ pipx install mcp-proxy  # or: uv tool install mcp-proxy
   }
 }
 ```
-
-Reference template: `examples/codex-mcp-config.json` in this repository.
 
 Notes:
 - Replace `your-server` and `your-secure-api-key` accordingly. For local testing use `http://127.0.0.1:8000/mcp`.

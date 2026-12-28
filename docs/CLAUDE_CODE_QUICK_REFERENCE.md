@@ -37,13 +37,13 @@
 ```bash
 # 1. Start with context
 @src/mcp_memory_service/storage/
-@tests/test_storage.py
+@tests/test_sqlite_vec_storage.py
 
 # 2. Make changes incrementally
 # Accept suggestions with Shift+Tab
 
 # 3. Test immediately
-pytest tests/test_storage.py -v
+pytest tests/test_sqlite_vec_storage.py -v
 
 # 4. Document decisions
 /memory-store "Changed X because Y"
@@ -84,9 +84,9 @@ python scripts/sync/sync_memory_backends.py --direction bidirectional
 | Purpose | Files to Include |
 |---------|-----------------|
 | **Storage backends** | `@src/mcp_memory_service/storage/` |
-| **MCP protocol** | `@src/mcp_memory_service/server.py` |
+| **MCP protocol** | `@src/mcp_memory_service/server_impl.py` |
 | **Web interface** | `@src/mcp_memory_service/web/` |
-| **Configuration** | `@.env.example`, `@src/mcp_memory_service/config.py` |
+| **Configuration** | `@.env.example`, `@src/mcp_memory_service/config/` |
 | **Tests** | `@tests/test_*.py` |
 | **Scripts** | `@scripts/server/`, `@scripts/sync/` |
 
@@ -127,7 +127,7 @@ python scripts/sync/sync_memory_backends.py --status
 ```
 mcp-memory-service/
 ├── src/mcp_memory_service/
-│   ├── server.py              # MCP protocol implementation
+│   ├── server_impl.py         # MCP protocol implementation
 │   ├── storage/
 │   │   ├── base.py            # Abstract storage interface
 │   │   ├── sqlite_vec.py      # SQLite-vec backend
@@ -136,7 +136,7 @@ mcp-memory-service/
 │   ├── web/
 │   │   ├── app.py             # FastAPI server
 │   │   └── static/            # Dashboard UI
-│   └── config.py              # Configuration management
+│   └── config/                # Configuration management
 ├── scripts/
 │   ├── server/                # HTTP server management
 │   ├── sync/                  # Backend synchronization
@@ -233,7 +233,7 @@ MCP_API_KEY=your-generated-key
 
 ```bash
 # Test incrementally
-pytest tests/test_storage.py::TestHybridBackend -v
+pytest tests/ -k hybrid -v
 
 # Run full suite before committing
 pytest tests/ -v

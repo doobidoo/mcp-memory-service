@@ -28,7 +28,8 @@ async def retrieve_context(query: str, tags: list[str] | None = None, limit: int
 
     The two search endpoints each do half the job: /api/search ranks by the query but
     cannot filter tags, /api/search/by-tag filters by tag but ignores the query and
-    caps nothing. When tags are given, scope wins: by-tag sees every matching memory,
+    takes only an optional newest-first limit (1-100). When tags are given, scope wins:
+    by-tag sees every matching memory,
     where ranking first and filtering afterwards would only ever see the top of the
     list and silently miss a match that ranks below it in a shared store. The cost is
     that a scoped result is not query-ranked — cap it and let the model read it.
@@ -132,7 +133,7 @@ async def search_memory(query: str, limit: int = 5, tags: list[str] | None = Non
         if tags:
             # Tag scope must be complete: by-tag sees every match, where ranking first
             # and filtering afterwards misses whatever falls outside the window.
-            # It ignores the query and caps nothing, so cap here.
+            # It ignores the query; without a limit it returns everything, so cap here.
             response = await client.post(
                 f"{MEMORY_URL}/api/search/by-tag",
                 json={"tags": tags, "match_all": True},  # default is ANY, not ALL
