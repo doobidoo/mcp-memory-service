@@ -386,14 +386,13 @@ curl -ks http://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
 
 ### 1. Basic Setup (Local SLM Only)
 
-**Zero configuration required** - The quality system works out of the box with local SLM:
+The quality system is on by default. Its local model needs the `[ml]` extra: on first use the model is downloaded from Hugging Face and exported to ONNX. Without that extra there is no local model.
 
 ```bash
 # Install MCP Memory Service (if not already installed)
-pip install "mcp-memory-service[sqlite]"
+pip install "mcp-memory-service[sqlite,ml]"
 
-# Quality system is enabled by default with local SLM
-# No API keys needed, no external calls
+# No API keys needed, scoring runs on this machine
 ```
 
 ### 2. Optional: Cloud APIs (Opt-In)
