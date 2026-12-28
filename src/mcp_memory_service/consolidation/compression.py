@@ -233,7 +233,7 @@ class SemanticCompressionEngine(ConsolidationBase):
         concepts.update(capitalized)
         
         # Extract frequent meaningful words
-        words = re.findall(r'\b[a-zA-Z]{4,}\b', all_text.lower())
+        words = re.findall(r'\b[^\W\d_]{4,}\b', all_text.lower())
         word_counts = Counter(words)
         
         # Filter out common words

@@ -53,9 +53,6 @@ The MCP Memory Service uses several memory-intensive components:
    ```bash
    # Disable quality system (saves 150MB+)
    export MCP_QUALITY_SYSTEM_ENABLED=false
-
-   # Use hash-based embeddings (minimal memory, lower quality)
-   export MCP_EMBEDDING_FALLBACK=hash
    ```
 
 ### High Memory Usage
@@ -140,7 +137,7 @@ export MCP_EMBEDDING_MODEL=all-MiniLM-L6-v2
 
 ```bash
 # Enable debug logging for memory operations
-export MCP_LOG_LEVEL=DEBUG
+export LOG_LEVEL=DEBUG
 ```
 
 ## Graceful Shutdown

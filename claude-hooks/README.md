@@ -52,7 +52,12 @@ The hooks are Node.js scripts, so `node` has to be on the PATH.
   Cloudflare instead. Either way it is not the database a remote endpoint
   would serve: if your memories live on another machine, set
   `codeExecution.enabled: false`, and every search goes to the configured
-  service.
+  service. `codeExecution.pythonPath` (default `python3`) and
+  `codeExecution.timeout` (15000 ms in the shipped config, 5000 ms when
+  unset) control the Python call. If it fails, the hook asks the configured
+  service instead, unless `codeExecution.fallbackToMCP` is `false`.
+  `codeExecution.enableMetrics` only affects the savings line in verbose
+  output.
 - **pypi.org and files.pythonhosted.org.** `uvx` downloads the pinned package
   on the first start, and the session-start hook asks pypi.org for the latest
   version number of `mcp-memory-service` (turn off with
@@ -293,14 +298,22 @@ node ~/.claude/hooks/core/session-start.js  # Test individual hooks
 - **Avoid Backslashes**: Windows backslashes in JSON need escaping: `"C:\\\\Users\\\\..."` (prefer forward slashes instead)
 
 #### Settings Configuration Example
+The installer writes this to `%USERPROFILE%\.claude\settings.json`. It leaves out `SessionStart` on Windows, because that hook can make Claude Code hang (#160).
 ```json
 {
-  "hooks": [
-    {
-      "pattern": "session-start",
-      "command": "node C:/Users/your-username/.claude/hooks/core/session-start.js"
-    }
-  ]
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"C:/Users/your-username/.claude/hooks/core/session-end.js\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
 }
 ```
 

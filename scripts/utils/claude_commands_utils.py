@@ -17,7 +17,10 @@
 Utilities for installing and managing Claude Code commands for MCP Memory Service.
 """
 
+import argparse
+import json
 import os
+import platform
 import sys
 import shutil
 import subprocess
@@ -143,9 +146,6 @@ def validate_claude_settings_paths() -> Tuple[bool, List[str]]:
     Returns:
         Tuple of (all_valid, list_of_issues_and_recommendations)
     """
-    import json
-    import platform
-    
     issues = []
     all_valid = True
     
@@ -228,8 +228,6 @@ def normalize_windows_path_for_json(path_str: str) -> str:
     Returns:
         Path string with forward slashes suitable for JSON
     """
-    import platform
-    
     if platform.system() == "Windows":
         # Convert backslashes to forward slashes
         normalized = path_str.replace('\\', '/')
@@ -276,11 +274,15 @@ def get_source_commands_directory() -> Path:
     Returns:
         Path to the claude_commands directory in the project
     """
-    # Get the directory containing this script
-    script_dir = Path(__file__).parent
-    # Go up one level to the project root and find claude_commands
-    project_root = script_dir.parent
+    # This script lives in scripts/utils/, two levels below the project root
+    project_root = Path(__file__).resolve().parents[2]
     return project_root / "claude_commands"
+
+
+def get_command_files() -> List[Path]:
+    """Command files to install. README.md documents the directory, it is no command."""
+    return [f for f in sorted(get_source_commands_directory().glob("*.md"))
+            if f.name != "README.md"]
 
 
 def list_available_commands() -> List[Dict[str, str]]:
@@ -296,7 +298,7 @@ def list_available_commands() -> List[Dict[str, str]]:
     if not source_dir.exists():
         return commands
     
-    for md_file in source_dir.glob("*.md"):
+    for md_file in get_command_files():
         # Extract command name from filename
         command_name = md_file.stem
         
@@ -373,8 +375,7 @@ def install_command_files() -> Tuple[bool, List[str]]:
         # Ensure destination directory exists
         commands_dir.mkdir(parents=True, exist_ok=True)
         
-        # Copy all .md files
-        for md_file in source_dir.glob("*.md"):
+        for md_file in get_command_files():
             dest_file = commands_dir / md_file.name
             shutil.copy2(md_file, dest_file)
             installed_files.append(md_file.name)
@@ -401,7 +402,7 @@ def verify_mcp_service_connectivity() -> Tuple[bool, str]:
     """
     try:
         # Try to import the MCP service modules
-        sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
         
         # Test basic connectivity
         from mcp_memory_service import config
@@ -593,8 +594,6 @@ def install_claude_commands(verbose: bool = True) -> bool:
 
 if __name__ == "__main__":
     # Allow running this script directly for testing
-    import argparse
-    
     parser = argparse.ArgumentParser(description="Install Claude Code commands for MCP Memory Service")
     parser.add_argument('--test', action='store_true', help='Test installation without installing')
     parser.add_argument('--uninstall', action='store_true', help='Uninstall commands')

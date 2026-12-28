@@ -19,12 +19,12 @@
 |---------|-----------|----------|
 | No memory after Ctrl+C | Ctrl+C suspends, doesn't end session | Use `/exit` to properly terminate |
 | Connection failures during store | HTTP/HTTPS protocol mismatch | Match endpoint in config.json to server protocol (see SessionStart section) |
-| No memory created despite /exit | Insufficient session content | Ensure 100+ characters and confidence > 0.1 |
+| No memory created despite /exit | Insufficient session content | Ensure 100+ characters and at least one decision, insight or code change |
 
 ### Memory Creation Requirements
 
 1. **Minimum session length**: 100+ characters
-2. **Minimum confidence**: > 0.1 from conversation analysis
+2. **Substantive content**: at least one decision, insight or code change
 3. **Session consolidation enabled**: `enableSessionConsolidation: true` in config
 
 ### Quick Verification
@@ -138,7 +138,7 @@ curl -sk "https://localhost:8000/api/search" \
 
 ## Windows SessionStart Hook Issue
 
-**✅ RESOLVED** (Claude Code 2.0.76+): This bug has been fixed. SessionStart hooks now work correctly on Windows.
+**✅ RESOLVED** (Claude Code 2.0.76+): Claude Code no longer hangs on SessionStart hooks on Windows.
 
 ### Historical Issue (Pre-2.0.76)
 SessionStart hooks caused Claude Code to hang indefinitely on Windows ([#160](https://github.com/doobidoo/mcp-memory-service/issues/160) - CLOSED)
@@ -149,9 +149,7 @@ SessionStart hooks caused Claude Code to hang indefinitely on Windows ([#160](ht
 - Must force-close terminal
 
 ### Solution
-Update to Claude Code 2.0.76 or later. No workaround needed.
-
-**Note**: The `/session-start` slash command remains available as a manual fallback if needed.
+Claude Code 2.0.76+ fixes the hang, but `claude-hooks/install_hooks.py` still skips SessionStart on Windows. Configure it manually or use the `/session-start` slash command.
 
 ## Hook Configuration Synchronization
 
@@ -217,9 +215,6 @@ ps aux | grep "memory.*server" | grep -v grep
 # Validate configuration
 python scripts/validation/diagnose_backend_config.py
 
-# Remove conflicting config
-rm -f .mcp.json
-
 # View enhanced logs (macOS)
 tail -50 ~/Library/Logs/Claude/mcp-server-memory.log | grep -E "(🚀|☁️|✅|❌)"
 ```
@@ -228,6 +223,5 @@ tail -50 ~/Library/Logs/Claude/mcp-server-memory.log | grep -E "(🚀|☁️|✅
 
 For comprehensive troubleshooting with diagnosis checklists and technical details, see:
 - `docs/troubleshooting/session-end-hooks.md`
-- `docs/troubleshooting/pr162-schema-caching-issue.md`
 - `docs/troubleshooting/database-transfer-migration.md` - Database corruption, transfer issues, schema migration
 - `docs/http-server-management.md`

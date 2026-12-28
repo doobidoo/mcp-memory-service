@@ -432,7 +432,7 @@ class InitializationRetryManager:
                 break
             except Exception as init_error:
                 self.logger.error("Initialization error: %s", _sanitize_log_value(init_error))
-                self.logger.error(traceback.format_exc())
+                self.logger.error("%s", _sanitize_log_value(traceback.format_exc()))
                 retry_count += 1
 
                 if retry_count <= self.max_retries:
@@ -661,9 +661,9 @@ class ServerRunManager:
                 # Don't re-raise - just continue gracefully
             else:
                 self.logger.error("ExceptionGroup in server.run: %s", _sanitize_log_value(e))
-                self.logger.error(traceback.format_exc())
+                self.logger.error("%s", _sanitize_log_value(traceback.format_exc()))
                 raise
         else:
             self.logger.error("Error in server.run: %s", _sanitize_log_value(e))
-            self.logger.error(traceback.format_exc())
+            self.logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             raise

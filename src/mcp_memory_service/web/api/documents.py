@@ -25,6 +25,7 @@ import uuid
 import asyncio
 import logging
 import tempfile
+import traceback
 from typing import Annotated, List, Dict, Any, Optional
 from datetime import datetime
 from pathlib import Path
@@ -125,7 +126,10 @@ async def ensure_storage_initialized():
             logger.info("Storage initialized successfully in API context")
             return storage
         except Exception as init_error:
-            logger.exception("Failed to initialize storage")
+            logger.error(
+                "Failed to initialize storage\n%s",
+                _sanitize_log_value(traceback.format_exc()),
+            )
             # Don't raise HTTPException here since this is called from background tasks
             raise init_error
 
@@ -263,7 +267,7 @@ async def upload_document(
         raise
     except Exception:
         _cleanup_temp_files(temp_path)
-        logger.exception("Upload error")
+        logger.error("Upload error\n%s", _sanitize_log_value(traceback.format_exc()))
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @router.post("/batch-upload", response_model=Dict[str, Any])
@@ -364,7 +368,10 @@ async def batch_upload_documents(
         raise
     except Exception:
         _cleanup_temp_files(*(p for _, p, _ in temp_paths))
-        logger.exception("Batch upload error")
+        logger.error(
+            "Batch upload error\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @router.get("/status/{upload_id}", response_model=UploadStatus)
@@ -416,7 +423,10 @@ async def get_upload_history(user: AuthenticationResult = Depends(require_read_a
 
         return {"uploads": history}
     except Exception:
-        logger.exception("Error in get_upload_history")
+        logger.error(
+            "Error in get_upload_history\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         # Return empty history on error so the UI doesn't break
         return {"uploads": []}
 
@@ -509,7 +519,11 @@ async def process_single_file_upload(
         return {"chunks_processed": chunks_processed, "chunks_stored": chunks_stored}
 
     except Exception:
-        logger.exception("Document processing error: %s", upload_id)
+        logger.error(
+            "Document processing error: %s\n%s",
+            upload_id,
+            _sanitize_log_value(traceback.format_exc()),
+        )
         session = upload_sessions.get(upload_id)
         if session:
             session.status = "failed"
@@ -623,7 +637,11 @@ async def process_batch_upload(
         logger.info("Batch processing completed: %s, %d/%d chunks", batch_id, total_chunks_stored, total_chunks_processed)
 
     except Exception:
-        logger.exception("Batch processing error: %s", batch_id)
+        logger.error(
+            "Batch processing error: %s\n%s",
+            batch_id,
+            _sanitize_log_value(traceback.format_exc()),
+        )
         session = upload_sessions.get(batch_id)
         if session:
             session.status = "failed"
@@ -728,7 +746,10 @@ async def remove_document(
     except HTTPException:
         raise
     except Exception:
-        logger.exception("Unexpected error removing document")
+        logger.error(
+            "Unexpected error removing document\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @router.delete("/remove-by-tags")
@@ -773,8 +794,26 @@ async def remove_documents_by_tags(
         }
 
     except Exception:
-        logger.exception("Unexpected error removing documents by tags")
+        logger.error(
+            "Unexpected error removing documents by tags\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Internal server error")
+
+def _empty_search_result(upload_id: str, session: Any, error: str) -> Dict[str, Any]:
+    """Empty answer with status 200: the dashboard shows it as "no chunks"."""
+    return {
+        "status": "partial",
+        "upload_id": upload_id,
+        "filename": (
+            session.filename if session
+            else f"Document (upload_id: {upload_id[:8]}...)"
+        ),
+        "total_found": 0,
+        "memories": [],
+        "error": error,
+    }
+
 
 @router.get("/search-content/{upload_id}")
 async def search_document_content(
@@ -814,7 +853,9 @@ async def search_document_content(
 
         # If no memories found and no session, this upload_id doesn't exist
         if not all_memories and not session:
-            raise HTTPException(status_code=404, detail=f"No memories found for upload_id: {upload_id}")
+            return _empty_search_result(
+                upload_id, session, "No memories found for this upload"
+            )
 
         # Apply limit after retrieval
         memories = all_memories[:limit] if limit and limit > 0 else all_memories
@@ -859,15 +900,10 @@ async def search_document_content(
         }
 
     except Exception:
-        logger.exception("Unexpected error searching document content")
-        # Get filename from session if available
-        filename = session.filename if session else f"Document (upload_id: {upload_id[:8]}...)"
-        # Return empty results instead of error to avoid breaking UI
-        return {
-            "status": "partial",
-            "upload_id": upload_id,
-            "filename": filename,
-            "total_found": 0,
-            "memories": [],
-            "error": "An error occurred while searching document content"
-        }
+        logger.error(
+            "Unexpected error searching document content\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
+        return _empty_search_result(
+            upload_id, session, "An error occurred while searching document content"
+        )
