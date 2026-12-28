@@ -7,6 +7,7 @@ tests run the real SQL against an in-memory SQLite database standing in for D1.
 """
 
 import json
+from datetime import date, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -277,6 +278,20 @@ async def test_tag_counts_and_timestamps_are_confined(cloudflare_storage, two_st
     assert len(await cloudflare_storage.get_memory_timestamps(store="a")) == 1
     assert len(await cloudflare_storage.get_memory_timestamps(days=1, store="a")) == 1
     assert len(await cloudflare_storage.get_memory_timestamps()) == 2
+
+
+@pytest.mark.asyncio
+async def test_count_before_date_matches_the_delete(cloudflare_storage, d1, two_stores):
+    tomorrow = date.today() + timedelta(days=1)
+    assert await cloudflare_storage.count_memories_before_date(date(2020, 1, 1)) == 0
+    assert await cloudflare_storage.count_memories_before_date(tomorrow) == 2
+
+    assert (await cloudflare_storage.delete_before_date(tomorrow))[0] == 2
+    assert await cloudflare_storage.count_memories_before_date(tomorrow) == 0
+
+    d1.db.execute("ALTER TABLE memories RENAME TO gone")
+    with pytest.raises(RuntimeError):
+        await cloudflare_storage.count_memories_before_date(tomorrow)
 
 
 @pytest.mark.asyncio

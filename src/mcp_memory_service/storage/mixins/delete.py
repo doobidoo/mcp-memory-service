@@ -541,6 +541,20 @@ class DeleteMixin:
             logger.error("%s", _sanitize_log_value(error_msg))
             return 0, error_msg, []
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        await self.initialize()
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+
+        def _count_before_date():
+            return self.conn.execute(
+                "SELECT COUNT(*) FROM memories "
+                "WHERE created_at < ? AND deleted_at IS NULL",
+                (before_ts,),
+            ).fetchone()[0]
+
+        return await self._execute_with_retry(_count_before_date)
+
     async def count_untagged_memories(self) -> int:
         """Count live memories that carry no tags."""
         if not self.conn:

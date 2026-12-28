@@ -3061,6 +3061,15 @@ class MilvusMemoryStorage(MemoryStorage):
         )
         return count, f"Deleted {count} memories from {start_date} to {end_date}{suffix}"
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        if not self._ensure_initialized():
+            raise RuntimeError("Milvus storage not initialized")
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+        return len(await self._collect_hashes(
+            f"created_at < {before_ts}", require_live=True,
+        ))
+
     async def delete_before_date(
         self,
         before_date: date,
@@ -3085,6 +3094,7 @@ class MilvusMemoryStorage(MemoryStorage):
         count, _ = await self._delete_matching_parts(
             filter_expr,
             f"Deleted {{count}} memories before {before_date}{suffix}",
+            require_live=True,
             any_of_tags=[tag] if tag else None,
         )
         return count, f"Deleted {count} memories before {before_date}{suffix}"
@@ -5270,6 +5280,10 @@ class MilvusMemoryStorage(MemoryStorage):
 
     async def get_recent_memories(self, n: int = 10) -> List[Memory]:
         return await self.get_all_memories(limit=n, offset=0)
+
+    def listing_tag_key(self, tag: str) -> str:
+        """Use the same case-sensitive comparison as the Milvus tag filter."""
+        return tag.strip()
 
     async def get_all_memories(
         self,

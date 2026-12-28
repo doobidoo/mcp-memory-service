@@ -22,7 +22,6 @@ import hashlib
 import json
 import logging
 import math
-import string
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -34,7 +33,7 @@ from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
 from ..quality.metadata_codec import PACKED_FIELDS
-from .base import MemoryStorage
+from .base import _ASCII_LOWER_TABLE, MemoryStorage
 from .shared import (
     _access_metadata_merge_sql,
     _safe_json_loads,
@@ -170,9 +169,6 @@ def normalize_operation(operation: Optional[str]) -> str:
         normalized = "AND"
 
     return normalized
-
-
-_ASCII_LOWER_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 def _normalize_tags_ascii_lower(tags: List[str]) -> List[str]:
@@ -2001,6 +1997,20 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Error deleting by timeframe in Cloudflare: %s", _sanitize_log_value(str(e)))
             return 0, f"Error: {str(e)}"
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+        payload = {
+            "sql": "SELECT COUNT(*) AS count FROM memories "
+                   "WHERE created_at < ? AND deleted_at IS NULL",
+            "params": [before_ts],
+        }
+        url = f"{self.d1_url}/query"
+        result = (await self._retry_request("POST", url, json=payload)).json()
+        if not result.get("success"):
+            raise RuntimeError("D1 could not count the memories before the date")
+        return result["result"][0]["results"][0]["count"]
+
     async def delete_before_date(self, before_date: date, tag: Optional[str] = None) -> Tuple[int, str]:
         """Delete memories created before a specific date."""
         try:
@@ -2798,6 +2808,10 @@ class CloudflareStorage(MemoryStorage):
         except Exception as e:
             logger.error("Recall failed: %s", _sanitize_log_value(e))
             return []
+
+    def listing_tag_key(self, tag: str) -> str:
+        """Use the same ASCII case handling as the D1 equality filter."""
+        return tag.translate(_ASCII_LOWER_TABLE)
 
     async def get_all_memories(
         self,
