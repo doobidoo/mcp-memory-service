@@ -232,8 +232,45 @@ async def test_the_endpoint_answers_400_when_the_set_moves(storage, monkeypatch)
 
     assert caught.value.status_code == 400
     assert "Confirmation count mismatch" in caught.value.detail
+    assert "/api/manage/untagged/count" in caught.value.detail
     assert _deleted_at(storage, first) is None
     assert _deleted_at(storage, second) is None
+
+
+@pytest.mark.asyncio
+async def test_mismatch_400_points_to_working_untagged_count_endpoint(storage):
+    """The 400 hint URL must resolve to the live untagged-count route."""
+    from fastapi.testclient import TestClient
+
+    from mcp_memory_service.web.app import app
+    from mcp_memory_service.web.dependencies import get_storage
+    from mcp_memory_service.web.oauth.middleware import (
+        AuthenticationResult,
+        require_write_access,
+    )
+
+    await _store(storage, "no tags here", None)
+
+    app.dependency_overrides[get_storage] = lambda: storage
+    app.dependency_overrides[require_write_access] = lambda: AuthenticationResult(
+        authenticated=True,
+        client_id="test",
+        scope="read write",
+        auth_method="none",
+    )
+    try:
+        client = TestClient(app)
+        resp = client.post("/api/manage/delete-untagged", params={"confirm_count": 99})
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "/api/manage/untagged/count" in detail
+        assert "/api/manage/count-untagged" not in detail
+
+        count_resp = client.get("/api/manage/untagged/count")
+        assert count_resp.status_code == 200
+        assert count_resp.json() == {"count": 1}
+    finally:
+        app.dependency_overrides.clear()
 
 
 

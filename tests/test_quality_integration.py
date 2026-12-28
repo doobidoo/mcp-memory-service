@@ -1,6 +1,7 @@
 """Integration tests for quality-based consolidation and search."""
 import pytest
 import asyncio
+import random
 import time
 from datetime import datetime, timedelta
 from typing import List
@@ -46,7 +47,6 @@ async def test_quality_based_forgetting():
     """Test that high-quality memories are preserved longer."""
     config = ConsolidationConfig(
         relevance_threshold=0.1,
-        access_threshold_days=90,
         archive_location='/tmp/test_archive'
     )
     forgetting_engine = ControlledForgettingEngine(config)
@@ -211,7 +211,6 @@ async def test_quality_boosted_search(storage):
 async def test_quality_boost_performance(storage):
     """Test that quality boost doesn't add excessive latency."""
     # Store 100 memories with random quality scores
-    import random
     for i in range(100):
         memory = create_memory(
             f"Test memory {i} with some content about Python and async patterns",

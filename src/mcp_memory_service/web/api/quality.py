@@ -179,7 +179,7 @@ async def evaluate_memory_quality(
     """
     Trigger AI-based quality evaluation for a memory.
 
-    Uses the multi-tier quality system (ONNX local → Groq API → Gemini → Implicit)
+    Uses the multi-tier quality system (ONNX local → Groq API → Implicit)
     to score the memory's quality. This is useful for:
     - Pre-scoring new memories after storage
     - Re-evaluating memories with updated AI models
@@ -338,7 +338,7 @@ async def get_quality_distribution(
     - Total memory count
     - High/medium/low quality distribution
     - Average quality score
-    - Provider breakdown (local/groq/gemini/implicit)
+    - Provider breakdown (local/groq/implicit)
     - Top 10 highest scoring memories
     - Bottom 10 lowest scoring memories
 

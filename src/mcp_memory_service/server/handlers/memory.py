@@ -1702,6 +1702,18 @@ def _format_rerank_timing(timing) -> str:
     return text
 
 
+def _format_search_status(memory: dict) -> str:
+    """Show the version status evaluated by storage at the requested time."""
+    if not memory.get("status"):
+        return ""
+    line = f"\n   Status: {memory['status']}"
+    if memory.get("superseded_by"):
+        line += f" by {memory['superseded_by'][:12]}"
+        if memory.get("superseded_at_iso"):
+            line += f" at {memory['superseded_at_iso']}"
+    return line
+
+
 def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     """Format one raw memory and its retrieval metadata."""
     created_at = memory.get("created_at_iso") or str(memory.get("created_at", ""))
@@ -1711,21 +1723,11 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     match_info = ""
     if fallback_used and memory.get("match_method"):
         match_info = f" (via {memory['match_method']})"
-    # Issue #1724: surface the point-in-time status flag when the backend
-    # attached one (include_superseded=true).
-    status_info = ""
-    if memory.get("status"):
-        status_info = f"   Status: {memory['status']}"
-        if memory.get("superseded_by"):
-            status_info += f" by {memory['superseded_by'][:12]}"
-            if memory.get("superseded_at_iso"):
-                status_info += f" at {memory['superseded_at_iso']}"
-        status_info += "\n"
     # Tags and other fields hold client text too, not only the content (#2333).
     details = neutralize_origin_lines(
         f"   Hash: {content_hash}\n"
-        f"   Created: {created_at}{tags_display}{match_info}\n"
-        f"{status_info}".rstrip("\n")
+        f"   Created: {created_at}{tags_display}{match_info}"
+        + _format_search_status(memory)
         + memory.get("_corrections", "") + format_related(memory)
     )
     return (
@@ -1744,10 +1746,11 @@ async def _format_truncated_memory_search(
 
     memory_dicts = [
         {
-            # Neighbours from expand_hops ride in the content so the limiter
-            # counts them and drops them with their memory (#2162).
+            # Count status, corrections and neighbours in the same block so
+            # the limiter can only drop them together with their memory.
             "content": (
-                memory.get("content", "") + memory.get("_corrections", "")
+                memory.get("content", "") + _format_search_status(memory)
+                + memory.get("_corrections", "")
                 + format_related(memory)
             ),
             "origin": origin_label(memory),
@@ -1969,6 +1972,24 @@ def _normalize_update_fields(updates: dict) -> None:
         updates["metadata"] = without_origin(updates["metadata"])
 
 
+# Shown when memory_update receives new content without versioned=true.
+_CONTENT_NOT_CHANGED = (
+    "content was not changed. To change it, set versioned=true and provide updates.content."
+)
+
+
+def _drop_versioned_only_fields(updates: dict) -> tuple[dict, str]:
+    """Return the fields an in-place update may write, and a note if new content was dropped.
+
+    content and reason apply to versioned updates only; strip them so they
+    cannot advance updated_at or leak into custom metadata on this path.
+    Tell the caller when new content was dropped: a plain success reads as
+    "the correction was saved" while search keeps returning the old text.
+    """
+    note = f" Note: {_CONTENT_NOT_CHANGED}" if updates.get("content") else ""
+    return {k: v for k, v in updates.items() if k not in ("content", "reason")}, note
+
+
 async def handle_update_memory_metadata(server, arguments: dict) -> List[types.TextContent]:
     """Handle memory metadata update requests."""
     try:
@@ -2087,9 +2108,9 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             else:
                 return [types.TextContent(type="text", text=f"Failed versioned update: {message}")]
 
-        # content and reason apply to versioned updates only; strip them so they
-        # cannot advance updated_at or leak into custom metadata on this path.
-        updates = {k: v for k, v in updates.items() if k not in ("content", "reason")}
+        updates, note = _drop_versioned_only_fields(updates)
+        if note and not updates:
+            return [types.TextContent(type="text", text=f"Error: {_CONTENT_NOT_CHANGED}")]
 
         # Call the storage method
         success, message = await storage.update_memory_metadata(
@@ -2103,7 +2124,7 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             logger.info("Successfully updated metadata for memory %s", _sanitize_log_value(content_hash))
             return [types.TextContent(
                 type="text",
-                text=f"Successfully updated memory metadata. {message}"
+                text=f"Successfully updated memory metadata. {message}{note}"
             )]
         else:
             logger.warning("Failed to update metadata for memory %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(message))
