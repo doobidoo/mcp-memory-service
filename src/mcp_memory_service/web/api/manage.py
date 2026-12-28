@@ -249,7 +249,7 @@ async def delete_untagged_memories(
 
     Args:
         confirm_count: REQUIRED - Must match the exact count of untagged memories.
-                      Use GET /api/manage/count-untagged to get this count first.
+                      Use GET /api/manage/untagged/count to get this count first.
 
     Security:
         - confirm_count is REQUIRED (not optional)
@@ -273,7 +273,7 @@ async def delete_untagged_memories(
             raise HTTPException(
                 status_code=400,
                 detail=f"Confirmation count mismatch. Expected {actual_count}, got {confirm_count}. "
-                       f"Use GET /api/manage/count-untagged to get the current count."
+                       f"Use GET /api/manage/untagged/count to get the current count."
             )
 
         if actual_count == 0:
@@ -306,7 +306,7 @@ async def delete_untagged_memories(
         raise HTTPException(
             status_code=400,
             detail=f"Confirmation count mismatch. Expected {e.actual}, got {e.expected}. "
-                   f"Use GET /api/manage/count-untagged to get the current count."
+                   f"Use GET /api/manage/untagged/count to get the current count."
         )
     except Exception as e:
         logger.error("Delete untagged failed: %s", _sanitize_log_value(e))
