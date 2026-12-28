@@ -196,11 +196,13 @@ def test_every_registered_hook_can_load(clean_installer, monkeypatch, options):
 
 def test_uninstall_removes_own_files_and_entries_only(clean_installer, monkeypatch):
     own_hook = {"type": "command", "command": "some-users-own-hook"}
+    wrapper = clean_installer.claude_hooks_dir / "core" / "session-end.js.wrapper.sh"
+    similar_hook = {"type": "command", "command": f'bash "{wrapper}"'}
     before = {
         "model": "opus",
         "hooks": {
             "Stop": [{"hooks": [own_hook]}],
-            "PreCompact": [{"hooks": [own_hook]}],
+            "PreCompact": [{"hooks": [own_hook, similar_hook]}],
         },
     }
     clean_installer.settings.write_text(json.dumps(before))

@@ -17,6 +17,7 @@ Version: Dynamically synced with main project version
 """
 
 import os
+import re
 import sys
 import json
 import shutil
@@ -1480,8 +1481,10 @@ class HookInstaller:
         """Tell whether a settings.json command runs a file of this installer."""
         folder = str(self.claude_hooks_dir).replace("\\", "/")
         command = command.replace("\\", "/")
-        scripts = [f"{folder}/core/{script}" for script in self.HOOK_SCRIPTS]
-        return any(path in command for path in (*scripts, f"{folder}/statusline.sh"))
+        scripts = [f"core/{script}" for script in self.HOOK_SCRIPTS]
+        names = "|".join(re.escape(name) for name in (*scripts, "statusline.sh"))
+        # The path must end there: session-end.js.sh is somebody else's
+        return bool(re.search(rf"{re.escape(folder)}/({names})(?=[\"'\s]|$)", command))
 
     def _without_own_hooks(self, groups: list) -> list:
         """Drop this installer's hooks from the groups of one event."""
