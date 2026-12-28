@@ -620,8 +620,8 @@ The `--sse`, `--streamable-http`, `--sse-host` and `--sse-port` options of `memo
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MCP_HYBRID_SEARCH_ENABLED` | `true` | Allows searches with `mode=hybrid` (BM25 keyword plus vector); `false` runs them as semantic. The default search mode is `semantic`. |
-| `MCP_HYBRID_FUSION_METHOD` | `weighted_average` | `weighted_average` or `rrf` (reciprocal rank fusion). |
+| `MCP_HYBRID_SEARCH_ENABLED` | `true` | SQLite-vec and hybrid backends: allows searches with `mode=hybrid` (BM25 keyword plus vector); `false` runs them as semantic. The default search mode is `semantic`. Milvus ignores this setting and combines keyword and vector results whenever its collection supports BM25. |
+| `MCP_HYBRID_FUSION_METHOD` | `weighted_average` | `weighted_average` or `rrf` (reciprocal rank fusion). SQLite-vec and hybrid backends, like the weights and RRF settings below; Milvus always uses its own RRF. |
 | `MCP_HYBRID_KEYWORD_WEIGHT` | `0.3` | Keyword weight for `weighted_average`, 0.0-1.0; the two weights are normalized to sum to 1. Ignored by `rrf`. |
 | `MCP_HYBRID_SEMANTIC_WEIGHT` | `0.7` | Vector weight for `weighted_average`, 0.0-1.0. Ignored by `rrf`. |
 | `MCP_HYBRID_RRF_K` | `60` | RRF rank constant, 1-1000; used with `rrf`. |
@@ -692,7 +692,7 @@ Delta sync between instances, and TLS settings of the discovery client library.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `MCP_RATE_LIMIT_PER_MINUTE` | unset | MCP tool calls per minute per caller and tool; unset or `0` means unlimited. REST routes are not limited. A caller is identified by its `X-Agent-ID` header, else by IP, so this is not abuse protection. |
-| `MCP_RATE_LIMIT_<tool>` | unset | Limit for one tool, such as `MCP_RATE_LIMIT_memory_store`, overriding the general limit. Use the full-profile tool name. |
+| `MCP_RATE_LIMIT_<tool>` | unset | Limit for one tool, overriding the general limit. `memory server` and the `/mcp` endpoint use the full-profile name, such as `MCP_RATE_LIMIT_memory_store`; `mcp-memory-server` uses its own tool names, such as `MCP_RATE_LIMIT_store_memory`. |
 | `MCP_HTTP_MAX_BODY_BYTES` | `1048576` | Maximum request body of the HTTP server in bytes, 4096 to 1 GiB; `/api/documents` routes are exempt. Not applied to the SSE and Streamable HTTP transports. |
 | `MCP_OAUTH_MAX_BODY_BYTES` | `65536` | Maximum body of `/oauth/` requests in bytes, from 1024 up to the general maximum. Unset or out of range gives 65536 even if the general maximum is lower. |
 | `MCP_OAUTH_MAX_SCOPE_LEN` | `1024` | Maximum length of the OAuth `scope` parameter, 256-8192. |
