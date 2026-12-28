@@ -66,3 +66,16 @@ async def test_parts_of_identifiers_are_not_words(consolidation_config):
     found = set(clusters[0].theme_keywords) | set(results[0].key_concepts)
     assert "сервер" in found
     assert found.isdisjoint({"server", "memory", "search"})
+
+
+@pytest.mark.unit
+async def test_compression_finds_words_without_theme_keywords(consolidation_config):
+    """Compression reads the words itself, not only the cluster's keywords."""
+    memories = [
+        Memory(content=text, content_hash=f"any-script-{i}", tags=[], created_at=1766600000.0)
+        for i, text in enumerate(RUSSIAN)
+    ]
+
+    concepts = await SemanticCompressionEngine(consolidation_config)._extract_key_concepts(memories, [])
+
+    assert "сервер" in concepts
