@@ -23,7 +23,7 @@ claude /session-start
 - Displays categorized memory context (recent work, current problems, additional context)
 
 ### `/memory-store` - Store Current Context
-Store information in your MCP Memory Service with proper context and tagging. Automatically detects project context, applies relevant tags, and includes machine hostname for source tracking.
+Store information in your MCP Memory Service with proper context and tagging. Automatically detects project context, and applies relevant tags.
 
 **Usage:**
 ```bash
@@ -91,7 +91,7 @@ python scripts/utils/claude_commands_utils.py
 python scripts/utils/claude_commands_utils.py --uninstall
 ```
 
-The command files contain example addresses such as `https://memory.local:8443` and `http://localhost:8080`, while the server listens on `http://127.0.0.1:8000` by default. The ingest commands send no API key. Edit the installed files to match your server.
+The commands use the server at `http://127.0.0.1:8000`, its default address. For another server, set `MEMORY_URL` in the environment that Claude Code runs in. Set `MCP_API_KEY` there too if the server requires a key.
 
 ## Requirements
 
@@ -103,27 +103,27 @@ The command files contain example addresses such as `https://memory.local:8443` 
 
 1. **Command Files**: Each command is a markdown file with conversational instructions
 2. **Claude Code Integration**: Commands are installed to `~/.claude/commands/`
-3. **Service Connection**: Commands connect via mDNS discovery or direct HTTPS endpoints
+3. **Service Connection**: Commands use the HTTP API at the configured address
 4. **Context Awareness**: Commands understand your current project and session context
 5. **API Integration**: Uses standard MCP Memory Service API endpoints for all operations
 
 ## Command Features
 
-- **Machine Source Tracking**: Automatic hostname tagging for multi-device memory filtering
+- **Machine Source Tracking**: Hostname tags for multi-device filtering, if the server runs with `MCP_MEMORY_INCLUDE_HOSTNAME=true`
 - **Conversational Interface**: Natural language interactions following CCPlugins pattern
 - **Context Detection**: Automatic project and session context recognition
 - **Smart Tagging**: Intelligent tag generation based on current work
 - **Auto-Save**: Immediate storage without confirmation prompts
-- **Flexible Configuration**: Supports both mDNS discovery and direct HTTPS endpoints
+- **Flexible Configuration**: The server address and API key come from the environment
 - **API Compatibility**: Works with standard MCP Memory Service API endpoints
 
 ## Example Workflow
 
 ```bash
-# Start a development session (automatically tagged with machine hostname)
+# Start a development session
 claude /memory-context --summary "Starting work on mDNS integration"
 
-# Store important decisions (includes source:machine-name tag)
+# Store important decisions
 claude /memory-store --tags "mDNS,architecture" "Decided to use zeroconf library for service discovery"
 
 # Continue development...
@@ -149,7 +149,7 @@ claude /memory-health
 - Reinstall commands: `python scripts/utils/claude_commands_utils.py`
 
 ### Service Connection Issues
-- **Service Health**: Check if service is accessible: `curl -k https://your-endpoint:8443/api/health`
+- **Service Health**: Check if service is accessible: `curl http://127.0.0.1:8000/api/health`
 - **Comprehensive Diagnostics**: Use `claude /memory-health` for detailed service status
 - **Local Development**: Verify server can start: `memory server --help`
 - **Endpoint Configuration**: Verify API endpoints match your service deployment
@@ -163,8 +163,7 @@ claude /memory-health
 
 These commands integrate with your MCP Memory Service through configurable endpoints:
 
-- **Flexible Connection**: Supports both mDNS auto-discovery and direct HTTPS endpoints
-- **Configurable Endpoints**: Template uses `memory.local:8443` but can be customized to your setup
+- **Server address**: `MEMORY_URL`, default `http://127.0.0.1:8000`
 - **API Requirements**: Commands must use these standard API endpoints to function:
   - `POST /api/search` - Semantic similarity search
   - `POST /api/search/by-tag` - Tag-based search (AND/OR matching)
@@ -172,6 +171,7 @@ These commands integrate with your MCP Memory Service through configurable endpo
   - `GET /api/memories` - List memories with pagination
   - `POST /api/memories` - Store new memories
   - `GET /api/health/detailed` - Service health diagnostics
+  - `POST /api/documents/upload` - Ingest a document
 - **Backend Compatibility**: The `memory-*` commands use the HTTP API, so they work with every storage backend. `/session-start` needs the [memory hooks](../claude-hooks/README.md)
 - **HTTPS Support**: Uses curl with `-k` flag for self-signed certificates
 

@@ -298,14 +298,22 @@ node ~/.claude/hooks/core/session-start.js  # Test individual hooks
 - **Avoid Backslashes**: Windows backslashes in JSON need escaping: `"C:\\\\Users\\\\..."` (prefer forward slashes instead)
 
 #### Settings Configuration Example
+The installer writes this to `%USERPROFILE%\.claude\settings.json`. It leaves out `SessionStart` on Windows, because that hook can make Claude Code hang (#160).
 ```json
 {
-  "hooks": [
-    {
-      "pattern": "session-start",
-      "command": "node C:/Users/your-username/.claude/hooks/core/session-start.js"
-    }
-  ]
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"C:/Users/your-username/.claude/hooks/core/session-end.js\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
 }
 ```
 

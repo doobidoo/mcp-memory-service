@@ -33,6 +33,36 @@ def test_installer_help_runs_from_checkout(name, tmp_path):
     assert "Error importing" not in result.stdout
 
 
+@pytest.mark.parametrize("name", INSTALLERS)
+@pytest.mark.parametrize(
+    "option,passed_on",
+    [
+        ([], []),
+        (["--status"], ["--status"]),
+        (["--command", "install"], []),
+        (["--command", "restart"], ["--restart"]),
+    ],
+)
+def test_wrapper_runs_the_platform_installer(name, option, passed_on, monkeypatch):
+    """install_service.py finds the installer and passes options it accepts."""
+    folder = ROOT / "scripts" / "installation"
+    wrapper = _load(folder / "install_service.py", "install_service")
+    platform = {"macos": "Darwin", "linux": "Linux", "windows": "Windows"}
+    commands = []
+    monkeypatch.setattr(
+        wrapper.platform, "system", lambda: platform[name.split("_")[1]]
+    )
+    monkeypatch.setattr(sys, "argv", ["install_service.py", *option])
+    monkeypatch.setattr(
+        wrapper.subprocess, "run", lambda cmd, **_: commands.append(cmd)
+    )
+
+    wrapper.main()
+
+    assert commands == [[sys.executable, str(folder / name), *passed_on]]
+    assert (folder / name).is_file()
+
+
 def _load(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
