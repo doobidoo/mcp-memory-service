@@ -341,7 +341,7 @@ class MemoryServer:
 
         except Exception as e:
             logger.error("Initialization error: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
 
             # Set storage to None to prevent any hanging
             self.storage = None
@@ -576,7 +576,7 @@ class MemoryServer:
         except Exception as e:
             logger.error("❌ EAGER INIT: Storage initialization failed: %s", _sanitize_log_value(e))
             logger.error("📋 EAGER INIT: Full traceback:")
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return False
 
     async def _ensure_storage_initialized(self):
@@ -754,7 +754,7 @@ class MemoryServer:
             except Exception as e:
                 logger.error("❌ LAZY INIT: Failed to initialize %s storage: %s", STORAGE_BACKEND, _sanitize_log_value(e))
                 logger.error("📋 LAZY INIT: Full traceback:")
-                logger.error(traceback.format_exc())
+                logger.error("%s", _sanitize_log_value(traceback.format_exc()))
                 # Set storage to None to indicate failure
                 self.storage = None
                 self._storage_initialized = False
@@ -819,7 +819,7 @@ class MemoryServer:
                     print(f"[WARNING] Eager initialization error: {str(e)}, will use lazy loading", file=sys.stderr, flush=True)  # debug: startup diagnostic, stderr keeps it off the JSON-RPC channel
                 logger.warning("⚠️  SERVER INIT: Eager initialization error: %s, falling back to lazy loading", _sanitize_log_value(e))
                 logger.warning("📋 SERVER INIT: Eager init error traceback:")
-                logger.warning(traceback.format_exc())
+                logger.warning("%s", _sanitize_log_value(traceback.format_exc()))
                 # Reset state for lazy loading
                 self.storage = None
                 self._storage_initialized = False
@@ -833,7 +833,7 @@ class MemoryServer:
         except Exception as e:
             logger.error("❌ SERVER INIT: Async initialization error: %s", _sanitize_log_value(e))
             logger.error("📋 SERVER INIT: Full traceback:")
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             # Add explicit console error output for Smithery to see
             print(f"Initialization error: {str(e)}", file=sys.stderr, flush=True)  # debug: intentional startup diagnostic on stderr
             # Don't raise the exception, just return False
@@ -940,7 +940,7 @@ class MemoryServer:
                 
         except Exception as e:
             logger.error("Failed to initialize consolidation system: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             self.consolidator = None
             self.consolidation_scheduler = None
 
@@ -973,7 +973,7 @@ class MemoryServer:
 
         except Exception as e:
             logger.error("Failed to initialize integrity monitor: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             self.integrity_monitor = None
 
     def handle_method_not_found(self, method: str) -> None:
@@ -1797,7 +1797,10 @@ class MemoryServer:
                 name,
             )
         except Exception:
-            logger.exception("MCP tool rate limiter failed; allowing request")
+            logger.error(
+                "MCP tool rate limiter failed; allowing request\n%s",
+                _sanitize_log_value(traceback.format_exc()),
+            )
         else:
             if not decision.allowed:
                 if decision.should_log:
@@ -1874,7 +1877,12 @@ class MemoryServer:
                 return result
             return [types.TextContent(type="text", text=str(result))]
         except Exception as e:
-            logger.error("Error in tool %s: %s", _sanitize_log_value(name), _sanitize_log_value(e), exc_info=True)
+            logger.error(
+                "Error in tool %s: %s\n%s",
+                _sanitize_log_value(name),
+                _sanitize_log_value(e),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             # Propagate instead of returning the error as text: the SDK maps an
             # exception to isError=True, which is the only signal automation can
             # trust. Returning TextContent made every failed tool look successful
@@ -3484,7 +3492,7 @@ async def async_main():
 
     except Exception as e:
         logger.error("Server error: %s", _sanitize_log_value(e))
-        logger.error(traceback.format_exc())
+        logger.error("%s", _sanitize_log_value(traceback.format_exc()))
         print(f"Fatal server error: {str(e)}", file=sys.stderr, flush=True)  # debug: intentional startup diagnostic on stderr
         raise
 
@@ -3558,7 +3566,11 @@ def main():
         logger.info("Shutting down gracefully (KeyboardInterrupt)...")
         _cleanup_on_shutdown()
     except Exception as e:
-        logger.error("Fatal error: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Fatal error: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         sys.exit(1)
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import traceback
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -295,7 +296,11 @@ class BeliefService:
 
         except Exception as e:
             stats["errors"].append(str(e))
-            logger.error("[belief] Derivation cycle failed: %s", _sanitize_log_value(str(e)), exc_info=True)
+            logger.error(
+                "[belief] Derivation cycle failed: %s\n%s",
+                _sanitize_log_value(str(e)),
+                _sanitize_log_value(traceback.format_exc()),
+            )
 
         logger.info(
             "[belief] Derivation complete: created=%d updated=%d promoted=%d superseded=%d",

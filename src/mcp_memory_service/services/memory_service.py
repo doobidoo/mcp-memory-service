@@ -12,6 +12,7 @@ import math
 import os
 import re
 import sys
+import traceback
 from typing import Dict, List, Optional, Any, Tuple, Union
 
 # Pydantic v2.12 requires typing_extensions.TypedDict on Python < 3.12
@@ -481,7 +482,11 @@ class MemoryService:
             }
 
         except Exception as e:
-            logger.exception("Unexpected error listing memories: %s", _sanitize_log_value(e))
+            logger.error(
+                "Unexpected error listing memories: %s\n%s",
+                _sanitize_log_value(e),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return {
                 "success": False,
                 "error": f"Failed to list memories: {str(e)}",
@@ -749,7 +754,11 @@ class MemoryService:
             }
         except Exception as e:
             # Handle unexpected errors
-            logger.exception("Unexpected error storing memory: %s", _sanitize_log_value(e))
+            logger.error(
+                "Unexpected error storing memory: %s\n%s",
+                _sanitize_log_value(e),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return {
                 "success": False,
                 "error": f"Failed to store memory: {str(e)}"
