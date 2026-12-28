@@ -31,25 +31,9 @@ claude /memory-store --type "note" "Remember to update the Docker configuration 
 
 ## Implementation:
 
-I'll use a **hybrid remote-first approach** with local fallback for reliability:
+I'll send the memory to `POST /api/memories` of your MCP Memory Service. The server address is `$MEMORY_URL`, or `http://127.0.0.1:8000` if that is not set. I send `$MCP_API_KEY` in the `X-API-Key` header when it is set, and use curl's `-k` flag only for a self-signed certificate.
 
-### Primary: Remote API Storage
-- **Try remote first**: `https://narrowbox.local:8443/api/memories` 
-- **Real-time sync**: Changes immediately available across all clients
-- **Single source of truth**: Consolidated database on remote server
-
-### Fallback: Local Staging
-- **If remote fails**: Store locally in staging database for later sync
-- **Offline capability**: Continue working when remote is unreachable  
-- **Auto-sync**: Changes pushed to remote when connectivity returns
-
-### Smart Sync Workflow
-```
-1. Try remote API directly (fastest path)
-2. If offline/failed: Stage locally + notify user  
-3. On reconnect: ./sync/memory_sync.sh automatically syncs
-4. Conflict resolution: Remote wins, with user notification
-```
+If the server does not answer or refuses the request, I'll tell you that nothing was stored.
 
 The content will be stored with automatic context detection:
 - **Machine Context**: Hostname automatically added as tag (e.g., "source:your-machine-name")
@@ -58,12 +42,7 @@ The content will be stored with automatic context detection:
 - **Technical Context**: Programming language, frameworks, and tools in use
 - **Temporal Context**: Date, time, and relationship to recent activities
 
-### Service Endpoints:
-- **Primary API**: `https://narrowbox.local:8443/api/memories`
-- **Sync Status**: Use `./sync/memory_sync.sh status` to check pending changes
-- **Manual Sync**: Use `./sync/memory_sync.sh sync` for full synchronization
-
-I'll use the correct curl syntax with `-k` flag for HTTPS, proper JSON payload formatting, and automatic client hostname detection using the `X-Client-Hostname` header.
+I'll format the request as JSON and send this machine's hostname in the `X-Client-Hostname` header.
 
 ## Arguments:
 

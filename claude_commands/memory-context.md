@@ -32,7 +32,7 @@ claude /memory-context --include-files --include-commits
 
 ## Implementation:
 
-I'll automatically analyze our current session and project state, then store it to your MCP Memory Service at `https://memory.local:8443/`:
+I'll analyze our current session and project state, then store it with `POST /api/memories`. The server address is `$MEMORY_URL`, or `http://127.0.0.1:8000` if that is not set. I send `$MCP_API_KEY` in the `X-API-Key` header when it is set, and use curl's `-k` flag only for a self-signed certificate.
 
 1. **Conversation Analysis**: Extract key topics, decisions, and insights from our current chat
 2. **Project State Capture**: 
@@ -43,7 +43,7 @@ I'll automatically analyze our current session and project state, then store it 
 4. **Memory Creation**: Store the context with automatic tags including machine hostname
 5. **Auto-Save**: Memory is stored immediately without confirmation prompts
 
-The service uses HTTPS with curl `-k` flag for secure communication and automatically detects client hostname using the `X-Client-Hostname` header.
+I send this machine's hostname in the `X-Client-Hostname` header.
 
 The stored memory will include:
 - **Source Machine**: Hostname tag for tracking memory origin (e.g., "source:your-machine-name")

@@ -21,51 +21,35 @@ claude /memory-ingest-dir <directory_path> [--tags TAG1,TAG2] [--recursive] [--f
 ## Supported Formats
 
 - PDF files (.pdf)
-- Text files (.txt, .md, .markdown, .rst)
+- Text files (.txt, .md, .csv)
 - JSON files (.json)
+- Office files (.docx, .doc, .pptx, .xlsx), if `semtools` is installed on the server
 
 ## Implementation
 
-I need to upload multiple documents from a directory to the MCP Memory Service HTTP API endpoint.
-
-First, let me check if the service is running and find all supported files in the directory:
+I'll upload the files one by one to the HTTP API of your MCP Memory Service. The server address is `$MEMORY_URL`, or `http://127.0.0.1:8000` if that is not set. I send `$MCP_API_KEY` in the `X-API-Key` header when it is set, and use curl's `-k` flag only for a self-signed certificate.
 
 ```bash
-# Check if the service is running
-curl -s http://localhost:8080/api/health || curl -s http://localhost:8443/api/health || echo "Service not running"
+URL="${MEMORY_URL:-http://127.0.0.1:8000}"
+curl -sf "$URL/api/health" || echo "No memory server at $URL"
 
-# Find supported files in the directory
-find "$DIRECTORY_PATH" -type f \( -iname "*.pdf" -o -iname "*.txt" -o -iname "*.md" -o -iname "*.json" \) | head -n $MAX_FILES
+# One -iname per extension; leave out chunk_size and chunk_overlap for the defaults
+find "$DIRECTORY_PATH" -type f \( -iname "*.pdf" -o -iname "*.txt" -o -iname "*.md" -o -iname "*.json" \) |
+  head -n "$MAX_FILES" |
+  while IFS= read -r file; do
+    echo "Uploading: $file"
+    curl -s -X POST "$URL/api/documents/upload" \
+      -H "X-API-Key: $MCP_API_KEY" \
+      -F "file=@$file" \
+      --form-string "tags=$TAGS" \
+      -F "chunk_size=$CHUNK_SIZE" \
+      -F "chunk_overlap=$CHUNK_OVERLAP" \
+      -F "memory_type=document"
+    echo
+  done
 ```
 
-Then I'll upload the files in batch:
-
-```bash
-# Create a temporary script to upload files
-UPLOAD_SCRIPT=$(mktemp)
-cat > "$UPLOAD_SCRIPT" << 'EOF'
-#!/bin/bash
-TAGS="$1"
-CHUNK_SIZE="$2"
-CHUNK_OVERLAP="$3"
-MAX_FILES="$4"
-shift 4
-FILES=("$@")
-
-for file in "${FILES[@]}"; do
-  echo "Uploading: $file"
-  curl -X POST "http://localhost:8080/api/documents/upload" \
-    -F "file=@$file" \
-    -F "tags=$TAGS" \
-    -F "chunk_size=$CHUNK_SIZE" \
-    -F "chunk_overlap=$CHUNK_OVERLAP" \
-    -F "memory_type=document"
-  echo ""
-done
-EOF
-
-chmod +x "$UPLOAD_SCRIPT"
-```
+The server processes the documents in the background. I'll follow each one with the `upload_id` from its response: `GET /api/documents/status/{upload_id}`.
 
 ## Examples
 
@@ -95,8 +79,6 @@ All documents will be processed with consistent tagging and chunking parameters.
 
 ## Notes
 
-- Files are processed in parallel for efficiency
 - Progress is displayed with file counts and chunk statistics
 - Each document gets processed independently - failures in one don't stop others
-- Automatic tagging includes source directory and file type information
 - Large directories may take time - consider using --max-files for testing
