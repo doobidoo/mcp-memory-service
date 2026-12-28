@@ -1,7 +1,29 @@
 """Configuration for quality scoring system."""
+import logging
 import os
 from dataclasses import dataclass
 from typing import Optional
+
+from ..compat import env_is_true
+
+logger = logging.getLogger(__name__)
+
+
+def _provider_from_env() -> str:
+    """Read MCP_QUALITY_AI_PROVIDER and replace the retired value 'gemini'.
+
+    Gemini scoring was never implemented, so 'gemini' always ended in implicit
+    signals. 'none' gives the same scores and makes no outbound call. An error
+    here would stop servers that still have the old value set.
+    """
+    provider = os.getenv('MCP_QUALITY_AI_PROVIDER', 'local')
+    if provider == 'gemini':
+        logger.warning(
+            "MCP_QUALITY_AI_PROVIDER=gemini was never implemented and has been "
+            "removed; using 'none' (implicit signals only)"
+        )
+        return 'none'
+    return provider
 
 
 @dataclass
@@ -12,7 +34,7 @@ class QualityConfig:
     enabled: bool = True
 
     # AI provider selection
-    # Options: 'local' (ONNX only), 'openai-compatible', 'groq', 'gemini',
+    # Options: 'local' (ONNX only), 'openai-compatible', 'groq',
     #          'auto' (try all), 'none' (implicit only)
     ai_provider: str = 'local'
 
@@ -22,7 +44,6 @@ class QualityConfig:
 
     # Cloud API settings (optional, user opt-in)
     groq_api_key: Optional[str] = None
-    gemini_api_key: Optional[str] = None
 
     # OpenAI-compatible endpoint settings (LiteLLM proxy, Ollama, vLLM, MLX-LM, etc.)
     openai_compat_base_url: Optional[str] = None   # e.g. http://localhost:11434/v1
@@ -58,22 +79,21 @@ class QualityConfig:
         settings, which is what drove the blend before #179 — so nobody's stored
         scores shift because of this change.
         """
-        boost_enabled = os.getenv('MCP_QUALITY_BOOST_ENABLED', 'false').lower() == 'true'
+        boost_enabled = env_is_true(os.getenv('MCP_QUALITY_BOOST_ENABLED', 'false'))
         boost_weight = float(os.getenv('MCP_QUALITY_BOOST_WEIGHT', '0.3'))
 
         blend_raw = os.getenv('MCP_QUALITY_IMPLICIT_BLEND_ENABLED')
         implicit_blend_enabled = (
-            blend_raw.lower() == 'true' if blend_raw is not None else boost_enabled
+            env_is_true(blend_raw) if blend_raw is not None else boost_enabled
         )
         implicit_weight = float(os.getenv('MCP_QUALITY_IMPLICIT_WEIGHT', str(boost_weight)))
 
         return cls(
-            enabled=os.getenv('MCP_QUALITY_SYSTEM_ENABLED', 'true').lower() == 'true',
-            ai_provider=os.getenv('MCP_QUALITY_AI_PROVIDER', 'local'),
+            enabled=env_is_true(os.getenv('MCP_QUALITY_SYSTEM_ENABLED', 'true')),
+            ai_provider=_provider_from_env(),
             local_model=os.getenv('MCP_QUALITY_LOCAL_MODEL', 'ms-marco-MiniLM-L-6-v2'),
             local_device=os.getenv('MCP_QUALITY_LOCAL_DEVICE', 'auto'),
             groq_api_key=os.getenv('GROQ_API_KEY'),
-            gemini_api_key=os.getenv('GEMINI_API_KEY'),
             openai_compat_base_url=os.getenv('MCP_QUALITY_AI_BASE_URL'),
             openai_compat_model=os.getenv('MCP_QUALITY_AI_MODEL'),
             openai_compat_api_key=os.getenv('MCP_QUALITY_AI_API_KEY'),
@@ -81,14 +101,16 @@ class QualityConfig:
             boost_weight=boost_weight,
             implicit_blend_enabled=implicit_blend_enabled,
             implicit_weight=implicit_weight,
-            fallback_enabled=os.getenv('MCP_QUALITY_FALLBACK_ENABLED', 'false').lower() == 'true',
+            fallback_enabled=env_is_true(
+                os.getenv('MCP_QUALITY_FALLBACK_ENABLED', 'false')
+            ),
             deberta_threshold=float(os.getenv('MCP_QUALITY_DEBERTA_THRESHOLD', '0.6')),
             ms_marco_threshold=float(os.getenv('MCP_QUALITY_MSMARCO_THRESHOLD', '0.7'))
         )
 
     def validate(self) -> bool:
         """Validate configuration settings."""
-        valid_providers = ['local', 'openai-compatible', 'groq', 'gemini', 'auto', 'none']
+        valid_providers = ['local', 'openai-compatible', 'groq', 'auto', 'none']
         if self.ai_provider not in valid_providers:
             raise ValueError(f"Invalid ai_provider: {self.ai_provider}")
 
@@ -128,9 +150,6 @@ class QualityConfig:
         if self.ai_provider == 'groq' and not self.groq_api_key:
             raise ValueError("Groq provider selected but GROQ_API_KEY not set")
 
-        if self.ai_provider == 'gemini' and not self.gemini_api_key:
-            raise ValueError("Gemini provider selected but GEMINI_API_KEY not set")
-
         # openai-compatible requires base_url and model
         if self.ai_provider == 'openai-compatible':
             if not self.openai_compat_base_url:
@@ -162,11 +181,6 @@ class QualityConfig:
     def can_use_groq(self) -> bool:
         """Check if Groq API is available."""
         return self.groq_api_key is not None and self.ai_provider in ['groq', 'auto']
-
-    @property
-    def can_use_gemini(self) -> bool:
-        """Check if Gemini API is available."""
-        return self.gemini_api_key is not None and self.ai_provider in ['gemini', 'auto']
 
 
 # Model registry for supported ONNX models

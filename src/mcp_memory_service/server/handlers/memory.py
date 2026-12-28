@@ -53,7 +53,7 @@ from .store_reference import StoreReference, attach_corrections
 logger = logging.getLogger(__name__)
 
 
-from ...compat import _sanitize_log_value
+from ...compat import _sanitize_log_value, env_is_true
 
 def _resolve_hostname(client_hostname: Optional[str]) -> Optional[str]:
     """Resolve the hostname to stamp on a stored memory (RFC mcp-hostname-stamping).
@@ -459,7 +459,8 @@ async def _belief_note_after_store(server, content, result: dict, store: str) ->
 
 async def _on_store_checks_note(server, content, result: dict, store: str) -> str:
     """Phase 3: the opt-in contradiction checks on store, for single memories only."""
-    if os.environ.get("MCP_NLI_ON_STORE", "false").lower() != "true" or "memory" not in result:
+    nli_on_store = env_is_true(os.environ.get("MCP_NLI_ON_STORE"))
+    if not nli_on_store or "memory" not in result:
         return ""
     if os.environ.get("MCP_NLI_ON_STORE_ASYNC", "").strip().lower() in {"true", "1", "yes"}:
         scheduled = _schedule_background_checks(server, content, result, store)

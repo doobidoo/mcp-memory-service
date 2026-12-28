@@ -2448,7 +2448,7 @@ class CloudflareStorage(MemoryStorage):
             return []
 
     async def get_all_tags_with_counts(self, store: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Get all tags with their usage counts.
+        """Get all tags with the number of live memories that use them.
 
         When ``store`` is named, only that store's live memories are counted
         and tags without one are left out (#1915).
@@ -2467,9 +2467,11 @@ class CloudflareStorage(MemoryStorage):
                 """
             else:
                 sql = """
-                    SELECT t.name as tag, COUNT(mt.memory_id) as count
+                    SELECT t.name as tag, COUNT(m.id) as count
                     FROM tags t
                     LEFT JOIN memory_tags mt ON t.id = mt.tag_id
+                    LEFT JOIN memories m
+                        ON m.id = mt.memory_id AND m.deleted_at IS NULL
                     GROUP BY t.id
                     ORDER BY count DESC, t.name ASC
                 """

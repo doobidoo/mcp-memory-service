@@ -16,6 +16,7 @@
 
 import os
 import json
+import re
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 from dataclasses import dataclass
@@ -56,7 +57,6 @@ class ControlledForgettingEngine(ConsolidationBase):
     def __init__(self, config: ConsolidationConfig):
         super().__init__(config)
         self.relevance_threshold = config.relevance_threshold
-        self.access_threshold_days = config.access_threshold_days
         self.archive_location = config.archive_location or "~/.mcp_memory_archive"
         
         # Ensure archive directory exists
@@ -577,7 +577,6 @@ class ControlledForgettingEngine(ConsolidationBase):
     
     def _extract_important_terms(self, text: str) -> List[str]:
         """Extract important terms from text."""
-        import re
         
         # Extract capitalized words, numbers, and technical terms
         terms = set()

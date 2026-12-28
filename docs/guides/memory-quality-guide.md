@@ -115,8 +115,7 @@ The system evaluates memory quality (0.0-1.0 score) using a multi-tier fallback 
 |------|----------|------|---------|---------|---------|
 | **1** | **Local SLM (ONNX)** | **$0** | **50-100ms** | ✅ Full | ✅ Yes |
 | 2 | Groq API | ~$0.30/mo | 900ms | ❌ External | ❌ Opt-in |
-| 3 | Gemini API | ~$0.40/mo | 2000ms | ❌ External | ❌ Opt-in |
-| 4 | Implicit Signals | $0 | 10ms | ✅ Full | Fallback |
+| 3 | Implicit Signals | $0 | 10ms | ✅ Full | Fallback |
 
 **Default setup**: Local SLM only (zero cost, full privacy, no external API calls)
 
@@ -397,16 +396,12 @@ pip install "mcp-memory-service[sqlite,ml]"
 
 ### 2. Optional: Cloud APIs (Opt-In)
 
-If you want cloud-based scoring (Groq or Gemini):
+If you want cloud-based scoring with Groq:
 
 ```bash
 # Enable Groq API (fast, cheap)
 export GROQ_API_KEY="your-groq-api-key"
 export MCP_QUALITY_AI_PROVIDER=groq  # or "auto" to try all tiers
-
-# Enable Gemini API (Google)
-export GEMINI_API_KEY="your-gemini-api-key"
-export MCP_QUALITY_AI_PROVIDER=gemini
 ```
 
 ### 3. Homelab: score with your own LLM
@@ -433,7 +428,7 @@ implicit signals automatically.
 ```bash
 # Quality System Core
 export MCP_QUALITY_SYSTEM_ENABLED=true         # Default: true
-export MCP_QUALITY_AI_PROVIDER=local           # local|openai-compatible|groq|gemini|auto|none
+export MCP_QUALITY_AI_PROVIDER=local           # local|openai-compatible|groq|auto|none
 
 # Local SLM Configuration (Tier 1)
 export MCP_QUALITY_LOCAL_MODEL=ms-marco-MiniLM-L-6-v2  # Model name
@@ -617,7 +612,6 @@ final_relevance = base_relevance × decay_multiplier
 |----------|--------------|-------|
 | **Local SLM** | **$0** | Free forever, runs locally |
 | Groq (Kimi K2) | ~$0.30-0.50 | Fast, good quality |
-| Gemini Flash | ~$0.40-0.60 | Slower, free tier available |
 | Implicit Only | $0 | No AI scoring, usage patterns only |
 
 **Recommendation**: Use default local SLM (zero cost, full privacy, fast).
@@ -819,8 +813,7 @@ export GROQ_API_KEY="your-key"       # Groq as Tier 2 fallback
 **Behavior**:
 1. Try local SLM (99% success rate)
 2. If fails, try Groq API
-3. If fails, try Gemini API
-4. Ultimate fallback: Implicit signals only
+3. Ultimate fallback: Implicit signals only
 
 ## Success Metrics (Phase 1 Targets)
 
