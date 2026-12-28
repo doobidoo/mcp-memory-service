@@ -73,7 +73,7 @@ PARAM_DESCRIPTIONS = {
     "MCP_HTTP_PORT": "Port for the HTTP server (default: 8000)",
     "MCP_HTTP_HOST": "Host address for HTTP server (default: 127.0.0.1; set to 0.0.0.0 for network access)",
     "MCP_HTTP_ROOT_PATH": "External URL path prefix when a reverse proxy strips the prefix before forwarding (for example, /memory)",
-    "MCP_HTTP_ENABLED": "Enable the HTTP/HTTPS web interface",
+    "MCP_HTTP_ENABLED": "No effect; start the web interface with memory launch",
     "MCP_HTTPS_ENABLED": "Enable HTTPS with automatic or custom certificate",
     "MCP_SSL_CERT_FILE": "Path to SSL certificate file for HTTPS",
     "MCP_SSL_KEY_FILE": "Path to SSL private key file for HTTPS",
@@ -97,7 +97,8 @@ PARAM_DESCRIPTIONS = {
     "MCP_HYBRID_BATCH_SIZE": "Batch size for hybrid sync operations (default: 100)",
     "MCP_HYBRID_QUEUE_SIZE": "Maximum queue size for hybrid sync (default: 2000)",
     "MCP_HYBRID_MAX_RETRIES": "Maximum retries for hybrid sync (default: 3)",
-    "MCP_HYBRID_SYNC_OWNER": "Sync ownership control: http, mcp, or both (default: both)",
+    "MCP_HYBRID_SYNC_OWNER": "Sync ownership control: http, mcp, or both "
+    "(default: both); ignored by memory server",
     "MCP_HYBRID_ENABLE_HEALTH_CHECKS": "Enable health checks for hybrid mode",
     "MCP_HYBRID_HEALTH_CHECK_INTERVAL": "Health check interval (seconds)",
     "MCP_HYBRID_SYNC_ON_STARTUP": "Perform initial sync on startup",
@@ -136,7 +137,8 @@ PARAM_DESCRIPTIONS = {
     "MCP_QUALITY_LOCAL_DEVICE": "Device for local inference: auto, cpu, cuda, mps, directml",
     "MCP_QUALITY_BATCH_SIZE": "Maximum items per ONNX inference batch (default: 32, higher = faster on GPU)",
     "MCP_QUALITY_MIN_GPU_BATCH": "Minimum batch size for GPU batched inference (default: 16)",
-    "MCP_QUALITY_BOOST_ENABLED": "Enable quality-boosted search reranking (default: false)",
+    "MCP_QUALITY_BOOST_ENABLED": "Score memories with AI in the background "
+    "(default: false); does not rerank searches",
     "MCP_QUALITY_BOOST_WEIGHT": "Quality weight for boosted search (0.0-1.0, default: 0.3)",
     "MCP_QUALITY_IMPLICIT_BLEND_ENABLED": "Blend implicit signals into the stored quality score (default: follows MCP_QUALITY_BOOST_ENABLED)",
     "MCP_QUALITY_IMPLICIT_WEIGHT": "Implicit-signal share of the stored score (0.0-1.0, default: follows MCP_QUALITY_BOOST_WEIGHT). Higher means less weight on the classifier",
