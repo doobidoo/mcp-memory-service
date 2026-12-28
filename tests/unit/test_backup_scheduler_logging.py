@@ -7,7 +7,6 @@ second line that reads like a forged entry. Part of #1146.
 """
 
 import logging
-import shutil
 import sqlite3
 
 import pytest
@@ -26,7 +25,7 @@ def service(tmp_path, monkeypatch):
     db_path = tmp_path / "memory.db"
     with sqlite3.connect(db_path) as connection:
         connection.execute("CREATE TABLE t (x)")
-    (backups_dir / FORGED).write_bytes(b"")
+    (backups_dir / FORGED).write_bytes(db_path.read_bytes())
     monkeypatch.setattr(scheduler_module, "BACKUP_MAX_COUNT", 0)
     monkeypatch.setattr(scheduler_module, "BACKUP_RETENTION", 3650)
     return BackupService(backups_dir=str(backups_dir), db_path=str(db_path))
@@ -57,7 +56,7 @@ async def test_newline_in_exception_stays_inside_one_record(service, caplog, mon
     def explode(*args, **kwargs):
         raise OSError("disk full\nINFO forged line")
 
-    monkeypatch.setattr(shutil, "copy2", explode)
+    monkeypatch.setattr(sqlite3, "connect", explode)
     with caplog.at_level(logging.ERROR, logger=LOGGER):
         result = await service.restore_backup(FORGED)
 
