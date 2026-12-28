@@ -375,8 +375,10 @@ async def _memories_with_tag(storage: MemoryStorage, tag: str) -> List[Memory]:
 
 async def _refuse_used_tag(storage: MemoryStorage, tag: str) -> None:
     """Answer 409 with the normalized name, so the caller can ask before merging."""
-    # Not get_all_tags(): on Cloudflare it keeps names no memory has any more.
-    if await _memories_with_tag(storage, tag):
+    # The statistics include memories still waiting for their embedding, which the
+    # tag search leaves out. Cloudflare lists names no memory has any more with 0.
+    stats = await storage.get_all_tags_with_counts()
+    if any(entry["tag"] == tag and entry["count"] for entry in stats):
         raise HTTPException(
             status_code=409,
             detail={

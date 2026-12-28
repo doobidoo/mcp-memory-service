@@ -115,14 +115,26 @@ async def test_rename_to_a_used_tag_needs_merge(client, storage, new_tag, used):
 
 @pytest.mark.asyncio
 async def test_a_name_no_memory_has_any_more_is_free(client, storage, monkeypatch):
-    async def names_ever_stored():
-        return ["draft", "sketch"]
+    async def cloudflare_statistics():
+        return [{"tag": "draft", "count": 2}, {"tag": "sketch", "count": 0}]
 
-    monkeypatch.setattr(storage, "get_all_tags", names_ever_stored)
+    monkeypatch.setattr(storage, "get_all_tags_with_counts", cloudflare_statistics)
+    response = client.put("/api/manage/tags/draft", params={"new_tag": "sketch"})
 
-    for old, new in [("draft", "sketch"), ("sketch", "draft")]:
-        response = client.put(f"/api/manage/tags/{old}", params={"new_tag": new})
-        assert response.json()["affected_count"] == 2
+    assert response.json()["affected_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_tag_on_a_pending_memory_counts_as_used(client, storage):
+    storage.conn.execute(
+        "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
+        (generate_content_hash("second note about the budget"),),
+    )
+    storage.conn.commit()
+
+    response = client.put("/api/manage/tags/garden", params={"new_tag": "final"})
+
+    assert response.status_code == 409
 
 
 @pytest.mark.asyncio
