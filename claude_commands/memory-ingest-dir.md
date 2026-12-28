@@ -68,10 +68,10 @@ claude /memory-ingest-dir ./articles --file-extensions md,txt --max-files 50 --t
 
 When you run this command, I will:
 
-1. **Scan the directory** for supported file types (PDF, TXT, MD, JSON)
+1. **Scan the directory** for files with the given extensions (default: PDF, TXT, MD, JSON)
 2. **Apply filtering** based on file extensions and max files limit
 3. **Validate the service** is running and accessible
-4. **Upload files in batch** using the documents API endpoint
+4. **Upload the files one by one** using the documents API endpoint
 5. **Monitor progress** for each file and show real-time updates
 6. **Report results** including total chunks created and any errors
 

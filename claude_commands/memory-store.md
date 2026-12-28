@@ -9,14 +9,12 @@ I'll help you store information in your MCP Memory Service with proper context a
 2. **Capture Memory Content**: I'll take the provided information or current session summary and prepare it for storage.
 
 3. **Add Smart Tags**: I'll automatically generate relevant tags based on:
-   - Machine hostname (source identifier)
    - Current project directory name
    - Programming languages detected
    - File types and patterns
    - Any explicit tags you provide
 
 4. **Store with Metadata**: I'll include useful metadata like:
-   - Machine hostname for source tracking
    - Timestamp and session context
    - Project path and git repository info
    - File associations and dependencies
@@ -36,13 +34,13 @@ I'll send the memory to `POST /api/memories` of your MCP Memory Service. The ser
 If the server does not answer or refuses the request, I'll tell you that nothing was stored.
 
 The content will be stored with automatic context detection:
-- **Machine Context**: Hostname automatically added as tag (e.g., "source:your-machine-name")
+- **Machine Context**: Hostname as a tag, if the server is set up for it (e.g., "source:your-machine-name")
 - **Project Context**: Current directory, git repository, recent commits
 - **Session Context**: Current conversation topics and decisions
 - **Technical Context**: Programming language, frameworks, and tools in use
 - **Temporal Context**: Date, time, and relationship to recent activities
 
-I'll format the request as JSON and send this machine's hostname in the `X-Client-Hostname` header.
+I'll format the request as JSON and send this machine's hostname in the `X-Client-Hostname` header. The server adds it as a tag only if `MCP_MEMORY_INCLUDE_HOSTNAME=true` is set there.
 
 ## Arguments:
 

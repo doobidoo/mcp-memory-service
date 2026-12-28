@@ -23,7 +23,7 @@ claude /session-start
 - Displays categorized memory context (recent work, current problems, additional context)
 
 ### `/memory-store` - Store Current Context
-Store information in your MCP Memory Service with proper context and tagging. Automatically detects project context, applies relevant tags, and includes machine hostname for source tracking.
+Store information in your MCP Memory Service with proper context and tagging. Automatically detects project context, and applies relevant tags.
 
 **Usage:**
 ```bash
@@ -109,7 +109,7 @@ The commands use the server at `http://127.0.0.1:8000`, its default address. For
 
 ## Command Features
 
-- **Machine Source Tracking**: Automatic hostname tagging for multi-device memory filtering
+- **Machine Source Tracking**: Hostname tags for multi-device filtering, if the server runs with `MCP_MEMORY_INCLUDE_HOSTNAME=true`
 - **Conversational Interface**: Natural language interactions following CCPlugins pattern
 - **Context Detection**: Automatic project and session context recognition
 - **Smart Tagging**: Intelligent tag generation based on current work
@@ -120,10 +120,10 @@ The commands use the server at `http://127.0.0.1:8000`, its default address. For
 ## Example Workflow
 
 ```bash
-# Start a development session (automatically tagged with machine hostname)
+# Start a development session
 claude /memory-context --summary "Starting work on mDNS integration"
 
-# Store important decisions (includes source:machine-name tag)
+# Store important decisions
 claude /memory-store --tags "mDNS,architecture" "Decided to use zeroconf library for service discovery"
 
 # Continue development...
