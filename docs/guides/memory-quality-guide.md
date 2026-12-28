@@ -3,7 +3,7 @@
 > **Version**: 8.50.0
 > **Status**: Production Ready
 > **Feature**: Memento-Inspired Quality System (Issue #260)
-> **Evaluation**: [Quality System Evaluation Report](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Quality-System-Evaluation)
+> **Evaluation**: [Quality System Evaluation Report (v8.48.3, archived)](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Quality-System-Evaluation)
 >
 > **⚠️ IMPORTANT (v8.50.0)**: Fallback mode is **not recommended** due to MS-MARCO architectural limitations (query-document relevance model cannot assess absolute quality). See [Recommended Configuration](#recommended-configuration-v850) for the simpler, more robust approach.
 

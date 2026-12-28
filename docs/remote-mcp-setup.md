@@ -452,10 +452,9 @@ Remote MCP adds network latency (~50-200ms depending on location) but enables br
 
 ## Related Documentation
 
-- [OAuth 2.1 Setup Guide](https://github.com/doobidoo/mcp-memory-service/wiki/OAuth-2.1-Setup-Guide) — Detailed OAuth configuration
-- [Wiki: Claude.ai Remote MCP Integration](https://github.com/doobidoo/mcp-memory-service/wiki/Claude-AI-Remote-MCP-Integration) — Wiki version of this guide
+- [OAuth 2.1 Setup Guide](oauth-setup.md) — Detailed OAuth configuration
 - [Integration Guide](https://github.com/doobidoo/mcp-memory-service/wiki/03-Integration-Guide) — Claude Desktop, Claude Code, VS Code setup
-- [Hybrid Backend Setup](https://github.com/doobidoo/mcp-memory-service/wiki/Hybrid_Setup_Configuration) — Recommended storage backend
+- [Storage Backends](guides/STORAGE_BACKENDS.md) — Which backend to choose and how to configure it
 
 ## References
 

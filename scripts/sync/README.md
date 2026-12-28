@@ -67,6 +67,26 @@ python import_memories.py --db-path /path/to/central.db exports/*.json
 - Conflict detection and resolution
 - Comprehensive import statistics
 
+### sync_memory_backends.py
+
+Copies memories between a Cloudflare backend and a SQLite-vec database. It needs the `CLOUDFLARE_*` variables.
+
+**Usage:**
+```bash
+# Count the memories on both sides
+python sync_memory_backends.py --status
+
+# Show what would be copied, change nothing
+python sync_memory_backends.py --dry-run
+
+# Copy in one direction, to or from a specific database
+python sync_memory_backends.py --direction cf-to-sqlite --sqlite-path /path/to/sqlite_vec.db
+```
+
+`--direction` is `cf-to-sqlite`, `sqlite-to-cf` or `bidirectional` (default). `--verbose` turns on debug logging.
+
+Without `--sqlite-path` the script uses `backup_sqlite_vec.db` in the base directory, not the database your server uses. It only adds memories that are missing on the other side; edits and deletions are not carried over. For continuous sync use the hybrid backend or [delta sync](../../docs/guides/self-hosted-sync-hub.md).
+
 ## Typical Workflow
 
 ### Phase 1: Initial Consolidation

@@ -246,9 +246,31 @@ curl -X POST http://localhost:8000/api/search/by-tag \
   -H "Content-Type: application/json" \
   -d '{"tags": ["agent:researcher"]}'
 
+# Upload a document; it is split into chunks and stored in the background
+curl -X POST http://localhost:8000/api/documents/upload \
+  -F "file=@manual.pdf" \
+  -F "tags=docs,manual"
+
 # Health check
 curl http://localhost:8000/api/health
 ```
+
+### Store each commit from a git hook
+
+Save as `.git/hooks/post-commit` and make it executable. It needs `jq`, and `MCP_API_KEY` in the environment unless the server allows anonymous access. The commit succeeds even if the server is down.
+
+```bash
+#!/bin/bash
+URL="${MEMORY_URL:-http://127.0.0.1:8000}"
+jq -n --arg content "$(git log -1 --pretty=format:'%h %s%n%n%b')" \
+      --arg repo "$(basename "$(git rev-parse --show-toplevel)")" \
+      '{content: $content, tags: ["git-commit", $repo]}' |
+  curl -sf --max-time 5 -X POST "$URL/api/memories" \
+    -H "Content-Type: application/json" -H "X-API-Key: $MCP_API_KEY" \
+    -d @- >/dev/null || echo "memory service not reachable, commit not stored" >&2
+```
+
+The same call works as a CI step if the runner can reach the server. Keep the key in the CI secret store.
 
 ## SSE (Server-Sent Events) — Real-time Updates
 
