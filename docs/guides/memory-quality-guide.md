@@ -386,7 +386,7 @@ curl -ks http://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
 
 ### 1. Basic Setup (Local SLM Only)
 
-The quality system is on by default. Its local model needs the `[ml]` extra: on first use the model is downloaded from Hugging Face and exported to ONNX. Without that extra there is no local model.
+The quality system is on by default. If no exported model is on disk yet, the `[ml]` extra is needed: on first use the model is downloaded from Hugging Face and exported to ONNX. An exported model also runs with `[sqlite]` alone.
 
 ```bash
 # Install MCP Memory Service (if not already installed)
