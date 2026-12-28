@@ -7,7 +7,6 @@ Pick the deployment topology that fits your setup. All topologies use the same s
 | Topology | When to use | Guide |
 |----------|-------------|-------|
 | **Docker** | Container-based deploys, CI, Kubernetes, fastest path to running | [docker.md](docker.md) |
-| **Dual-Service (FastMCP + HTTP)** | Linux box serving both MCP clients and the web dashboard, no Node.js SSL bridge needed | [dual-service.md](dual-service.md) |
 | **Single-Process systemd** | Linux box, one service, simplest operational footprint | [systemd-service.md](systemd-service.md) |
 | **External Embeddings** | Offload embedding generation to vLLM / Ollama / TEI / OpenAI-compatible endpoint | [external-embeddings.md](external-embeddings.md) |
 

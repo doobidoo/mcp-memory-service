@@ -119,4 +119,4 @@ See [docs/troubleshooting/hooks-quick-reference.md](../../docs/troubleshooting/h
 ### Legacy Hook Configuration
 
 **Dual Protocol Configuration** (v7.0.0 - superseded by Natural Memory Triggers):
-See [docs/legacy/dual-protocol-hooks.md](../../docs/legacy/dual-protocol-hooks.md) for historical reference.
+See [docs/archive/legacy/dual-protocol-hooks.md](../../docs/archive/legacy/dual-protocol-hooks.md) for historical reference.

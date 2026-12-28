@@ -465,4 +465,3 @@ Full troubleshooting index: [`docs/troubleshooting/`](../troubleshooting/).
 - [Migration Guide](migration.md)
 - [Setup Guide](../setup-guide.md)
 - [Cloudflare API Token Setup](../troubleshooting/cloudflare-api-token-setup.md)
-- [Sync Issues Troubleshooting](../troubleshooting/sync-issues.md)
