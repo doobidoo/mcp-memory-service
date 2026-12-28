@@ -31,7 +31,7 @@ supported command-line interface.
 ### Tag Maintenance
 
 - `scripts/maintenance/auto_retag_memory.py <hash>` or `--search "query"`: generates tags for one memory and replaces the existing ones
-- `scripts/maintenance/auto_retag_memory_merge.py <hash>` or `--search "query"`: the same, but keeps the existing tags
+- `scripts/maintenance/auto_retag_memory_merge.py <hash>` or `--search "query"`: the same, but keeps existing tags that match its `PRESERVE_PATTERNS` list. Other existing tags are removed unless they are suggested again; the script shows the changes and asks first
 - `scripts/maintenance/retag_valuable_memories.py`: tags memories that have none; it writes without asking first
 - `scripts/maintenance/delete_test_memories.py`: deletes test memories after asking for confirmation
 
