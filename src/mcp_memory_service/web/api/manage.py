@@ -375,7 +375,8 @@ async def _memories_with_tag(storage: MemoryStorage, tag: str) -> List[Memory]:
 
 async def _refuse_used_tag(storage: MemoryStorage, tag: str) -> None:
     """Answer 409 with the normalized name, so the caller can ask before merging."""
-    if tag in await storage.get_all_tags():
+    # Not get_all_tags(): on Cloudflare it keeps names no memory has any more.
+    if await _memories_with_tag(storage, tag):
         raise HTTPException(
             status_code=409,
             detail={

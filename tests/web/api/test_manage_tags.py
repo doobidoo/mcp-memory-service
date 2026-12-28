@@ -114,6 +114,18 @@ async def test_rename_to_a_used_tag_needs_merge(client, storage, new_tag, used):
 
 
 @pytest.mark.asyncio
+async def test_a_name_no_memory_has_any_more_is_free(client, storage, monkeypatch):
+    async def names_ever_stored():
+        return ["draft", "sketch"]
+
+    monkeypatch.setattr(storage, "get_all_tags", names_ever_stored)
+
+    for old, new in [("draft", "sketch"), ("sketch", "draft")]:
+        response = client.put(f"/api/manage/tags/{old}", params={"new_tag": new})
+        assert response.json()["affected_count"] == 2
+
+
+@pytest.mark.asyncio
 async def test_simultaneous_changes_do_not_undo_each_other(storage):
     results = await asyncio.gather(
         manage.rename_tag("draft", "sketch", None, False, storage, None),
