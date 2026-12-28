@@ -18,11 +18,15 @@ from ..storage.shared import partial_correction_partners
 logger = logging.getLogger(__name__)
 
 
-from ..compat import _sanitize_log_value
+from ..compat import _sanitize_log_value, env_is_true
 
 # Configuration
-CONTRADICTION_ENABLED = os.environ.get("MCP_CONTRADICTION_DETECTION_ENABLED", "false").lower() == "true"
-CONTRADICTION_ON_STORE = os.environ.get("MCP_CONTRADICTION_ON_STORE", "false").lower() == "true"
+CONTRADICTION_ENABLED = env_is_true(
+    os.environ.get("MCP_CONTRADICTION_DETECTION_ENABLED", "false")
+)
+CONTRADICTION_ON_STORE = env_is_true(
+    os.environ.get("MCP_CONTRADICTION_ON_STORE", "false")
+)
 SIMILARITY_MIN = float(os.environ.get("MCP_CONTRADICTION_SIM_MIN", "0.4"))
 SIMILARITY_MAX = float(os.environ.get("MCP_CONTRADICTION_SIM_MAX", "0.75"))
 KNN_K = int(os.environ.get("MCP_CONTRADICTION_KNN_K", "10"))
