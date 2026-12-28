@@ -246,10 +246,10 @@ TLS:
 ## Quality Scoring
 
 - `MCP_QUALITY_SYSTEM_ENABLED`: `true|false` (default `true`).
-- `MCP_QUALITY_AI_PROVIDER`: `local` (ONNX, default), `openai-compatible`, `groq` (source checkout only), `gemini` (not implemented, scores come from implicit signals), `auto`, `none`.
+- `MCP_QUALITY_AI_PROVIDER`: `local` (ONNX, default), `openai-compatible`, `groq` (source checkout only), `auto`, `none`. The former value `gemini` was never implemented and is treated as `none`.
 - `MCP_QUALITY_LOCAL_MODEL` (default `ms-marco-MiniLM-L-6-v2`), `MCP_QUALITY_LOCAL_DEVICE` (`auto|cpu|cuda|mps|directml`, default `auto`).
 - `openai-compatible` requires `MCP_QUALITY_AI_BASE_URL` and `MCP_QUALITY_AI_MODEL`; `MCP_QUALITY_AI_API_KEY` is optional. On macOS 27 this can point at Apple's built-in `fm serve`, see [Apple Foundation Models](../guides/apple-foundation-models.md).
-- `groq` reads `GROQ_API_KEY`; `gemini` requires `GEMINI_API_KEY` but makes no API call.
+- `groq` reads `GROQ_API_KEY`.
 - `MCP_QUALITY_BOOST_ENABLED` (default `false`) turns on background AI scoring of memories. It does not rerank searches; a search request asks for that with `quality_boost`.
 - `MCP_QUALITY_IMPLICIT_BLEND_ENABLED` and `MCP_QUALITY_IMPLICIT_WEIGHT` blend implicit signals into the stored score. Unset, they follow `MCP_QUALITY_BOOST_ENABLED` and `MCP_QUALITY_BOOST_WEIGHT` (default `0.3`).
 - Days without access after which consolidation may archive a memory, by quality tier (low relevance, temporary tags and duplicates can flag it earlier): `MCP_QUALITY_RETENTION_HIGH` (default `365`), `MCP_QUALITY_RETENTION_MEDIUM` (default `180`), `MCP_QUALITY_RETENTION_LOW_MIN` (default `30`), `MCP_QUALITY_RETENTION_LOW_MAX` (default `90`).
@@ -341,8 +341,8 @@ repeats the comparison and refuses to score a stage that degraded to fail-open.
     - Inferred graph edges store `relationship_confidence` (rounded to three decimals) and `needs_review` in their metadata. Confidence ≤ 0.60 downgrades a typed label to `related`; 0.60 < confidence < 0.85 retains it with `needs_review: true`; confidence ≥ 0.85 retains it with `needs_review: false`. Band decisions use the unrounded score. Similarity, domain-overlap, and ontology guards still apply. These cutoffs are review policy, not calibrated probabilities, and do not imply that a human or model has reviewed an edge.
     - `MCP_CONSOLIDATION_AUTO_SUPERSEDE` (default `false`): keeps inferred edges without hiding either memory. Explicitly setting `true` permits only top-band `contradicts` edges to mark the older memory superseded. The current keyword-only contradiction scorer returns at most 0.75, so those edges always require review and cannot trigger supersession, even with this setting enabled. A dedicated, validated local judgment model is separate follow-up work (#1460). This setting only prevents future supersession: memories that are already superseded stay hidden until their `superseded_by` is cleared, which is a separate step.
   - Clustering: `MCP_CLUSTERING_ENABLED` (default `true`), `MCP_CLUSTERING_MIN_SIZE` (default `5`), `MCP_CLUSTERING_ALGORITHM` (default `auto`).
-  - Compression: `MCP_COMPRESSION_ENABLED` (default `true`), `MCP_COMPRESSION_MAX_LENGTH` (default `500`), `MCP_COMPRESSION_PRESERVE_ORIGINALS` (default `true`; read but not used, originals are always kept).
-  - Forgetting: `MCP_FORGETTING_ENABLED` (default `true`), `MCP_FORGETTING_RELEVANCE_THRESHOLD` (default `0.1`), `MCP_FORGETTING_ACCESS_THRESHOLD` (default `90`; read but not used, the `MCP_QUALITY_RETENTION_*` settings apply).
+  - Compression: `MCP_COMPRESSION_ENABLED` (default `true`), `MCP_COMPRESSION_MAX_LENGTH` (default `500`). Originals are always kept.
+  - Forgetting: `MCP_FORGETTING_ENABLED` (default `true`), `MCP_FORGETTING_RELEVANCE_THRESHOLD` (default `0.1`). How long a memory must go unused is set by `MCP_QUALITY_RETENTION_*`.
 - Scheduling (APScheduler-ready):
   - `MCP_SCHEDULE_DAILY`, `MCP_SCHEDULE_WEEKLY`, `MCP_SCHEDULE_MONTHLY`, `MCP_SCHEDULE_QUARTERLY`, `MCP_SCHEDULE_YEARLY` (all default `disabled`; set a time to enable).
 
@@ -359,7 +359,6 @@ repeats the comparison and refuses to score a stage that degraded to fail-open.
 | `MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED` | `true` | Boosts the relevance of well-connected memories during decay. |
 | `MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST` | `5` | Connections needed for that boost, 1-100. |
 | `MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR` | `1.2` | Boost multiplier, 1.0-2.0. |
-| `MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY` | `0.7` | Configured minimum average quality of connected memories, 0.0-1.0; read and logged, but the decay step does not apply it. |
 | `MEMORY_DECAY_WINDOW_DAYS` | `0` | Window in days for decaying confidence, used by `min_confidence` filtering and by `mode=ranked` search; `0` or less disables it. Ordinary semantic search is not reordered. |
 
 Belief derivation (runs with scheduled consolidation):
@@ -573,13 +572,6 @@ These apply only to the `hybrid` backend. `MCP_HYBRID_SYNC_OWNER` accepts `http`
 | `MCP_HYBRID_DRIFT_BATCH_SIZE` | `100` | Most recently changed memories compared per drift check, at least 1; older changes beyond it are not caught by later checks (Cloudflare secondary only). |
 | `MCP_HYBRID_CAPACITY_CHECK_INTERVAL` | `3600` | Seconds between Cloudflare capacity checks, at least 60; each check is billed by D1 as a table scan. |
 | `MCP_HYBRID_MAX_EMPTY_BATCHES` | `20` | Used only by the fallback scan when the Cloudflare hash list cannot be fetched: it stops after this many consecutive batches with nothing new, once something was synced. |
-| `MCP_HYBRID_MIN_CHECK_COUNT` | `1000` | Read but not used. |
-| `MCP_HYBRID_MAX_QUEUE_SIZE` | `1000` | Legacy; read but not used. Use `MCP_HYBRID_QUEUE_SIZE`. |
-| `MCP_HYBRID_MAX_RETRIES` | `3` | Read (0-10) but not used. |
-| `MCP_HYBRID_ENABLE_HEALTH_CHECKS` | `true` | Read but not used. |
-| `MCP_HYBRID_HEALTH_CHECK_INTERVAL` | `60` | Read (seconds, at least 10) but not used. |
-| `MCP_HYBRID_FALLBACK_TO_PRIMARY` | `true` | Read but not used. |
-| `MCP_HYBRID_WARN_ON_SECONDARY_FAILURE` | `true` | Read but not used. |
 
 ## OAuth
 

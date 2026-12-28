@@ -736,7 +736,6 @@ class TestControlledForgettingEngine:
         """Test that archive directories are created properly."""
         config = type('Config', (), {
             'relevance_threshold': 0.1,
-            'access_threshold_days': 90,
             'archive_location': temp_archive_path
         })()
         
