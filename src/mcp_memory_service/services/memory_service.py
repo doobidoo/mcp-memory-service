@@ -58,7 +58,7 @@ from ..quality.async_scorer import async_scorer
 
 logger = logging.getLogger(__name__)
 
-from ..compat import _sanitize_log_value
+from ..compat import _sanitize_log_value, env_is_true
 
 # Module-level constants for tag processing
 _MAX_JSON_LENGTH = 4096  # 4KB limit for tag JSON to prevent DoS
@@ -884,7 +884,7 @@ class MemoryService:
         returns None, so the caller falls back to the original duplicate rejection
         and default behaviour is unchanged when NLI-on-store is off.
         """
-        if os.getenv("MCP_NLI_ON_STORE", "false").lower() != "true":
+        if not env_is_true(os.getenv("MCP_NLI_ON_STORE", "false")):
             return None
         try:
             match = re.search(
