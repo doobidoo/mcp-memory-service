@@ -56,9 +56,11 @@ NAME_RE = re.compile(rf"\b{NAME}\b(?!_)")
 TABLE_NAME = re.compile(rf"^`({NAME})`$")
 # The lazy gap must not cross another setting, or its default gets the wrong owner.
 PROSE = re.compile(
-    rf"`({NAME})`(?:(?!`{NAME}`).){{0,160}}?\bdefaults?(?: to| is)?:?\s+`([^`]+)`", re.I)
+    rf"`({NAME})`(?:(?!`{NAME}`).){{0,160}}?"
+    r"\bdefaults?(?: to| is)?:?\s+`([^`]+)`", re.I)
 ASSIGNMENT = re.compile(
-    rf"^\s*(?:#\s*)?(?:export\s+|-\s+)?({NAME})=(\S+)\s+#\s*default\b(?::\s*([^\s,;)]+))?", re.I)
+    rf"^\s*(?:#\s*)?(?:export\s+|-\s+)?({NAME})=(\S+)"
+    r"\s+#\s*default\b(?::\s*([^\s,;)]+))?", re.I)
 COMPUTED = object()
 BOOLEANS = {"true": "true", "1": "true", "yes": "true", "on": "true",
             "false": "false", "0": "false", "no": "false", "off": "false"}
@@ -84,8 +86,8 @@ def _literal(node: ast.AST, constants: dict[str, ast.AST]) -> object:
         node = constants[node.id]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
         left, right = _literal(node.left, constants), _literal(node.right, constants)
-        both_numbers = isinstance(left, (int, float)) and isinstance(right, (int, float))
-        return left * right if both_numbers else None
+        numbers = all(isinstance(v, (int, float)) for v in (left, right))
+        return left * right if numbers else None
     return node.value if isinstance(node, ast.Constant) else None
 
 
@@ -137,14 +139,22 @@ def code_defaults(sources: list[str]) -> dict[str, set[str]]:
     return {k: {str(value) for value in v} for k, v in stated.items() if v}
 
 
-def normalise(value: str) -> str:
-    value = value.strip().strip("\"'").lower()
-    if value in BOOLEANS and not value.isdigit():
-        return BOOLEANS[value]
+def _number(value: str) -> float | None:
     try:
-        return repr(float(value.replace(",", "")))
+        return float(value.replace(",", ""))
     except ValueError:
-        return value
+        return None
+
+
+def matches(documented: str, actual: str) -> bool:
+    """Compare a documented default with the code's, by the type of the latter."""
+    documented = documented.strip().strip("\"'")
+    if actual.lower() in ("true", "false"):
+        return BOOLEANS.get(documented.lower()) == actual.lower()
+    number = _number(actual)
+    if number is not None:
+        return _number(documented) == number
+    return documented == actual
 
 
 def _cells(line: str) -> list[str]:
@@ -154,7 +164,8 @@ def _cells(line: str) -> list[str]:
 def _table_default(cells: list[str], column: int | None) -> tuple[str, str] | None:
     if column is None or len(cells) <= column:
         return None
-    name, value = TABLE_NAME.match(cells[0]), re.match(r"`([^`]+)`", cells[column])
+    name = TABLE_NAME.match(cells[0])
+    value = re.match(r"`([^`]+)`", cells[column])
     return (name[1], value[1]) if name and value else None
 
 
@@ -183,15 +194,21 @@ def documented_defaults(text: str) -> list[tuple[int, str, str]]:
     return found
 
 
-def check(documents: dict[str, str], known: set[str], defaults: dict[str, set[str]]) -> list[str]:
+def _unknown_names(text: str, known: set[str]) -> list[tuple[int, str]]:
+    return [(number, name) for number, line in enumerate(text.splitlines(), 1)
+            for name in sorted(set(NAME_RE.findall(line)) - known)]
+
+
+def check(documents: dict[str, str], known: set[str],
+          defaults: dict[str, set[str]]) -> list[str]:
+    known = known | set(ALLOWED_UNKNOWN)
     findings = []
     for path, text in documents.items():
-        for number, line in enumerate(text.splitlines(), 1):
-            for name in sorted(set(NAME_RE.findall(line)) - known - set(ALLOWED_UNKNOWN)):
-                findings.append(f"{path}:{number}: no code reads {name}")
+        findings += [f"{path}:{number}: no code reads {name}"
+                     for number, name in _unknown_names(text, known)]
         for number, name, value in documented_defaults(text):
             actual = defaults.get(name)
-            if actual and normalise(value) not in {normalise(a) for a in actual}:
+            if actual and not any(matches(value, a) for a in actual):
                 findings.append(f"{path}:{number}: {name} defaults to "
                                 f"{' or '.join(sorted(actual))}, not {value}")
     return findings
@@ -207,8 +224,8 @@ def main() -> int:
     findings = check(documents, known, defaults)
     for finding in findings:
         print(f"WRONG  {finding}")
-    print(f"Documented settings: {len(documents)} files, {len(defaults)} known defaults, "
-          f"{len(findings)} wrong")
+    print(f"Documented settings: {len(documents)} files, "
+          f"{len(defaults)} known defaults, {len(findings)} wrong")
     return 1 if findings else 0
 
 

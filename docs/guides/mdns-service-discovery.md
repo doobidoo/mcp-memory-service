@@ -358,7 +358,6 @@ services:
       - "8000:8000"
     environment:
       - MCP_MODE=http  # the image defaults to stdio MCP
-      - MCP_HTTP_HOST=0.0.0.0
       - MCP_HTTPS_ENABLED=true
       - MCP_HTTPS_PORT=8000
       - MCP_MDNS_ENABLED=true
@@ -396,8 +395,6 @@ spec:
         env:
         - name: MCP_MODE
           value: "http"
-        - name: MCP_HTTP_HOST
-          value: "0.0.0.0"
         - name: MCP_API_KEY
           value: "your-secure-key"
         - name: MCP_HTTPS_PORT

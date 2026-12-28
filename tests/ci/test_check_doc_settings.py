@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "check_doc_settings.py"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = REPO_ROOT / "scripts" / "ci" / "check_doc_settings.py"
 spec = importlib.util.spec_from_file_location("check_doc_settings", SCRIPT)
 cds = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cds)
@@ -20,6 +21,7 @@ D = os.getenv("MCP_PATH_X", os.path.join(BASE, "x.db"))
 E = os.getenv("MCP_EMPTY_X", "")
 F = os.getenv("MCP_NONE_X")
 G = os.getenv("MCP_MIXED_X", "a")
+I = os.getenv("MCP_MODEL_X", "all-MiniLM-L6-v2")
 H = os.getenv("MCP_MIXED_X", compute())
 '''
 DEFAULTS = cds.code_defaults([SOURCE])
@@ -31,16 +33,25 @@ def wrong(text):
 
 
 def test_code_defaults_keeps_literals_and_drops_computed_ones():
-    assert DEFAULTS == {"MCP_HOST_X": {"127.0.0.1"}, "MCP_LIMIT_X": {"1048576"}, "MCP_FLAG_X": {"True"}}
+    assert DEFAULTS == {
+        "MCP_HOST_X": {"127.0.0.1"},
+        "MCP_LIMIT_X": {"1048576"},
+        "MCP_FLAG_X": {"True"},
+        "MCP_MODEL_X": {"all-MiniLM-L6-v2"},
+    }
 
 
 @pytest.mark.parametrize("text", [
     "| Variable | Default |\n|---|---|\n| `MCP_HOST_X` | `0.0.0.0` |",
-    "| Variable | Purpose | Default |\n|---|---|---|\n| `MCP_FLAG_X` | switch | `false` |",
+    "| Variable | Purpose | Default |\n|---|---|---|\n"
+    "| `MCP_FLAG_X` | switch | `false` |",
     "- `MCP_HOST_X`: bind address (default `0.0.0.0`).",
     "- `MCP_FLAG_X`: `true|false` (default: `false`)",
     "MCP_LIMIT_X=100  # default",
     "export MCP_LIMIT_X=5  # Default: 100",
+    "- `MCP_FLAG_X` (default `0`)",
+    # Names are case-sensitive, unlike booleans.
+    "- `MCP_MODEL_X` (default `all-minilm-l6-v2`)",
 ])
 def test_wrong_default_is_reported(text):
     findings = wrong(text)
@@ -51,6 +62,7 @@ def test_wrong_default_is_reported(text):
     "| Variable | Default |\n|---|---|\n| `MCP_HOST_X` | `127.0.0.1` |",
     "- `MCP_LIMIT_X`: bytes (default `1,048,576`)",
     "- `MCP_FLAG_X` (default `true`)",
+    "- `MCP_FLAG_X` (default `1`)",
     "export MCP_LIMIT_X=5  # Default: 1048576",
     # A value that is set, not claimed to be the default.
     "export MCP_HOST_X=0.0.0.0",
@@ -64,7 +76,8 @@ def test_correct_or_unstated_default_passes(text):
 
 
 def test_unknown_setting_is_reported_with_its_line():
-    assert wrong("ok\nSet `MCP_NOT_READ` to 1") == ["doc.md:2: no code reads MCP_NOT_READ"]
+    findings = wrong("ok\nSet `MCP_NOT_READ` to 1")
+    assert findings == ["doc.md:2: no code reads MCP_NOT_READ"]
 
 
 def test_name_prefix_is_not_a_setting():
@@ -72,8 +85,11 @@ def test_name_prefix_is_not_a_setting():
 
 
 @pytest.mark.parametrize("path,excluded", [
-    ("docs/archive/old.md", True), ("CHANGELOG.md", True), ("docs/adr/0008-x.md", True),
-    ("docs/setup-guide.md", False), ("claude-hooks/CONFIGURATION.md", False),
+    ("docs/archive/old.md", True),
+    ("CHANGELOG.md", True),
+    ("docs/adr/0008-x.md", True),
+    ("docs/setup-guide.md", False),
+    ("claude-hooks/CONFIGURATION.md", False),
 ])
 def test_only_historical_documents_are_excluded(path, excluded):
     assert bool(cds.EXCLUDED.search(path)) is excluded
