@@ -1,0 +1,74 @@
+"""Restoring a backup replaces a WAL database, including one that is open or damaged."""
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from mcp_memory_service.backup.scheduler import BackupService
+
+
+def _values(db_path: Path) -> list[str]:
+    with closing(sqlite3.connect(db_path)) as connection:
+        return [row[0] for row in connection.execute("SELECT v FROM t ORDER BY rowid")]
+
+
+@pytest.fixture
+def db_path(tmp_path: Path) -> Path:
+    return tmp_path / "memory.db"
+
+
+@pytest.fixture
+def live(db_path: Path) -> Iterator[sqlite3.Connection]:
+    """An open WAL connection, as the running service holds one."""
+    with closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("CREATE TABLE t (v)")
+        connection.execute("INSERT INTO t VALUES ('in backup')")
+        connection.commit()
+        yield connection
+
+
+@pytest.fixture
+def service(tmp_path: Path, db_path: Path) -> BackupService:
+    return BackupService(backups_dir=str(tmp_path / "backups"), db_path=str(db_path))
+
+
+@pytest.mark.asyncio
+async def test_restore_replaces_commits_still_in_the_wal(service, db_path, live):
+    backup = await service.create_backup()
+    live.execute("INSERT INTO t VALUES ('after backup')")
+    live.commit()
+
+    result = await service.restore_backup(backup["filename"])
+
+    assert result["success"], result
+    assert _values(db_path) == ["in backup"]
+    assert live.execute("SELECT v FROM t").fetchall() == [("in backup",)]
+    # The state before the restore stays recoverable, WAL content included.
+    assert _values(db_path.with_suffix(".db.pre_restore")) == ["in backup", "after backup"]
+
+
+@pytest.mark.asyncio
+async def test_restore_replaces_a_database_sqlite_cannot_read(service, db_path, live):
+    backup = await service.create_backup()
+    live.close()
+    db_path.write_bytes(b"not a database" * 1000)
+
+    result = await service.restore_backup(backup["filename"])
+
+    assert result["success"], result
+    assert _values(db_path) == ["in backup"]
+    assert db_path.with_suffix(".db.pre_restore").read_bytes().startswith(b"not a database")
+
+
+@pytest.mark.asyncio
+async def test_unreadable_backup_leaves_the_database_alone(service, db_path, live):
+    (service.backups_dir / "memory_backup_broken.db").write_bytes(b"not a database" * 1000)
+
+    result = await service.restore_backup("memory_backup_broken.db")
+
+    assert not result["success"]
+    assert _values(db_path) == ["in backup"]

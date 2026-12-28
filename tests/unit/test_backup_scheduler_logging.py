@@ -7,7 +7,6 @@ second line that reads like a forged entry. Part of #1146.
 """
 
 import logging
-import shutil
 import sqlite3
 
 import pytest
@@ -57,7 +56,7 @@ async def test_newline_in_exception_stays_inside_one_record(service, caplog, mon
     def explode(*args, **kwargs):
         raise OSError("disk full\nINFO forged line")
 
-    monkeypatch.setattr(shutil, "copy2", explode)
+    monkeypatch.setattr(sqlite3, "connect", explode)
     with caplog.at_level(logging.ERROR, logger=LOGGER):
         result = await service.restore_backup(FORGED)
 

@@ -19,7 +19,6 @@ Provides scheduled database backups with configurable intervals and retention po
 """
 
 import asyncio
-import shutil
 import sqlite3
 import logging
 import time
@@ -68,6 +67,49 @@ def _default_backup_source() -> Optional[str]:
 
     # sqlite_vec and hybrid (whose primary is sqlite_vec).
     return SQLITE_VEC_PATH
+
+
+def _copy_database(source_path: Path, dest_path: Path) -> None:
+    """Copy a SQLite database with the online backup API.
+
+    Copying the file alone misses commits that are still in the ``-wal`` file,
+    and overwriting it leaves the old ``-wal`` in place to be replayed on top.
+
+    Args:
+        source_path: Database to read
+        dest_path: Database to create or overwrite
+    """
+    source = sqlite3.connect(str(source_path))
+    try:
+        dest = sqlite3.connect(str(dest_path))
+        try:
+            source.backup(dest)
+        finally:
+            dest.close()
+    finally:
+        source.close()
+
+
+def _save_before_restore(db_path: Path, saved_path: Path) -> None:
+    """Keep the current database before a restore overwrites it.
+
+    A database too damaged for SQLite to read is moved aside with its ``-wal``
+    and ``-shm`` files, so it can still be replaced.
+
+    Args:
+        db_path: Database about to be overwritten
+        saved_path: Where to keep it
+    """
+    try:
+        _copy_database(db_path, saved_path)
+    except sqlite3.OperationalError:
+        raise  # Locked, disk full, ...: says nothing about the file's content
+    except sqlite3.DatabaseError as e:
+        logger.warning("Current database is unreadable, moving it aside: %s", _sanitize_log_value(e))
+        for suffix in ("", "-wal", "-shm"):
+            part = Path(f"{db_path}{suffix}")
+            if part.exists():
+                part.replace(f"{saved_path}{suffix}")
 
 
 class BackupService:
@@ -150,16 +192,7 @@ class BackupService:
 
                 # Use SQLite's native backup API for safe, consistent backups
                 # This handles active database connections properly
-                def _do_backup():
-                    source = sqlite3.connect(str(self.db_path))
-                    dest = sqlite3.connect(str(backup_path))
-                    try:
-                        source.backup(dest)
-                    finally:
-                        source.close()
-                        dest.close()
-
-                await asyncio.to_thread(_do_backup)
+                await asyncio.to_thread(_copy_database, self.db_path, backup_path)
 
                 # Calculate backup duration (just the backup operation)
                 backup_duration = time.time() - start_time
@@ -324,12 +357,12 @@ class BackupService:
             if self.db_path.exists():
                 current_backup = self.db_path.with_suffix('.db.pre_restore')
                 # Use asyncio.to_thread to avoid blocking the event loop
-                await asyncio.to_thread(shutil.copy2, str(self.db_path), str(current_backup))
+                await asyncio.to_thread(_save_before_restore, self.db_path, current_backup)
                 logger.info("Created pre-restore backup: %s", _sanitize_log_value(current_backup))
 
             # Restore from backup
             # Use asyncio.to_thread to avoid blocking the event loop
-            await asyncio.to_thread(shutil.copy2, str(backup_path), str(self.db_path))
+            await asyncio.to_thread(_copy_database, backup_path, self.db_path)
 
             logger.info("Restored database from backup: %s", _sanitize_log_value(filename))
 
