@@ -333,7 +333,7 @@ class SemanticClusteringEngine(ConsolidationBase):
         tag_counts = Counter(all_tags)
         
         # Extract frequent words from content (simple approach)
-        words = re.findall(r'\b[a-zA-Z]{4,}\b', all_text.lower())
+        words = re.findall(r'\b[^\W\d_]{4,}\b', all_text.lower())
         word_counts = Counter(words)
         
         # Remove common stop words
