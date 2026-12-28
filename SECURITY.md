@@ -122,8 +122,8 @@ We use the following severity levels to prioritize security issues:
    - Never log API keys, tokens, or passwords
    - Encrypt sensitive data at rest (user responsibility)
    - Use secure random number generation
-5. **Code Review**: CodeQL analyzes every PR that changes code, and an automated
-   reviewer checks PRs before merge
+5. **Code Review**: CodeQL checks the Python code under `src/mcp_memory_service/`,
+   and an automated reviewer checks PRs before merge
 
 ## Known Security Considerations
 
