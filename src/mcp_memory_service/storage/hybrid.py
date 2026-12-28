@@ -158,9 +158,10 @@ class SyncOperation:
         if self.timestamp is None:
             self.timestamp = time.time()
 
-    def metadata_options(self) -> Dict[str, bool]:
-        """Extra argument for an update; other secondaries do not know it."""
-        return {'replace_metadata': True} if self.replace_metadata else {}
+    def metadata_options(self, secondary: MemoryStorage) -> Dict[str, bool]:
+        """Extra argument for an update, for secondaries that know it."""
+        known = getattr(secondary, 'requires_metadata_normalization', False)
+        return {'replace_metadata': True} if self.replace_metadata and known else {}
 
 
 # Secondary types already warned about a store they cannot take (#1915), so the
@@ -1341,7 +1342,7 @@ class BackgroundSyncService:
                     operation.content_hash,
                     normalized_updates,
                     preserve_timestamps=preserve_timestamps,
-                    **operation.metadata_options(),
+                    **operation.metadata_options(self.secondary),
                 )
                 if not success:
                     raise Exception(f"Update operation failed: {message}")

@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from unittest.mock import create_autospec
 
 import httpx
 import pytest
@@ -10,6 +11,7 @@ import pytest_asyncio
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.cloudflare import CloudflareStorage
 from mcp_memory_service.storage.hybrid import BackgroundSyncService, SyncOperation
+from mcp_memory_service.storage.remote_http import RemoteHTTPStorage
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
 
@@ -224,6 +226,28 @@ async def test_complete_memory_replaces_the_stored_fields(d1, sync):
     metadata = await metadata_of(d1[0])
     assert metadata["priority"] == 5
     assert "project" not in metadata
+
+
+@pytest.mark.asyncio
+async def test_complete_memory_reaches_an_http_secondary():
+    """RemoteHTTPStorage has no replace_metadata argument."""
+    secondary = create_autospec(RemoteHTTPStorage, instance=True)
+    secondary.requires_metadata_normalization = False
+    secondary.update_memory_metadata.return_value = (True, "ok")
+    updates = {"metadata": {"priority": 5}}
+
+    await BackgroundSyncService(None, secondary)._process_single_operation(
+        SyncOperation(
+            operation="update",
+            content_hash=HASH,
+            updates=updates,
+            replace_metadata=True,
+        )
+    )
+
+    secondary.update_memory_metadata.assert_awaited_once_with(
+        HASH, updates, preserve_timestamps=True
+    )
 
 
 @pytest.mark.asyncio
