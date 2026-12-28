@@ -422,7 +422,7 @@ Flags contradictions between a newly stored memory and semantically similar exis
 | `MCP_QUARANTINE_NLI_THRESHOLD` | `0.7` | NLI confidence, 0.0-1.0, at which a new memory contradicting a belief is quarantined. The default heuristic backend cannot reach 0.7, so use `MCP_NLI_BACKEND=cascade` or a lower value. |
 | `MCP_QUARANTINE_MAX_BELIEFS` | `20` | Maximum beliefs compared per store, 0-1000. |
 | `MCP_QUARANTINE_CONTRADICTION_THRESHOLD` | `3` | Quarantined contradictions after which a belief is re-evaluated; the quarantined memories do not lower its confidence, so it can stay active. |
-| `MCP_CONTRADICTION_DETECTION_ENABLED` | `false` | Adds a step to `memory_quality` maintenance that treats similar memories of compatible type as contradictions, without comparing their content. With `dry_run=false` it marks the older one superseded, which hides it. Accepts only `true`. |
+| `MCP_CONTRADICTION_DETECTION_ENABLED` | `false` | Adds a step to `memory_quality` maintenance that treats similar memories of compatible type as contradictions, without comparing their content. With `dry_run=false` it marks the older one superseded, which hides it. |
 | `MCP_CONTRADICTION_SIM_MIN` | `0.4` | Lowest similarity of a pair considered by that detection. |
 | `MCP_CONTRADICTION_SIM_MAX` | `0.75` | Highest similarity of a pair considered by that detection. |
 | `MCP_CONTRADICTION_KNN_K` | `10` | Neighbours retrieved per memory during detection. |
@@ -620,7 +620,7 @@ The `--sse`, `--streamable-http`, `--sse-host` and `--sse-port` options of `memo
 | `MCP_HYBRID_RRF_CONSENSUS_BOOST` | `0.1` | Extra score for results found by both searches, at least 0; used with `rrf`. |
 | `MCP_SEARCH_SUMMARIZE_ENABLED` | `false` | Permits sending search results to the configured LLM providers when a call asks for a summary. |
 | `MCP_MAX_RESPONSE_CHARS` | unset | Default character limit of search and list responses of the MCP tools when a call passes none; unset or `0` means no limit. Not applied by the REST API. |
-| `MCP_SEMANTIC_DEDUP_ENABLED` | `true` | Checks new memories for semantically similar recent ones (SQLite-vec, hybrid and Milvus). Only `true` enables it; `1` or `yes` disable it. |
+| `MCP_SEMANTIC_DEDUP_ENABLED` | `true` | Checks new memories for semantically similar recent ones (SQLite-vec, hybrid and Milvus). |
 | `MCP_SEMANTIC_DEDUP_THRESHOLD` | `0.85` | Cosine similarity at which a memory counts as a duplicate. |
 | `MCP_SEMANTIC_DEDUP_TIME_WINDOW_HOURS` | `24` | How far back duplicates are looked for, in hours. |
 | `MCP_SEMANTIC_DEDUP_MODE` | `reject` | `reject` does not store the duplicate; `supersede` stores it and marks the older one superseded. |
@@ -676,7 +676,7 @@ Delta sync between instances, and TLS settings of the discovery client library.
 | `MCP_SYNC_PEER_VERIFY_SSL` | `true` | `false` disables certificate verification, so credentials and memories can be intercepted. |
 | `MCP_SYNC_EVENTLOG` | unset | `on`, `true` or `1` records changes in the event log that delta sync reads. |
 | `MCP_SYNC_PUSH_ALLOWED_AGENTS` | unset | Comma-separated agent IDs accepted on new pushed events (events the hub already holds pass); unset accepts any. The sender declares the ID itself, so this is not authentication. |
-| `MCP_PEER_VERIFY_SSL` | `true` | TLS verification in the `DiscoveryClient` library class; the running server does not use it. Any value except `true` disables it, including `1` and `yes`, unless `MCP_PEER_SSL_CA_FILE` is set. |
+| `MCP_PEER_VERIFY_SSL` | `true` | TLS verification in the `DiscoveryClient` library class; the running server does not use it. `false` disables it, and so does an empty or unknown value, unless `MCP_PEER_SSL_CA_FILE` is set. |
 | `MCP_PEER_SSL_CA_FILE` | unset | CA file for `DiscoveryClient`; not used by the running server. |
 
 ## Rate and size limits
