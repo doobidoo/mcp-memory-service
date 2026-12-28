@@ -65,12 +65,10 @@ local database is populated, or export memories through the REST API
 
 ## Configuration
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec`, `cloudflare`, `hybrid` or `milvus` | `sqlite_vec` |
-| `MCP_MEMORY_SQLITE_PATH` | SQLite-vec database file | `<data dir>/sqlite_vec.db` (Linux `~/.local/share/mcp-memory`, macOS `~/Library/Application Support/mcp-memory`, Windows `%LOCALAPPDATA%\mcp-memory`) |
-| `MCP_HTTP_ENABLED` | Enable HTTP/SSE interface | `false` |
-| `MCP_HTTP_PORT` | HTTP server port | `8000` |
+The backend is selected with `MCP_MEMORY_STORAGE_BACKEND`. The SQLite-vec database is
+`sqlite_vec.db` in the data directory unless `MCP_MEMORY_SQLITE_PATH` is set. The
+[configuration guide](../mastery/configuration-guide.md#base-paths) lists the data directory
+per operating system and every other setting.
 
 Add the values to `.env` and to the `env` block of the memory server in
 `claude_desktop_config.json`; a service started by Claude Desktop reads the
@@ -79,8 +77,8 @@ latter, not your shell.
 ## Backup Before Migrating
 
 Take the backup with SQLite itself. `.backup` produces one consistent file even
-while the database is open. The commands below use the Linux default path; see
-the table above for macOS and Windows:
+while the database is open. The commands below use the Linux default path; the
+configuration guide linked above has the paths for macOS and Windows:
 
 ```bash
 sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db ".backup memory_backup.db"

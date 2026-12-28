@@ -268,25 +268,7 @@ Note: For the HTTP server interface, use `MCP_HTTP_HOST`, `MCP_HTTP_PORT`, and `
 
 ### Environment Variables
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `MCP_HTTP_ENABLED` | `false` | Enable HTTP mode (FastAPI + Streamable HTTP) |
-| `MCP_HTTP_HOST` | `127.0.0.1` | HTTP server bind address |
-| `MCP_HTTP_PORT` | `8000` | HTTP server port |
-| `MCP_API_KEY` | `none` | API key for auth (sent as `Authorization: Bearer ...`) |
-| `MCP_HTTPS_ENABLED` | `false` | Enable HTTPS termination |
-| `MCP_SSL_CERT_FILE` | `none` | Path to TLS certificate |
-| `MCP_SSL_KEY_FILE` | `none` | Path to TLS private key |
-| `MCP_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | CSV list of allowed origins |
-| `MCP_SSE_HEARTBEAT` | `30` | SSE heartbeat interval (seconds) |
-| `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | `sqlite_vec`, `cloudflare`, `hybrid`, or `milvus` |
-| `MCP_MEMORY_SQLITE_PATH` | `<base>/sqlite_vec.db` | SQLite-vec database file path |
-| `MCP_MEMORY_SQLITEVEC_PATH` | `none` | Alternate var for SQLite path (if set, used) |
-| `MCP_MEMORY_SQLITE_PRAGMAS` | `none` | Override SQLite pragmas (e.g. `busy_timeout=15000,cache_size=20000`) |
-| `MCP_MDNS_ENABLED` | `true` | Enable mDNS advertising/discovery |
-| `MCP_MDNS_SERVICE_NAME` | `MCP Memory Service` | mDNS service name |
-| `MCP_MDNS_SERVICE_TYPE` | `_mcp-memory._tcp.local.` | mDNS service type |
-| `MCP_MDNS_DISCOVERY_TIMEOUT` | `5` | mDNS discovery timeout (seconds) |
+Server settings and their defaults are in the [configuration guide](../mastery/configuration-guide.md#httphttps-interface). For shared access, the HTTP, TLS, SQLite and [mDNS](../mastery/configuration-guide.md#mdns-service-discovery) settings matter most.
 
 Deprecated (replaced):
 - `MCP_MEMORY_HTTP_HOST` → `MCP_HTTP_HOST`
