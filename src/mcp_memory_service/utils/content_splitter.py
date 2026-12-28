@@ -105,6 +105,7 @@ def _split_preserving_boundaries(content: str, max_length: int, overlap: int) ->
     """
     chunks = []
     remaining = content
+    carried = 0  # leading chars of remaining already stored in the previous chunk
 
     while remaining:
         if len(remaining) <= max_length:
@@ -112,7 +113,7 @@ def _split_preserving_boundaries(content: str, max_length: int, overlap: int) ->
             break
 
         # Find the best split point within max_length
-        split_point = _find_best_split_point(remaining, max_length)
+        split_point = _find_best_split_point(remaining, max_length, carried)
 
         # Extract chunk and prepare next iteration
         chunk = remaining[:split_point].rstrip()
@@ -144,18 +145,25 @@ def _split_preserving_boundaries(content: str, max_length: int, overlap: int) ->
                     overlap_start += space_pos + 1
             next_start = overlap_start
 
+        # Everything up to split_point is stored, and so is any whitespace after it
+        unseen = len(remaining[split_point:].lstrip())
         remaining = remaining[next_start:].lstrip()
+        carried = len(remaining) - unseen
 
-        # Prevent infinite loop in edge cases
-        if not remaining:
+        # Only overlap is left, and the previous chunk already holds it
+        if not unseen:
             break
 
     return chunks
 
 
-def _find_best_split_point(text: str, max_length: int) -> int:
+def _find_best_split_point(text: str, max_length: int, carried: int = 0) -> int:
     """
     Find the best position to split text within max_length.
+
+    The first ``carried`` characters are overlap from the previous chunk. A
+    boundary inside them is skipped: splitting there would produce a chunk that
+    only repeats text the previous chunk already holds.
 
     Returns the character index where the split should occur.
     """
@@ -165,12 +173,12 @@ def _find_best_split_point(text: str, max_length: int) -> int:
     text_to_search = text[:max_length]
 
     # Priority 1: Double newline (paragraph break)
-    pos = text_to_search.rfind('\n\n')
+    pos = text_to_search.rfind('\n\n', max(0, carried - 1))
     if pos != -1:
         return pos + 2
 
     # Priority 2: Single newline
-    pos = text_to_search.rfind('\n')
+    pos = text_to_search.rfind('\n', carried)
     if pos != -1:
         return pos + 1
 
@@ -179,13 +187,13 @@ def _find_best_split_point(text: str, max_length: int) -> int:
     matches = [
         match
         for match in re.finditer(sentence_pattern, text[:max_length + 1])
-        if match.end() <= max_length
+        if carried < match.end() <= max_length
     ]
     if matches:
         return matches[-1].end()
 
     # Priority 4: Word boundary (space)
-    pos = text_to_search.rfind(' ')
+    pos = text_to_search.rfind(' ', carried)
     if pos != -1:
         return pos + 1
 
