@@ -5,12 +5,12 @@
 MCP Memory Service v2.0 consolidates 34 tools into 12 unified tools for better usability and MCP best practices compliance.
 
 **Timeline:**
-- **v2.0+**: All old tool names continue to work with deprecation warnings
-- **v3.0**: Old tool names will be removed (breaking change)
+- **v2.0 to v10**: Old tool names worked with deprecation warnings
+- **v11+**: Old tool names are removed and return an unknown-tool error
 
 ## Deprecated Tools
 
-All old tool names continue to work but emit deprecation warnings. They will be removed in v3.0.
+The old tool names were removed in v11 and return an unknown-tool error.
 
 ### Delete Tools (6 → 1)
 
@@ -132,7 +132,7 @@ All old tool names continue to work but emit deprecation warnings. They will be 
 - `path`: Find shortest path between two memories
 - `subgraph`: Extract graph structure for visualization
 
-## New Unified Tools (12 Total)
+## Unified tools introduced in v2.0
 
 1. **memory_store** - Store memories with tags and metadata
 2. **memory_search** - Semantic, exact, and time-based search with quality boost
@@ -149,48 +149,27 @@ All old tool names continue to work but emit deprecation warnings. They will be 
 
 ## Migration Strategy
 
-### Immediate (No Code Changes Required)
+### Before Upgrading
 
-All old tool names continue working automatically. The deprecation layer handles parameter transformation transparently.
+Old tool names no longer work; update callers before upgrading to v11 or later.
 
-**Action:** None required - old tools work as before with deprecation warnings
-
-### Recommended (Before v3.0)
+### Updating Calls
 
 Update your code to use new tool names and take advantage of new capabilities:
 
 ```python
-# Old (deprecated)
+# Old (removed)
 result = await mcp.call_tool("retrieve_memory", {
     "query": "python",
     "n_results": 10
 })
 
-# New (recommended)
+# New
 result = await mcp.call_tool("memory_search", {
     "query": "python",
     "limit": 10,
     "mode": "semantic"
 })
-```
-
-### Required (v3.0+)
-
-All deprecated tool names will be removed. You must migrate to the new unified tools.
-
-## Detecting Deprecation Warnings
-
-Deprecation warnings are logged to stderr:
-
-```
-WARNING: Tool 'retrieve_memory' is deprecated and will be removed in a future version. Use 'memory_search' instead.
-```
-
-Python warnings are also emitted for programmatic detection:
-
-```python
-import warnings
-warnings.filterwarnings('error', category=DeprecationWarning)
 ```
 
 ## Benefits of New Tools

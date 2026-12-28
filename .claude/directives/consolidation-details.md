@@ -97,5 +97,3 @@ See [docs/guides/memory-consolidation-guide.md](../../docs/guides/memory-consoli
 - Monitoring and metrics
 - Troubleshooting
 - Best practices
-
-Wiki version: [Memory Consolidation System Guide](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Consolidation-System-Guide)

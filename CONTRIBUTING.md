@@ -477,9 +477,6 @@ When adding features or making significant changes:
 3. Update CHANGELOG.md following Keep a Changelog format
 4. Update AGENTS.md or CLAUDE.md if development workflow changes
 
-**Advanced Workflow Automation**:
-- See [Context Provider Workflow Automation](https://github.com/doobidoo/mcp-memory-service/wiki/Context-Provider-Workflow-Automation) for automating development workflows with intelligent patterns
-
 ### API Documentation
 
 - Document new MCP tools in `docs/api/tools.md`
@@ -616,8 +613,8 @@ the advisory. See [SECURITY.md](SECURITY.md) for what to include.
 
 We welcome contributions from AI coding assistants and autonomous agents. However, transparency is required.
 
-For the project's own position — authorship, copyright, and the safeguards every
-change passes before it reaches `main` — see [AUTHORSHIP.md](AUTHORSHIP.md).
+For the project's own position — authorship, copyright, and how changes are reviewed
+and checked — see [AUTHORSHIP.md](AUTHORSHIP.md).
 
 ### Disclosure requirement
 
@@ -705,7 +702,6 @@ For feature requests, describe:
 If you're an AI coding assistant, also check:
 - [AGENTS.md](AGENTS.md) - Generic AI agent instructions
 - [CLAUDE.md](CLAUDE.md) - Claude-specific guidelines
-- [Context Provider Workflow Automation](https://github.com/doobidoo/mcp-memory-service/wiki/Context-Provider-Workflow-Automation) - Automate development workflows with intelligent patterns
 
 ## Recognition
 

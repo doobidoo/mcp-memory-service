@@ -17,7 +17,7 @@ All guides below use the REST API (port 8000 by default). The MCP protocol is fo
 ## Quick Start
 
 ```bash
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 MCP_ALLOW_ANONYMOUS_ACCESS=true memory server --http
 # Server running at http://localhost:8000
 ```

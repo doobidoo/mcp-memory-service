@@ -6,6 +6,7 @@ three hash-addressed paths add ``AND store = ?`` when a store is named. These
 tests run the real SQL against an in-memory SQLite database standing in for D1.
 """
 
+import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -79,7 +80,7 @@ async def test_metadata_update_in_the_same_store_applies(cloudflare_storage, d1)
     )
 
     assert ok, msg
-    assert '"owner": "b"' in d1.row(h)["metadata_json"]
+    assert json.loads(d1.row(h)["metadata_json"])["owner"] == "b"
 
 
 @pytest.mark.asyncio

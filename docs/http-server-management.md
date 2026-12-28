@@ -272,6 +272,4 @@ curl http://127.0.0.1:8000/api/health
 
 ## See Also
 
-- [Claude Code Hooks Configuration](../CLAUDE.md#claude-code-hooks-configuration-)
-- [Natural Memory Triggers](../CLAUDE.md#natural-memory-triggers-v710-latest)
 - [Troubleshooting Guide](https://github.com/doobidoo/mcp-memory-service/wiki/07-TROUBLESHOOTING)

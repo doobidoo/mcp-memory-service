@@ -63,19 +63,13 @@ SOFT_REF_ALLOWLIST=(
   "docs/BENCHMARKS.md"
   "docs/architecture.md"
   "docs/cloudflare-setup.md"
-  "docs/docker-optimized-build.md"
   "docs/sqlite-vec-backend.md"
   "docs/testing-cloudflare-backend.md"
-  "docs/technical/memory-migration.md"
-  "docs/development/ai-agent-instructions.md"
   "docs/mastery/architecture-overview.md"
-  "docs/implementation/performance.md"
-  "docs/implementation/health_checks.md"
   "docs/guides/STORAGE_BACKENDS.md"
-  # Added 2026-10-22 (#1621): historical pointers only. Both files name the
+  # Added 2026-10-22 (#1621): historical pointer only. The file names the
   # retired backend while sending readers to docs/guides/chromadb-migration.md.
   "docs/guides/scripts.md"
-  "docs/technical/tag-storage.md"
 )
 
 SCAN_TARGETS=("docs/" "README.md")

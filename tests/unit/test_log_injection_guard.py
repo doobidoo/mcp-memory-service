@@ -23,12 +23,15 @@ See issue #1119.
 
 The modules listed in ``GUARDED_MODULES`` have been cleaned: values that come
 from outside are sanitised, and internal scalars use ``%``-style lazy formatting,
-which carries no interpolation for an attacker to reach. Two scans run over each
+which carries no interpolation for an attacker to reach. These scans run over each
 of them:
 
 - the line scan the shell gate performs, so a regression here is exactly what
   would fail somebody else's PR;
-- an AST scan, which also sees the multi-line calls the line-based gate misses.
+- an AST scan, which also sees the multi-line calls the line-based gate misses;
+- a scan of the `%`-style arguments for names that hold outside data.
+
+One more scan covers all of ``src/``: no logger call may write a traceback unescaped.
 
 Add a module to the list once it is clean. Do not remove one to make this pass.
 """
@@ -419,6 +422,44 @@ def _ast_findings(source: str) -> list[str]:
     ]
 
 
+def _is_raw_format_exc(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and ast.unparse(node.func).endswith("format_exc")
+
+
+def _contains_raw_traceback(node: ast.AST) -> bool:
+    """True if a traceback.format_exc() inside `node` is outside the sanitizer."""
+    if _is_sanitised(node):
+        return False
+    if _is_raw_format_exc(node):
+        return True
+    return any(_contains_raw_traceback(child) for child in ast.iter_child_nodes(node))
+
+
+def _asks_for_traceback(call: ast.Call) -> bool:
+    """True if logging itself appends the traceback, which it does unescaped."""
+    if call.func.attr == "exception":
+        return True
+    return any(
+        keyword.arg == "exc_info"
+        and not (isinstance(keyword.value, ast.Constant) and not keyword.value.value)
+        for keyword in call.keywords
+    )
+
+
+def _traceback_findings(source: str) -> list[str]:
+    """Logger calls that write a traceback without escaping it.
+
+    A traceback ends with the exception's message, and that message often quotes
+    what the caller sent. A newline in it starts a log line of the caller's choice.
+    """
+    return [
+        f"{node.lineno}: logger.{node.func.attr}(...)"
+        for node in ast.walk(ast.parse(source))
+        if _is_guarded_logger_call(node)
+        and (_asks_for_traceback(node) or _contains_raw_traceback(node))
+    ]
+
+
 def _read(module: str) -> str:
     path = SRC_ROOT / module
     assert path.is_file(), f"guarded module missing: {path}"
@@ -456,6 +497,45 @@ def test_no_unsanitised_outside_data_in_lazy_log_calls(module):
         f"{module}: {len(findings)} logger calls passing outside data unwrapped\n  "
         + "\n  ".join(findings[:15])
     )
+
+
+@pytest.mark.unit
+def test_no_raw_traceback_reaches_the_log():
+    """Covers all of src/, not only GUARDED_MODULES: no call is left to exempt."""
+    findings = [
+        f"{path.relative_to(SRC_ROOT)}:{finding}"
+        for path in sorted(SRC_ROOT.rglob("*.py"))
+        for finding in _traceback_findings(path.read_text(encoding="utf-8"))
+    ]
+    assert not findings, (
+        f"{len(findings)} logger calls write a traceback unescaped. Instead of "
+        "logger.exception() or exc_info=True, pass "
+        "_sanitize_log_value(traceback.format_exc()) as an argument\n  "
+        + "\n  ".join(findings[:15])
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("call", [
+    'logger.exception("failed")',
+    'logger.error("failed", exc_info=True)',
+    'self.logger.error("failed", exc_info=error)',
+    'logger.error(traceback.format_exc())',
+    'logger.error("%s\\n%s", _sanitize_log_value(e), traceback.format_exc())',
+    'logger.error("%s", "prefix " + traceback.format_exc())',
+])
+def test_traceback_scan_flags_unescaped_tracebacks(call):
+    assert _traceback_findings(call)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("call", [
+    'logger.error("%s", _sanitize_log_value(traceback.format_exc()))',
+    'logger.error("failed", exc_info=False)',
+    'logger.error("failed")',
+])
+def test_traceback_scan_accepts_escaped_or_absent_tracebacks(call):
+    assert not _traceback_findings(call)
 
 
 @pytest.mark.unit
@@ -1072,7 +1152,7 @@ def test_lazy_scan_flags_handler_and_web_api_values():
     break the parametrized module scans; this sentinel fails at the sample
     level so the regression is caught before the module-level scan runs.
     """
-    # error_msg is listed in EXTERNAL_NAMES; the traceback text is not.
+    # error_msg is listed in EXTERNAL_NAMES; _traceback_findings() covers the traceback.
     bare_msg = 'logger.error("%s\\n%s", error_msg, traceback.format_exc())\n'
     wrapped_msg = 'logger.error("%s\\n%s", _sanitize_log_value(error_msg), traceback.format_exc())\n'
     assert _lazy_findings(bare_msg)

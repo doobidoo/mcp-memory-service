@@ -525,7 +525,11 @@ async def handle_store_memory(server, arguments: dict) -> List[types.TextContent
         return [types.TextContent(type="text", text=message)]
 
     except Exception as e:
-        logger.error("Error storing memory: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error storing memory: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         # Re-raise: a failed write must reach the caller as isError=True (#1601).
         raise
 
@@ -587,7 +591,11 @@ async def handle_memory_observe(server, arguments: dict) -> List[types.TextConte
         return [types.TextContent(type="text", text=json.dumps(capture.to_dict(), indent=2))]
 
     except Exception as e:
-        logger.error("Error in memory_observe: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in memory_observe: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error in memory_observe: {str(e)}")]
 
 
@@ -685,7 +693,11 @@ async def handle_store_session(server, arguments: dict) -> List[types.TextConten
             text=f"Session stored successfully (session_id: {session_id}, chunks: {stored}/{len(chunks)}, turns: {len(lines)})"
         )]
     except Exception as e:
-        logger.error("Error storing session: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error storing session: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         # Re-raise: a failed write must reach the client as isError=True (#1601),
         # not as a successful envelope carrying error text.
         raise
@@ -792,7 +804,11 @@ async def handle_retrieve_memory(server, arguments: dict) -> List[types.TextCont
             text="Found the following memories:\n\n" + "\n".join(formatted_results)
         )]
     except Exception as e:
-        logger.error("Error retrieving memories: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error retrieving memories: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error retrieving memories: {str(e)}")]
 
 
@@ -891,7 +907,11 @@ async def handle_retrieve_with_quality_boost(server, arguments: dict) -> List[ty
         return [types.TextContent(type="text", text="\n".join(response_parts))]
 
     except Exception as e:
-        logger.error("Error in quality-boosted retrieval: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in quality-boosted retrieval: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(
             type="text",
             text=f"Error retrieving memories with quality boost: {str(e)}"
@@ -959,7 +979,11 @@ async def handle_memory_list(server, arguments: dict) -> List[types.TextContent]
 
     except Exception as e:
         error_msg = f"Error listing memories: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -1029,7 +1053,11 @@ async def handle_search_by_tag(server, arguments: dict) -> List[types.TextConten
             text="Found the following memories:\n\n" + "\n".join(formatted_results)
         )]
     except Exception as e:
-        logger.error("Error searching by tags: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error searching by tags: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error searching by tags: {str(e)}")]
 
 
@@ -1049,7 +1077,11 @@ async def handle_delete_memory(server, arguments: dict) -> List[types.TextConten
         else:
             return [types.TextContent(type="text", text=f"Failed to delete memory: {result.get('error', 'Unknown error')}")]
     except Exception as e:
-        logger.error("Error deleting memory: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error deleting memory: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting memory: {str(e)}")]
 
 
@@ -1072,7 +1104,11 @@ async def handle_delete_by_tag(server, arguments: dict) -> List[types.TextConten
         count, message, deleted_hashes = await storage.delete_by_tags(tags)
         return [types.TextContent(type="text", text=message)]
     except Exception as e:
-        logger.error("Error deleting by tag: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error deleting by tag: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting by tag: {str(e)}")]
 
 
@@ -1116,7 +1152,11 @@ async def handle_delete_by_tags(server, arguments: dict) -> List[types.TextConte
 
         return [types.TextContent(type="text", text=f"{message} (Operation ID: {operation_id})")]
     except Exception as e:
-        logger.error("Error deleting by tags: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error deleting by tags: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting by tags: {str(e)}")]
 
 
@@ -1135,7 +1175,11 @@ async def handle_delete_by_all_tags(server, arguments: dict) -> List[types.TextC
         count, message = await storage.delete_by_all_tags(tags)
         return [types.TextContent(type="text", text=message)]
     except Exception as e:
-        logger.error("Error deleting by all tags: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error deleting by all tags: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting by all tags: {str(e)}")]
 
 
@@ -1184,7 +1228,11 @@ async def handle_memory_delete(server, arguments: dict) -> List[types.TextConten
         return [types.TextContent(type="text", text=response)]
 
     except Exception as e:
-        logger.error("Error in memory_delete: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in memory_delete: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error deleting memories: {str(e)}")]
 
 
@@ -1195,7 +1243,11 @@ async def handle_cleanup_duplicates(server, arguments: dict) -> List[types.TextC
         count, message = await storage.cleanup_duplicates()
         return [types.TextContent(type="text", text=message)]
     except Exception as e:
-        logger.error("Error cleaning up duplicates: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error cleaning up duplicates: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error cleaning up duplicates: {str(e)}")]
 
 
@@ -1650,6 +1702,18 @@ def _format_rerank_timing(timing) -> str:
     return text
 
 
+def _format_search_status(memory: dict) -> str:
+    """Show the version status evaluated by storage at the requested time."""
+    if not memory.get("status"):
+        return ""
+    line = f"\n   Status: {memory['status']}"
+    if memory.get("superseded_by"):
+        line += f" by {memory['superseded_by'][:12]}"
+        if memory.get("superseded_at_iso"):
+            line += f" at {memory['superseded_at_iso']}"
+    return line
+
+
 def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     """Format one raw memory and its retrieval metadata."""
     created_at = memory.get("created_at_iso") or str(memory.get("created_at", ""))
@@ -1659,21 +1723,11 @@ def _format_search_memory(memory: dict, index: int, fallback_used: bool) -> str:
     match_info = ""
     if fallback_used and memory.get("match_method"):
         match_info = f" (via {memory['match_method']})"
-    # Issue #1724: surface the point-in-time status flag when the backend
-    # attached one (include_superseded=true).
-    status_info = ""
-    if memory.get("status"):
-        status_info = f"   Status: {memory['status']}"
-        if memory.get("superseded_by"):
-            status_info += f" by {memory['superseded_by'][:12]}"
-            if memory.get("superseded_at_iso"):
-                status_info += f" at {memory['superseded_at_iso']}"
-        status_info += "\n"
     # Tags and other fields hold client text too, not only the content (#2333).
     details = neutralize_origin_lines(
         f"   Hash: {content_hash}\n"
-        f"   Created: {created_at}{tags_display}{match_info}\n"
-        f"{status_info}".rstrip("\n")
+        f"   Created: {created_at}{tags_display}{match_info}"
+        + _format_search_status(memory)
         + memory.get("_corrections", "") + format_related(memory)
     )
     return (
@@ -1692,10 +1746,11 @@ async def _format_truncated_memory_search(
 
     memory_dicts = [
         {
-            # Neighbours from expand_hops ride in the content so the limiter
-            # counts them and drops them with their memory (#2162).
+            # Count status, corrections and neighbours in the same block so
+            # the limiter can only drop them together with their memory.
             "content": (
-                memory.get("content", "") + memory.get("_corrections", "")
+                memory.get("content", "") + _format_search_status(memory)
+                + memory.get("_corrections", "")
                 + format_related(memory)
             ),
             "origin": origin_label(memory),
@@ -1848,7 +1903,11 @@ async def handle_memory_search(server, arguments: dict) -> List[types.TextConten
         return response
 
     except Exception as e:
-        logger.error("Error in memory_search: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in memory_search: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error searching memories: {str(e)}")]
 
 
@@ -2059,7 +2118,11 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
         raise
     except Exception as e:
         error_msg = f"Error updating memory metadata: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -2310,7 +2373,11 @@ async def handle_recall_memory(server, arguments: dict) -> List[types.TextConten
         )]
 
     except Exception as e:
-        logger.error("Error in recall_memory: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in recall_memory: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error recalling memories: {str(e)}")]
 
 
@@ -2383,7 +2450,11 @@ async def handle_recall_by_timeframe(server, arguments: dict) -> List[types.Text
         )]
 
     except Exception as e:
-        logger.error("Error in recall_by_timeframe: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in recall_by_timeframe: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(
             type="text",
             text=f"Error recalling memories: {str(e)}"

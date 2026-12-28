@@ -6,11 +6,11 @@ We actively maintain and provide security updates for the following versions of 
 
 | Version | Supported          | Notes |
 | ------- | ------------------ | ----- |
-| 11.x.x  | :white_check_mark: | Current stable release - full support |
-| < 11.0  | :x:                | No longer supported - upgrade to 11.x |
+| Latest release | :white_check_mark: | Full support |
+| Older releases | :x: | No longer supported - upgrade to the latest release |
 
 There is no maintenance branch for older major versions. Security fixes land on
-`main` and ship in the next 11.x release; they are not backported.
+`main` and ship in the next release; they are not backported.
 
 ## Reporting a Vulnerability
 
@@ -122,7 +122,8 @@ We use the following severity levels to prioritize security issues:
    - Never log API keys, tokens, or passwords
    - Encrypt sensitive data at rest (user responsibility)
    - Use secure random number generation
-5. **Code Review**: All PRs must pass security review before merge
+5. **Code Review**: CodeQL checks the Python code under `src/mcp_memory_service/`,
+   and an automated reviewer checks PRs before merge
 
 ## Known Security Considerations
 
@@ -154,8 +155,8 @@ We use the following severity levels to prioritize security issues:
 ## Security Updates
 
 Security patches are released as:
-- **Patch versions** (11.x.Y) for low/medium severity
-- **Minor versions** (11.X.0) for high severity requiring API changes
+- **Patch versions** (X.Y.Z) for low/medium severity
+- **Minor versions** (X.Y.0) for high severity requiring API changes
 - **Out-of-band releases** for critical vulnerabilities
 
 Security advisories are published at:

@@ -24,6 +24,7 @@ This implementation provides the best of both worlds:
 
 import asyncio
 import inspect
+import json
 import logging
 import math
 import os
@@ -39,6 +40,7 @@ from .base import MemoryStorage, recreate_kwargs
 from .sqlite_vec import SqliteVecMemoryStorage
 from .sync.forwarder import record_drift_edit
 from ..models.memory import Memory, MemoryQueryResult
+from ..quality.metadata_codec import PACKED_FIELDS
 from ..compat import _sanitize_log_value
 
 # Import CloudflareStorage for backwards compatibility (tests need to patch it)
@@ -149,10 +151,17 @@ class SyncOperation:
     # previous call, which lands in the secondary's default store.
     store: Optional[str] = None
     track_drift_edit: bool = False
+    # The update carries the memory's complete metadata, so fields it lacks are gone.
+    replace_metadata: bool = False
 
     def __post_init__(self):
         if self.timestamp is None:
             self.timestamp = time.time()
+
+    def metadata_options(self, secondary: MemoryStorage) -> Dict[str, bool]:
+        """Extra argument for an update, for secondaries that know it."""
+        known = getattr(secondary, 'requires_metadata_normalization', False)
+        return {'replace_metadata': True} if self.replace_metadata and known else {}
 
 
 # Secondary types already warned about a store they cannot take (#1915), so the
@@ -216,29 +225,23 @@ def _normalize_metadata_for_cloudflare(updates: Dict[str, Any]) -> Dict[str, Any
         Normalized and compressed updates dict suitable for Cloudflare
     """
     # Protected top-level keys that Cloudflare recognizes
-    cloudflare_keys = {"metadata", "memory_type", "tags", "created_at",
+    cloudflare_keys = {"memory_type", "tags", "created_at",
                        "created_at_iso", "updated_at", "updated_at_iso"}
 
-    # If updates already has 'metadata' key, apply compression
-    if "metadata" in updates:
-        from ..quality.metadata_codec import compress_metadata_for_sync
-        compressed = updates.copy()
-        compressed["metadata"] = compress_metadata_for_sync(updates["metadata"])
-        return compressed
-
-    # Separate Cloudflare-recognized keys from metadata fields
+    # Separate Cloudflare-recognized keys from metadata fields. An update can carry
+    # fields in 'metadata' and at the top level at once.
     wrapped_updates = {}
-    metadata_fields = {}
+    metadata_fields = dict(updates.get("metadata") or {})
 
     for key, value in updates.items():
         if key in cloudflare_keys:
             wrapped_updates[key] = value
-        else:
+        elif key != "metadata":
             # These are metadata fields that need wrapping
             metadata_fields[key] = value
 
     # Only add metadata wrapper if there are fields to wrap
-    if metadata_fields:
+    if metadata_fields or "metadata" in updates:
         from ..quality.metadata_codec import compress_metadata_for_sync
         wrapped_updates["metadata"] = compress_metadata_for_sync(metadata_fields)
 
@@ -987,7 +990,6 @@ class BackgroundSyncService:
         """
         # Check metadata size
         if memory.metadata:
-            import json
             metadata_json = json.dumps(memory.metadata)
             metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
 
@@ -1255,6 +1257,24 @@ class BackgroundSyncService:
             return current_memory
         return memory
 
+    async def _with_all_quality_fields(
+        self, operation: SyncOperation
+    ) -> Dict[str, Any]:
+        """Complete an update that sets some quality fields from the primary.
+
+        They are packed into one value that replaces the secondary's, so a field
+        missing here would be lost there.
+        """
+        updates = operation.updates
+        incoming = {**(updates.get('metadata') or {}), **updates}
+        if not any(field in incoming for field in PACKED_FIELDS):
+            return updates
+        current = await self.primary.get_by_hash(operation.content_hash)
+        if current is None:
+            return updates
+        stored = {k: v for k, v in current.metadata.items() if k in PACKED_FIELDS}
+        return {**updates, **stored}
+
     async def _process_single_operation(self, operation: SyncOperation):
         """Process a single sync operation to secondary storage."""
         try:
@@ -1291,23 +1311,18 @@ class BackgroundSyncService:
                     raise Exception(f"Delete operation failed: {message}")
 
             elif operation.operation == 'update' and operation.content_hash and operation.updates:
-                # Validate metadata size before syncing to Cloudflare (only for backends that require it)
+                normalized_updates = operation.updates
+                # Pack the metadata, then check its size, for backends that require it
                 if getattr(self.secondary, 'requires_metadata_normalization', False):
-                    if 'metadata' in operation.updates:
-                        import json
-                        metadata_json = json.dumps(operation.updates['metadata'])
-                        metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
-
-                        if metadata_size_kb > 9.5:  # 9.5KB safety margin (Cloudflare limit is 10KB)
-                            logger.warning("Skipping Cloudflare sync for %s: metadata too large (%.2fKB > 9.5KB limit)", _sanitize_log_value(operation.content_hash[:16]), metadata_size_kb)
-                            self.sync_stats['operations_failed'] += 1
-                            return  # Skip this update permanently (too large for Cloudflare)
-
-                # Normalize metadata for Cloudflare backend (only for backends that require it)
-                if getattr(self.secondary, 'requires_metadata_normalization', False):
-                    normalized_updates = _normalize_metadata_for_cloudflare(operation.updates)
-                else:
-                    normalized_updates = operation.updates
+                    normalized_updates = _normalize_metadata_for_cloudflare(
+                        await self._with_all_quality_fields(operation)
+                    )
+                    metadata_json = json.dumps(normalized_updates.get('metadata', {}))
+                    metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
+                    if metadata_size_kb > 9.5:  # 9.5KB safety margin (Cloudflare limit is 10KB)
+                        logger.warning("Skipping Cloudflare sync for %s: metadata too large (%.2fKB > 9.5KB limit)", _sanitize_log_value(operation.content_hash[:16]), metadata_size_kb)
+                        self.sync_stats['operations_failed'] += 1
+                        return  # Skip this update permanently (too large for Cloudflare)
 
                 preserve_timestamps = operation.preserve_timestamps
                 if operation.track_drift_edit:
@@ -1327,6 +1342,7 @@ class BackgroundSyncService:
                     operation.content_hash,
                     normalized_updates,
                     preserve_timestamps=preserve_timestamps,
+                    **operation.metadata_options(self.secondary),
                 )
                 if not success:
                     raise Exception(f"Update operation failed: {message}")
@@ -1654,7 +1670,7 @@ class HybridMemoryStorage(MemoryStorage):
                  embedding_model: str = "all-MiniLM-L6-v2",
                  cloudflare_config: Dict[str, Any] = None,
                  sync_interval: int = 300,
-                 batch_size: int = 50,
+                 batch_size: int = 100,
                  secondary_backend: Optional[str] = None,
                  secondary_url: Optional[str] = None,
                  secondary_api_key: Optional[str] = None,
@@ -1669,7 +1685,7 @@ class HybridMemoryStorage(MemoryStorage):
             embedding_model: Embedding model name for SQLite-vec
             cloudflare_config: Cloudflare configuration dict
             sync_interval: Background sync interval in seconds (default: 5 minutes)
-            batch_size: Batch size for sync operations (default: 50)
+            batch_size: Batch size for sync operations (default: 100)
             secondary_backend: Optional secondary backend type ('http' or 'cloudflare')
             secondary_url: Optional URL for HTTP secondary backend
             secondary_api_key: Optional API key for HTTP secondary backend
