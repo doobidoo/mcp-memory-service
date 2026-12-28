@@ -37,7 +37,8 @@ OLD_MEMORIES = [
      ["temporary"], {}, "observation"),
     ("ok", 450, ["misc"], {}, "observation"),
     ("The team agreed to keep API versions for two major releases after "
-     "deprecation, documented in the architecture decision record.", 400,
+     "deprecation. The architecture decision record documents it. Clients get a "
+     "warning header first. The gateway team removes the old version.", 400,
      ["architecture"], {"computed_quality": 0.9}, "decision"),
     ("A memory nobody should forget, kept by its protection tag.", 800,
      ["critical"], {}, "observation"),

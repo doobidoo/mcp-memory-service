@@ -21,12 +21,12 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
-import hashlib
 
 from .base import ConsolidationBase, ConsolidationConfig
 from .decay import RelevanceScore
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from ..utils.hashing import generate_content_hash
 
 @dataclass
 class ForgettingCandidate:
@@ -89,7 +89,8 @@ class ControlledForgettingEngine(ConsolidationBase):
         candidates = await self._identify_forgetting_candidates(
             memories, score_lookup, access_patterns, time_horizon
         )
-        
+        candidates = self._drop_incompressible(candidates)
+
         if not candidates:
             self.logger.info("No memories identified for forgetting")
             return []
@@ -373,6 +374,17 @@ class ControlledForgettingEngine(ConsolidationBase):
         # Compress low priority candidates
         return "compressed"
 
+    def _drop_incompressible(
+        self, candidates: List[ForgettingCandidate]
+    ) -> List[ForgettingCandidate]:
+        """Leave out memories that compressing would only store again as they are."""
+        return [
+            c for c in candidates
+            if self._choose_action(c) != "compressed"
+            or self._create_compressed_content(c.memory.content)
+            != c.memory.content.strip()
+        ]
+
     def _plan_forgetting_candidate(self, candidate: ForgettingCandidate) -> ForgettingResult:
         """The result a candidate would get, without writing anything (#2271)."""
         return ForgettingResult(
@@ -473,12 +485,12 @@ class ControlledForgettingEngine(ConsolidationBase):
         compressed_content = self._create_compressed_content(original_content)
         
         # Create compressed memory
-        compressed_hash = hashlib.sha256(compressed_content.encode()).hexdigest()
+        compressed_hash = generate_content_hash(compressed_content)
         compressed_memory = Memory(
             content=compressed_content,
             content_hash=compressed_hash,
             tags=memory.tags + ['compressed'],
-            memory_type='pattern',  # Changed from 'compressed' to valid ontology type
+            memory_type=memory.memory_type,  # Also decides how long it is kept
             metadata={
                 **memory.metadata,
                 'original_hash': memory.content_hash,
@@ -552,7 +564,7 @@ class ControlledForgettingEngine(ConsolidationBase):
     def _create_compressed_content(self, original_content: str) -> str:
         """Create compressed version of content preserving key information."""
         # Simple compression strategy: extract key sentences and important terms
-        sentences = original_content.split('.')
+        sentences = [s for s in original_content.split('.') if s.strip()]
         
         # Keep first and last sentences if content is long enough
         if len(sentences) > 3:
