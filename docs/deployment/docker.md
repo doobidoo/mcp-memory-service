@@ -148,6 +148,8 @@ docker run -d -p 8000:8000 \
 # Use SQLite-vec optimized image
 docker run -d -p 8000:8000 \
   -v $(pwd)/data:/app/sqlite_db \
+  -e MCP_MODE=http \
+  -e MCP_API_KEY=your-api-key \
   -e MCP_MEMORY_STORAGE_BACKEND=sqlite_vec \
   --name memory-service \
   mcp-memory-service:sqlite-vec
@@ -160,7 +162,7 @@ docker run -d -p 8000:8000 \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | Storage backend (`sqlite_vec`, `cloudflare`, `hybrid`) |
-| `MCP_HTTP_HOST` | `0.0.0.0` | HTTP server bind address |
+| `MCP_HTTP_HOST` | not used | In `http` mode the image always binds `0.0.0.0`. The setting applies to `memory launch` and defaults to `127.0.0.1` there |
 | `MCP_HTTP_PORT` | `8000` | HTTP server port |
 | `MCP_HTTP_ROOT_PATH` | empty | External path prefix removed by a reverse proxy, such as `/memory` |
 | `MCP_MODE` | `mcp` | `mcp`, `http` or `streamable-http` |
@@ -394,6 +396,7 @@ services:
   mcp-memory-service:
     environment:
       - MCP_MODE=http
+      - MCP_API_KEY=${MCP_API_KEY}
       - MCP_METRICS_ENABLED=true
     ports:
       - "8000:8000"  # /metrics is served on the HTTP port
@@ -423,6 +426,7 @@ services:
     tty: true
     environment:
       - MCP_MODE=http
+      - MCP_API_KEY=${MCP_API_KEY}
 ```
 
 #### 2. Permission Issues
@@ -456,7 +460,7 @@ docker run -d \
 
 **Symptom**: Cannot connect to containerized service
 
-**Solution**: Check port mapping and firewall:
+**Solution**: Make sure `MCP_MODE=http` is set. The default mode speaks stdio and opens no port. Then check port mapping and firewall:
 
 ```bash
 # Test container networking
@@ -620,6 +624,7 @@ services:
     environment:
       - MCP_HTTPS_ENABLED=true
       - MCP_MODE=http
+      - MCP_API_KEY=${MCP_API_KEY}
       - MCP_HTTPS_PORT=8443
       - MCP_SSL_CERT_FILE=/app/certs/cert.pem
       - MCP_SSL_KEY_FILE=/app/certs/key.pem

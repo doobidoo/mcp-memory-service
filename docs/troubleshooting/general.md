@@ -151,8 +151,6 @@ If you're seeing "Method not found" errors or JSON error popups in Claude Deskto
    - resource_templates/list
 3. Update your Claude Desktop configuration using the provided template
 
-[Additional content from MCP_PROTOCOL_FIX.md]
-
 ## Windows-Specific Issues
 
 ### Problem: MCP client times out during handshake (Codex, strict stdio clients)

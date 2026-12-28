@@ -446,6 +446,19 @@ else
     fi
 fi
 
+# Check 6.12: settings documented in Markdown. Unknown variable names and defaults
+# that differ from src/ both fail. Whole-tree and offline like check 6.9, because a
+# changed default breaks documents the pull request does not touch.
+echo -e "\n${YELLOW}[6.12/9]${NC} Checking documented settings against the code..."
+set +e
+SETTINGS_OUTPUT=$("$PYTHON_BIN" scripts/ci/check_doc_settings.py 2>&1)
+SETTINGS_EXIT=$?
+set -e
+check_status "Documented settings match the code" "$SETTINGS_EXIT"
+if [ "$SETTINGS_EXIT" -ne 0 ]; then
+    { echo "$SETTINGS_OUTPUT" | grep '^WRONG' || echo "$SETTINGS_OUTPUT" | tail -15; } | sed 's/^/     /'
+fi
+
 # Check 7: Docstring coverage
 echo -e "\n${YELLOW}[7/9]${NC} Checking docstring coverage..."
 MISSING_DOCSTRINGS=0

@@ -240,7 +240,6 @@ print('Database connection: ✓')
 ```bash
 # Enable debug logging
 export LOG_LEVEL=DEBUG
-export MCP_MEMORY_DEBUG=true
 
 # Run with subprocess tracing
 strace -e trace=execve -f python scripts/homebrew/homebrew_server.py 2>&1 | grep execve
@@ -315,11 +314,9 @@ echo '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}' | \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_MEMORY_USE_HOMEBREW_PYTORCH` | `false` | Enable Homebrew PyTorch integration |
-| `MCP_MEMORY_STORAGE_BACKEND` | `auto` | Force SQLite-vec backend |
+| `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | Storage backend |
 | `MCP_MEMORY_USE_ONNX` | `false` | Use ONNX runtime for inference |
-| `MCP_MEMORY_SQLITE_PATH` | `~/.mcp_memory_sqlite/memory.db` | SQLite-vec database file path |
-| `MCP_MEMORY_HOMEBREW_PYTHON_PATH` | `auto-detect` | Override Homebrew Python path |
-| `MCP_MEMORY_DEBUG` | `false` | Enable debug logging |
+| `MCP_MEMORY_SQLITE_PATH` | `~/Library/Application Support/mcp-memory/sqlite_vec.db` | SQLite-vec database file path |
 
 ## Performance Considerations
 
@@ -342,8 +339,7 @@ The Homebrew integration is optimized for systems with limited memory:
 ### Custom Model Selection
 
 ```bash
-export MCP_MEMORY_SENTENCE_TRANSFORMER_MODEL="all-MiniLM-L6-v2"
-export MCP_MEMORY_ONNX_MODEL_PATH="/path/to/custom/model.onnx"
+export MCP_EMBEDDING_MODEL="all-MiniLM-L6-v2"
 ```
 
 ### Multi-Client Setup

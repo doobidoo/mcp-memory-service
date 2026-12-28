@@ -183,3 +183,9 @@ against what will actually land — every release commit rewrites the same lines
   `pre_pr_check.sh`, and `links.yml` on every PR, docs-only ones included). External links
   are checked only weekly by the same workflow; there, only 404, 410 and connection
   failures count, and the frozen Codeberg archive is skipped.
+- **Settings**: `scripts/ci/check_doc_settings.py` fails when a document names an
+  `MCP_*` or `CLOUDFLARE_*` variable that no code reads, or states a default that
+  differs from `src/` (check 6.12 of `pre_pr_check.sh`, and `links.yml` on every PR).
+  It does not see defaults the code computes, defaults written as free text without
+  backticks, or anything a document claims about behaviour. Names mentioned on purpose
+  go into `ALLOWED_UNKNOWN` with a reason.

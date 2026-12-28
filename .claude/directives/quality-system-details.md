@@ -6,7 +6,7 @@
 
 ```bash
 # Quality System (Local-First Defaults)
-MCP_QUALITY_SYSTEM_ENABLED=true         # Default: enabled
+MCP_QUALITY_SYSTEM_ENABLED=true         # Default: true
 MCP_QUALITY_AI_PROVIDER=local           # local|openai-compatible|groq|gemini|auto|none
 MCP_QUALITY_LOCAL_MODEL=ms-marco-MiniLM-L-6-v2  # Default; nvidia-quality-classifier-deberta is opt-in
 MCP_QUALITY_LOCAL_DEVICE=auto           # auto|cpu|cuda|mps|directml

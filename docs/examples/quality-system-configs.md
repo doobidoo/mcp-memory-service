@@ -107,7 +107,7 @@ MCP_QUALITY_AI_PROVIDER=none            # Disable all AI scoring
 # Future configuration (Issue #268)
 MCP_QUALITY_SYSTEM_ENABLED=true
 MCP_QUALITY_AI_PROVIDER=local
-MCP_QUALITY_HYBRID_ENABLED=true         # Enable hybrid scoring
+# Hybrid scoring has no setting yet
 
 # Hybrid formula (proposed):
 # quality = 0.30*onnx + 0.25*access + 0.20*recency + 0.15*tags + 0.10*completeness
@@ -249,7 +249,7 @@ MCP_QUALITY_RETENTION_LOW_MIN=30        # 1 month minimum for low
 # .env configuration
 MCP_QUALITY_SYSTEM_ENABLED=true
 MCP_QUALITY_AI_PROVIDER=local
-MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta  # Default v8.49.0+
+MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta  # opt-in
 MCP_QUALITY_LOCAL_DEVICE=auto                             # Auto-detect GPU
 
 # Quality boost recommended with DeBERTa (more accurate scores)
@@ -370,14 +370,7 @@ rate_memory(content_hash="...", rating=-1, feedback="Actually useful, ONNX score
 - User feedback system (manual ratings)
 - A/B test framework
 
-**Migration**:
-```bash
-# New config options
-export MCP_QUALITY_HYBRID_ENABLED=true
-export MCP_QUALITY_USER_FEEDBACK_ENABLED=true
-
-# Existing scores will be recalculated with hybrid formula
-```
+**Migration**: existing scores will be recalculated with the hybrid formula.
 
 ### To Phase 3 (LLM-as-Judge)
 

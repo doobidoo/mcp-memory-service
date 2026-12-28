@@ -395,6 +395,8 @@ spec:
         env:
         - name: MCP_MODE
           value: "http"
+        - name: MCP_API_KEY
+          value: "your-secure-key"
         - name: MCP_HTTPS_PORT
           value: "8000"
         - name: MCP_MDNS_ENABLED
