@@ -156,7 +156,7 @@ Cyclomatic complexity stays at 8 or lower per function (Radon, in pre-commit, PR
 
 ### Log injection guard
 
-Rule 7 in practice: `_sanitize_log_value()` prevents log forging and ANSI injection (CodeQL GHSA-84hp-mqvj-3p8h). Check 6.5 of `pre_pr_check.sh` flags unwrapped f-string logger calls. For paths, validate with `Path(user_input).resolve()` and verify the result is under the expected base directory.
+Rule 7 in practice: `_sanitize_log_value()` prevents log forging and ANSI injection (CodeQL GHSA-84hp-mqvj-3p8h). Check 6.5 of `pre_pr_check.sh` flags unwrapped f-string logger calls. Never use `logger.exception()` or `exc_info=True`: they write the traceback unescaped. Pass `_sanitize_log_value(traceback.format_exc())` as an argument instead. For paths, validate with `Path(user_input).resolve()` and verify the result is under the expected base directory.
 
 ### Memory field access (cause of three production bugs)
 

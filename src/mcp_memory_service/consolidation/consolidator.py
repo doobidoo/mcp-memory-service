@@ -22,6 +22,7 @@ from pathlib import Path
 import asyncio
 import logging
 import time
+import traceback
 
 from .base import ConsolidationConfig, ConsolidationReport, ConsolidationError
 from .decay import ExponentialDecayCalculator, RelevanceScore
@@ -228,7 +229,11 @@ class SyncPauseContext:
                 self.logger.info("Resuming hybrid backend sync after consolidation")
                 await self.storage.resume_sync()
             except Exception as e:
-                self.logger.error("Failed to resume sync: %s", _sanitize_log_value(e), exc_info=True)
+                self.logger.error(
+                    "Failed to resume sync: %s\n%s",
+                    _sanitize_log_value(e),
+                    _sanitize_log_value(traceback.format_exc()),
+                )
 
 
 def check_horizon_requirements(

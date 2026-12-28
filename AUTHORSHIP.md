@@ -45,9 +45,14 @@ merged:
   log-injection check and a model-based security scan. The scan blocks on findings
   and is skipped when no model is available. The gate is optional for outside
   contributors.
-- **Log-injection / ANSI-injection guard** - user-provided values are sanitized
-  via `_sanitize_log_value()` before logging; path inputs are validated and
-  confined to expected base directories.
+- **Log-injection / ANSI-injection guard** - values that come from callers are
+  escaped with `_sanitize_log_value()` before logging, and so are tracebacks in this
+  project's own logger calls. Tests check tracebacks across `src/`; values are checked
+  only in the modules the guard test lists, against a list of variable names, so an
+  unlisted module or new name can slip through.
+- **File paths from callers** - the HTTP harvest endpoint accepts only directories
+  below `~/.claude/projects`. `memory_ingest` and `memory_harvest` accept any local
+  path and are therefore not offered over remote transports.
 - **Continuous integration** - GitHub Actions (`.github/workflows/`) run checks on
   every pull request. The test suite is skipped when only documentation or the
   website changes.

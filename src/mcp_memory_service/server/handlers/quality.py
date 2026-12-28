@@ -120,7 +120,11 @@ async def handle_memory_quality(server, arguments: dict) -> List[types.TextConte
 
     except Exception as e:
         error_msg = f"Error in memory_quality action '{_sanitize_log_value(action)}': {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -222,7 +226,11 @@ async def handle_rate_memory(server, arguments: dict) -> List[types.TextContent]
         return [types.TextContent(type="text", text="\n".join(response))]
 
     except Exception as e:
-        logger.error("Error in rate_memory: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in rate_memory: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error rating memory: {str(e)}")]
 
 
@@ -293,7 +301,11 @@ async def handle_get_memory_quality(server, arguments: dict) -> List[types.TextC
         return [types.TextContent(type="text", text="\n".join(response_lines))]
 
     except Exception as e:
-        logger.error("Error in get_memory_quality: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in get_memory_quality: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error getting memory quality: {str(e)}")]
 
 
@@ -316,7 +328,11 @@ async def handle_analyze_quality_distribution(server, arguments: dict) -> List[t
         try:
             all_memories = await storage.get_all_memories()
         except Exception as e:
-            logger.error("Error retrieving all memories: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+            logger.error(
+                "Error retrieving all memories: %s\n%s",
+                _sanitize_log_value(e),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return [types.TextContent(type="text", text=f"Error: Unable to retrieve all memories from storage backend: {str(e)}")]
 
         if not all_memories:
@@ -358,7 +374,11 @@ async def handle_analyze_quality_distribution(server, arguments: dict) -> List[t
         return [types.TextContent(type="text", text="\n".join(response_lines))]
 
     except Exception as e:
-        logger.error("Error in analyze_quality_distribution: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in analyze_quality_distribution: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error analyzing quality distribution: {str(e)}")]
 
 
