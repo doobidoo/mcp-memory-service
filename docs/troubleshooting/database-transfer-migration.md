@@ -36,6 +36,14 @@ The sqlite-vec extension uses binary format that can be corrupted during network
 
 ### Solution: Use tar+gzip for Transfer
 
+**Before you start:** stop every process that uses the database, on both machines. `memory stop` only stops the HTTP server. Claude Desktop, Claude Code and other MCP clients run their own server process, so quit them too. Then check that nothing has the database open:
+
+```bash
+# macOS: "$HOME/Library/Application Support/mcp-memory/sqlite_vec.db"
+lsof ~/.local/share/mcp-memory/sqlite_vec.db
+# Must print nothing
+```
+
 **Step 1: Create archive on source machine**
 ```bash
 # Include all DB files (main DB + WAL + SHM)
@@ -60,6 +68,9 @@ sqlite3 sqlite_vec.db "PRAGMA integrity_check;"
 ```
 
 **Step 4: Move to target location**
+
+This replaces the database on the destination. Repeat the `lsof` check there first: deleting the `-wal` and `-shm` files while a process has the database open can lose data.
+
 ```bash
 # macOS
 memory stop && rm -f ~/Library/Application\ Support/mcp-memory/sqlite_vec.db-{wal,shm} && cp sqlite_vec.db* ~/Library/Application\ Support/mcp-memory/

@@ -78,6 +78,7 @@ MCP_SSE_PORT=8765
 
 # OAuth (recommended for claude.ai)
 MCP_OAUTH_ENABLED=true
+MCP_API_KEY=your-secret-key  # entered on the authorization page
 MCP_OAUTH_STORAGE_BACKEND=sqlite
 MCP_OAUTH_SQLITE_PATH=./data/oauth.db
 ```
@@ -103,13 +104,19 @@ This outputs a URL like:
 https://random-name.trycloudflare.com
 ```
 
+Add that URL to your `.env` and restart the server from step 3, so the OAuth metadata points to the public address:
+
+```bash
+MCP_OAUTH_ISSUER=https://random-name.trycloudflare.com
+```
+
 ### 5. Connect in claude.ai
 
 1. Open [claude.ai](https://claude.ai)
 2. Go to **Settings** → **Connectors**
 3. Click **Add Connector**
 4. Paste the URL: `https://random-name.trycloudflare.com/mcp`
-5. Complete the OAuth flow (automatic)
+5. Complete the OAuth flow: enter your `MCP_API_KEY` on the authorization page
 6. All 11 memory tools are now available in your conversations!
 
 > **Note:** Temporary Cloudflare Tunnels change URL on restart. For persistent access, create a [named tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/get-started/).
@@ -146,6 +153,8 @@ MCP_STREAMABLE_HTTP_MODE=1
 MCP_SSE_HOST=127.0.0.1
 MCP_SSE_PORT=8765
 MCP_OAUTH_ENABLED=true
+MCP_OAUTH_ISSUER=https://memory.yourdomain.com  # public URL, used in the OAuth metadata
+MCP_API_KEY=your-secret-key                     # entered on the authorization page
 MCP_OAUTH_STORAGE_BACKEND=sqlite
 MCP_OAUTH_SQLITE_PATH=./data/oauth.db
 
@@ -167,8 +176,9 @@ server {
     ssl_certificate /etc/letsencrypt/live/memory.yourdomain.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/memory.yourdomain.com/privkey.pem;
 
-    location /mcp {
-        proxy_pass http://localhost:8765/mcp;
+    # Proxy the whole host: OAuth needs /.well-known/ and /oauth/ as well as /mcp
+    location / {
+        proxy_pass http://localhost:8765;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -188,7 +198,8 @@ Then start the MCP server on localhost (no HTTPS needed, nginx handles it):
 
 ```bash
 MCP_STREAMABLE_HTTP_MODE=1 MCP_SSE_HOST=127.0.0.1 MCP_SSE_PORT=8765 \
-MCP_OAUTH_ENABLED=true python -m mcp_memory_service.server
+MCP_OAUTH_ENABLED=true MCP_OAUTH_ISSUER=https://memory.yourdomain.com \
+MCP_API_KEY=your-secret-key python -m mcp_memory_service.server
 ```
 
 ### Option C: Reverse Proxy (Caddy)
@@ -197,7 +208,8 @@ Caddy automatically handles TLS certificates:
 
 ```caddy
 memory.yourdomain.com {
-    reverse_proxy /mcp* localhost:8765 {
+    # Proxy the whole host: OAuth needs /.well-known/ and /oauth/ as well as /mcp
+    reverse_proxy localhost:8765 {
         header_up X-Real-IP {remote_host}
         flush_interval -1
     }
@@ -210,7 +222,8 @@ caddy run
 
 # Start MCP server (HTTP only, Caddy handles TLS)
 MCP_STREAMABLE_HTTP_MODE=1 MCP_SSE_HOST=127.0.0.1 MCP_SSE_PORT=8765 \
-MCP_OAUTH_ENABLED=true python -m mcp_memory_service.server
+MCP_OAUTH_ENABLED=true MCP_OAUTH_ISSUER=https://memory.yourdomain.com \
+MCP_API_KEY=your-secret-key python -m mcp_memory_service.server
 ```
 
 ### Option D: Docker Deployment
@@ -225,6 +238,8 @@ services:
       - MCP_SSE_HOST=0.0.0.0
       - MCP_SSE_PORT=8765
       - MCP_OAUTH_ENABLED=true
+      - MCP_OAUTH_ISSUER=https://memory.yourdomain.com
+      - MCP_API_KEY=your-secret-key
       - MCP_OAUTH_STORAGE_BACKEND=sqlite
       - MCP_OAUTH_SQLITE_PATH=/data/oauth.db
       - MCP_MEMORY_STORAGE_BACKEND=sqlite_vec

@@ -165,6 +165,7 @@ tail -100 ~/Library/Logs/Claude/mcp-server-memory.log | grep -i error
 - ✅ All 10 memories present in SQLite (immediate)
 - ✅ All 10 memories synced to Cloudflare (within 30s)
 - ✅ `/api/sync/status` reports `synced`
+- ✅ All 10 content hashes present in Cloudflare D1
 - ✅ No sync errors in server logs
 
 **Evidence Collection:**
@@ -176,10 +177,15 @@ curl -s "http://127.0.0.1:8000/api/search/by-tag" \
 
 # Check sync state
 curl -s "http://127.0.0.1:8000/api/sync/status" | jq '{status, operations_pending, operations_failed}'
+
+# Compare content hashes between SQLite and D1 (reads both, changes nothing;
+# needs the CLOUDFLARE_* variables from the setup in the environment)
+python scripts/maintenance/sync_status.py
 ```
 
 **Pass Criteria:**
 - ✅ No pending or failed sync operations
+- ✅ `sync_status.py` reports 0 new memories to upload
 - ✅ Sync completes within 30 seconds
 - ❌ FAIL if any memory missing or any sync operation failed
 

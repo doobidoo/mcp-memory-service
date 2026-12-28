@@ -257,9 +257,13 @@ Subscribe to memory events for reactive agent coordination:
 ```python
 import httpx
 
+# Not needed when the server allows anonymous access
+HEADERS = {"Authorization": "Bearer your-secret-key"}
+
 async def subscribe_to_memory_events():
     async with httpx.AsyncClient(timeout=None) as client:
-        async with client.stream("GET", f"{BASE_URL}/api/events") as response:
+        async with client.stream("GET", f"{BASE_URL}/api/events", headers=HEADERS) as response:
+            response.raise_for_status()
             async for line in response.aiter_lines():
                 if line.startswith("event:"):
                     event_name = line[6:].strip()
