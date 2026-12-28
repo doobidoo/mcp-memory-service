@@ -181,6 +181,24 @@ async def test_merge_starts_over_from_unusable_metadata(d1, stored):
 
 
 @pytest.mark.asyncio
+async def test_metadata_sqlite_cannot_parse_is_kept(d1):
+    """json.dumps() writes NaN, json.loads() reads it, SQLite rejects it (#1464)."""
+    storage, db = d1
+    stored = json.dumps({"project": "demo", "ratio": float("nan")})
+    db.execute("UPDATE memories SET metadata_json = ?", (stored,))
+
+    ok, message = await storage.update_memory_metadata(
+        HASH, {"metadata": {"user_rating": 1}, "memory_type": "decision"}
+    )
+
+    assert ok, message
+    assert await metadata_of(storage) == {
+        "project": "demo", "ratio": None, "user_rating": 1
+    }
+    assert (await storage.get_by_hash(HASH)).memory_type == "decision"
+
+
+@pytest.mark.asyncio
 async def test_unknown_memory_is_reported(d1):
     ok, message = await d1[0].update_memory_metadata(
         "0" * 64, {"metadata": {"user_rating": 1}}

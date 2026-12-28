@@ -35,7 +35,11 @@ from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
 from ..quality.metadata_codec import PACKED_FIELDS
 from .base import MemoryStorage
-from .shared import _access_metadata_merge_sql, _search_visible_predicate
+from .shared import (
+    _access_metadata_merge_sql,
+    _safe_json_loads,
+    _search_visible_predicate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +244,9 @@ _COLUMN_UPDATE_KEYS = frozenset(
     }
 )
 
+# False for a row whose metadata text SQLite's JSON functions reject
+_METADATA_MERGED_SQL = "(metadata_json IS NULL OR json_valid(metadata_json))"
+
 # json_each() returns SQL values; this turns one back into JSON text.
 _JSON_EACH_TEXT = (
     "CASE WHEN type IN ('object', 'array') THEN value "
@@ -256,29 +263,41 @@ def _incoming_metadata(updates: Dict[str, Any]) -> Dict[str, Any]:
     return {**wrapped, **flat}
 
 
+def _finite_json(text: str) -> str:
+    """Rewrite JSON text without NaN and Infinity, which SQLite rejects, as null.
+
+    ``json.dumps`` writes them and ``json.loads`` reads them back. Text that is not
+    JSON at all becomes ``{}``, as on read.
+    """
+    metadata = _safe_json_loads(text, "metadata_json")
+    return json.dumps(
+        json.loads(json.dumps(metadata), parse_constant=lambda _: None)
+    )
+
+
 def _metadata_merge_sql(incoming: Dict[str, Any]) -> Tuple[str, List[str]]:
     """SQL expression that merges fields into ``metadata_json``.
 
     One statement, so a field another writer commits is kept and the update costs
     one request. A packed ``_q`` value also replaces the fields it stands for.
-    Stored text that is not a JSON object counts as empty.
+    Text that SQLite cannot parse stays as it is; ``_METADATA_MERGED_SQL`` reports it.
 
     Returns:
         ``(expression, params)``; ``params`` binds its placeholders in order.
     """
     replaced = [*incoming, *(PACKED_FIELDS if "_q" in incoming else ())]
-    # SQLite's JSON functions reject the NaN and Infinity that json.dumps writes
-    finite = json.loads(json.dumps(incoming), parse_constant=lambda _: None)
     sql = (
+        f"CASE WHEN {_METADATA_MERGED_SQL} OR metadata_json = '' THEN "
         "(SELECT json_group_object(key, json(text)) FROM ("
         f"SELECT key, {_JSON_EACH_TEXT} AS text FROM json_each("
         "CASE WHEN json_valid(metadata_json) THEN "
         "CASE WHEN json_type(metadata_json) = 'object' THEN metadata_json "
         "ELSE '{}' END ELSE '{}' END) "
         "WHERE key NOT IN (SELECT value FROM json_each(?)) "
-        f"UNION ALL SELECT key, {_JSON_EACH_TEXT} FROM json_each(?)))"
+        f"UNION ALL SELECT key, {_JSON_EACH_TEXT} FROM json_each(?))) "
+        "ELSE metadata_json END"
     )
-    return sql, [json.dumps(replaced), json.dumps(finite)]
+    return sql, [json.dumps(replaced), _finite_json(json.dumps(incoming))]
 
 
 def _escape_like(value: str) -> str:
@@ -2104,10 +2123,6 @@ class CloudflareStorage(MemoryStorage):
                 update_fields.append("memory_type = ?")
                 params.append(updates["memory_type"])
             
-            if "tags" in updates:
-                # Handle tags separately - they require relational updates
-                pass
-
             # Handle timestamp updates based on preserve_timestamps flag
             now = time.time()
             now_iso = datetime.now(timezone.utc).isoformat()  # match float UTC epoch
@@ -2168,7 +2183,8 @@ class CloudflareStorage(MemoryStorage):
             store_sql, store_params = _store_clause(store)
             sql = (
                 f"UPDATE memories SET {', '.join(update_fields)} "
-                f"WHERE content_hash = ? AND deleted_at IS NULL{store_sql} RETURNING id"
+                f"WHERE content_hash = ? AND deleted_at IS NULL{store_sql} "
+                f"RETURNING id, {_METADATA_MERGED_SQL} AS metadata_merged"
             )
             params.append(content_hash)
             params.extend(store_params)
@@ -2187,6 +2203,11 @@ class CloudflareStorage(MemoryStorage):
             rows = update_result.get("results", [])
             if not rows:
                 return False, "Memory not found"
+            if not rows[0].get("metadata_merged", True):
+                await self._repair_d1_metadata(content_hash)
+                return await self.update_memory_metadata(
+                    content_hash, updates, preserve_timestamps, store
+                )
             
             # Handle tag updates if provided
             if "tags" in updates and rows[0]["tags_changed"]:
@@ -2199,6 +2220,20 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Failed to update memory metadata %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(e))
             return False, f"Update failed: {str(e)}"
     
+    async def _repair_d1_metadata(self, content_hash: str) -> None:
+        """Rewrite metadata text that SQLite cannot parse, so that it can be merged."""
+        url = f"{self.d1_url}/query"
+        sql = "SELECT metadata_json FROM memories WHERE content_hash = ?"
+        payload = {"sql": sql, "params": [content_hash]}
+        response = await self._retry_request("POST", url, json=payload)
+        stored = response.json()["result"][0]["results"][0]["metadata_json"]
+        sql = (
+            "UPDATE memories SET metadata_json = ? "
+            "WHERE content_hash = ? AND metadata_json IS ?"
+        )
+        payload = {"sql": sql, "params": [_finite_json(stored), content_hash, stored]}
+        await self._retry_request("POST", url, json=payload)
+
     async def _update_memory_tags(self, content_hash: str, new_tags: List[str]) -> None:
         """Update tags for a memory."""
         # Get memory ID
