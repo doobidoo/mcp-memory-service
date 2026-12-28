@@ -25,6 +25,8 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
 
+from ...models.memory import Memory
+from ...services.memory_service import normalize_tags
 from ...storage.base import MemoryStorage, UntaggedCountChanged
 # OAuth config no longer needed - auth is always enabled
 from ..dependencies import get_storage
@@ -351,7 +353,36 @@ async def get_tag_statistics(
         raise HTTPException(status_code=500, detail=f"Failed to get tag statistics: {str(e)}")
 
 
-@router.put("/tags/{old_tag}", response_model=BulkOperationResponse, tags=["management"])
+async def _memories_with_tag(storage: MemoryStorage, tag: str) -> List[Memory]:
+    """The tag search may ignore letter case, the tag statistics do not."""
+    return [m for m in await storage.search_by_tag([tag]) if tag in m.tags]
+
+
+async def _replace_tag(
+    storage: MemoryStorage, memories: List[Memory], old_tag: str, new_tag: Optional[str]
+) -> BulkOperationResponse:
+    """Replace ``old_tag`` on the given memories; ``None`` removes it."""
+    changed = 0
+    # ponytail: one update per memory, a storage-level batch if this gets too slow
+    for memory in memories:
+        tags = dict.fromkeys(new_tag if tag == old_tag else tag for tag in memory.tags)
+        tags.pop(None, None)
+        updated, _ = await storage.update_memory_metadata(
+            memory.content_hash, {"tags": list(tags)}
+        )
+        changed += bool(updated)
+
+    return BulkOperationResponse(
+        success=bool(memories) and changed == len(memories),
+        message=f"Changed {changed} of {len(memories)} memories with tag '{old_tag}'",
+        affected_count=changed,
+        operation="rename_tag" if new_tag else "delete_tag"
+    )
+
+
+@router.put(
+    "/tags/{old_tag:path}", response_model=BulkOperationResponse, tags=["management"]
+)
 async def rename_tag(
     old_tag: str,
     new_tag: str,
@@ -362,32 +393,47 @@ async def rename_tag(
     """
     Rename a tag across all memories.
 
-    Updates all memories that have the old tag to use the new tag instead.
+    The new name is normalized like the tags of a new memory (lower case, no
+    commas). If it is already in use, the two tags are merged.
     """
+    normalized = normalize_tags([new_tag])
+    if not normalized or normalized[0] == old_tag:
+        raise HTTPException(
+            status_code=400, detail="The new tag must be a different, non-empty name"
+        )
     try:
-        # Count memories with this tag
-        if hasattr(storage, 'count_memories_by_tag'):
-            affected_count = await storage.count_memories_by_tag([old_tag])
-        else:
-            tag_memories = await storage.search_by_tag([old_tag])
-            affected_count = len(tag_memories)
-
-        # Safety check
-        if confirm_count is not None and confirm_count != affected_count:
+        memories = await _memories_with_tag(storage, old_tag)
+        if confirm_count is not None and confirm_count != len(memories):
             raise HTTPException(
                 status_code=400,
-                detail=f"Confirmation count mismatch. Expected {affected_count}, got {confirm_count}"
+                detail="Confirmation count mismatch. "
+                f"Expected {len(memories)}, got {confirm_count}"
             )
-
-        # Implement tag renaming (this would need to be implemented in storage layer)
-        # For now, return not implemented
-        raise HTTPException(status_code=501, detail="Tag renaming not yet implemented")
-
+        return await _replace_tag(storage, memories, old_tag, normalized[0])
     except HTTPException:
         raise
     except Exception as e:
         logger.error("Tag rename failed: %s", _sanitize_log_value(e))
-        raise HTTPException(status_code=500, detail=f"Tag rename failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Tag rename failed")
+
+
+@router.delete(
+    "/tags/{tag:path}", response_model=BulkOperationResponse, tags=["management"]
+)
+async def delete_tag(
+    tag: str,
+    storage: MemoryStorage = Depends(get_storage),
+    user: AuthenticationResult = Depends(require_write_access)
+):
+    """Remove a tag from all memories. The memories themselves are kept."""
+    try:
+        memories = await _memories_with_tag(storage, tag)
+        return await _replace_tag(storage, memories, tag, None)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Tag removal failed: %s", _sanitize_log_value(e))
+        raise HTTPException(status_code=500, detail="Tag removal failed")
 
 
 @router.post("/system/{operation}", response_model=BulkOperationResponse, tags=["management"])

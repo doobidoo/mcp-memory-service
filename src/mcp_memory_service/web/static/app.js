@@ -6527,6 +6527,7 @@ class MemoryDashboard {
         const container = document.getElementById('tagManagementContainer');
         if (!container) return;
 
+        this.managedTags = data.tags.map(tagStat => tagStat.tag);
         const minimum = this.tagManagementMinCount ?? 2;
         let html = '<div class="tag-management-filter">';
         html += `<label for="tagManagementMinCount" data-i18n="manage.tags.minimumCount">${this.escapeHtml(this.t('manage.tags.minimumCount', 'Show tags used at least N times'))}</label> `;
@@ -6565,8 +6566,12 @@ class MemoryDashboard {
         };
         input.onchange = () => {
             const value = Number(input.value);
-            this.tagManagementMinCount = Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1;
-            input.value = String(this.tagManagementMinCount);
+            const minimum = Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1;
+            input.value = String(minimum);
+            // Leaving the field for a button fires this between mouse down and up:
+            // new rows would swallow the click.
+            if (minimum === this.tagManagementMinCount) return;
+            this.tagManagementMinCount = minimum;
             renderRows();
         };
         renderRows();
@@ -6806,21 +6811,46 @@ class MemoryDashboard {
      * Rename a tag
      */
     async renameTag(oldTag) {
-        const newTag = prompt(`Rename tag "${oldTag}" to:`, oldTag);
+        const input = prompt(this.t('manage.tags.renamePrompt', 'Rename tag "{tag}" to:', { tag: oldTag }), oldTag);
+        // The server stores tags in lower case; compare the same way.
+        const newTag = (input || '').trim().toLowerCase();
         if (!newTag || newTag === oldTag) return;
 
-        this.showToast(this.t('toast.tagRenameTodo', 'Tag renaming not yet implemented'), 'warning');
+        if (this.managedTags?.includes(newTag)
+            && !await this.confirmBulkOperation(this.t('manage.tags.mergeConfirm', 'Tag "{tag}" already exists. Merge both tags?', { tag: newTag }))) {
+            return;
+        }
+
+        await this._changeTag(`/manage/tags/${encodeURIComponent(oldTag)}?new_tag=${encodeURIComponent(newTag)}`, 'PUT');
     }
 
     /**
      * Delete a tag
      */
     async deleteTag(tag, count) {
-        if (!await this.confirmBulkOperation(`Delete tag "${tag}" from ${count} memories?`)) {
+        if (!await this.confirmBulkOperation(this.t('manage.tags.deleteConfirm', 'Remove tag "{tag}" from {count} memories? The memories themselves are kept.', { tag, count }))) {
             return;
         }
 
-        this.showToast(this.t('toast.tagDeleteTodo', 'Tag deletion not yet implemented'), 'warning');
+        await this._changeTag(`/manage/tags/${encodeURIComponent(tag)}`, 'DELETE');
+    }
+
+    /**
+     * Send a tag change and refresh the tag table and the statistics
+     */
+    async _changeTag(endpoint, method) {
+        try {
+            const result = await this.apiCall(endpoint, method);
+            const message = result.success
+                ? this.t('toast.tagChanged', 'Tag changed in {count} memories', { count: result.affected_count })
+                : result.message;
+            this.showToast(message, result.success ? 'success' : 'error');
+            await this.loadManageData();
+            await this.loadDashboardData();
+        } catch (error) {
+            console.error('Tag change failed:', error);
+            this.showToast(error.message || this.t('toast.operationFailed', 'Operation failed'), 'error');
+        }
     }
 
     // ===== ANALYTICS TAB METHODS =====

@@ -19,7 +19,7 @@ function dashboard() {
     app.renderTagManagementTable(data);
     const input = parts['#tagManagementMinCount'];
     function set(value, event = 'oninput') { input.value = value; input[event](); }
-    return { app, data, parts, container, input, set, rows: () => parts.tbody.innerHTML, summary: () => parts['.tag-management-count'].textContent };
+    return { app, context, data, parts, container, input, set, rows: () => parts.tbody.innerHTML, summary: () => parts['.tag-management-count'].textContent };
 }
 
 test('default minimum 2 hides single-use tags and reports total', () => {
@@ -70,6 +70,14 @@ test('invalid values cannot remove the minimum bound', () => {
     }
 });
 
+test('leaving the filter field unchanged keeps the rows, so the click lands', () => {
+    const d = dashboard();
+    d.set('1');
+    d.parts.tbody.innerHTML = 'untouched';
+    d.set('1', 'onchange');
+    assert.equal(d.rows(), 'untouched');
+});
+
 test('visible rename and delete buttons still delegate the exact tag and count', () => {
     const d = dashboard();
     const calls = [];
@@ -79,4 +87,46 @@ test('visible rename and delete buttons still delegate the exact tag and count',
         d.container.onclick({ target: { closest: () => ({ dataset: { action, tag: 'twice', count: '2' } }) } });
     }
     assert.deepEqual(calls, [['rename', 'twice'], ['delete', 'twice', 2]]);
+});
+
+function withAnswers({ input, confirmed = true }) {
+    const d = dashboard();
+    const calls = [];
+    const questions = [];
+    d.context.prompt = () => input;
+    d.app.confirmBulkOperation = async (message) => { questions.push(message); return confirmed; };
+    d.app.apiCall = async (endpoint, method) => { calls.push([method, endpoint]); return { success: true, affected_count: 2 }; };
+    d.app.loadManageData = d.app.loadDashboardData = async () => {};
+    d.app.showToast = () => {};
+    return { app: d.app, calls, questions };
+}
+
+test('rename sends the new name and asks only before merging into a used tag', async () => {
+    const fresh = withAnswers({ input: ' New/Name ' });
+    await fresh.app.renameTag('a/b');
+    assert.deepEqual(fresh.calls, [['PUT', '/manage/tags/a%2Fb?new_tag=new%2Fname']]);
+    assert.equal(fresh.questions.length, 0);
+
+    const refused = withAnswers({ input: 'often', confirmed: false });
+    await refused.app.renameTag('twice');
+    assert.equal(refused.questions.length, 1);
+    assert.deepEqual(refused.calls, []);
+});
+
+test('rename does nothing when cancelled, empty or unchanged', async () => {
+    for (const input of [null, '  ', 'twice']) {
+        const d = withAnswers({ input });
+        await d.app.renameTag('twice');
+        assert.deepEqual(d.calls, []);
+    }
+});
+
+test('delete removes the tag only after confirmation', async () => {
+    const yes = withAnswers({});
+    await yes.app.deleteTag('twice', 2);
+    assert.deepEqual(yes.calls, [['DELETE', '/manage/tags/twice']]);
+
+    const no = withAnswers({ confirmed: false });
+    await no.app.deleteTag('twice', 2);
+    assert.deepEqual(no.calls, []);
 });
