@@ -12,6 +12,7 @@ Run: pytest tests/storage/test_milvus_delete_graph_edges.py -v
 import hashlib
 import time
 import uuid
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
@@ -164,6 +165,18 @@ async def test_partial_bulk_delete_cleans_only_deleted_edges(service, monkeypatc
     (gone,), (kept,) = deleted, hashes - deleted
     assert await _edges_touching(graph, gone) == []
     assert any(e["relationship_type"] == "has_entity" for e in await _edges_touching(graph, kept))
+
+
+async def test_count_before_date_matches_the_delete(service):
+    svc, storage = service
+    for content in ("alpha note about module-d", "beta note about module-d"):
+        assert (await svc.store_memory(content, tags=["shared-d"]))["success"]
+    tomorrow = date.today() + timedelta(days=1)
+
+    assert await storage.count_memories_before_date(date(2020, 1, 1)) == 0
+    assert await storage.count_memories_before_date(tomorrow) == 2
+    assert (await storage.delete_before_date(tomorrow))[0] == 2
+    assert await storage.count_memories_before_date(tomorrow) == 0
 
 
 async def test_delete_succeeds_when_graph_cleanup_fails(service, monkeypatch):

@@ -120,6 +120,37 @@ async def test_no_match_deletes_nothing(client, storage):
     assert await _left(storage) == set(MEMORIES)
 
 
+@pytest.mark.asyncio
+async def test_incomplete_deletion_is_no_success(client, storage, monkeypatch):
+    delete = storage.delete
+    stuck = generate_content_hash("the last second of February")
+
+    async def fail_for_one(content_hash, **kwargs):
+        if content_hash == stuck:
+            return False, "database is locked"
+        return await delete(content_hash, **kwargs)
+
+    monkeypatch.setattr(storage, "delete", fail_for_one)
+    body = client.post(
+        "/api/manage/bulk-delete", json={"before_date": DAY, "confirm_count": 2}
+    ).json()
+
+    assert body["success"] is False
+    assert body["affected_count"] == 1
+    assert body["message"] == f"Deleted only 1 of 2 memories before {DAY}"
+    assert "the last second of February" in await _left(storage)
+
+
+@pytest.mark.asyncio
+async def test_failed_count_is_an_error_and_not_zero(client, storage, monkeypatch):
+    async def broken(*args, **kwargs):
+        raise OSError("disk I/O error")
+
+    monkeypatch.setattr(storage, "_execute_with_retry", broken)
+
+    assert _count(client, DAY).status_code == 500
+
+
 def test_invalid_date(client):
     assert _count(client, "yesterday").status_code == 400
     response = client.post(

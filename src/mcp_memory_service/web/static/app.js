@@ -6737,8 +6737,6 @@ class MemoryDashboard {
             if (result.success) {
                 this.showToast(result.message, 'success');
                 this.statusIsland?.clear('bulk-delete-date');
-                await this.loadManageData();
-                await this.loadDashboardData();
             } else {
                 this._reportOperationError(
                     'bulk-delete-date',
@@ -6746,6 +6744,9 @@ class MemoryDashboard {
                     { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' }
                 );
             }
+            // Also after a failure: part of the memories may be gone.
+            await this.loadManageData();
+            await this.loadDashboardData();
         } catch (error) {
             console.error('Bulk delete by date failed:', error);
             this._reportOperationError(

@@ -201,6 +201,16 @@ test('bulk delete by date shows no overlay, disables its button and reports busy
     assert.deepEqual(deletions, [['/manage/bulk-delete', 'POST', { before_date: '2026-01-01', confirm_count: 3 }]]);
 });
 
+test('an incomplete delete by date shows the error and refreshes the page data', async () => {
+    const { app, island } = dashboard({ deleteByDateBtn: button(), deleteDateInput: { value: '2026-01-01' } });
+    let refreshed = 0;
+    app.loadManageData = app.loadDashboardData = async () => { refreshed += 1; };
+    app.apiCall = async (path) => (path.startsWith('/manage/before-date') ? { count: 3 } : { success: false, message: 'only 1 of 3' });
+    await app.handleBulkDeleteByDate();
+    assert.equal(island.reports.at(-1)[1].text.fallback, 'only 1 of 3');
+    assert.equal(refreshed, 2);
+});
+
 test('bulk delete by date sends nothing when there is no match or the user cancels', async () => {
     for (const [count, questions] of [[0, 0], [3, 1]]) {
         const deleteByDateBtn = button();

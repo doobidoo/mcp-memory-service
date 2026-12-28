@@ -2001,6 +2001,20 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Error deleting by timeframe in Cloudflare: %s", _sanitize_log_value(str(e)))
             return 0, f"Error: {str(e)}"
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+        payload = {
+            "sql": "SELECT COUNT(*) AS count FROM memories "
+                   "WHERE created_at < ? AND deleted_at IS NULL",
+            "params": [before_ts],
+        }
+        url = f"{self.d1_url}/query"
+        result = (await self._retry_request("POST", url, json=payload)).json()
+        if not result.get("success"):
+            raise RuntimeError("D1 could not count the memories before the date")
+        return result["result"][0]["results"][0]["count"]
+
     async def delete_before_date(self, before_date: date, tag: Optional[str] = None) -> Tuple[int, str]:
         """Delete memories created before a specific date."""
         try:

@@ -87,19 +87,19 @@ class SystemOperationRequest(BaseModel):
 
 
 async def _count_before(storage: MemoryStorage, before_date: str) -> tuple[date, int]:
-    """Parse the date and count the live memories created before that day.
-
-    Midnight in the server's time zone, as in ``delete_before_date``.
-    """
+    """Parse the date and count the memories created before that day."""
     try:
         day = date.fromisoformat(before_date)
     except ValueError:
         raise HTTPException(
             status_code=400, detail="Invalid date format. Use YYYY-MM-DD"
         )
-    cutoff = datetime.combine(day, datetime.min.time()).timestamp()
-    timestamps = await storage.get_memory_timestamps()
-    return day, sum(timestamp < cutoff for timestamp in timestamps)
+    try:
+        return day, await storage.count_memories_before_date(day)
+    except NotImplementedError:
+        raise HTTPException(
+            status_code=501, detail="Delete by date not supported by storage backend"
+        )
 
 
 @router.get("/before-date/count", tags=["management"])
@@ -135,8 +135,11 @@ async def _delete_before(
     deleted = 0
     if count:
         deleted, message = await storage.delete_before_date(day)
+    # SQLite and Cloudflare delete one by one and skip what fails.
+    if deleted < count:
+        message = f"Deleted only {deleted} of {count} memories before {day}"
     return BulkOperationResponse(
-        success=deleted > 0 or count == 0,
+        success=deleted >= count,
         message=message,
         affected_count=deleted,
         operation=f"Delete memories before {day}"

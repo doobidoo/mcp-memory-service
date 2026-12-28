@@ -1183,6 +1183,15 @@ class MemoryStorage(ABC):
         memories = await self.search_by_tag(tags)
         return len(memories)
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete.
+
+        A failed read raises. Returning 0 would tell the caller nothing matches.
+        """
+        raise NotImplementedError(
+            "count_memories_before_date not supported by this backend"
+        )
+
     async def count_untagged_memories(self) -> int:
         """Count memories with no tags (NULL, empty string, or whitespace only)."""
         raise NotImplementedError("count_untagged_memories not supported by this backend")
