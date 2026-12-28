@@ -46,4 +46,4 @@ wrangler deploy
 
 - [Docker Deployment Guide](../docs/deployment/docker.md) - Comprehensive Docker setup
 - [Setup Guide](../docs/setup-guide.md) - General installation
-- [Development Guide](../docs/technical/development.md) - Development setup
+- [Contributing](../CONTRIBUTING.md) - Development setup

@@ -43,6 +43,7 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 6. Docstring coverage
 7. Log-injection check — user-provided values in f-string `logger.*` calls must be
    wrapped with `_sanitize_log_value()`
+8. Line length — Python lines added since `origin/main` stay within 88 characters
 
 Blocking conditions: any security finding, or a health score below 50.
 
@@ -167,3 +168,28 @@ against what will actually land — every release commit rewrites the same lines
 - [ ] Dashboard change? Verified in a browser, with a note or screenshot of what was
       exercised
 - [ ] Diff self-reviewed
+
+## What the Reference and Dashboard Checks Cover
+
+- **Dashboard (`web/static/`)**: the JS is covered only where someone wrote a node test for
+  it (`tests/web/*.cjs`, run through their pytest wrappers) plus static guards for text,
+  style and CSP. Layout and behaviour in a real browser are not, so attach manual testing
+  evidence or screenshots to the PR.
+- **Dead references**: `scripts/ci/check_dead_refs.sh` catches new dead refs as check 6.8 of
+  `pre_pr_check.sh` and as a step in the `shell-tests` job of `ci.yml`. It scans only
+  `docs/` and `README.md`, so `CONTRIBUTING.md` and `SECURITY.md` are outside its reach.
+  Widening the scan targets is still open.
+- **Links**: `scripts/ci/check_md_links.py` checks that every relative and own-repo
+  `blob/main` link in every tracked `.md` file, the archive included, still resolves
+  (check 6.9 of `pre_pr_check.sh`, and `links.yml` on every PR, docs-only ones included). External links
+  are checked only weekly by the same workflow; there, only 404, 410 and connection
+  failures count, and archived documents and the frozen Codeberg archive are skipped.
+- **Line length**: `scripts/ci/check_line_length.py` reports added Python lines over 88
+  characters (check 6.13 of `pre_pr_check.sh`, not in CI). Older long lines, moved ones
+  and lines ending in `# noqa: E501` do not count.
+- **Settings**: `scripts/ci/check_doc_settings.py` fails when a document names an
+  `MCP_*` or `CLOUDFLARE_*` variable that no code reads, or states a default that
+  differs from `src/` (check 6.12 of `pre_pr_check.sh`, and `links.yml` on every PR).
+  It does not see defaults the code computes, defaults written as free text without
+  backticks, or anything a document claims about behaviour. Names mentioned on purpose
+  go into `ALLOWED_UNKNOWN` with a reason.

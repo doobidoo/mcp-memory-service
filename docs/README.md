@@ -7,6 +7,7 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 - **New Users**: Start with the [Setup Guide](setup-guide.md)
 - **Multi-Client Setup**: See [Multi-Client Integration](integration/multi-client.md)
 - **Docker Users**: Check out [Docker Deployment](deployment/docker.md)
+- **Settings**: Every environment variable is in the [Configuration Guide](mastery/configuration-guide.md)
 - **Troubleshooting**: Visit [General Troubleshooting](troubleshooting/general.md)
 
 ## Documentation Structure
@@ -14,21 +15,18 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 ### 📦 Installation & Setup
 
 - **[Setup Guide](setup-guide.md)** - Comprehensive installation instructions for all platforms
+- **[Configuration Guide](mastery/configuration-guide.md)** - Every environment variable with its default
 
 ### 🔗 Integration & Connectivity
 
 - **[Multi-Client Setup](integration/multi-client.md)** - Share memory across multiple applications
-- **[Homebrew Integration](integration/homebrew.md)** - Use system-installed PyTorch via Homebrew
 - **[IDE Compatibility](ide-compatability.md)** - VS Code, Continue, and other IDE integrations
-- **[Gemini Integration](integrations/gemini.md)** - Use MCP Memory Service with Google Gemini
-- **[Groq Bridge](integrations/groq-bridge.md)** · **[Groq Integration Summary](integrations/groq-integration-summary.md)** · **[Groq Model Comparison](integrations/groq-model-comparison.md)** - Groq LLM integration for quality scoring
+- **[Groq Bridge](integrations/groq-bridge.md)** - Groq LLM integration for quality scoring
 
 ### 🚀 Deployment
 
 - **[Docker Deployment](deployment/docker.md)** - Containerized deployment with various configurations
-- **[Cloud Deployment](glama-deployment.md)** - Cloud platform deployment guides
 - **[Production Guide](deployment/production-guide.md)** - Single-process production deployment
-- **[Dual-Service Deployment](deployment/dual-service.md)** - FastMCP + HTTP two-service architecture
 - **[External Embeddings](deployment/external-embeddings.md)** - Use vLLM, Ollama, TEI or OpenAI-compatible embedding APIs
 - **[systemd Service](deployment/systemd-service.md)** - Linux systemd service unit setup
 
@@ -42,26 +40,14 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 ### 🎯 Natural Memory Triggers
 
 - **[Installation Guide](natural-memory-triggers/installation-guide.md)** - Set up automatic memory triggers in Claude Code
-- **[CLI Reference](natural-memory-triggers/cli-reference.md)** - Trigger CLI command reference
-- **[Performance Optimization](natural-memory-triggers/performance-optimization.md)** - Tune trigger sensitivity and latency
 
 ### 🏛️ Architecture & Design
 
 - **[Graph Database Design](architecture/graph-database-design.md)** - Memory graph schema and relationships
-- **[Search Enhancement Spec](architecture/search-enhancement-spec.md)** - Hybrid search architecture
-- **[Search Examples](architecture/search-examples.md)** - Worked examples of search modes
-
-### 🎯 Tutorials & Examples
-
-- **[Data Analysis Examples](tutorials/data-analysis.md)** - Advanced data analysis with memory service
-- **[Advanced Techniques](tutorials/advanced-techniques.md)** - Power user techniques and patterns
-- **[Demo Session Walkthrough](tutorials/demo-session-walkthrough.md)** - Step-by-step usage examples
 
 ### 🔧 Maintenance & Administration
 
 - **[Memory Maintenance](maintenance/memory-maintenance.md)** - Database cleanup, optimization, and backup
-- **[Health Checks](implementation/health_checks.md)** - Monitoring and diagnostics
-- **[Performance Tuning](implementation/performance.md)** - Optimization techniques
 
 ### 📖 API Reference
 
@@ -80,10 +66,8 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 
 ### 🛠️ Development & Technical
 
-- **[Development Guide](technical/development.md)** - Contributing and development setup
-- **[Technical Implementation](technical/)** - Deep dive into technical details
-  - [Memory Migration](technical/memory-migration.md)
-  - [Tag Storage](technical/tag-storage.md)
+- **[Contributing](../CONTRIBUTING.md)** - Development setup, tests and pull requests
+- **[Archive](archive/)** - Documents that are no longer maintained
 
 ### 🔍 Troubleshooting
 
@@ -128,9 +112,8 @@ Every release is in [CHANGELOG.md](../CHANGELOG.md); older entries live in
 ### Quick Links
 
 - **Installation Issues**: Check the [Setup Guide](setup-guide.md) and platform-specific guides
-- **Configuration Problems**: See [Troubleshooting](troubleshooting/general.md)
+- **Configuration Problems**: See the [Configuration Guide](mastery/configuration-guide.md) and [Troubleshooting](troubleshooting/general.md)
 - **Multi-Client Setup**: Follow the [Multi-Client Guide](integration/multi-client.md)
-- **Performance Issues**: Review [Performance Tuning](implementation/performance.md)
 
 ### Support Resources
 
@@ -140,7 +123,7 @@ Every release is in [CHANGELOG.md](../CHANGELOG.md); older entries live in
 
 ### Contributing
 
-We welcome contributions! See the [Development Guide](technical/development.md) for information on:
+We welcome contributions! See the [Development Guide](../CONTRIBUTING.md) for information on:
 
 - Setting up a development environment
 - Running tests

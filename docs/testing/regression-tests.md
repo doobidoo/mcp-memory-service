@@ -29,7 +29,7 @@ Regression tests ensure that:
 **Setup:**
 1. Close all Claude Desktop instances
 2. Ensure SQLite database exists at `~/Library/Application Support/mcp-memory/sqlite_vec.db` (macOS)
-3. Verify `.env` contains `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,journal_mode=WAL`
+3. Verify `.env` contains `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000`
 
 **Execution:**
 1. Open 3 Claude Desktop instances simultaneously (within 5 seconds)
@@ -116,7 +116,7 @@ sqlite3 ~/Library/Application\ Support/mcp-memory/sqlite_vec.db "PRAGMA journal_
 # Count successful stores
 curl -s "http://127.0.0.1:8000/api/search/by-tag" \
   -H "Content-Type: application/json" \
-  -d '{"tags":["concurrent"],"limit":1000}' | jq '.memories | length'
+  -d '{"tags":["concurrent"]}' | jq '.results | length'
 # Expected: 100
 
 # Check server logs for errors
@@ -147,8 +147,7 @@ tail -100 ~/Library/Logs/Claude/mcp-server-memory.log | grep -i error
    CLOUDFLARE_D1_DATABASE_ID=your-db-id
    CLOUDFLARE_VECTORIZE_INDEX=mcp-memory-index
    ```
-2. Clear Cloudflare backend: `python scripts/database/clear_cloudflare.py --confirm`
-3. Start server: `memory launch`
+2. Start server: `memory launch`
 
 **Execution:**
 1. Store 10 test memories via API:
@@ -162,15 +161,11 @@ tail -100 ~/Library/Logs/Claude/mcp-server-memory.log | grep -i error
 
 2. Wait 30 seconds (3x sync interval) for background sync
 
-3. Query Cloudflare backend directly:
-   ```bash
-   python scripts/sync/check_cloudflare_sync.py --tag hybrid-test
-   ```
-
 **Expected Results:**
 - ✅ All 10 memories present in SQLite (immediate)
 - ✅ All 10 memories synced to Cloudflare (within 30s)
-- ✅ Content hashes match between backends
+- ✅ `/api/sync/status` reports `synced`
+- ✅ All 10 content hashes present in Cloudflare D1
 - ✅ No sync errors in server logs
 
 **Evidence Collection:**
@@ -178,20 +173,21 @@ tail -100 ~/Library/Logs/Claude/mcp-server-memory.log | grep -i error
 # Check SQLite count
 curl -s "http://127.0.0.1:8000/api/search/by-tag" \
   -H "Content-Type: application/json" \
-  -d '{"tags":["hybrid-test"]}' | jq '.memories | length'
+  -d '{"tags":["hybrid-test"]}' | jq '.results | length'
 
-# Check Cloudflare count
-python scripts/sync/check_cloudflare_sync.py --tag hybrid-test --count
+# Check sync state
+curl -s "http://127.0.0.1:8000/api/sync/status" | jq '{status, operations_pending, operations_failed}'
 
-# Compare content hashes
-python scripts/sync/check_cloudflare_sync.py --tag hybrid-test --verify-hashes
+# Compare content hashes between SQLite and D1 (reads both, changes nothing;
+# needs the CLOUDFLARE_* variables from the setup in the environment)
+python scripts/maintenance/sync_status.py
 ```
 
 **Pass Criteria:**
-- ✅ SQLite count == Cloudflare count
-- ✅ All content hashes match
+- ✅ No pending or failed sync operations
+- ✅ `sync_status.py` reports 0 new memories to upload
 - ✅ Sync completes within 30 seconds
-- ❌ FAIL if any memory missing or hash mismatch
+- ❌ FAIL if any memory missing or any sync operation failed
 
 ---
 
@@ -236,7 +232,7 @@ python scripts/sync/check_cloudflare_sync.py --tag hybrid-test --verify-hashes
    ```bash
    curl -s "http://127.0.0.1:8000/api/search/by-tag" \
      -H "Content-Type: application/json" \
-     -d '{"tags":["switch-test"]}' | jq '.memories | length'
+     -d '{"tags":["switch-test"]}' | jq '.results | length'
    ```
 
 **Expected Results:**
@@ -302,8 +298,7 @@ time curl -s "http://127.0.0.1:8000/" -o /dev/null -w "%{time_total}\n"
 **Context:** CRUD operations should complete in <1 second (v7.2.2 benchmark: 26ms)
 
 **Setup:**
-1. Clean database: `python scripts/database/reset_database.py --confirm`
-2. HTTP server running
+1. HTTP server running
 
 **Execution:**
 1. **Store operation:**
@@ -334,7 +329,7 @@ time curl -s "http://127.0.0.1:8000/" -o /dev/null -w "%{time_total}\n"
    ```bash
    HASH=$(curl -s "http://127.0.0.1:8000/api/search/by-tag" \
      -H "Content-Type: application/json" \
-     -d '{"tags":["perf-test"]}' | jq -r '.memories[0].hash')
+     -d '{"tags":["perf-test"]}' | jq -r '.results[0].memory.content_hash')
 
    time curl -s -X DELETE "http://127.0.0.1:8000/api/memories/$HASH" \
      -w "\n%{time_total}\n"
@@ -386,7 +381,7 @@ curl -X POST http://127.0.0.1:8000/api/memories \
 # Search for exact tag "python"
 curl -s "http://127.0.0.1:8000/api/search/by-tag" \
   -H "Content-Type: application/json" \
-  -d '{"tags":["python"]}' | jq '.memories | length'
+  -d '{"tags":["python"]}' | jq '.results | length'
 ```
 
 **Expected Results:**
@@ -401,7 +396,7 @@ for tag in python python3 cpython jython; do
   echo "Testing tag: $tag"
   curl -s "http://127.0.0.1:8000/api/search/by-tag" \
     -H "Content-Type: application/json" \
-    -d "{\"tags\":[\"$tag\"]}" | jq -r '.memories[].tags[]'
+    -d "{\"tags\":[\"$tag\"]}" | jq -r '.results[].memory.tags[]'
 done
 ```
 
@@ -413,55 +408,9 @@ done
 
 ---
 
-### Test 8: Tag Index Usage (Performance)
-
-**Context:** v8.13.0 added tag normalization with relational tables for O(log n) performance
-
-**Setup:**
-1. Database with 10,000+ memories
-2. Verify migration completed: `python scripts/database/db_health_check.py`
-
-**Execution:**
-```bash
-# Check query plan uses index
-sqlite3 ~/Library/Application\ Support/mcp-memory/sqlite_vec.db <<EOF
-EXPLAIN QUERY PLAN
-SELECT DISTINCT m.*
-FROM memories m
-JOIN memory_tags mt ON m.id = mt.memory_id
-JOIN tags t ON mt.tag_id = t.id
-WHERE t.name = 'test-tag';
-EOF
-```
-
-**Expected Results:**
-- ✅ Query plan shows `SEARCH` (using index)
-- ✅ Query plan does NOT show `SCAN` (table scan)
-- ✅ Tag search completes in <200ms even with 10K memories
-
-**Evidence Collection:**
-```bash
-# Verify index exists
-sqlite3 ~/Library/Application\ Support/mcp-memory/sqlite_vec.db \
-  "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_memory_tags_tag_id';"
-
-# Benchmark tag search
-time curl -s "http://127.0.0.1:8000/api/search/by-tag" \
-  -H "Content-Type: application/json" \
-  -d '{"tags":["test-tag"]}' -o /dev/null -w "%{time_total}\n"
-```
-
-**Pass Criteria:**
-- ✅ Index exists and is used (SEARCH in query plan)
-- ✅ Tag search <200ms with 10K+ memories
-- ✅ Sub-linear scaling (2x data ≠ 2x time)
-- ❌ FAIL if SCAN appears or >500ms with 10K memories
-
----
-
 ## MCP Protocol Compliance
 
-### Test 9: MCP Tool Schema Validation
+### Test 8: MCP Tool Schema Validation
 
 **Context:** Ensure all MCP tools conform to protocol schema
 
@@ -478,7 +427,7 @@ time curl -s "http://127.0.0.1:8000/api/search/by-tag" \
    - All parameters documented
 
 **Expected Results:**
-- ✅ All 13 core tools listed
+- ✅ All tools of the active profile listed (`core` by default, see `MCP_MEMORY_TOOL_PROFILE`)
 - ✅ Each tool has valid JSON Schema
 - ✅ No schema validation errors
 - ✅ Tool descriptions are concise (<300 tokens each)
@@ -494,14 +443,14 @@ cat tools_schema.json | jq '.tools[] | {name, inputSchema}'
 ```
 
 **Pass Criteria:**
-- ✅ 13 tools exposed (26 after v8.13.0 consolidation → 13)
+- ✅ All tools of the active profile exposed
 - ✅ All schemas valid JSON Schema Draft 07
 - ✅ No missing required fields
 - ❌ FAIL if any tool lacks proper schema
 
 ---
 
-### Test 10: MCP Tool Execution
+### Test 9: MCP Tool Execution
 
 **Context:** Verify all tools execute correctly via MCP protocol
 
@@ -510,47 +459,46 @@ cat tools_schema.json | jq '.tools[] | {name, inputSchema}'
 2. MCP Inspector connected
 
 **Execution:**
-1. **Test store_memory:**
+1. **Test memory_store:**
    ```json
    {
-     "name": "store_memory",
+     "name": "memory_store",
      "arguments": {
        "content": "MCP protocol test memory",
-       "tags": ["mcp-test", "protocol-validation"],
-       "metadata": {"type": "test"}
+       "metadata": {"tags": ["mcp-test", "protocol-validation"], "type": "test"}
      }
    }
    ```
 
-2. **Test recall_memory:**
+2. **Test memory_search by time:**
    ```json
    {
-     "name": "recall_memory",
+     "name": "memory_search",
      "arguments": {
-       "query": "last week",
-       "n_results": 5
+       "time_expr": "last week",
+       "limit": 5
      }
    }
    ```
 
-3. **Test search_by_tag:**
+3. **Test memory_search by tag:**
    ```json
    {
-     "name": "search_by_tag",
-     "arguments": {
-       "tags": ["mcp-test"],
-       "match_mode": "any"
-     }
-   }
-   ```
-
-4. **Test delete_by_tag:**
-   ```json
-   {
-     "name": "delete_by_tag",
+     "name": "memory_search",
      "arguments": {
        "tags": ["mcp-test"],
-       "match_mode": "all"
+       "tag_match": "any"
+     }
+   }
+   ```
+
+4. **Test memory_delete:**
+   ```json
+   {
+     "name": "memory_delete",
+     "arguments": {
+       "tags": ["mcp-test"],
+       "tag_match": "all"
      }
    }
    ```
@@ -562,7 +510,7 @@ cat tools_schema.json | jq '.tools[] | {name, inputSchema}'
 - ✅ Operations reflect in database
 
 **Pass Criteria:**
-- ✅ 4/4 tools execute successfully
+- ✅ 4/4 calls execute successfully
 - ✅ Responses valid JSON
 - ✅ Database state matches operations
 - ❌ FAIL if any tool returns error or invalid format
@@ -576,31 +524,19 @@ cat tools_schema.json | jq '.tools[] | {name, inputSchema}'
 ```bash
 # 1. Set up test environment
 export MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
-export MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,journal_mode=WAL
+export MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000
 
-# 2. Clear test data
-python scripts/database/reset_database.py --confirm
-
-# 3. Run automated tests
-pytest tests/unit/test_exact_tag_matching.py
-pytest tests/unit/test_query_plan_validation.py
-pytest tests/unit/test_performance_benchmark.py
-
-# 4. Run manual tests (follow each test's Execution section)
+# 2. Run manual tests (follow each test's Execution section)
 # - Document results in checklist format
 # - Capture evidence (logs, screenshots, timing data)
 # - Mark pass/fail for each test
-
-# 5. Generate test report
-python scripts/testing/generate_regression_report.py \
-  --output docs/testing/regression-report-$(date +%Y%m%d).md
 ```
 
 ### Test Frequency
 
 - **Pre-Release:** All regression tests MUST pass
 - **Post-PR Merge:** Run affected test categories
-- **Weekly:** Automated subset (performance, tag filtering)
+- **Weekly:** Subset (performance, tag filtering)
 - **Monthly:** Full regression suite
 
 ### Reporting Issues
@@ -613,30 +549,16 @@ If any test fails:
 
 ---
 
-## Appendix: Test Data Generation
-
-### Create Large Test Dataset
-
-```bash
-# Generate 10,000 test memories for performance testing
-python scripts/testing/generate_test_data.py \
-  --count 10000 \
-  --tags-per-memory 3 \
-  --output test-data-10k.json
-
-# Import into database
-curl -X POST http://127.0.0.1:8000/api/memories/batch \
-  -H "Content-Type: application/json" \
-  -d @test-data-10k.json
-```
-
-### Cleanup Test Data
+## Appendix: Test Data Cleanup
 
 ```bash
 # Remove all test data by tag
-curl -X POST http://127.0.0.1:8000/api/memories/delete-by-tag \
-  -H "Content-Type: application/json" \
-  -d '{"tags": ["test", "perf-test", "mcp-test", "hybrid-test", "switch-test"], "match_mode": "any"}'
+# (the endpoint takes one tag per request)
+for tag in test perf-test mcp-test hybrid-test switch-test; do
+  curl -X POST http://127.0.0.1:8000/api/manage/bulk-delete \
+    -H "Content-Type: application/json" \
+    -d "{\"tag\": \"$tag\"}"
+done
 ```
 
 ---

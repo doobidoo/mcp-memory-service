@@ -6,7 +6,7 @@ Enhanced document parsing with optional semtools integration for superior qualit
 
 | Format | Native Parser | With Semtools | Notes |
 |--------|--------------|---------------|-------|
-| PDF | PyPDF2/pdfplumber | LlamaParse | Excellent (OCR, tables) |
+| PDF | pypdf/pdfplumber | LlamaParse | Excellent (OCR, tables) |
 | DOCX | Not supported | LlamaParse | Excellent |
 | PPTX | Not supported | LlamaParse | Excellent |
 | TXT/MD | Built-in | N/A | Perfect |

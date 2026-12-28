@@ -32,15 +32,17 @@ This guide walks you through migrating from memory-based association storage to 
 
 ### Check Your Current State
 
+Paths in this guide are the Linux default data directory. On macOS use `~/Library/Application Support/mcp-memory`, on Windows `%LOCALAPPDATA%\mcp-memory`.
+
 ```bash
 # 1. Check how many associations you have
-sqlite3 ~/.local/share/mcp-memory-service/memory.db \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db \
   "SELECT COUNT(*) FROM memories WHERE tags LIKE '%association%' AND tags LIKE '%discovered%';"
 # Example output: 1449
 
 # 2. Check current database size
-ls -lh ~/.local/share/mcp-memory-service/memory.db
-# Example output: -rw-r--r-- 1 user user 20M Dec 14 02:15 memory.db
+ls -lh ~/.local/share/mcp-memory/sqlite_vec.db
+# Example output: -rw-r--r-- 1 user user 20M Dec 14 02:15 sqlite_vec.db
 
 # 3. Check consolidation service status
 curl http://127.0.0.1:8000/api/consolidation/status | jq '.jobs_executed'
@@ -60,15 +62,15 @@ curl http://127.0.0.1:8000/api/consolidation/status | jq '.jobs_executed'
 
 ```bash
 # Backup your database first (IMPORTANT!)
-cp ~/.local/share/mcp-memory-service/memory.db \
-   ~/.local/share/mcp-memory-service/memory.db.backup-$(date +%Y%m%d)
+cp ~/.local/share/mcp-memory/sqlite_vec.db \
+   ~/.local/share/mcp-memory/sqlite_vec.db.backup-$(date +%Y%m%d)
 
-# Upgrade to v8.51.0
-pip install --upgrade mcp-memory-service==8.51.0
+# Upgrade to the latest release (graph storage exists since v8.51.0)
+pip install --upgrade mcp-memory-service
 
 # Verify version
 python -c "import mcp_memory_service; print(mcp_memory_service.__version__)"
-# Expected output: 8.51.0
+# Expected output: 8.51.0 or later
 ```
 
 **What happens after upgrade**:
@@ -84,7 +86,7 @@ python -c "import mcp_memory_service; print(mcp_memory_service.__version__)"
 systemctl --user stop mcp-memory-http.service
 
 # Or check for running processes
-lsof | grep memory.db
+lsof | grep sqlite_vec.db
 # If processes are using the database, stop them to avoid locks
 ```
 
@@ -106,7 +108,7 @@ python scripts/maintenance/backfill_graph_table.py --dry-run
 ║  Graph Table Backfill - Dry Run Mode                  ║
 ╚════════════════════════════════════════════════════════╝
 
-[✓] Database exists: /Users/user/.local/share/mcp-memory-service/memory.db
+[✓] Database exists: /home/user/.local/share/mcp-memory/sqlite_vec.db
 [✓] Database is not locked
 [!] HTTP server is running (recommend stopping first)
 [✓] Sufficient disk space available (85.2 GB free)
@@ -181,7 +183,7 @@ Processing batch 15/15: ████████████████ 1,435 a
 **What if migration fails?**
 - Script uses transactions - partial migrations are rolled back
 - Check error message for details (usually database locks or disk space)
-- Restore backup if needed: `cp memory.db.backup-* memory.db`
+- Restore backup if needed: `cp sqlite_vec.db.backup-YYYYMMDD sqlite_vec.db`
 - See [Troubleshooting](#troubleshooting) section below
 
 ### Step 5: Restart Services
@@ -201,12 +203,8 @@ curl http://127.0.0.1:8000/api/health
 ### Step 6: Switch to graph_only Mode
 
 ```bash
-# Update .env file
-echo "export MCP_GRAPH_STORAGE_MODE=graph_only" >> ~/.bashrc
-# Or add to your .env file
-
-# Apply environment change
-source ~/.bashrc
+# Add this line to your .env file:
+# MCP_GRAPH_STORAGE_MODE=graph_only
 
 # Restart services to pick up new mode
 systemctl --user restart mcp-memory-http.service
@@ -358,12 +356,12 @@ See [scripts/maintenance/README.md](../../scripts/maintenance/README.md) for det
 
 ```bash
 # Test 1: Verify graph table has data
-sqlite3 ~/.local/share/mcp-memory-service/memory.db \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db \
   "SELECT COUNT(*) FROM memory_graph;"
 # Expected: 1,435 (or your association count × 2 for bidirectional)
 
 # Test 2: Verify indexes exist
-sqlite3 ~/.local/share/mcp-memory-service/memory.db \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db \
   "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='memory_graph';"
 # Expected:
 # idx_graph_source
@@ -371,7 +369,7 @@ sqlite3 ~/.local/share/mcp-memory-service/memory.db \
 # idx_graph_bidirectional
 
 # Test 3: Query performance test
-time sqlite3 ~/.local/share/mcp-memory-service/memory.db \
+time sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db \
   "SELECT target_hash FROM memory_graph WHERE source_hash='YOUR_HASH' LIMIT 10;"
 # Expected: <0.01s (10ms)
 ```
@@ -385,7 +383,7 @@ import asyncio
 import time
 
 async def test_graph_performance():
-    db_path = "~/.local/share/mcp-memory-service/memory.db"
+    db_path = "~/.local/share/mcp-memory/sqlite_vec.db"
     graph = GraphStorage(db_path)
 
     # Get a sample hash from your database
@@ -436,8 +434,8 @@ systemctl --user restart mcp-memory-http.service
 systemctl --user stop mcp-memory-http.service
 
 # Restore database backup
-cp ~/.local/share/mcp-memory-service/memory.db.backup-YYYYMMDD \
-   ~/.local/share/mcp-memory-service/memory.db
+cp ~/.local/share/mcp-memory/sqlite_vec.db.backup-YYYYMMDD \
+   ~/.local/share/mcp-memory/sqlite_vec.db
 
 # Downgrade to v8.50.x
 pip install mcp-memory-service==8.50.1
@@ -455,7 +453,7 @@ systemctl --user start mcp-memory-http.service
 **Solution**:
 ```bash
 # Find processes using the database
-lsof | grep memory.db
+lsof | grep sqlite_vec.db
 
 # Stop HTTP server
 systemctl --user stop mcp-memory-http.service
@@ -474,11 +472,11 @@ python scripts/maintenance/backfill_graph_table.py --apply
 **Solution**:
 ```bash
 # Manually create graph table
-sqlite3 ~/.local/share/mcp-memory-service/memory.db < \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db < \
   src/mcp_memory_service/storage/migrations/008_add_graph_table.sql
 
 # Verify table exists
-sqlite3 ~/.local/share/mcp-memory-service/memory.db \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db \
   "SELECT name FROM sqlite_master WHERE type='table' AND name='memory_graph';"
 # Expected: memory_graph
 ```
@@ -530,13 +528,13 @@ python scripts/maintenance/backfill_graph_table.py --dry-run
 **Solution**:
 ```bash
 # Rebuild indexes
-sqlite3 ~/.local/share/mcp-memory-service/memory.db <<EOF
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db <<EOF
 REINDEX memory_graph;
 ANALYZE memory_graph;
 EOF
 
 # Verify indexes
-sqlite3 ~/.local/share/mcp-memory-service/memory.db \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db \
   "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='memory_graph';"
 ```
 
@@ -546,13 +544,13 @@ sqlite3 ~/.local/share/mcp-memory-service/memory.db \
 
 ```bash
 # Monthly: VACUUM to reclaim space
-sqlite3 ~/.local/share/mcp-memory-service/memory.db "VACUUM;"
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db "VACUUM;"
 
 # Monthly: ANALYZE for query optimization
-sqlite3 ~/.local/share/mcp-memory-service/memory.db "ANALYZE;"
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db "ANALYZE;"
 
 # Weekly: Check database integrity
-sqlite3 ~/.local/share/mcp-memory-service/memory.db "PRAGMA integrity_check;"
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db "PRAGMA integrity_check;"
 # Expected: ok
 ```
 
@@ -560,27 +558,27 @@ sqlite3 ~/.local/share/mcp-memory-service/memory.db "PRAGMA integrity_check;"
 
 ```bash
 # Before any migration or cleanup
-cp ~/.local/share/mcp-memory-service/memory.db \
-   ~/.local/share/mcp-memory-service/memory.db.backup-$(date +%Y%m%d-%H%M)
+cp ~/.local/share/mcp-memory/sqlite_vec.db \
+   ~/.local/share/mcp-memory/sqlite_vec.db.backup-$(date +%Y%m%d-%H%M)
 
 # Automated daily backups (add to crontab)
-0 2 * * * cp ~/.local/share/mcp-memory-service/memory.db \
-  ~/.local/share/mcp-memory-service/memory.db.backup-$(date +\%Y\%m\%d)
+0 2 * * * cp ~/.local/share/mcp-memory/sqlite_vec.db \
+  ~/.local/share/mcp-memory/sqlite_vec.db.backup-$(date +\%Y\%m\%d)
 
 # Keep last 7 days of backups
-find ~/.local/share/mcp-memory-service -name "memory.db.backup-*" -mtime +7 -delete
+find ~/.local/share/mcp-memory -name "sqlite_vec.db.backup-*" -mtime +7 -delete
 ```
 
 ### Monitoring
 
 ```bash
 # Check association count growth
-sqlite3 ~/.local/share/mcp-memory-service/memory.db \
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db \
   "SELECT COUNT(*)/2 AS associations FROM memory_graph;"
 # Divide by 2 because bidirectional edges
 
 # Check database size trend
-ls -lh ~/.local/share/mcp-memory-service/memory.db
+ls -lh ~/.local/share/mcp-memory/sqlite_vec.db
 
 # Check consolidation activity
 curl http://127.0.0.1:8000/api/consolidation/status | jq '.jobs_executed'
@@ -613,7 +611,7 @@ curl http://127.0.0.1:8000/api/consolidation/status | jq '.jobs_executed'
 export MCP_GRAPH_STORAGE_MODE=memories_only
 
 # Drop graph table (optional, saves minimal space)
-sqlite3 ~/.local/share/mcp-memory-service/memory.db "DROP TABLE IF EXISTS memory_graph;"
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db "DROP TABLE IF EXISTS memory_graph;"
 
 # Restart services
 systemctl --user restart mcp-memory-http.service
