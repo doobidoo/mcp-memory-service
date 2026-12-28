@@ -151,6 +151,19 @@ def memory_to_search_result(memory: Memory, reason: str = None) -> SearchResult:
     )
 
 
+def _matched_tags_reason(
+    memory_tags: List[str], requested_tags: List[str], match_type: str
+) -> str:
+    """Format matched tags for a tag-search result, matching storage filters."""
+    wanted = {tag.strip().lower() for tag in requested_tags if tag.strip()}
+    matched = list(
+        dict.fromkeys(
+            tag for tag in memory_tags if tag.strip().lower() in wanted
+        )
+    )
+    return f"Tags match ({match_type}): {', '.join(matched)}"
+
+
 def _search_result_to_plugin_row(result: SearchResult) -> dict[str, Any]:
     """Flatten an HTTP result to the shared retrieval-plugin row shape."""
     row = result.memory.model_dump()
@@ -371,7 +384,7 @@ async def tag_search(
         search_results = [
             memory_to_search_result(
                 memory,
-                reason=f"Tags match ({match_type}): {', '.join(set(memory.tags) & set(request.tags))}"
+                reason=_matched_tags_reason(memory.tags, request.tags, match_type),
             )
             for memory in memories
         ]
