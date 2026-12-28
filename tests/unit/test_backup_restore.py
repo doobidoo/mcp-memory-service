@@ -1,5 +1,6 @@
 """Restoring a backup replaces a WAL database, including one that is open or damaged."""
 
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
@@ -92,3 +93,22 @@ async def test_backup_removed_during_the_restore_leaves_the_database_alone(
     assert not result["success"]
     assert _values(db_path) == ["in backup"]
     assert not backup_path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+@pytest.mark.asyncio
+async def test_copies_are_no_more_readable_than_the_database(service, db_path, live):
+    saved_path = db_path.with_suffix(".db.pre_restore")
+    saved_path.touch()
+    saved_path.chmod(0o644)  # Left by an earlier restore
+    db_path.chmod(0o600)
+
+    backup_path = Path((await service.create_backup())["path"])
+    assert backup_path.stat().st_mode & 0o777 == 0o600
+
+    backup_path.chmod(0o644)  # Made before backups kept the permissions
+    result = await service.restore_backup(backup_path.name)
+
+    assert result["success"], result
+    assert saved_path.stat().st_mode & 0o777 == 0o600
+    assert db_path.stat().st_mode & 0o777 == 0o600

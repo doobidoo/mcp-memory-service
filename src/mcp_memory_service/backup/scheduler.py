@@ -19,6 +19,7 @@ Provides scheduled database backups with configurable intervals and retention po
 """
 
 import asyncio
+import shutil
 import sqlite3
 import logging
 import time
@@ -69,6 +70,12 @@ def _default_backup_source() -> Optional[str]:
     return SQLITE_VEC_PATH
 
 
+def _match_mode(source_path: Path, copy_path: Path) -> None:
+    """Give a copy the permissions of its source before any data is in it."""
+    copy_path.touch(mode=0o600)
+    shutil.copymode(source_path, copy_path)
+
+
 def _copy_database(source_path: Path, dest_path: Path) -> None:
     """Copy a SQLite database with the online backup API.
 
@@ -77,11 +84,14 @@ def _copy_database(source_path: Path, dest_path: Path) -> None:
 
     Args:
         source_path: Database to read, which must exist
-        dest_path: Database to create or overwrite
+        dest_path: Database to create or overwrite. A new one gets the
+            permissions of the source, an existing one keeps its own.
     """
     # A plain connect creates a missing source, and copying that empties dest
     source = sqlite3.connect(f"{source_path.absolute().as_uri()}?mode=rw", uri=True)
     try:
+        if not dest_path.exists():
+            _match_mode(source_path, dest_path)
         dest = sqlite3.connect(str(dest_path))
         try:
             source.backup(dest)
@@ -102,6 +112,7 @@ def _save_before_restore(db_path: Path, saved_path: Path) -> None:
         saved_path: Where to keep it
     """
     try:
+        _match_mode(db_path, saved_path)  # Also when an earlier restore left one
         _copy_database(db_path, saved_path)
     except sqlite3.OperationalError:
         raise  # Locked, disk full, ...: says nothing about the file's content
