@@ -727,9 +727,10 @@ class ConsolidationHealthMonitor:
         )
 
         self.logger.error(
-            "Error in %s: %s",
-            _sanitize_log_value(component), _sanitize_log_value(error),
-            exc_info=True
+            "Error in %s: %s\n%s",
+            _sanitize_log_value(component),
+            _sanitize_log_value(error),
+            _sanitize_log_value(traceback.format_exc()),
         )
 
     def _update_performance_metrics(self):

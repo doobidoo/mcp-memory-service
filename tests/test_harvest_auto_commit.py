@@ -77,7 +77,7 @@ class TestHarvestAutoCommit:
         """Decision candidates should map to decisions[] in commit payload."""
         commit_args = None
 
-        async def capture_commit(arguments):
+        async def capture_commit(arguments, **_):
             nonlocal commit_args
             commit_args = arguments
             return [MagicMock(text='{"status":"recorded","observations_created":1}')]
@@ -91,16 +91,16 @@ class TestHarvestAutoCommit:
                 "project_path": str(mock_session_file),
             })
 
-        if commit_args:
-            assert "decisions" in commit_args
-            assert isinstance(commit_args["decisions"], list)
+        assert commit_args, "the commit handler was not called"
+        assert "decisions" in commit_args
+        assert isinstance(commit_args["decisions"], list)
 
     @pytest.mark.asyncio
     async def test_auto_commit_maps_bug_candidates_to_errors(self, server, mock_session_file):
         """Bug candidates should map to errors[] in commit payload."""
         commit_args = None
 
-        async def capture_commit(arguments):
+        async def capture_commit(arguments, **_):
             nonlocal commit_args
             commit_args = arguments
             return [MagicMock(text='{"status":"recorded","observations_created":1}')]
@@ -114,9 +114,9 @@ class TestHarvestAutoCommit:
                 "project_path": str(mock_session_file),
             })
 
-        if commit_args:
-            assert "errors" in commit_args
-            assert isinstance(commit_args["errors"], list)
+        assert commit_args, "the commit handler was not called"
+        assert "errors" in commit_args
+        assert isinstance(commit_args["errors"], list)
 
     @pytest.mark.asyncio
     async def test_auto_commit_dry_run_shows_preview(self, server, mock_session_file):
@@ -141,7 +141,7 @@ class TestHarvestAutoCommit:
         """Commit payload should include session_id and agent_id."""
         commit_args = None
 
-        async def capture_commit(arguments):
+        async def capture_commit(arguments, **_):
             nonlocal commit_args
             commit_args = arguments
             return [MagicMock(text='{"status":"recorded","observations_created":1}')]
@@ -155,10 +155,10 @@ class TestHarvestAutoCommit:
                 "project_path": str(mock_session_file),
             })
 
-        if commit_args:
-            assert "session_id" in commit_args
-            assert "agent_id" in commit_args
-            assert commit_args["agent_id"] != ""
+        assert commit_args, "the commit handler was not called"
+        assert "session_id" in commit_args
+        assert "agent_id" in commit_args
+        assert commit_args["agent_id"] != ""
 
     @pytest.mark.asyncio
     async def test_auto_commit_result_in_output(self, server, mock_session_file):

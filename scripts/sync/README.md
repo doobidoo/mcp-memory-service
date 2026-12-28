@@ -67,6 +67,34 @@ python import_memories.py --db-path /path/to/central.db exports/*.json
 - Conflict detection and resolution
 - Comprehensive import statistics
 
+### sync_memory_backends.py
+
+Copies memories between a Cloudflare backend and a SQLite-vec database. It needs `MCP_MEMORY_STORAGE_BACKEND` set to `cloudflare`, or to `hybrid` with Cloudflare as the secondary, and the `CLOUDFLARE_*` variables. With any other backend the credentials are ignored.
+
+**Usage:**
+```bash
+# Count the memories on both sides
+python sync_memory_backends.py --status
+
+# Count what would be copied, store nothing
+python sync_memory_backends.py --dry-run
+
+# Copy in one direction, to or from a specific database
+python sync_memory_backends.py --direction cf-to-sqlite --sqlite-path /path/to/sqlite_vec.db
+```
+
+`--direction` is `cf-to-sqlite`, `sqlite-to-cf` or `bidirectional` (default). `--verbose` turns on debug logging.
+
+Without `--sqlite-path` the script uses `backup_sqlite_vec.db` in the base directory, not the database your server uses. It adds memories that are missing on the other side:
+
+- **Deleted memories come back.** A memory deleted on one side only is copied back from the other, also by the default `bidirectional` run.
+- Edits are not carried over.
+- Only the `default` store is read.
+- A new memory that is very similar to a recent one can be refused by the SQLite side. `MCP_SEMANTIC_DEDUP_ENABLED=false` turns that check off.
+- A count of 0 can also mean that reading failed. Check the log.
+
+For continuous sync use the hybrid backend or [delta sync](../../docs/guides/self-hosted-sync-hub.md).
+
 ## Typical Workflow
 
 ### Phase 1: Initial Consolidation

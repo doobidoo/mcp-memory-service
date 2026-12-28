@@ -55,6 +55,26 @@ Example: {"content":"Use SQLite locally","metadata":{"tags":["database"]}}""",
                     "type": "string",
                     "description": "The memory content to store, such as a fact, note, or piece of information.",
                 },
+                "reference": {
+                    "type": "object",
+                    "description": (
+                        "Replace an older note in this store. Use its full hash or "
+                        "a unique prefix of at least 8 hex digits. Full retires the "
+                        "old note. Partial keeps it searchable with a correction "
+                        "hint. Unresolved references still store the new note."
+                    ),
+                    "required": ["hash", "scope"],
+                    "properties": {
+                        "hash": {"type": "string"},
+                        "scope": {"type": "string", "enum": ["full", "partial"]},
+                        "detail": {
+                            "type": "string",
+                            "description": "What changed in a partial correction.",
+                            "maxLength": 500,
+                        },
+                    },
+                    "additionalProperties": False,
+                },
                 "restore_deleted": {
                     "type": "boolean",
                     "description": "Bring back content that was deleted on this server. Default false: re-sending deleted content is refused with 'Not stored: this content was deleted on <date>; pass restore_deleted=true to bring it back'. Set true only when the user deliberately wants the deleted memory back.",

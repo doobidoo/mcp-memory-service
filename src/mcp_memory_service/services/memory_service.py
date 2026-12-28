@@ -12,6 +12,7 @@ import math
 import os
 import re
 import sys
+import traceback
 from typing import Dict, List, Optional, Any, Tuple, Union
 
 # Pydantic v2.12 requires typing_extensions.TypedDict on Python < 3.12
@@ -481,7 +482,11 @@ class MemoryService:
             }
 
         except Exception as e:
-            logger.exception("Unexpected error listing memories: %s", _sanitize_log_value(e))
+            logger.error(
+                "Unexpected error listing memories: %s\n%s",
+                _sanitize_log_value(e),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return {
                 "success": False,
                 "error": f"Failed to list memories: {str(e)}",
@@ -664,6 +669,7 @@ class MemoryService:
         restore_deleted: bool = False,
         created_at: Optional[float] = None,
         origin: Optional[str] = None,
+        skip_semantic_dedup: bool = False,
     ) -> Union[StoreMemorySingleSuccess, StoreMemoryChunkedSuccess, StoreMemoryFailure]:
         """
         Store a new memory with validation and content processing.
@@ -692,6 +698,8 @@ class MemoryService:
                 purges the tombstone and stamps the create as a deliberate re-create
                 (ADR-0012 v2 ``recreate_of``). Direct ``storage.store()`` callers are
                 untouched: they keep ``recreate=None``, today's behaviour.
+            skip_semantic_dedup: An explicit reference takes precedence over
+                inferred replacements. Exact duplicate checks still apply.
             created_at: #2312. Unix timestamp for a memory that carries an earlier
                 memory's date, such as a distill rewrite of a source note. Every chunk
                 of a split memory gets it. ``None`` (the default) means now.
@@ -712,7 +720,9 @@ class MemoryService:
             )
             fields = {"tags": final_tags, "memory_type": memory_type, "created_at": created_at}
             write_options = {
-                "skip_semantic_dedup": bool(conversation_id) or (memory_type == "session"),
+                "skip_semantic_dedup": (
+                    skip_semantic_dedup or bool(conversation_id) or memory_type == "session"
+                ),
                 "store": store,
                 **recreate_kwargs(self.storage, bool(restore_deleted)),
             }
@@ -744,7 +754,11 @@ class MemoryService:
             }
         except Exception as e:
             # Handle unexpected errors
-            logger.exception("Unexpected error storing memory: %s", _sanitize_log_value(e))
+            logger.error(
+                "Unexpected error storing memory: %s\n%s",
+                _sanitize_log_value(e),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return {
                 "success": False,
                 "error": f"Failed to store memory: {str(e)}"

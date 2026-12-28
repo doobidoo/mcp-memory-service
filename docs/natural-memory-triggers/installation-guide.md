@@ -232,19 +232,6 @@ Sensitivity: 0.6
 Performance: 0ms avg latency, 0 degradation events
 ```
 
-### Test 4: Memory Service Integration
-
-```bash
-# Test memory service connectivity
-node ~/.claude/hooks/memory-mode-controller.js test "What did we decide about authentication?"
-```
-
-Expected behavior:
-- Should attempt to analyze the test query
-- Should show tier processing (instant → fast → intensive)
-- Should either retrieve relevant memories or show "no relevant memories found"
-- Should complete without errors
-
 ## Post-Installation Configuration
 
 ### Performance Profile Selection
@@ -270,13 +257,13 @@ node memory-mode-controller.js profile adaptive
 Adjust trigger sensitivity based on your preferences:
 
 ```bash
-# More triggers (lower threshold)
+# Fewer triggers (lower sensitivity)
 node memory-mode-controller.js sensitivity 0.4
 
 # Balanced triggers (recommended)
 node memory-mode-controller.js sensitivity 0.6
 
-# Fewer triggers (higher threshold)
+# More triggers (higher sensitivity)
 node memory-mode-controller.js sensitivity 0.8
 ```
 
@@ -396,7 +383,7 @@ ls -la ~/.claude/hooks/core/
 
 After successful installation:
 
-1. **Read the User Guide**: Comprehensive usage instructions at [Natural Memory Triggers v7.1.3 Guide](https://github.com/doobidoo/mcp-memory-service/wiki/Natural-Memory-Triggers-v7.1.0)
+1. **Read the User Guide**: Comprehensive usage instructions at [Memory Hooks guide](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Hooks-Complete-Guide)
 
 2. **Try the System**: Ask Claude Code questions like:
    - "What approach did we use for authentication?"
@@ -405,7 +392,7 @@ After successful installation:
 
 3. **Monitor Performance**: Check system metrics periodically:
    ```bash
-   node memory-mode-controller.js metrics
+   node memory-mode-controller.js status
    ```
 
 4. **Customize Settings**: Adjust profiles and sensitivity based on your workflow:

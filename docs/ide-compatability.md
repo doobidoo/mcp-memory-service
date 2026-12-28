@@ -103,25 +103,13 @@ MCP servers are designed to be composable. You can use the Memory Service alongs
 
 ### Alternative Installation Methods
 
-#### Using NPX (if published to npm)
-```json
-{
-  "mcpServers": {
-    "memory": {
-      "command": "npx",
-      "args": ["-y", "@doobidoo/mcp-memory-service"]
-    }
-  }
-}
-```
-
 #### Using Python directly
 ```json
 {
   "mcpServers": {
     "memory": {
       "command": "python",
-      "args": ["/path/to/mcp-memory-service/memory_wrapper.py"]
+      "args": ["-m", "mcp_memory_service.server"]
     }
   }
 }
@@ -142,7 +130,7 @@ Unlike IDE-specific memory solutions, MCP Memory Service offers:
 
 If the memory service isn't connecting in your IDE:
 
-1. **Verify Installation**: Run `python scripts/test_installation.py`
+1. **Verify Installation**: Run `memory status`
 2. **Check Logs**: Most IDEs show MCP server logs in their output panels
 3. **Test Standalone**: Try running the server directly: `uv run memory`
 4. **Path Issues**: Use absolute paths in your configuration

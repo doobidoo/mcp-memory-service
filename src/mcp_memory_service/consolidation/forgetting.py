@@ -638,51 +638,95 @@ class ControlledForgettingEngine(ConsolidationBase):
         
         return None
     
+    def _scan_archive_files(self) -> tuple[int, int, int]:
+        """Return (archived_count, compressed_count, total_size_bytes) from disk."""
+        # Priority-2 archives live alongside compressed originals in compressed/.
+        archived_files = 0
+        compressed_files = 0
+        total_size = 0
+        for archive_dir, is_compressed_dir in (
+            (self.daily_archive, False),
+            (self.compressed_archive, True),
+        ):
+            if not archive_dir.exists():
+                continue
+            for file in archive_dir.glob("*.json"):
+                try:
+                    total_size += file.stat().st_size
+                except FileNotFoundError:
+                    continue
+                if is_compressed_dir and file.name.startswith("original_"):
+                    compressed_files += 1
+                else:
+                    archived_files += 1
+        return archived_files, compressed_files, total_size
+
+    @staticmethod
+    def _update_timestamp_bounds(
+        timestamp: Any, oldest: Optional[str], newest: Optional[str]
+    ) -> tuple[Optional[str], Optional[str]]:
+        if timestamp is not None and not isinstance(timestamp, str):
+            raise TypeError("forgetting log timestamp must be a string")
+        if not timestamp:
+            return oldest, newest
+        if not oldest or timestamp < oldest:
+            oldest = timestamp
+        if not newest or timestamp > newest:
+            newest = timestamp
+        return oldest, newest
+
+    def _read_forgetting_log(self) -> Optional[Dict[str, Any]]:
+        """Parse forgetting_log.jsonl, returning None if missing/empty/invalid."""
+        log_file = self.metadata_archive / "forgetting_log.jsonl"
+        try:
+            counts = {'archived': 0, 'compressed': 0, 'deleted': 0}
+            oldest: Optional[str] = None
+            newest: Optional[str] = None
+            has_entries = False
+            with open(log_file, 'r', encoding='utf-8') as f:
+                for raw_line in f:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    entry = json.loads(line)
+                    action = entry.get('action', 'unknown')
+                    if action in counts:
+                        counts[action] += 1
+                    oldest, newest = self._update_timestamp_bounds(
+                        entry.get('timestamp'), oldest, newest
+                    )
+                    has_entries = True
+        except FileNotFoundError:
+            return None
+        except Exception as e:
+            self.logger.warning(
+                "Error reading forgetting log: %s", _sanitize_log_value(e)
+            )
+            return None
+
+        if not has_entries:
+            return None
+        return {
+            'total_archived': counts['archived'],
+            'total_compressed': counts['compressed'],
+            'total_deleted': counts['deleted'],
+            'oldest_archive': oldest,
+            'newest_archive': newest,
+        }
+
     async def get_forgetting_statistics(self) -> Dict[str, Any]:
         """Get statistics about forgetting operations."""
-        stats = {
-            'total_archived': 0,
-            'total_compressed': 0,
+        archived_files, compressed_files, archive_size_bytes = (
+            self._scan_archive_files()
+        )
+        log_stats = self._read_forgetting_log()
+        if log_stats is not None:
+            return {**log_stats, 'archive_size_bytes': archive_size_bytes}
+        return {
+            'total_archived': archived_files,
+            'total_compressed': compressed_files,
             'total_deleted': 0,
-            'archive_size_bytes': 0,
+            'archive_size_bytes': archive_size_bytes,
             'oldest_archive': None,
-            'newest_archive': None
+            'newest_archive': None,
         }
-        
-        # Count files in archive directories
-        for archive_dir in [self.daily_archive, self.compressed_archive]:
-            if archive_dir.exists():
-                files = list(archive_dir.glob("*.json"))
-                stats['total_archived'] += len(files)
-                
-                for file in files:
-                    stats['archive_size_bytes'] += file.stat().st_size
-        
-        # Read forgetting log for detailed stats
-        log_file = self.metadata_archive / "forgetting_log.jsonl"
-        if log_file.exists():
-            try:
-                with open(log_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        entry = json.loads(line.strip())
-                        action = entry.get('action', 'unknown')
-                        
-                        if action == 'archived':
-                            stats['total_archived'] += 1
-                        elif action == 'compressed':
-                            stats['total_compressed'] += 1
-                        elif action == 'deleted':
-                            stats['total_deleted'] += 1
-                        
-                        # Track date range
-                        timestamp = entry.get('timestamp')
-                        if timestamp:
-                            if not stats['oldest_archive'] or timestamp < stats['oldest_archive']:
-                                stats['oldest_archive'] = timestamp
-                            if not stats['newest_archive'] or timestamp > stats['newest_archive']:
-                                stats['newest_archive'] = timestamp
-                                
-            except Exception as e:
-                self.logger.warning("Error reading forgetting log: %s", _sanitize_log_value(e))
-        
-        return stats

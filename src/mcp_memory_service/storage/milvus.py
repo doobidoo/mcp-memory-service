@@ -839,7 +839,12 @@ class MilvusMemoryStorage(MemoryStorage):
                     "Milvus Lite reconnect succeeded; %s retried OK", method_name,
                 )
                 return result
-            logger.exception("Milvus RPC failed on %s: %s", method_name, _sanitize_log_value(exc))
+            logger.error(
+                "Milvus RPC failed on %s: %s\n%s",
+                method_name,
+                _sanitize_log_value(exc),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             raise
 
     @staticmethod
@@ -1844,6 +1849,49 @@ class MilvusMemoryStorage(MemoryStorage):
 
         return results
 
+    async def reference_candidates(self, prefix: str, store: str) -> list[str]:
+        """Resolve a hex prefix among live, current rows in the requested store."""
+        refused, confine = self._store_scope(store)
+        if refused:
+            return []
+        expr = self._combine_filter(
+            f'id like "{escape_expr_value(prefix)}%"', self._store_filter(confine)
+        )
+        rows = await self._drain_live_rows(expr, ["id"])
+        return [row["id"] for row in rows if not self._row_is_superseded(row)][:2]
+
+    async def apply_reference(
+        self, old: str, new: str, store: str, reference: dict
+    ) -> bool:
+        """Serialize explicit replacements with versioned and semantic writes."""
+        async with self._versioned_lineage_lock():
+            for key in (old, new):
+                memory = await self.get_by_hash(key, store=store)
+                if not memory or (memory.metadata or {}).get("superseded_by"):
+                    return False
+            if reference["scope"] == "partial":
+                graph = await self._get_graph_storage()
+                return await graph.store_association(
+                    old, new, 1.0, ["explicit"], metadata=reference,
+                    relationship_type="partially_superseded_by",
+                )
+            linked, _ = await self.update_memory_metadata(
+                old, {"metadata": {"superseded_by": new}},
+                preserve_timestamps=True, store=store,
+            )
+            if linked:
+                await self._clear_partner_conflict_tags([old], also=(new,))
+            return linked
+
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Batch outgoing corrections for a search page."""
+        graph = await self._get_graph_storage()
+        return await graph._query_edges(
+            "source_hash", hashes, ["partially_superseded_by"], store
+        )
+
     async def resolve_conflict(
         self, winner_hash: str, loser_hash: str
     ) -> Tuple[bool, str]:
@@ -2428,7 +2476,11 @@ class MilvusMemoryStorage(MemoryStorage):
             return True, annotate_store_message(message, supersede_hash)
 
         except Exception as exc:  # noqa: BLE001 — contract requires (bool, str) not a raise
-            logger.error("Failed to store memory: %s\n%s", _sanitize_log_value(exc), traceback.format_exc())
+            logger.error(
+                "Failed to store memory: %s\n%s",
+                _sanitize_log_value(exc),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return False, f"Failed to store memory: {exc}"
 
     async def _prepare_batch_entity(

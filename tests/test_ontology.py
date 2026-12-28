@@ -146,6 +146,7 @@ class TestBurst13RelationshipTypes:
             "derived_from",
             "shares_entity",
             "has_entity",
+            "partially_superseded_by",
         }
         actual_types = set(RELATIONSHIPS.keys())
         assert actual_types == expected_types

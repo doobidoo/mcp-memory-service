@@ -45,17 +45,16 @@ The MCP Memory Service now includes an automatic compatibility patch that handle
 
 ### Verifying the Fix
 
-You can verify the patch is working by checking the server logs. You should see:
+You can verify the patch is working by checking the server logs with `LOG_LEVEL=INFO` (the default `WARNING` hides these messages). You should see:
 
 ```
-Applied enhanced LM Studio/Claude Desktop compatibility patch for notifications/cancelled
+[PATCH] Applied NEW LM Studio patch to ClientNotification.model_validate v2.0
 ```
 
 When operations are cancelled or timeout, you'll see:
 
 ```
-Intercepted cancelled notification (ID: 0): McpError: MCP error -32001: Request timed out
-Operation timeout detected: McpError: MCP error -32001: Request timed out
+[PATCH] PATCH INTERCEPTED cancelled notification: <details>
 ```
 
 Instead of a crash, the server will continue running.
@@ -66,7 +65,7 @@ The compatibility layer is implemented in `src/mcp_memory_service/lm_studio_comp
 
 1. **Notification Patching**: Monkey-patches the MCP library's `ClientNotification.model_validate` method
 2. **Timeout Detection**: Identifies and logs timeout scenarios vs regular cancellations
-3. **Graceful Substitution**: Converts `notifications/cancelled` to valid `InitializedNotification` objects
+3. **Graceful Substitution**: Converts `notifications/cancelled` to valid `CancelledNotification` objects
 4. **Platform Optimization**: Uses extended timeouts on Windows (30s vs 15s)
 5. **Signal Handling**: Adds Windows-specific signal handlers for graceful shutdowns
 6. **Alternative Patching**: Fallback approach modifies the session receive loop if needed

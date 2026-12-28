@@ -54,7 +54,7 @@ memory launch                   # HTTP server (background, recommended)
 # python -m mcp_memory_service.server  # MCP stdio (module form)
 ```
 
-> **⚠️ Important**: Cloudflare backend uses Workers AI for embedding generation, so do NOT use `scripts/memory_offline.py` which sets offline mode. Use the standard startup methods above instead.
+> **⚠️ Important**: Cloudflare backend uses Workers AI for embedding generation, so do not force offline mode. Use the standard startup methods above instead.
 
 ## Prerequisites
 
@@ -106,6 +106,7 @@ wrangler r2 bucket create mcp-memory-content
    - **D1**: `Edit` (to manage database operations)
    - **R2**: `Edit` (if using R2 for large content)
    - **Workers AI**: `Read` (for embedding generation)
+5. If you set **Client IP Address Filtering**, allow your IPv6 /64 network as well as your IPv4 address. Python prefers IPv6, and Cloudflare answers 403 when only the IPv4 address is allowed. `curl -4 https://ifconfig.me` and `curl -6 https://ifconfig.me` show both addresses.
 
 ### 2.2 Get Account ID
 
@@ -212,13 +213,27 @@ CLOUDFLARE_BASE_DELAY=1.0
 LOG_LEVEL=INFO
 ```
 
-## Step 4: Install Dependencies
+### Claude Code
 
-The Cloudflare backend requires additional dependencies:
+Pass the same values when you register the server, then check it with `claude mcp list`:
 
 ```bash
-# Install additional requirements
-pip install -r requirements-cloudflare.txt
+claude mcp add memory \
+  -e MCP_MEMORY_STORAGE_BACKEND=cloudflare \
+  -e CLOUDFLARE_API_TOKEN=your-api-token-here \
+  -e CLOUDFLARE_ACCOUNT_ID=your-account-id-here \
+  -e CLOUDFLARE_D1_DATABASE_ID=your-d1-database-id \
+  -e CLOUDFLARE_VECTORIZE_INDEX=mcp-memory-index \
+  -- memory server
+```
+
+## Step 4: Install Dependencies
+
+The Cloudflare backend dependencies ship with the package:
+
+```bash
+# Install the package
+pip install mcp-memory-service
 
 # Or install manually
 pip install httpx>=0.24.0
@@ -254,7 +269,7 @@ INFO:mcp_memory_service.storage.cloudflare:Cloudflare storage backend initialize
 **Option A: Comprehensive Test Suite**
 ```bash
 # Run comprehensive automated tests
-python scripts/test_cloudflare_backend.py
+python scripts/testing/test_cloudflare_backend.py
 ```
 
 **Option B: Manual API Testing**
@@ -282,7 +297,7 @@ curl http://localhost:8000/api/memory-stats
 **Option C: Automated Resource Setup**
 ```bash
 # Set up Cloudflare resources automatically
-python scripts/setup_cloudflare_resources.py
+python scripts/installation/setup_cloudflare_resources.py
 ```
 
 ## Architecture Details
@@ -324,13 +339,13 @@ python scripts/setup_cloudflare_resources.py
 
 ```bash
 # Export existing data
-python scripts/export_sqlite_vec.py --output cloudflare_export.json
+python scripts/migration/migrate_to_cloudflare.py export --source sqlite_vec --source-path /path/to/sqlite_vec.db --output cloudflare_export.json
 
 # Switch to Cloudflare backend
 export MCP_MEMORY_STORAGE_BACKEND=cloudflare
 
 # Import data
-python scripts/import_to_cloudflare.py --input cloudflare_export.json
+python scripts/migration/migrate_to_cloudflare.py import --input cloudflare_export.json
 ```
 
 ### From Legacy ChromaDB Data
@@ -361,6 +376,18 @@ ERROR: Unauthorized - Invalid API token
 - Check API token has correct permissions (Vectorize:Edit, D1:Edit, Workers AI:Read)
 - Ensure token is not expired
 - Verify account ID is correct
+- Ask Cloudflare whether the token is valid. The endpoint depends on the token type, see
+  [Cloudflare Authentication](troubleshooting/cloudflare-authentication.md):
+
+```bash
+# Account-scoped token
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens/verify"
+
+# User token
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  https://api.cloudflare.com/client/v4/user/tokens/verify
+```
 
 #### 2. Resource Not Found (404)
 
@@ -372,8 +399,13 @@ ValueError: D1 database not found
 **Solution**: 
 - Create the Vectorize index or verify the index name is correct
 - Check that resources were created in the correct account
-- Confirm resource IDs/names match exactly
-- Verify resource names match exactly
+- Confirm resource IDs/names match exactly. This lists what the account contains:
+
+```bash
+API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API/vectorize/v2/indexes"
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API/d1/database"
+```
 
 #### 3. Vector Storage Errors (400)
 
@@ -488,7 +520,7 @@ curl http://localhost:8000/api/health/detailed
 
 ```bash
 # Export memories from existing machine
-memory export /path/to/export.json
+python scripts/migration/migrate_to_cloudflare.py export --source sqlite_vec --source-path /path/to/sqlite_vec.db --output /path/to/export.json
 
 # Set up Cloudflare environment
 export CLOUDFLARE_API_TOKEN="your-token"
@@ -498,7 +530,7 @@ export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
 export MCP_MEMORY_STORAGE_BACKEND="cloudflare"
 
 # Import to Cloudflare
-python scripts/import_to_cloudflare.py /path/to/export.json
+python scripts/migration/migrate_to_cloudflare.py import --input /path/to/export.json
 ```
 
 #### 2. Configure Each Machine
@@ -571,9 +603,6 @@ Error: "id too long; max is 64 bytes, got 68 bytes"
 ```bash
 # Check memory count on each machine
 memory status
-
-# Test cross-machine visibility
-memory retrieve "test query from other machine"
 ```
 
 ## Support
