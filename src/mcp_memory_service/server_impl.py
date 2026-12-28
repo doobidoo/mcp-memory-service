@@ -515,7 +515,7 @@ class MemoryServer:
                     embedding_model=EMBEDDING_MODEL_NAME,
                     cloudflare_config=cloudflare_config,
                     sync_interval=HYBRID_SYNC_INTERVAL or 300,
-                    batch_size=HYBRID_BATCH_SIZE or 50
+                    batch_size=HYBRID_BATCH_SIZE or 100
                 )
                 logger.info("✅ EAGER INIT: HybridMemoryStorage instance created")
             elif STORAGE_BACKEND == 'milvus':
@@ -680,7 +680,7 @@ class MemoryServer:
                         embedding_model=EMBEDDING_MODEL_NAME,
                         cloudflare_config=cloudflare_config,
                         sync_interval=HYBRID_SYNC_INTERVAL or 300,
-                        batch_size=HYBRID_BATCH_SIZE or 50
+                        batch_size=HYBRID_BATCH_SIZE or 100
                     )
                     logger.info("✅ LAZY INIT: Created Hybrid storage at: %s with Cloudflare sync", SQLITE_VEC_PATH)
                 elif STORAGE_BACKEND == 'milvus':

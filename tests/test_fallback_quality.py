@@ -32,11 +32,13 @@ class TestFallbackConfiguration:
         config = QualityConfig()
         assert config.fallback_enabled is False
 
-    def test_fallback_thresholds_defaults(self):
-        """Test default threshold values."""
-        config = QualityConfig()
-        assert config.deberta_threshold == 0.4  # Updated to current default
-        assert config.ms_marco_threshold == 0.7
+    def test_fallback_thresholds_defaults(self, monkeypatch):
+        """The class and from_env() have the same default thresholds."""
+        monkeypatch.delenv("MCP_QUALITY_DEBERTA_THRESHOLD", raising=False)
+        monkeypatch.delenv("MCP_QUALITY_MSMARCO_THRESHOLD", raising=False)
+        for config in (QualityConfig(), QualityConfig.from_env()):
+            assert config.deberta_threshold == 0.6
+            assert config.ms_marco_threshold == 0.7
 
     def test_threshold_validation_valid(self):
         """Test valid threshold values pass validation."""
