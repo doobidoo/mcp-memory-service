@@ -378,9 +378,7 @@ class TestDreamInspiredConsolidator:
             'min_cluster_size': 3,
             'clustering_algorithm': 'simple',
             'max_summary_length': 200,
-            'preserve_originals': True,
             'relevance_threshold': 0.1,
-            'access_threshold_days': 30,
             'archive_location': None,
             'batch_size': 500,
             'incremental_mode': True
