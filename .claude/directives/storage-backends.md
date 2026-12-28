@@ -37,10 +37,20 @@ export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
 
 ### Sync ownership
 
-Set `MCP_HYBRID_SYNC_OWNER=http`. Then only the HTTP server syncs to Cloudflare; the MCP
-server skips Cloudflare initialization entirely and talks to SQLite-Vec directly. Claude
-Desktop gets memory access while the HTTP server owns sync, so
-`claude_desktop_config.json` needs no Cloudflare credentials.
+`MCP_HYBRID_SYNC_OWNER=http` is honoured by the HTTP server and `mcp-memory-server`, which
+then uses SQLite-Vec only. `memory server`, the command most clients start, builds its
+storage in `server_impl.py` and ignores the setting:
+
+- With `hybrid` it needs the Cloudflare credentials and syncs its own writes. Without them
+  every process exits at startup (`config/storage.py`), whatever the sync owner, unless
+  `MCP_HYBRID_SECONDARY_BACKEND=http`.
+- For a local-only process, set `MCP_MEMORY_STORAGE_BACKEND=sqlite_vec` on the same database.
+
+By default the HTTP server does not upload what another process wrote. Two ways to get it there:
+
+- `POST /api/sync/force` on the HTTP server.
+- `MCP_SYNC_EVENTLOG=on` for both processes plus `MCP_SYNC_SCHEDULE` (for example `15m`) on the
+  HTTP server. It forwards new events each cycle, starting with those after its first cycle.
 
 ### Key Benefits
 

@@ -166,10 +166,11 @@ For Claude Desktop on each client machine:
 
 ### Client Configuration (HTTP Mode)
 
-There are two reliable ways for clients to connect to the centralized server:
+There are three ways for clients to connect to the centralized server:
 
 - Direct Streamable HTTP (for clients that natively support MCP Streamable HTTP)
 - Via mcp-proxy (for stdio-only clients like Codex)
+- Via the Node.js bridge in this repository (for stdio-only clients without mcp-proxy)
 
 Option A — Direct Streamable HTTP (preferred when supported):
 
@@ -205,6 +206,29 @@ Option B — mcp-proxy bridge (works with any stdio-only client):
   }
 }
 ```
+
+Option C — Node.js bridge, using the REST API. Copy
+[`examples/http-mcp-bridge.js`](../../examples/http-mcp-bridge.js) to the client:
+
+```json
+{
+  "mcpServers": {
+    "memory": {
+      "command": "node",
+      "args": ["/path/to/http-mcp-bridge.js"],
+      "env": {
+        "MCP_MEMORY_HTTP_ENDPOINT": "https://your-server:8000/api",
+        "MCP_MEMORY_API_KEY": "your-secure-api-key"
+      }
+    }
+  }
+}
+```
+
+Without an endpoint the bridge connects to `http://localhost:8000/api`, so always set it
+for a remote server. On a local network, `MCP_MEMORY_AUTO_DISCOVER=true` finds the server
+over mDNS instead; if that fails, set the endpoint. The bridge writes its log to stderr,
+which the client collects.
 
 ### Security Configuration
 
@@ -263,7 +287,7 @@ Note: For the HTTP server interface, use `MCP_HTTP_HOST`, `MCP_HTTP_PORT`, and `
 ### Client Environment Variables
 
 - mcp-proxy: set `API_ACCESS_TOKEN` to pass the bearer token automatically.
-- Memory MCP Bridge (`examples/http-mcp-bridge.js`): set `MCP_MEMORY_API_KEY` and optionally `MCP_MEMORY_HTTP_ENDPOINT`, `MCP_MEMORY_AUTO_DISCOVER`, `MCP_MEMORY_PREFER_HTTPS`.
+- Memory MCP Bridge (`examples/http-mcp-bridge.js`): set `MCP_MEMORY_API_KEY` and optionally `MCP_MEMORY_HTTP_ENDPOINT`, `MCP_MEMORY_AUTO_DISCOVER` (default `false`), `MCP_MEMORY_PREFER_HTTPS` (default `true`). It rejects self-signed certificates unless `MCP_MEMORY_ALLOW_SELF_SIGNED_CERTS=true` is set, which turns certificate verification off and allows man-in-the-middle attacks; use that for local development only.
 - Direct Streamable HTTP clients: provide `Authorization: Bearer <MCP_API_KEY>` via headers (no special env var required).
 
 ### Environment Variables

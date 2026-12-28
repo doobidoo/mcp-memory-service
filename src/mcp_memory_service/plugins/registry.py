@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from importlib.metadata import entry_points
 from typing import Any
 
+from ..compat import _sanitize_log_value
 from .context import HookName, PluginContext
 
 logger = logging.getLogger(__name__)
@@ -36,7 +38,11 @@ class PluginRegistry:
                 self._loaded.append(ep.name)
                 logger.info("Plugin '%s' registered successfully", ep.name)
             except Exception:
-                logger.exception("Failed to load plugin '%s'", ep.name)
+                logger.error(
+                    "Failed to load plugin '%s'\n%s",
+                    ep.name,
+                    _sanitize_log_value(traceback.format_exc()),
+                )
 
     @property
     def loaded_plugins(self) -> list[str]:
@@ -66,8 +72,11 @@ class PluginRegistry:
                     if modified is not None:
                         results = modified
                 except Exception:
-                    logger.exception(
-                        "Error in plugin hook '%s' handler %s", hook, fn.__qualname__
+                    logger.error(
+                        "Error in plugin hook '%s' handler %s\n%s",
+                        hook,
+                        fn.__qualname__,
+                        _sanitize_log_value(traceback.format_exc()),
                     )
             return results
 
@@ -75,7 +84,10 @@ class PluginRegistry:
             try:
                 await fn(*args, **kwargs)
             except Exception:
-                logger.exception(
-                    "Error in plugin hook '%s' handler %s", hook, fn.__qualname__
+                logger.error(
+                    "Error in plugin hook '%s' handler %s\n%s",
+                    hook,
+                    fn.__qualname__,
+                    _sanitize_log_value(traceback.format_exc()),
                 )
         return args[0] if args else None

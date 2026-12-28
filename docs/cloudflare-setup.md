@@ -106,6 +106,7 @@ wrangler r2 bucket create mcp-memory-content
    - **D1**: `Edit` (to manage database operations)
    - **R2**: `Edit` (if using R2 for large content)
    - **Workers AI**: `Read` (for embedding generation)
+5. If you set **Client IP Address Filtering**, allow your IPv6 /64 network as well as your IPv4 address. Python prefers IPv6, and Cloudflare answers 403 when only the IPv4 address is allowed. `curl -4 https://ifconfig.me` and `curl -6 https://ifconfig.me` show both addresses.
 
 ### 2.2 Get Account ID
 
@@ -210,6 +211,20 @@ CLOUDFLARE_BASE_DELAY=1.0
 
 # Logging
 LOG_LEVEL=INFO
+```
+
+### Claude Code
+
+Pass the same values when you register the server, then check it with `claude mcp list`:
+
+```bash
+claude mcp add memory \
+  -e MCP_MEMORY_STORAGE_BACKEND=cloudflare \
+  -e CLOUDFLARE_API_TOKEN=your-api-token-here \
+  -e CLOUDFLARE_ACCOUNT_ID=your-account-id-here \
+  -e CLOUDFLARE_D1_DATABASE_ID=your-d1-database-id \
+  -e CLOUDFLARE_VECTORIZE_INDEX=mcp-memory-index \
+  -- memory server
 ```
 
 ## Step 4: Install Dependencies
@@ -361,6 +376,18 @@ ERROR: Unauthorized - Invalid API token
 - Check API token has correct permissions (Vectorize:Edit, D1:Edit, Workers AI:Read)
 - Ensure token is not expired
 - Verify account ID is correct
+- Ask Cloudflare whether the token is valid. The endpoint depends on the token type, see
+  [Cloudflare Authentication](troubleshooting/cloudflare-authentication.md):
+
+```bash
+# Account-scoped token
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens/verify"
+
+# User token
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  https://api.cloudflare.com/client/v4/user/tokens/verify
+```
 
 #### 2. Resource Not Found (404)
 
@@ -372,8 +399,13 @@ ValueError: D1 database not found
 **Solution**: 
 - Create the Vectorize index or verify the index name is correct
 - Check that resources were created in the correct account
-- Confirm resource IDs/names match exactly
-- Verify resource names match exactly
+- Confirm resource IDs/names match exactly. This lists what the account contains:
+
+```bash
+API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API/vectorize/v2/indexes"
+curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API/d1/database"
+```
 
 #### 3. Vector Storage Errors (400)
 

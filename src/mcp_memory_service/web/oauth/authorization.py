@@ -25,12 +25,14 @@ import hashlib
 import logging
 import base64
 import secrets
+import traceback
 from typing import Optional, Tuple
 from urllib.parse import urlencode, urlsplit
 from fastapi import APIRouter, Depends, HTTPException, status, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 import jwt
 
+from ...compat import _sanitize_log_value
 from ...config import (
     OAUTH_ISSUER,
     OAUTH_ACCESS_TOKEN_EXPIRE_MINUTES,
@@ -601,7 +603,10 @@ async def _grant_authorization_code(
     except HTTPException:
         raise
     except Exception:
-        logger.error("Authorization error occurred", exc_info=True)
+        logger.error(
+            "Authorization error occurred\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         error_params = {
             "error": "server_error",
             "error_description": "Internal server error",
@@ -1252,7 +1257,10 @@ async def token(
         # Re-raise HTTP exceptions
         raise
     except Exception:
-        logger.error("Token endpoint error", exc_info=True)
+        logger.error(
+            "Token endpoint error\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={

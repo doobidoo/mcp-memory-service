@@ -389,8 +389,8 @@ else
 fi
 
 # Check 6.9: Internal Markdown links
-# Relative links and own-repo blob/tree links in every tracked .md file must
-# resolve. Whole-tree and offline, so it runs for docs-only changes too; CI runs
+# Relative links and own-repo blob/tree links in every tracked .md file, the
+# archive included, must resolve. Whole-tree and offline, so it runs for docs-only changes too; CI runs
 # the same script in links.yml, which has no paths-ignore.
 echo -e "\n${YELLOW}[6.9/9]${NC} Checking internal Markdown links..."
 set +e
@@ -457,6 +457,23 @@ set -e
 check_status "Documented settings match the code" "$SETTINGS_EXIT"
 if [ "$SETTINGS_EXIT" -ne 0 ]; then
     { echo "$SETTINGS_OUTPUT" | grep '^WRONG' || echo "$SETTINGS_OUTPUT" | tail -15; } | sed 's/^/     /'
+fi
+
+# Check 6.13: line length of added Python lines. AGENTS.md asks for 88 characters;
+# nothing enforced it, so review found it instead (#2448).
+echo -e "\n${YELLOW}[6.13/9]${NC} Checking the length of added Python lines..."
+set +e
+LENGTH_OUTPUT=$("$PYTHON_BIN" scripts/ci/check_line_length.py 2>&1)
+LENGTH_EXIT=$?
+set -e
+if [ $LENGTH_EXIT -eq 2 ]; then
+    check_status "Added Python lines within 88 characters" 3
+    echo -e "${YELLOW}   Could not diff against origin/main${NC}"
+else
+    check_status "Added Python lines within 88 characters" "$LENGTH_EXIT"
+    if [ "$LENGTH_EXIT" -ne 0 ]; then
+        { echo "$LENGTH_OUTPUT" | grep '^LONG' || echo "$LENGTH_OUTPUT" | tail -15; } | sed 's/^/     /'
+    fi
 fi
 
 # Check 7: Docstring coverage

@@ -135,6 +135,23 @@ somewhere else, and give it a **file** path — pointing it at a directory is
 rejected with an explanatory error rather than sqlite's "unable to open database
 file".
 
+### Build Variants
+
+The default build contains SQLite-vec and ONNX Runtime for embeddings, without PyTorch.
+
+```bash
+# Smaller image, published as :slim
+docker build -f tools/docker/Dockerfile.slim -t mcp-memory-service:slim .
+
+# With PyTorch and sentence-transformers, for other embedding models
+docker build -f tools/docker/Dockerfile -t mcp-memory-service:full \
+  --build-arg INSTALL_EXTRA="[sqlite-ml]" .
+
+# Skip the model download at build time; the first start downloads it instead
+docker build -f tools/docker/Dockerfile -t mcp-memory-service \
+  --build-arg SKIP_MODEL_DOWNLOAD=true .
+```
+
 ### Using Specific Docker Images
 
 ```bash

@@ -18,7 +18,7 @@ Graph C (Reviewer)  ──┘
 ## Setup
 
 ```bash
-pip install mcp-memory-service httpx
+pip install "mcp-memory-service[sqlite]" httpx
 MCP_ALLOW_ANONYMOUS_ACCESS=true memory server --http
 ```
 

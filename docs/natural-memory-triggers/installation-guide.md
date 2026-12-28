@@ -383,7 +383,7 @@ ls -la ~/.claude/hooks/core/
 
 After successful installation:
 
-1. **Read the User Guide**: Comprehensive usage instructions at [Natural Memory Triggers v7.1.3 Guide](https://github.com/doobidoo/mcp-memory-service/wiki/Natural-Memory-Triggers-v7.1.0)
+1. **Read the User Guide**: Comprehensive usage instructions at [Memory Hooks guide](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Hooks-Complete-Guide)
 
 2. **Try the System**: Ask Claude Code questions like:
    - "What approach did we use for authentication?"

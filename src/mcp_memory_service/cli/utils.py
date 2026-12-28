@@ -160,7 +160,7 @@ async def _build_hybrid_storage() -> MemoryStorage:
         embedding_model=EMBEDDING_MODEL_NAME,
         cloudflare_config=_hybrid_cloudflare_config(),
         sync_interval=HYBRID_SYNC_INTERVAL or 300,
-        batch_size=HYBRID_BATCH_SIZE or 50
+        batch_size=HYBRID_BATCH_SIZE or 100
     )
     await storage.initialize()
     return storage

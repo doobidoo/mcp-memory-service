@@ -3,7 +3,7 @@
 > **Version**: 8.50.0
 > **Status**: Production Ready
 > **Feature**: Memento-Inspired Quality System (Issue #260)
-> **Evaluation**: [Quality System Evaluation Report](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Quality-System-Evaluation)
+> **Evaluation**: [Quality System Evaluation Report (v8.48.3, archived)](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Quality-System-Evaluation)
 >
 > **⚠️ IMPORTANT (v8.50.0)**: Fallback mode is **not recommended** due to MS-MARCO architectural limitations (query-document relevance model cannot assess absolute quality). See [Recommended Configuration](#recommended-configuration-v850) for the simpler, more robust approach.
 
@@ -386,14 +386,13 @@ curl -ks http://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
 
 ### 1. Basic Setup (Local SLM Only)
 
-**Zero configuration required** - The quality system works out of the box with local SLM:
+The quality system is on by default. If no exported model is on disk yet, the `[ml]` extra is needed: on first use the model is downloaded from Hugging Face and exported to ONNX. An exported model also runs with `[sqlite]` alone.
 
 ```bash
 # Install MCP Memory Service (if not already installed)
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite,ml]"
 
-# Quality system is enabled by default with local SLM
-# No API keys needed, no external calls
+# No API keys needed, scoring runs on this machine
 ```
 
 ### 2. Optional: Cloud APIs (Opt-In)
@@ -440,9 +439,10 @@ export MCP_QUALITY_AI_PROVIDER=local           # local|openai-compatible|groq|ge
 export MCP_QUALITY_LOCAL_MODEL=ms-marco-MiniLM-L-6-v2  # Model name
 export MCP_QUALITY_LOCAL_DEVICE=auto           # auto|cpu|cuda|mps|directml
 
-# Quality-Boosted Search (Opt-In) — affects search ranking only
+# Background AI scoring of memories (opt-in). Neither value changes search ranking;
+# request that per search with quality_boost.
 export MCP_QUALITY_BOOST_ENABLED=false         # Default: false (opt-in)
-export MCP_QUALITY_BOOST_WEIGHT=0.3            # 0.0-1.0 (30% quality, 70% semantic)
+export MCP_QUALITY_BOOST_WEIGHT=0.3            # Default for MCP_QUALITY_IMPLICIT_WEIGHT below
 
 # Store-time blend of implicit signals into the saved score.
 # Both default to the MCP_QUALITY_BOOST_* values above when unset, which is how
@@ -504,15 +504,10 @@ curl -X POST http://127.0.0.1:8000/api/quality/memories/{hash}/rate \
 
 ### 3. Quality-Boosted Search
 
-Enable quality-based reranking for better results:
+Ask for quality-based reranking per search. No environment variable turns it on for
+all searches.
 
-**Method 1: Global Configuration**
-```bash
-export MCP_QUALITY_BOOST_ENABLED=true
-claude /memory-recall "search query"  # Uses quality boost
-```
-
-**Method 2: Per-Query (MCP Tool)**
+**MCP tool**
 ```bash
 # Search with quality boost (MCP tool)
 memory_search(
@@ -706,12 +701,9 @@ claude /memory-recall "any search query"
 **Symptom**: Search results don't show quality reranking
 
 **Checks**:
-1. Verify enabled:
-   ```bash
-   echo $MCP_QUALITY_BOOST_ENABLED  # Should be "true"
-   ```
+1. Check that memories have quality scores: `memory_quality(action="analyze")`
 
-2. Use explicit MCP tool:
+2. Pass `quality_boost` in the search. `MCP_QUALITY_BOOST_ENABLED` does not rerank:
    ```bash
    memory_search(query="test", quality_boost=0.5)
    ```
@@ -736,16 +728,15 @@ Use local SLM (default) for:
 
 ### 2. Enable Quality Boost Gradually
 
-```bash
-# Week 1: Collect quality scores (boost disabled)
-export MCP_QUALITY_BOOST_ENABLED=false
+```python
+# Week 1: collect quality scores, search without a boost
+memory_search(query="...")
 
-# Week 2: Test with low weight
-export MCP_QUALITY_BOOST_ENABLED=true
-export MCP_QUALITY_BOOST_WEIGHT=0.2  # 20% quality
+# Week 2: test with a low weight
+memory_search(query="...", quality_boost=0.2)  # 20% quality
 
-# Week 3+: Increase if helpful
-export MCP_QUALITY_BOOST_WEIGHT=0.3  # 30% quality (recommended)
+# Week 3+: increase if helpful
+memory_search(query="...", quality_boost=0.3)  # 30% quality (recommended)
 ```
 
 ### 3. Monitor Quality Distribution (With Caution)
@@ -808,15 +799,10 @@ export MCP_QUALITY_RETENTION_LOW_MIN=14     # 2 weeks minimum for low
 
 ### Custom Quality Boost Weight
 
-```bash
-# Semantic-first (default)
-export MCP_QUALITY_BOOST_WEIGHT=0.3  # 30% quality, 70% semantic
-
-# Balanced
-export MCP_QUALITY_BOOST_WEIGHT=0.5  # 50% quality, 50% semantic
-
-# Quality-first
-export MCP_QUALITY_BOOST_WEIGHT=0.7  # 70% quality, 30% semantic
+```python
+memory_search(query="...", quality_boost=0.3)  # semantic-first: 30% quality, 70% semantic
+memory_search(query="...", quality_boost=0.5)  # balanced
+memory_search(query="...", quality_boost=0.7)  # quality-first: 70% quality, 30% semantic
 ```
 
 **Recommendation**: Start with 0.3, increase if quality boost improves results.

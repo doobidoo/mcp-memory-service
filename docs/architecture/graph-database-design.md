@@ -524,6 +524,10 @@ pip install --upgrade mcp-memory-service
 - Gradual data synchronization
 
 #### Step 2: Backfill Existing Associations
+
+Stop the HTTP server and all MCP clients first, otherwise the database can be locked. The
+[graph migration guide](../migration/graph-migration-guide.md) covers problems and rollback.
+
 ```bash
 # Preview migration (safe, read-only)
 python scripts/maintenance/backfill_graph_table.py --dry-run

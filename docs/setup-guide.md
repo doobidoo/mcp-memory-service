@@ -44,6 +44,10 @@ pip install "mcp-memory-service[sqlite]"
 The `[sqlite]` extra installs the dependencies for local ONNX embeddings.
 Without it, a fresh install falls back to hash embeddings.
 
+To run from a source checkout instead, clone the repository, then run
+`uv sync --extra sqlite` and prefix the commands below with `uv run`, for example
+`uv run memory status`. [CONTRIBUTING.md](../CONTRIBUTING.md) covers the development setup.
+
 ### 2. Configure your AI client
 
 **Claude Desktop** — edit the config file:
@@ -279,7 +283,7 @@ CLOUDFLARE_D1_DATABASE_ID=your-db-id
 CLOUDFLARE_VECTORIZE_INDEX=mcp-memory-index
 ```
 
-> **Why `MCP_HYBRID_SYNC_OWNER=http`?** This makes the HTTP server handle all Cloudflare sync. Your MCP server (Claude Desktop) uses local SQLite only — no Cloudflare credentials needed in `claude_desktop_config.json`.
+> **Which process syncs?** By default, each process uploads only the memories it writes itself. `MCP_HYBRID_SYNC_OWNER=http` applies to `mcp-memory-server`; `memory server`, which Claude Desktop starts, ignores it. To sync what Claude Desktop stores, set `hybrid` and the `CLOUDFLARE_*` variables in `claude_desktop_config.json` too. With `sqlite_vec` there, no credentials are needed, but those memories stay local until the HTTP server pushes them, see [Storage Backends](guides/STORAGE_BACKENDS.md#recommended-configuration).
 
 ### 3. Restart servers
 
@@ -331,7 +335,7 @@ MCP_DCR_REGISTRATION_KEY=your-secret-registration-key
 
 ### 3. (Optional) Docker deployment
 
-See [docs/docker-optimized-build.md](docker-optimized-build.md) for a production Docker Compose setup.
+See the [Docker deployment guide](deployment/docker.md) for Docker Compose configurations.
 
 ### 4. Verify
 
@@ -355,7 +359,7 @@ python scripts/validation/validate_configuration_complete.py
 | `command not found: memory` | Run `pip install "mcp-memory-service[sqlite]"` again, check your PATH |
 | Dashboard not loading | Check `memory info` (server should be running, default port 8000) |
 | "database is locked" errors | Set `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,cache_size=20000` in `.env`, then run `memory restart` for the HTTP server and restart every MCP client (WAL is already the default) |
-| Cloudflare 401 on startup | Set `MCP_HYBRID_SYNC_OWNER=http` — MCP server then skips Cloudflare entirely |
+| Cloudflare 401 on startup | Check the token. For a client that should not talk to Cloudflare, set `MCP_MEMORY_STORAGE_BACKEND=sqlite_vec`; `memory server` ignores `MCP_HYBRID_SYNC_OWNER` |
 | Slow first start (30–60s) | Normal — ONNX model loads on first run, cached afterwards |
 
 For more: [docs/troubleshooting/](troubleshooting/)

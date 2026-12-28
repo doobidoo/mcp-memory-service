@@ -64,6 +64,9 @@ export MCP_OAUTH_ENABLED=true
 export MCP_OAUTH_PRIVATE_KEY_PATH=~/.config/mcp-memory/oauth-private.pem
 export MCP_OAUTH_PUBLIC_KEY_PATH=~/.config/mcp-memory/oauth-public.pem
 export MCP_OAUTH_STORAGE_BACKEND=sqlite  # keep registered clients across restarts
+# Optional: only clients that send this key can register. This blocks the automatic
+# registration of Claude Code and Claude.ai.
+# export MCP_DCR_REGISTRATION_KEY=your-registration-key
 export MCP_OAUTH_ISSUER="https://your-domain.com"
 export MCP_HTTPS_ENABLED=true
 
@@ -88,6 +91,9 @@ export MCP_OAUTH_ISSUER="http://localhost:8000"  # Match server port
 ### Management Endpoints
 
 - `GET /oauth/clients/{client_id}` - Client information (debugging)
+
+On the server, `memory oauth list-clients` shows every registered client and
+`memory oauth delete-client <client_id>` removes one.
 
 ## Claude Code Integration
 
@@ -120,6 +126,23 @@ If needed, you can manually configure Claude Code:
 }
 ```
 
+## Claude.ai Connector
+
+Claude.ai registers itself with Dynamic Client Registration and PKCE, so registration
+has to stay open. Leave `MCP_DCR_REGISTRATION_KEY` unset:
+
+```bash
+export MCP_OAUTH_ENABLED=true
+export MCP_OAUTH_STORAGE_BACKEND=sqlite
+export MCP_OAUTH_ISSUER=https://your-public-url.com
+```
+
+With registration open, anyone who can reach `/oauth/register` can register a client.
+The page where you enter your API key therefore shows where the access will be sent, the
+name the application gave itself, and the scope it gets. Check the destination
+(`claude.ai` or `claude.com`) before you enter the key, and do not authorize from a link
+someone sent you.
+
 ## API Authentication
 
 ### Bearer Token Authentication
@@ -141,7 +164,7 @@ The OAuth system supports four scopes:
 
 - **`read`**: Access to read-only endpoints
 - **`write`**: Access to create/update endpoints
-- **`admin`**: Access to administrative endpoints
+- **`admin`**: Access to administrative endpoints. Granted only when `MCP_DCR_REGISTRATION_KEY` is set and the client declared `admin` in its registration; openly registered clients get `read` and `write` at most
 - **`offline_access`**: Opt-in signal that the client wants a `refresh_token` alongside the access token (see below). Does not grant additional permissions on its own.
 
 ### Refresh Tokens

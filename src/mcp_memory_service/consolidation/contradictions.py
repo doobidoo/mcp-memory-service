@@ -10,6 +10,7 @@ Integration: maintain Step 7 + opt-in MCP_CONTRADICTION_ON_STORE=true.
 
 import logging
 import os
+import traceback
 
 from .base import is_protected_memory
 from ..storage.shared import partial_correction_partners
@@ -232,7 +233,11 @@ async def detect_contradictions(storage, dry_run: bool = True, graph=None) -> di
 
     except Exception as e:
         results["error"] = str(e)
-        logger.error(f"[contradiction] Error: {_sanitize_log_value(e)}", exc_info=True)
+        logger.error(
+            "[contradiction] Error: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
 
     return results
 

@@ -7,7 +7,6 @@ Pick the deployment topology that fits your setup. All topologies use the same s
 | Topology | When to use | Guide |
 |----------|-------------|-------|
 | **Docker** | Container-based deploys, CI, Kubernetes, fastest path to running | [docker.md](docker.md) |
-| **Dual-Service (FastMCP + HTTP)** | Linux box serving both MCP clients and the web dashboard, no Node.js SSL bridge needed | [dual-service.md](dual-service.md) |
 | **Single-Process systemd** | Linux box, one service, simplest operational footprint | [systemd-service.md](systemd-service.md) |
 | **External Embeddings** | Offload embedding generation to vLLM / Ollama / TEI / OpenAI-compatible endpoint | [external-embeddings.md](external-embeddings.md) |
 
@@ -21,7 +20,7 @@ These apply regardless of topology:
 - [ ] **OAuth storage backend** for production — `MCP_OAUTH_STORAGE_BACKEND=sqlite` (not `memory`), so tokens survive restarts. See [oauth-storage-backends.md](../oauth-storage-backends.md).
 - [ ] **Health check wired up** — `curl -fsS https://your-host/api/health` from a monitoring system. Returns 200 + JSON when ready.
 - [ ] **Backups configured** — for SQLite-Vec and Hybrid, snapshot the SQLite file regularly. For Cloudflare-only, exports go via the dashboard.
-- [ ] **Hybrid sync owner pinned** (Hybrid only) — set `MCP_HYBRID_SYNC_OWNER=http` so only the HTTP server syncs to Cloudflare. The MCP server then runs SQLite-Vec only and needs no Cloudflare credentials.
+- [ ] **Sync decided for every process** (Hybrid only) — by default each process uploads only its own writes, and `memory server` ignores `MCP_HYBRID_SYNC_OWNER`. Give it the Cloudflare credentials, or run it with `sqlite_vec` and let the HTTP server push its writes. See [Storage Backends](../guides/STORAGE_BACKENDS.md#recommended-configuration).
 
 ### Exposing the service through Cloudflare Tunnel
 
