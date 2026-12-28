@@ -30,7 +30,9 @@ from ..storage.base import MemoryStorage
 logger = logging.getLogger(__name__)
 
 
-def _add_source_stats(totals: dict[str, dict[str, int]], sources: dict[str, dict[str, int]]) -> None:
+def _add_source_stats(
+    totals: dict[str, dict[str, int]], sources: dict[str, dict[str, int]]
+) -> None:
     """Add one file's per-source counts to the totals, in place."""
     for source_machine, counts in sources.items():
         total = totals.setdefault(source_machine, dict.fromkeys(counts, 0))

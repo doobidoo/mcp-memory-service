@@ -22,7 +22,9 @@ def _record(content: str) -> dict[str, Any]:
 
 def _export(path: Path, machine: str, records: list[dict[str, Any]]) -> Path:
     path.write_text(
-        json.dumps({"export_metadata": {"source_machine": machine}, "memories": records}),
+        json.dumps(
+            {"export_metadata": {"source_machine": machine}, "memories": records}
+        ),
         encoding="utf-8",
     )
     return path
@@ -40,9 +42,11 @@ async def importer(temp_db_path):
 
 async def test_files_from_one_machine_add_up(importer, tmp_path):
     first = _record("The queue worker restarts at midnight.")
-    monday = _export(tmp_path / "monday.json", "laptop", [first, _record("Rotate the signing key in March.")])
+    second = _record("Rotate the signing key in March.")
+    other = _record("The desktop runs the nightly export.")
+    monday = _export(tmp_path / "monday.json", "laptop", [first, second])
     tuesday = _export(tmp_path / "tuesday.json", "laptop", [first])
-    desktop = _export(tmp_path / "desktop.json", "desktop", [_record("The desktop runs the nightly export.")])
+    desktop = _export(tmp_path / "desktop.json", "desktop", [other])
 
     stats = await importer.import_from_json([monday, tuesday, desktop])
 
