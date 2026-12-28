@@ -24,6 +24,7 @@ This implementation provides the best of both worlds:
 
 import asyncio
 import inspect
+import json
 import logging
 import math
 import os
@@ -39,6 +40,7 @@ from .base import MemoryStorage, recreate_kwargs
 from .sqlite_vec import SqliteVecMemoryStorage
 from .sync.forwarder import record_drift_edit
 from ..models.memory import Memory, MemoryQueryResult
+from ..quality.metadata_codec import PACKED_FIELDS
 from ..compat import _sanitize_log_value
 
 # Import CloudflareStorage for backwards compatibility (tests need to patch it)
@@ -987,7 +989,6 @@ class BackgroundSyncService:
         """
         # Check metadata size
         if memory.metadata:
-            import json
             metadata_json = json.dumps(memory.metadata)
             metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
 
@@ -1255,6 +1256,27 @@ class BackgroundSyncService:
             return current_memory
         return memory
 
+    async def _with_all_quality_fields(
+        self, operation: SyncOperation
+    ) -> Dict[str, Any]:
+        """Complete an update that sets some quality fields from the primary.
+
+        They are packed into one value that replaces the secondary's, so a field
+        missing here would be lost there.
+        """
+        updates = operation.updates
+        wrapped = updates.get('metadata')
+        incoming = updates if wrapped is None else wrapped
+        if not any(field in incoming for field in PACKED_FIELDS):
+            return updates
+        current = await self.primary.get_by_hash(operation.content_hash)
+        if current is None:
+            return updates
+        stored = {k: v for k, v in current.metadata.items() if k in PACKED_FIELDS}
+        if wrapped is None:
+            return {**updates, **stored}
+        return {**updates, 'metadata': {**wrapped, **stored}}
+
     async def _process_single_operation(self, operation: SyncOperation):
         """Process a single sync operation to secondary storage."""
         try:
@@ -1291,23 +1313,18 @@ class BackgroundSyncService:
                     raise Exception(f"Delete operation failed: {message}")
 
             elif operation.operation == 'update' and operation.content_hash and operation.updates:
-                # Validate metadata size before syncing to Cloudflare (only for backends that require it)
+                normalized_updates = operation.updates
+                # Pack the metadata, then check its size, for backends that require it
                 if getattr(self.secondary, 'requires_metadata_normalization', False):
-                    if 'metadata' in operation.updates:
-                        import json
-                        metadata_json = json.dumps(operation.updates['metadata'])
-                        metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
-
-                        if metadata_size_kb > 9.5:  # 9.5KB safety margin (Cloudflare limit is 10KB)
-                            logger.warning("Skipping Cloudflare sync for %s: metadata too large (%.2fKB > 9.5KB limit)", _sanitize_log_value(operation.content_hash[:16]), metadata_size_kb)
-                            self.sync_stats['operations_failed'] += 1
-                            return  # Skip this update permanently (too large for Cloudflare)
-
-                # Normalize metadata for Cloudflare backend (only for backends that require it)
-                if getattr(self.secondary, 'requires_metadata_normalization', False):
-                    normalized_updates = _normalize_metadata_for_cloudflare(operation.updates)
-                else:
-                    normalized_updates = operation.updates
+                    normalized_updates = _normalize_metadata_for_cloudflare(
+                        await self._with_all_quality_fields(operation)
+                    )
+                    metadata_json = json.dumps(normalized_updates.get('metadata', {}))
+                    metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
+                    if metadata_size_kb > 9.5:  # 9.5KB safety margin (Cloudflare limit is 10KB)
+                        logger.warning("Skipping Cloudflare sync for %s: metadata too large (%.2fKB > 9.5KB limit)", _sanitize_log_value(operation.content_hash[:16]), metadata_size_kb)
+                        self.sync_stats['operations_failed'] += 1
+                        return  # Skip this update permanently (too large for Cloudflare)
 
                 preserve_timestamps = operation.preserve_timestamps
                 if operation.track_drift_edit:

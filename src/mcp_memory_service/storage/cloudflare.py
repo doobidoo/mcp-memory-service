@@ -33,6 +33,7 @@ import httpx
 from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
+from ..quality.metadata_codec import PACKED_FIELDS
 from .base import MemoryStorage
 from .shared import _access_metadata_merge_sql, _search_visible_predicate
 
@@ -228,6 +229,56 @@ def _store_clause(store: Optional[str], column: str = "store") -> Tuple[str, Lis
     if store is None or store == "all":
         return "", []
     return f" AND {column} = ?", [store]
+
+
+# Update keys with a D1 column of their own. Any other top-level key is a metadata
+# field, as on the sqlite-vec backend.
+_COLUMN_UPDATE_KEYS = frozenset(
+    {
+        "content", "content_hash", "tags", "memory_type", "metadata", "embedding",
+        "created_at", "created_at_iso", "updated_at", "updated_at_iso",
+    }
+)
+
+# json_each() returns SQL values; this turns one back into JSON text.
+_JSON_EACH_TEXT = (
+    "CASE WHEN type IN ('object', 'array') THEN value "
+    "WHEN type IN ('true', 'false', 'null') THEN type ELSE json_quote(value) END"
+)
+
+
+def _incoming_metadata(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Collect the metadata fields of an update, wrapped or at the top level."""
+    wrapped = updates.get("metadata") or {}
+    if not isinstance(wrapped, dict):
+        raise ValueError("Metadata must be provided as a dictionary")
+    flat = {k: v for k, v in updates.items() if k not in _COLUMN_UPDATE_KEYS}
+    return {**wrapped, **flat}
+
+
+def _metadata_merge_sql(incoming: Dict[str, Any]) -> Tuple[str, List[str]]:
+    """SQL expression that merges fields into ``metadata_json``.
+
+    One statement, so a field another writer commits is kept and the update costs
+    one request. A packed ``_q`` value also replaces the fields it stands for.
+    Stored text that is not a JSON object counts as empty.
+
+    Returns:
+        ``(expression, params)``; ``params`` binds its placeholders in order.
+    """
+    replaced = [*incoming, *(PACKED_FIELDS if "_q" in incoming else ())]
+    # SQLite's JSON functions reject the NaN and Infinity that json.dumps writes
+    finite = json.loads(json.dumps(incoming), parse_constant=lambda _: None)
+    sql = (
+        "(SELECT json_group_object(key, json(text)) FROM ("
+        f"SELECT key, {_JSON_EACH_TEXT} AS text FROM json_each("
+        "CASE WHEN json_valid(metadata_json) THEN "
+        "CASE WHEN json_type(metadata_json) = 'object' THEN metadata_json "
+        "ELSE '{}' END ELSE '{}' END) "
+        "WHERE key NOT IN (SELECT value FROM json_each(?)) "
+        f"UNION ALL SELECT key, {_JSON_EACH_TEXT} FROM json_each(?)))"
+    )
+    return sql, [json.dumps(replaced), json.dumps(finite)]
 
 
 def _escape_like(value: str) -> str:
@@ -2033,6 +2084,8 @@ class CloudflareStorage(MemoryStorage):
     ) -> Tuple[bool, str]:
         """Update memory metadata without recreating the entry.
 
+        Metadata fields are merged into the stored ones, as on sqlite-vec.
+
         ``store`` confines the UPDATE to that store; a memory in another store
         is reported as not found and left unchanged (#1878).
         """
@@ -2041,9 +2094,11 @@ class CloudflareStorage(MemoryStorage):
             update_fields = []
             params = []
             
-            if "metadata" in updates:
-                update_fields.append("metadata_json = ?")
-                params.append(json.dumps(updates["metadata"]))
+            incoming = _incoming_metadata(updates)
+            if incoming:
+                merge_sql, merge_params = _metadata_merge_sql(incoming)
+                update_fields.append(f"metadata_json = {merge_sql}")
+                params.extend(merge_params)
             
             if "memory_type" in updates:
                 update_fields.append("memory_type = ?")
