@@ -29,6 +29,8 @@ import logging
 from dataclasses import dataclass
 from typing import List, Dict, Any, Tuple
 
+import numpy as np
+
 logger = logging.getLogger(__name__)
 
 
@@ -239,6 +241,47 @@ class ResonanceDB:
         # Resonance tuning parameters (from paper)
         self.resonance_weight = 0.7      # Weight for constructive interference
         self.phase_weight = 0.3          # Weight for phase-shift detection
+
+    def shortlist(
+        self, candidates: Dict[str, List[float]], query: List[float],
+        top_k: int, mode: str,
+    ) -> List[str]:
+        """Select a batch's top candidates, retaining ties for scalar ranking."""
+        keys = list(candidates)
+        if len(keys) <= top_k or len(query) != self.dimension or not self.dimension:
+            return keys
+        vectors = np.asarray(list(candidates.values()), dtype=np.float64)
+        if not np.isfinite(vectors).all() or not np.isfinite(query).all():
+            return keys
+
+        # Batch equivalent of _embed_to_waveform. Keep polar coordinates so
+        # the phase comparison needs neither complex objects nor atan2 per cell.
+        vectors -= vectors.mean(axis=1, keepdims=True)
+        std = np.sqrt(np.mean(vectors ** 2, axis=1, keepdims=True))
+        vectors /= np.where(std < 1e-10, 1.0, std)
+        phase = np.clip(vectors, -2.0, 2.0) * (math.pi / 4)
+        wave = np.asarray(_embed_to_waveform(query, self.dimension))
+        # All angles lie in [-pi/2, pi/2], so differences never need wrapping.
+        delta = phase - np.angle(wave)
+        if mode != "resonance":
+            alignment = 1.0 - np.mean(np.abs(delta), axis=1) / math.pi
+        if mode != "phase":
+            amplitude = np.sqrt(np.abs(vectors)) + 1e-10
+            query_amplitude = np.abs(wave)
+            energy = np.sum(amplitude ** 2, axis=1) * np.sum(query_amplitude ** 2)
+            dot = np.einsum("ij,ij,j->i", amplitude, np.cos(delta), query_amplitude)
+            resonance = np.clip(dot / np.sqrt(energy), 0.0, 1.0)
+        if mode == "phase":
+            scores = alignment
+        elif mode == "resonance":
+            scores = resonance
+        else:
+            scores = self.resonance_weight * resonance + self.phase_weight * alignment
+
+        # Preserve insertion order and let search() break close ties before
+        # rounding the public scores to six decimal places.
+        cutoff = np.partition(scores, -top_k)[-top_k]
+        return [keys[i] for i in np.flatnonzero(scores >= cutoff - 1e-12)]
     
     def add(self, content_hash: str, embedding: List[float]) -> ResonanceEntry:
         """Store a memory's embedding as a complex waveform."""

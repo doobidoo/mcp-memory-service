@@ -1496,20 +1496,26 @@ def _fetch_resonance_candidates(conn, store: Optional[str]) -> list:
     return conn.execute(sql, params).fetchall()
 
 
-def _score_resonance_candidates(rows: list, query_embedding: List[float], dimension: int, top_k: int, mode: str):
+def _score_resonance_candidates(
+    rows: list, query_embedding: List[float], dimension: int, top_k: int, mode: str,
+) -> tuple[list, int]:
     """Score all rows in batches and keep the overall top_k. Returns (results, scored_count)."""
     best: list = []
     scored = 0
     batch_size = 1000
     for start in range(0, len(rows), batch_size):
         db = ResonanceDB(dimension=dimension)
+        candidates = {}
         for content_hash, blob in rows[start:start + batch_size]:
             values = deserialize_embedding(blob)
             if values is None or len(values) != dimension:
                 continue
-            db.add(content_hash, values)
-        scored += len(db)
-        best = heapq.nlargest(top_k, best + db.search(query_embedding, top_k=top_k, mode=mode), key=lambda r: r["score"])
+            candidates[content_hash] = values
+        scored += len(candidates)
+        for key in db.shortlist(candidates, query_embedding, top_k, mode):
+            db.add(key, candidates[key])
+        hits = db.search(query_embedding, top_k=top_k, mode=mode)
+        best = heapq.nlargest(top_k, best + hits, key=lambda r: r["score"])
     return best, scored
 
 
