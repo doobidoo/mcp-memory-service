@@ -565,6 +565,21 @@ class BeliefService:
         return members
 
     @staticmethod
+    def _normalized_vectors(items: list) -> np.ndarray | None:
+        """Return unit vectors, keeping zero vectors and falling back on mixed data."""
+        if len(items) < 2:
+            return None
+        # Older stores may contain vectors from different embedding models.
+        if any(len(item[4]) != len(items[0][4]) for item in items):
+            return None
+        vectors = np.asarray([item[4] for item in items], dtype=np.float64)
+        if not np.isfinite(vectors).all():
+            return None
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        vectors /= np.where(norms == 0, 1.0, norms)
+        return vectors
+
+    @staticmethod
     def _group_by_cosine(items: list, threshold: float, cap: int | None = None) -> list:
         """Greedy single-linkage grouping by cosine >= threshold.
 
@@ -577,16 +592,7 @@ class BeliefService:
         does not compare the whole remaining corpus for groups it will discard
         (Greptile P2 #1733). None = no cap.
         """
-        if len(items) < 2:
-            return []
-        normalized = None
-        # Older stores may contain vectors from different embedding models.
-        if all(len(item[4]) == len(items[0][4]) for item in items):
-            vectors = np.asarray([item[4] for item in items], dtype=np.float64)
-            if np.isfinite(vectors).all():
-                norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-                vectors /= np.where(norms == 0, 1.0, norms)
-                normalized = vectors
+        normalized = BeliefService._normalized_vectors(items)
         used = set()
         groups = []
         for i in range(len(items)):
