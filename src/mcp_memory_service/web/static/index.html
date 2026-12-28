@@ -1519,7 +1519,7 @@
                                 <option value="mcp" data-i18n="settings.credentials.syncOwnerMcp">MCP server only</option>
                             </select>
                             <small class="form-text">
-                                <span data-i18n-html="settings.credentials.syncHelpHttp"><strong>HTTP server only</strong> — Claude Desktop uses SQLite-Vec directly (fast, no Cloudflare token needed there). The HTTP server handles all background sync via <code>.env</code>.</span><br>
+                                <span data-i18n-html="settings.credentials.syncHelpHttp"><strong>HTTP server only</strong> — <code>mcp-memory-server</code> works on the local database and leaves the sync to the HTTP server. Claude Desktop with <code>memory server</code> ignores this setting and syncs its own memories.</span><br>
                                 <span data-i18n-html="settings.credentials.syncHelpBoth"><strong>Both</strong> — each server maintains its own sync queue (legacy default).</span><br>
                                 <span data-i18n-html="settings.credentials.syncHelpMcp"><strong>MCP only</strong> — HTTP server skips sync, MCP server syncs.</span>
                             </small>
@@ -1551,9 +1551,9 @@
                             <div class="setting-item">
                                 <label class="checkbox-label">
                                     <input type="checkbox" id="quality-boost-enabled">
-                                    <span data-i18n="settings.quality.boost.label">Enable Quality-Boosted Search</span>
+                                    <span data-i18n="settings.quality.boost.label">Score memories with AI in the background</span>
                                 </label>
-                                <small class="form-text" data-i18n="settings.quality.boost.help">Rerank search results to prioritize high-quality memories</small>
+                                <small class="form-text" data-i18n-html="settings.quality.boost.help">Does not change the order of search results. A search asks for that with <code>quality_boost</code>.</small>
                             </div>
                             <div class="setting-info">
                                 <div data-i18n="settings.quality.current.label">Current Provider:</div>
