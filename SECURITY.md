@@ -155,8 +155,8 @@ We use the following severity levels to prioritize security issues:
 ## Security Updates
 
 Security patches are released as:
-- **Patch versions** (11.x.Y) for low/medium severity
-- **Minor versions** (11.X.0) for high severity requiring API changes
+- **Patch versions** (X.Y.Z) for low/medium severity
+- **Minor versions** (X.Y.0) for high severity requiring API changes
 - **Out-of-band releases** for critical vulnerabilities
 
 Security advisories are published at:
