@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
+from ..compat import env_is_true
+
 logger = logging.getLogger(__name__)
 
 
@@ -77,17 +79,17 @@ class QualityConfig:
         settings, which is what drove the blend before #179 — so nobody's stored
         scores shift because of this change.
         """
-        boost_enabled = os.getenv('MCP_QUALITY_BOOST_ENABLED', 'false').lower() == 'true'
+        boost_enabled = env_is_true(os.getenv('MCP_QUALITY_BOOST_ENABLED', 'false'))
         boost_weight = float(os.getenv('MCP_QUALITY_BOOST_WEIGHT', '0.3'))
 
         blend_raw = os.getenv('MCP_QUALITY_IMPLICIT_BLEND_ENABLED')
         implicit_blend_enabled = (
-            blend_raw.lower() == 'true' if blend_raw is not None else boost_enabled
+            env_is_true(blend_raw) if blend_raw is not None else boost_enabled
         )
         implicit_weight = float(os.getenv('MCP_QUALITY_IMPLICIT_WEIGHT', str(boost_weight)))
 
         return cls(
-            enabled=os.getenv('MCP_QUALITY_SYSTEM_ENABLED', 'true').lower() == 'true',
+            enabled=env_is_true(os.getenv('MCP_QUALITY_SYSTEM_ENABLED', 'true')),
             ai_provider=_provider_from_env(),
             local_model=os.getenv('MCP_QUALITY_LOCAL_MODEL', 'ms-marco-MiniLM-L-6-v2'),
             local_device=os.getenv('MCP_QUALITY_LOCAL_DEVICE', 'auto'),
@@ -99,7 +101,9 @@ class QualityConfig:
             boost_weight=boost_weight,
             implicit_blend_enabled=implicit_blend_enabled,
             implicit_weight=implicit_weight,
-            fallback_enabled=os.getenv('MCP_QUALITY_FALLBACK_ENABLED', 'false').lower() == 'true',
+            fallback_enabled=env_is_true(
+                os.getenv('MCP_QUALITY_FALLBACK_ENABLED', 'false')
+            ),
             deberta_threshold=float(os.getenv('MCP_QUALITY_DEBERTA_THRESHOLD', '0.6')),
             ms_marco_threshold=float(os.getenv('MCP_QUALITY_MSMARCO_THRESHOLD', '0.7'))
         )
