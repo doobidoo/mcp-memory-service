@@ -199,6 +199,34 @@ async def test_metadata_sqlite_cannot_parse_is_kept(d1):
 
 
 @pytest.mark.asyncio
+async def test_repair_leaves_a_deleted_memory_alone(d1):
+    storage, db = d1
+    db.execute("UPDATE memories SET metadata_json = '{\"s\": NaN}', deleted_at = 1")
+
+    await storage._repair_d1_metadata(HASH)
+
+    row = db.execute("SELECT metadata_json FROM memories").fetchone()
+    assert row["metadata_json"] == '{"s": NaN}'
+
+
+@pytest.mark.asyncio
+async def test_complete_memory_replaces_the_stored_fields(d1, sync):
+    """A forwarded memory was deleted and recreated: old fields must not survive."""
+    await sync._process_single_operation(
+        SyncOperation(
+            operation="update",
+            content_hash=HASH,
+            updates={"metadata": {"priority": 5}},
+            replace_metadata=True,
+        )
+    )
+
+    metadata = await metadata_of(d1[0])
+    assert metadata["priority"] == 5
+    assert "project" not in metadata
+
+
+@pytest.mark.asyncio
 async def test_unknown_memory_is_reported(d1):
     ok, message = await d1[0].update_memory_metadata(
         "0" * 64, {"metadata": {"user_rating": 1}}
@@ -220,7 +248,10 @@ async def test_quality_data_that_packs_below_the_limit_is_sent(d1, sync, wrap):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wrap", [lambda f: f, lambda f: {"metadata": f}])
+@pytest.mark.parametrize(
+    "wrap",
+    [lambda f: f, lambda f: {"metadata": f}, lambda f: {"metadata": {"a": 1}, **f}],
+)
 async def test_metadata_above_the_limit_is_not_sent(d1, sync, wrap):
     await push(sync, wrap({"note": "x" * 10_000}))
 

@@ -151,10 +151,16 @@ class SyncOperation:
     # previous call, which lands in the secondary's default store.
     store: Optional[str] = None
     track_drift_edit: bool = False
+    # The update carries the memory's complete metadata, so fields it lacks are gone.
+    replace_metadata: bool = False
 
     def __post_init__(self):
         if self.timestamp is None:
             self.timestamp = time.time()
+
+    def metadata_options(self) -> Dict[str, bool]:
+        """Extra argument for an update; other secondaries do not know it."""
+        return {'replace_metadata': True} if self.replace_metadata else {}
 
 
 # Secondary types already warned about a store they cannot take (#1915), so the
@@ -218,29 +224,23 @@ def _normalize_metadata_for_cloudflare(updates: Dict[str, Any]) -> Dict[str, Any
         Normalized and compressed updates dict suitable for Cloudflare
     """
     # Protected top-level keys that Cloudflare recognizes
-    cloudflare_keys = {"metadata", "memory_type", "tags", "created_at",
+    cloudflare_keys = {"memory_type", "tags", "created_at",
                        "created_at_iso", "updated_at", "updated_at_iso"}
 
-    # If updates already has 'metadata' key, apply compression
-    if "metadata" in updates:
-        from ..quality.metadata_codec import compress_metadata_for_sync
-        compressed = updates.copy()
-        compressed["metadata"] = compress_metadata_for_sync(updates["metadata"])
-        return compressed
-
-    # Separate Cloudflare-recognized keys from metadata fields
+    # Separate Cloudflare-recognized keys from metadata fields. An update can carry
+    # fields in 'metadata' and at the top level at once.
     wrapped_updates = {}
-    metadata_fields = {}
+    metadata_fields = dict(updates.get("metadata") or {})
 
     for key, value in updates.items():
         if key in cloudflare_keys:
             wrapped_updates[key] = value
-        else:
+        elif key != "metadata":
             # These are metadata fields that need wrapping
             metadata_fields[key] = value
 
     # Only add metadata wrapper if there are fields to wrap
-    if metadata_fields:
+    if metadata_fields or "metadata" in updates:
         from ..quality.metadata_codec import compress_metadata_for_sync
         wrapped_updates["metadata"] = compress_metadata_for_sync(metadata_fields)
 
@@ -1265,17 +1265,14 @@ class BackgroundSyncService:
         missing here would be lost there.
         """
         updates = operation.updates
-        wrapped = updates.get('metadata')
-        incoming = updates if wrapped is None else wrapped
+        incoming = {**(updates.get('metadata') or {}), **updates}
         if not any(field in incoming for field in PACKED_FIELDS):
             return updates
         current = await self.primary.get_by_hash(operation.content_hash)
         if current is None:
             return updates
         stored = {k: v for k, v in current.metadata.items() if k in PACKED_FIELDS}
-        if wrapped is None:
-            return {**updates, **stored}
-        return {**updates, 'metadata': {**wrapped, **stored}}
+        return {**updates, **stored}
 
     async def _process_single_operation(self, operation: SyncOperation):
         """Process a single sync operation to secondary storage."""
@@ -1344,6 +1341,7 @@ class BackgroundSyncService:
                     operation.content_hash,
                     normalized_updates,
                     preserve_timestamps=preserve_timestamps,
+                    **operation.metadata_options(),
                 )
                 if not success:
                     raise Exception(f"Update operation failed: {message}")

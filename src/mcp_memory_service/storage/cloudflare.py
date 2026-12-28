@@ -300,6 +300,19 @@ def _metadata_merge_sql(incoming: Dict[str, Any]) -> Tuple[str, List[str]]:
     return sql, [json.dumps(replaced), _finite_json(json.dumps(incoming))]
 
 
+def _metadata_assignment(
+    updates: Dict[str, Any], replace: bool
+) -> Tuple[List[str], List[Any]]:
+    """SET clause for an update's metadata, as lists; empty without metadata."""
+    incoming = _incoming_metadata(updates)
+    if replace:
+        return ["metadata_json = ?"], [_finite_json(json.dumps(incoming))]
+    if not incoming:
+        return [], []
+    merge_sql, params = _metadata_merge_sql(incoming)
+    return [f"metadata_json = {merge_sql}"], [*params]
+
+
 def _escape_like(value: str) -> str:
     """Escape LIKE wildcards so ``value`` matches literally under ``ESCAPE '\\'``."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -2100,24 +2113,20 @@ class CloudflareStorage(MemoryStorage):
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        replace_metadata: bool = False,
     ) -> Tuple[bool, str]:
         """Update memory metadata without recreating the entry.
 
         Metadata fields are merged into the stored ones, as on sqlite-vec.
+        ``replace_metadata`` stores them instead: the sync forwarder sends the
+        complete memory, and a deleted copy's fields must not survive in it.
 
         ``store`` confines the UPDATE to that store; a memory in another store
         is reported as not found and left unchanged (#1878).
         """
         try:
             # Build update SQL
-            update_fields = []
-            params = []
-            
-            incoming = _incoming_metadata(updates)
-            if incoming:
-                merge_sql, merge_params = _metadata_merge_sql(incoming)
-                update_fields.append(f"metadata_json = {merge_sql}")
-                params.extend(merge_params)
+            update_fields, params = _metadata_assignment(updates, replace_metadata)
             
             if "memory_type" in updates:
                 update_fields.append("memory_type = ?")
@@ -2206,7 +2215,7 @@ class CloudflareStorage(MemoryStorage):
             if not rows[0].get("metadata_merged", True):
                 await self._repair_d1_metadata(content_hash)
                 return await self.update_memory_metadata(
-                    content_hash, updates, preserve_timestamps, store
+                    content_hash, updates, preserve_timestamps, store, replace_metadata
                 )
             
             # Handle tag updates if provided
@@ -2223,13 +2232,19 @@ class CloudflareStorage(MemoryStorage):
     async def _repair_d1_metadata(self, content_hash: str) -> None:
         """Rewrite metadata text that SQLite cannot parse, so that it can be merged."""
         url = f"{self.d1_url}/query"
-        sql = "SELECT metadata_json FROM memories WHERE content_hash = ?"
+        sql = (
+            "SELECT metadata_json FROM memories "
+            "WHERE content_hash = ? AND deleted_at IS NULL"
+        )
         payload = {"sql": sql, "params": [content_hash]}
         response = await self._retry_request("POST", url, json=payload)
-        stored = response.json()["result"][0]["results"][0]["metadata_json"]
+        rows = response.json()["result"][0]["results"]
+        if not rows:
+            return  # deleted meanwhile; the repeated update reports it
+        stored = rows[0]["metadata_json"]
         sql = (
             "UPDATE memories SET metadata_json = ? "
-            "WHERE content_hash = ? AND metadata_json IS ?"
+            "WHERE content_hash = ? AND metadata_json IS ? AND deleted_at IS NULL"
         )
         payload = {"sql": sql, "params": [_finite_json(stored), content_hash, stored]}
         await self._retry_request("POST", url, json=payload)
