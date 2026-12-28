@@ -5,12 +5,13 @@ Default mode checks internal links only: relative paths, root-relative paths,
 and github.com/doobidoo/mcp-memory-service/(blob|tree)/main/<path> URLs, which
 must all resolve to a file or directory in the checkout. It is fast and needs
 no network, so it runs on every pull request (.github/workflows/links.yml) and
-as check 6.9 of scripts/pr/pre_pr_check.sh.
+as check 6.9 of scripts/pr/pre_pr_check.sh. Archived documents are included:
+moving a file breaks their links too.
 
 --external checks every other http(s) link instead. External sites answer
 unreliably (bot protection, rate limits), so only 404, 410 and connection
 failures count as broken; 401, 403, 429 and 5xx are reported as warnings. It
-runs weekly, never on pull requests.
+runs weekly, never on pull requests, and skips the archive.
 
 Fenced code blocks and inline code are skipped. Anchors (#section) are not
 checked.
@@ -33,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXCLUDED_DIRS = ("archive/", "docs/archive/")
+ARCHIVE_DIRS = ("archive/", "docs/archive/")
 OWN_REPO = re.compile(r"^https?://github\.com/doobidoo/mcp-memory-service/(?:blob|tree)/main/(.*)$")
 SKIPPED_SCHEMES = ("mailto:", "tel:", "#", "data:")
 # GitHub serves these pages only to signed-in users and answers 404 otherwise.
@@ -45,7 +46,14 @@ LOCAL_HOSTS = re.compile(r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|
 # Placeholder hosts such as your-server or <host> only occur in prose examples.
 PLACEHOLDER = re.compile(r"[<>{}$]|your[-_]")
 
-FENCE = re.compile(r"^ {0,3}(```|~~~).*?^ {0,3}\1[^\n]*$", re.S | re.M)
+# A block opens at the start of a line or list item, and only a bare fence closes
+# it: letting "```bash" close one swaps text and code for the rest of the file.
+# An unclosed fence is read as text unless a later bare fence pairs with it: a false
+# alarm is visible, a skipped link is not.
+FENCE = re.compile(
+    r"^ {0,3}(?:(?:[-*+]|\d+[.)]) +)?(`{3,}(?![^\n`]*`)|~{3,}(?!~))[^\n]*\n"
+    r".*?^ {0,3}\1(?:(?<=`)`*|(?<=~)~*)[ \t]*$",
+    re.S | re.M)
 INLINE_CODE = re.compile(r"`[^`\n]+`")
 INLINE_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)")
 REFERENCE_LINK = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)", re.M)
@@ -56,10 +64,11 @@ BROKEN_STATUS = {404, 410}
 USER_AGENT = "Mozilla/5.0 (compatible; mcp-memory-service-link-check)"
 
 
-def markdown_files() -> list[str]:
+def markdown_files(include_archive: bool = True) -> list[str]:
     out = subprocess.run(["git", "ls-files", "*.md"], cwd=REPO_ROOT,
                          capture_output=True, text=True, check=True).stdout
-    return [f for f in out.splitlines() if not f.startswith(EXCLUDED_DIRS)]
+    return [f for f in out.splitlines()
+            if include_archive or not f.startswith(ARCHIVE_DIRS)]
 
 
 def _blank(match: re.Match) -> str:
@@ -175,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--external", action="store_true",
                         help="check external http(s) links instead of internal ones")
     args = parser.parse_args(argv)
-    files = markdown_files()
+    files = markdown_files(include_archive=not args.external)
 
     if args.external:
         broken, warned = check_external(files)
