@@ -22,6 +22,8 @@ from collections import Counter
 import re
 import hashlib
 
+import numpy as np
+
 from .base import ConsolidationBase, ConsolidationConfig, MemoryCluster
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
@@ -137,6 +139,10 @@ class SemanticCompressionEngine(ConsolidationBase):
         
         # Generate thematic summary
         sentences = self._select_representative_sentences(memories, key_concepts)
+        if not sentences:
+            sentences = self._select_central_excerpt(
+                memories, cluster.centroid_embedding
+            )
         summary = await self._generate_thematic_summary(memories, key_concepts, sentences)
 
         # Without a source excerpt in it, the summary is the generated overview
@@ -323,6 +329,42 @@ class SemanticCompressionEngine(ConsolidationBase):
         representative_sentences.sort(key=lambda x: x['score'], reverse=True)
         return [s['sentence'] for s in representative_sentences]
 
+    @staticmethod
+    def _select_central_excerpt(
+        memories: List[Memory], centroid: List[float]
+    ) -> List[str]:
+        """Pick the memory closest to the cluster centroid.
+
+        Used when no representative sentence was selected, for example in
+        Chinese or Japanese, where words are not separated by spaces. The list
+        is empty when no memory has an embedding.
+        """
+        def similarity(embedding: List[float]) -> float:
+            norms = np.linalg.norm(embedding) * np.linalg.norm(centroid)
+            return float(np.dot(embedding, centroid) / norms) if norms else 0.0
+
+        scored = [
+            (similarity(memory.embedding), memory.content.strip())
+            for memory in memories
+            if memory.embedding and memory.content.strip()
+        ]
+        if not scored:
+            return []
+        return [max(scored, key=lambda pair: pair[0])[1]]
+
+    def _cluster_overview(
+        self, memories: List[Memory], key_concepts: List[str]
+    ) -> str:
+        """Describe the cluster in one line: size, main concepts and time span."""
+        time_span = self._calculate_temporal_span(memories)
+
+        overview = f"Cluster of {len(memories)} related memories"
+        if key_concepts:
+            overview += f" about {', '.join(key_concepts[:5])}"
+        if time_span['span_days'] > 0:
+            overview += f" spanning {time_span['span_days']} days"
+        return overview + "."
+
     async def _generate_thematic_summary(
         self,
         memories: List[Memory],
@@ -337,15 +379,7 @@ class SemanticCompressionEngine(ConsolidationBase):
         summary_parts = []
         
         # Add cluster overview
-        memory_count = len(memories)
-        time_span = self._calculate_temporal_span(memories)
-        concept_str = ', '.join(key_concepts[:5])
-        
-        overview = f"Cluster of {memory_count} related memories about {concept_str}"
-        if time_span['span_days'] > 0:
-            overview += f" spanning {time_span['span_days']} days"
-        overview += "."
-        
+        overview = self._cluster_overview(memories, key_concepts)
         summary_parts.append(overview)
         
         # Add key insights from representative sentences
@@ -360,7 +394,7 @@ class SemanticCompressionEngine(ConsolidationBase):
                 break
         
         # Add concept summary if space allows
-        if used_length < self.max_summary_length - 50:
+        if key_concepts and used_length < self.max_summary_length - 50:
             concept_summary = f"Key concepts: {', '.join(key_concepts[:8])}."
             if used_length + 1 + len(concept_summary) < self.max_summary_length:
                 summary_parts.append(concept_summary)
