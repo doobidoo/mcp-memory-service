@@ -91,6 +91,8 @@ python scripts/utils/claude_commands_utils.py
 python scripts/utils/claude_commands_utils.py --uninstall
 ```
 
+The command files contain example addresses such as `https://memory.local:8443` and `http://localhost:8080`, while the server listens on `http://127.0.0.1:8000` by default. The ingest commands send no API key. Edit the installed files to match your server.
+
 ## Requirements
 
 - **Claude Code CLI**: Must be installed and available in PATH
@@ -170,7 +172,7 @@ These commands integrate with your MCP Memory Service through configurable endpo
   - `GET /api/memories` - List memories with pagination
   - `POST /api/memories` - Store new memories
   - `GET /api/health/detailed` - Service health diagnostics
-- **Backend Compatibility**: Works with every storage backend, because the commands only use the HTTP API
+- **Backend Compatibility**: The `memory-*` commands use the HTTP API, so they work with every storage backend. `/session-start` needs the [memory hooks](../claude-hooks/README.md)
 - **HTTPS Support**: Uses curl with `-k` flag for self-signed certificates
 
 **Important**: Commands are configurable but must maintain compatibility with the documented API endpoints to function properly. Users can customize server locations but not the API contract.

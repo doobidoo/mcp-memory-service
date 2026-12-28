@@ -248,6 +248,7 @@ curl -X POST http://localhost:8000/api/search/by-tag \
 
 # Upload a document; it is split into chunks and stored in the background
 curl -X POST http://localhost:8000/api/documents/upload \
+  -H "Authorization: Bearer $MCP_API_KEY" \
   -F "file=@manual.pdf" \
   -F "tags=docs,manual"
 
@@ -257,7 +258,7 @@ curl http://localhost:8000/api/health
 
 ### Store each commit from a git hook
 
-Save as `.git/hooks/post-commit` and make it executable. It needs `jq`, and `MCP_API_KEY` in the environment unless the server allows anonymous access. The commit succeeds even if the server is down. The `conversation_id` turns off the check for similar content, so that commits with similar messages are all stored.
+Save as `.git/hooks/post-commit` and make it executable. It needs `jq`, and `MCP_API_KEY` in the environment unless the server allows anonymous writes. The commit succeeds even if the server is down. The `conversation_id` turns off the check for similar content, so that commits with similar messages are all stored.
 
 ```bash
 #!/bin/bash

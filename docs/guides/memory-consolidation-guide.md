@@ -98,7 +98,7 @@ INFO - Completed weekly consolidation successfully in 245.30s: ...
 # Check jobs_executed counter
 curl http://127.0.0.1:8000/api/consolidation/status | jq '.jobs_executed'
 
-# List recorded runs of all nodes with their counters and errors, newest first
+# List the latest 20 runs recorded in this database, newest first (?limit= up to 100)
 curl http://127.0.0.1:8000/api/consolidation/runs
 ```
 

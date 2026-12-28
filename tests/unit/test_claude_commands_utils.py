@@ -20,7 +20,8 @@ def test_installs_every_command_but_not_the_readme(tmp_path, monkeypatch):
 
     success, installed = utils.install_command_files()
 
-    expected = {f.name for f in (REPO_ROOT / "claude_commands").glob("*.md")} - {"README.md"}
+    sources = (REPO_ROOT / "claude_commands").glob("*.md")
+    expected = {f.name for f in sources} - {"README.md"}
     assert success
     assert "memory-store.md" in expected
     assert set(installed) == expected == {f.name for f in tmp_path.glob("*.md")}
