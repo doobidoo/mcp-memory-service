@@ -20,7 +20,7 @@ These apply regardless of topology:
 - [ ] **OAuth storage backend** for production — `MCP_OAUTH_STORAGE_BACKEND=sqlite` (not `memory`), so tokens survive restarts. See [oauth-storage-backends.md](../oauth-storage-backends.md).
 - [ ] **Health check wired up** — `curl -fsS https://your-host/api/health` from a monitoring system. Returns 200 + JSON when ready.
 - [ ] **Backups configured** — for SQLite-Vec and Hybrid, snapshot the SQLite file regularly. For Cloudflare-only, exports go via the dashboard.
-- [ ] **Hybrid sync owner pinned** (Hybrid only) — set `MCP_HYBRID_SYNC_OWNER=http` so only the HTTP server syncs to Cloudflare. The MCP server then runs SQLite-Vec only and needs no Cloudflare credentials.
+- [ ] **Sync decided for every process** (Hybrid only) — each process uploads only its own writes. `memory server` ignores `MCP_HYBRID_SYNC_OWNER`: give it the Cloudflare credentials, or push its writes with `POST /api/sync/force` on the HTTP server. See [Storage Backends](../guides/STORAGE_BACKENDS.md).
 
 ### Exposing the service through Cloudflare Tunnel
 

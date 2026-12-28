@@ -138,7 +138,7 @@ Every setting with its default: [configuration guide](docs/mastery/configuration
 Settings that cause real incidents when wrong (values and reasons: [`storage-backends`](.claude/directives/storage-backends.md)):
 
 - `MCP_MEMORY_SQLITE_PRAGMAS`: WAL is the default, never override `journal_mode` with anything else. When the HTTP and MCP servers share a database, set `busy_timeout=15000` to avoid "database is locked".
-- Hybrid mode needs `MCP_HYBRID_SYNC_OWNER=http`, so only the HTTP server syncs to Cloudflare.
+- Hybrid mode: `memory server` ignores `MCP_HYBRID_SYNC_OWNER`. It syncs its own writes if it has Cloudflare credentials; without them its writes stay local until `POST /api/sync/force`. Details in `.claude/directives/storage-backends.md`.
 - `MCP_INIT_TIMEOUT` needs raising on slow Windows machines.
 - External embedding APIs work only on the `sqlite_vec` backend. Changing the embedding dimensions means re-embedding every memory.
 

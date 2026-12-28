@@ -76,7 +76,12 @@ pip install -e ".[full]"
 - Default configuration: sync every 5 minutes, batch size 100
 
 ### Recommended Configuration:
-Set `MCP_HYBRID_SYNC_OWNER=http` so that **only the HTTP server** performs Cloudflare sync. The MCP server (Claude Desktop) then runs in pure SQLite-vec mode and doesn't need Cloudflare credentials in `claude_desktop_config.json`. This is the correct separation of concerns: Claude Desktop = memory access, HTTP server = sync infrastructure.
+Each process uploads only the memories it writes itself. For the MCP server a client starts with `memory server`, there are two ways to run it next to the HTTP server:
+
+- **With Cloudflare credentials** in its environment, it syncs its own writes.
+- **Without them**, it runs on the local database only. Its writes stay local until you push them with `POST /api/sync/force` on the HTTP server.
+
+`MCP_HYBRID_SYNC_OWNER=http` switches `mcp-memory-server` to the local database. `memory server` ignores it.
 
 ### HTTP Secondary Backend (Alternative to Cloudflare):
 For self-hosted or on-premise deployments, the Hybrid backend can sync to a remote HTTP MCP Memory Service instead of Cloudflare:
@@ -356,7 +361,7 @@ export CLOUDFLARE_ACCOUNT_ID="your-account-id"
 export CLOUDFLARE_D1_DATABASE_ID="your-d1-db-id"
 export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
 
-# Recommended: only the HTTP server syncs to Cloudflare
+# mcp-memory-server then uses the local database only; memory server ignores this
 export MCP_HYBRID_SYNC_OWNER=http
 
 # Optional sync tuning
@@ -365,7 +370,7 @@ export MCP_HYBRID_SYNC_OWNER=http
 # export MCP_HYBRID_SYNC_ON_STARTUP=true
 ```
 
-**Claude Desktop config (hybrid with `MCP_HYBRID_SYNC_OWNER=http` on the HTTP server):**
+**Claude Desktop config without Cloudflare credentials:**
 ```json
 {
   "mcpServers": {
@@ -379,7 +384,7 @@ export MCP_HYBRID_SYNC_OWNER=http
   }
 }
 ```
-No Cloudflare token needed in the MCP server's env when the HTTP server owns sync — the MCP server reads directly from SQLite-vec and the HTTP server (with the `.env` file) handles all Cloudflare I/O.
+This MCP server works on the local database only. Memories it stores reach Cloudflare when you call `POST /api/sync/force` on the HTTP server. To sync them automatically, add the four `CLOUDFLARE_*` variables to `env`.
 
 ### Milvus
 ```bash
@@ -452,7 +457,7 @@ Start: Choose Storage Backend
 | Issue | Backend | Fix |
 |-------|---------|-----|
 | `database is locked` under concurrent HTTP + MCP access | sqlite_vec, hybrid | Set `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,cache_size=20000` (WAL is already the default), restart both servers |
-| Cloudflare 401 on MCP server startup | hybrid | Set `MCP_HYBRID_SYNC_OWNER=http` so MCP server skips Cloudflare init entirely |
+| Cloudflare 401 on MCP server startup | hybrid | Check the token. A client that should not talk to Cloudflare can run without the `CLOUDFLARE_*` variables; `memory server` ignores `MCP_HYBRID_SYNC_OWNER` |
 | Cloudflare 403 / sync stopped working | cloudflare, hybrid | IPv6 token allowlist mismatch — see [cloudflare-ipv6-issue](../troubleshooting/cloudflare-authentication.md) |
 | Token rotation didn't take effect | cloudflare, hybrid | Rotating the token in the Cloudflare dashboard does **not** update local `.env` — update `CLOUDFLARE_API_TOKEN` manually and restart |
 | Wrong backend reported on startup | any | Run `python scripts/validation/diagnose_backend_config.py` |
