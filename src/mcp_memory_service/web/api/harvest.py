@@ -23,12 +23,14 @@ the ``memory_harvest`` MCP tool over HTTP.
 import asyncio
 import logging
 import os
+import traceback
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from ...compat import _sanitize_log_value
 from ...harvest.harvester import SessionHarvester
 from ...harvest.models import HARVEST_TYPES, HarvestConfig, MAX_CANDIDATE_PREVIEW_LENGTH
 from ..oauth.middleware import AuthenticationResult, require_write_access
@@ -160,7 +162,10 @@ async def harvest_sessions(
             storage = get_storage()
             memory_service = MemoryService(storage)
         except Exception:
-            logger.error("Failed to initialize memory service for harvest", exc_info=True)
+            logger.error(
+                "Failed to initialize memory service for harvest\n%s",
+                _sanitize_log_value(traceback.format_exc()),
+            )
             raise HTTPException(status_code=500, detail="Failed to initialize storage for harvest")
 
     harvester = SessionHarvester(project_dir=project_path, memory_service=memory_service)
@@ -172,7 +177,10 @@ async def harvest_sessions(
         else:
             results = await harvester.harvest_and_store(config)
     except Exception:
-        logger.error("Session harvest failed", exc_info=True)
+        logger.error(
+            "Session harvest failed\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Harvest failed")
 
     return {
