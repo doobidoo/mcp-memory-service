@@ -10,6 +10,7 @@ Integration: maintain Step 7 + opt-in MCP_CONTRADICTION_ON_STORE=true.
 
 import logging
 import os
+import traceback
 
 from .base import is_protected_memory
 from ..storage.shared import partial_correction_partners
@@ -17,11 +18,15 @@ from ..storage.shared import partial_correction_partners
 logger = logging.getLogger(__name__)
 
 
-from ..compat import _sanitize_log_value
+from ..compat import _sanitize_log_value, env_is_true
 
 # Configuration
-CONTRADICTION_ENABLED = os.environ.get("MCP_CONTRADICTION_DETECTION_ENABLED", "false").lower() == "true"
-CONTRADICTION_ON_STORE = os.environ.get("MCP_CONTRADICTION_ON_STORE", "false").lower() == "true"
+CONTRADICTION_ENABLED = env_is_true(
+    os.environ.get("MCP_CONTRADICTION_DETECTION_ENABLED", "false")
+)
+CONTRADICTION_ON_STORE = env_is_true(
+    os.environ.get("MCP_CONTRADICTION_ON_STORE", "false")
+)
 SIMILARITY_MIN = float(os.environ.get("MCP_CONTRADICTION_SIM_MIN", "0.4"))
 SIMILARITY_MAX = float(os.environ.get("MCP_CONTRADICTION_SIM_MAX", "0.75"))
 KNN_K = int(os.environ.get("MCP_CONTRADICTION_KNN_K", "10"))
@@ -232,7 +237,11 @@ async def detect_contradictions(storage, dry_run: bool = True, graph=None) -> di
 
     except Exception as e:
         results["error"] = str(e)
-        logger.error(f"[contradiction] Error: {_sanitize_log_value(e)}", exc_info=True)
+        logger.error(
+            "[contradiction] Error: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
 
     return results
 

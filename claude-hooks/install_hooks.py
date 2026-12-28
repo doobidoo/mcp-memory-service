@@ -17,6 +17,7 @@ Version: Dynamically synced with main project version
 """
 
 import os
+import re
 import sys
 import json
 import shutil
@@ -83,6 +84,16 @@ class HookInstaller:
 
     # Memory server name constants
     MEMORY_SERVER_NAMES = ['memory-service', 'memory', 'mcp-memory-service', 'extended-memory']
+
+    # Files in core/ that settings.json entries run
+    HOOK_SCRIPTS = (
+        "session-start.js",
+        "session-end.js",
+        "mid-conversation.js",
+        "permission-request.js",
+        "auto-capture-hook.js",
+        "auto-capture-hook.ps1",
+    )
 
     def __init__(self):
         self.script_dir = Path(__file__).parent.absolute()
@@ -644,7 +655,7 @@ class HookInstaller:
                 "preferredProtocol": protocol_config["preferredProtocol"],
                 "fallbackEnabled": protocol_config["fallbackEnabled"],
                 "http": {
-                    "endpoint": "https://localhost:8443",
+                    "endpoint": "http://127.0.0.1:8000",
                     "apiKey": "auto-detect",
                     "healthCheckTimeout": 3000,
                     "useDetailedHealthCheck": True
@@ -749,6 +760,16 @@ class HookInstaller:
             self.warn(f"Failed to create backup: {e}")
             self.warn("Continuing without backup...")
 
+    def _copy_utilities(self) -> None:
+        """Copy every utility: each hook needs several, and none may be stale."""
+        utilities = list((self.script_dir / "utilities").glob("*.js"))
+        if not utilities:
+            raise FileNotFoundError(f"no utilities in {self.script_dir}")
+        for utility_file in utilities:
+            dst = self.claude_hooks_dir / "utilities" / utility_file.name
+            shutil.copy2(utility_file, dst)
+        self.success(f"Copied {len(utilities)} utility files")
+
     def install_basic_hooks(self) -> bool:
         """Install basic memory awareness hooks."""
         self.info("Installing basic memory awareness hooks...")
@@ -775,18 +796,7 @@ class HookInstaller:
                 else:
                     self.warn(f"Core file not found: {file}")
 
-            # Copy ALL utility files to ensure updates are deployed
-            # This prevents stale versions when files are updated in the repo
-            utilities_dir = self.script_dir / "utilities"
-            if utilities_dir.exists():
-                utility_count = 0
-                for utility_file in utilities_dir.glob("*.js"):
-                    dst = self.claude_hooks_dir / "utilities" / utility_file.name
-                    shutil.copy2(utility_file, dst)
-                    utility_count += 1
-                self.success(f"Copied {utility_count} utility files")
-            else:
-                self.warn("Utilities directory not found")
+            self._copy_utilities()
 
             # Tests
             test_files = ["integration-test.js"]
@@ -859,14 +869,7 @@ class HookInstaller:
             (self.claude_hooks_dir / "core").mkdir(parents=True, exist_ok=True)
             (self.claude_hooks_dir / "utilities").mkdir(parents=True, exist_ok=True)
 
-            # Auto-capture pattern definitions (shared utility)
-            patterns_src = self.script_dir / "utilities" / "auto-capture-patterns.js"
-            if patterns_src.exists():
-                shutil.copy2(patterns_src, self.claude_hooks_dir / "utilities" / "auto-capture-patterns.js")
-                self.success("Installed auto-capture-patterns.js")
-            else:
-                self.warn("auto-capture-patterns.js not found")
-                return False
+            self._copy_utilities()
 
             # Auto-capture hook (Node.js version - primary)
             hook_js_src = self.script_dir / "core" / "auto-capture-hook.js"
@@ -909,18 +912,7 @@ class HookInstaller:
             else:
                 self.warn("Mid-conversation hook not found")
 
-            # CRITICAL: Copy ALL utility files to ensure updates are deployed
-            # This prevents the issue where updated files like memory-scorer.js don't get copied
-            utilities_dir = self.script_dir / "utilities"
-            if utilities_dir.exists():
-                utility_count = 0
-                for utility_file in utilities_dir.glob("*.js"):
-                    dst = self.claude_hooks_dir / "utilities" / utility_file.name
-                    shutil.copy2(utility_file, dst)
-                    utility_count += 1
-                self.success(f"Copied {utility_count} utility files (ensuring all updates are deployed)")
-            else:
-                self.warn("Utilities directory not found")
+            self._copy_utilities()
 
             # CLI management tools
             cli_tools = [
@@ -1082,62 +1074,51 @@ class HookInstaller:
         print(f"   {self.claude_hooks_dir}/config.json  →  memoryService.http.apiKey")
         print()
 
-    def configure_claude_settings(self, install_mid_conversation: bool = False, install_auto_capture: bool = False, install_permission_hook: bool = False) -> bool:
-        """Configure Claude Code settings.json for hook integration."""
+    @staticmethod
+    def _settings_file() -> Path:
+        """User settings of Claude Code, the same path on every platform."""
+        return Path.home() / '.claude' / 'settings.json'
+
+    def _session_hook_entries(self) -> Dict:
+        """Build the SessionStart and SessionEnd entries for settings.json."""
+        def entry(script: str, timeout: int) -> list:
+            command = f'node "{self.claude_hooks_dir}/core/{script}"'
+            hook = {"type": "command", "command": command, "timeout": timeout}
+            return [{"hooks": [hook]}]
+
+        entries = {"SessionEnd": entry("session-end.js", 15)}
+        if self.platform_name == 'windows':
+            self.warn("Windows Platform Detected - SessionStart Hook Limitation")
+            self.warn("SessionStart hooks cause Claude Code to hang on Windows (issue #160)")
+            self.warn("Workaround: Use '/session-start' slash command instead")
+            self.info("Skipping SessionStart hook configuration for Windows")
+            self.info("See: https://github.com/doobidoo/mcp-memory-service/issues/160")
+        else:
+            entries["SessionStart"] = entry("session-start.js", 30)
+        return entries
+
+    def configure_claude_settings(
+        self,
+        install_mid_conversation: bool = False,
+        install_auto_capture: bool = False,
+        install_permission_hook: bool = False,
+        install_session_hooks: bool = True,
+    ) -> bool:
+        """Configure Claude Code settings.json for hook integration.
+
+        Each flag stands for hook files that this run installed; an entry for a
+        missing file would fail in every session.
+        """
         self.info("Configuring Claude Code settings...")
 
         try:
-            # Determine settings path based on platform
-            home = Path.home()
-            if self.platform_name == 'windows':
-                settings_dir = home / 'AppData' / 'Roaming' / 'Claude'
-            else:
-                settings_dir = home / '.claude'
-
-            settings_dir.mkdir(parents=True, exist_ok=True)
-            settings_file = settings_dir / 'settings.json'
-
-            # Windows-specific warning for SessionStart hooks (issue #160)
-            skip_session_start = False
-            if self.platform_name == 'windows':
-                self.warn("Windows Platform Detected - SessionStart Hook Limitation")
-                self.warn("SessionStart hooks cause Claude Code to hang on Windows (issue #160)")
-                self.warn("Workaround: Use '/session-start' slash command instead")
-                self.info("Skipping SessionStart hook configuration for Windows")
-                self.info("See: https://github.com/doobidoo/mcp-memory-service/issues/160")
-                skip_session_start = True
+            settings_file = self._settings_file()
+            settings_file.parent.mkdir(parents=True, exist_ok=True)
 
             # Create hook configuration
             hook_config = {
-                "hooks": {}
+                "hooks": self._session_hook_entries() if install_session_hooks else {}
             }
-
-            # Add SessionStart only on non-Windows platforms
-            if not skip_session_start:
-                hook_config["hooks"]["SessionStart"] = [
-                    {
-                        "hooks": [
-                            {
-                                "type": "command",
-                                "command": f'node "{self.claude_hooks_dir}/core/session-start.js"',
-                                "timeout": 30
-                            }
-                        ]
-                    }
-                ]
-
-            # SessionEnd works on all platforms
-            hook_config["hooks"]["SessionEnd"] = [
-                        {
-                            "hooks": [
-                                {
-                                    "type": "command",
-                                    "command": f'node "{self.claude_hooks_dir}/core/session-end.js"',
-                                    "timeout": 15
-                                }
-                            ]
-                        }
-                    ]
 
             # Add PreToolUse hook for MCP permission auto-approval (opt-in only, issue #503)
             if install_permission_hook:
@@ -1496,37 +1477,77 @@ class HookInstaller:
         except Exception as e:
             self.warn(f"Could not cleanup empty directories: {e}")
 
+    def _is_own_command(self, command: str) -> bool:
+        """Tell whether a settings.json command runs a file of this installer."""
+        folder = str(self.claude_hooks_dir).replace("\\", "/")
+        command = command.replace("\\", "/")
+        scripts = [f"core/{script}" for script in self.HOOK_SCRIPTS]
+        names = "|".join(re.escape(name) for name in (*scripts, "statusline.sh"))
+        # The path must end there: session-end.js.sh is somebody else's
+        return bool(re.search(rf"{re.escape(folder)}/({names})(?=[\"'\s]|$)", command))
+
+    def _without_own_hooks(self, groups: list) -> list:
+        """Drop this installer's hooks from the groups of one event."""
+        remaining = []
+        for group in groups:
+            hooks = group.get("hooks", [])
+            kept = [h for h in hooks if not self._is_own_command(h.get("command", ""))]
+            if kept or not hooks:
+                remaining.append({**group, "hooks": kept} if hooks else group)
+        return remaining
+
+    def _remove_settings_entries(self) -> None:
+        """Remove this installer's entries from settings.json, keep all others."""
+        settings_file = self._settings_file()
+        if not settings_file.exists():
+            return
+        settings = json.loads(settings_file.read_text(encoding="utf-8"))
+        cleaned = dict(settings)
+        events = {
+            event: self._without_own_hooks(groups)
+            for event, groups in settings.get("hooks", {}).items()
+        }
+        if "hooks" in settings:
+            cleaned["hooks"] = {event: kept for event, kept in events.items() if kept}
+        if self._is_own_command(settings.get("statusLine", {}).get("command", "")):
+            del cleaned["statusLine"]
+        if cleaned == settings:
+            return
+        shutil.copy2(settings_file, settings_file.with_suffix(".json.backup"))
+        text = json.dumps(cleaned, indent=2, ensure_ascii=False)
+        settings_file.write_text(text, encoding="utf-8")
+        self.success("Removed the hook entries from settings.json (backup kept)")
+
     def uninstall(self) -> bool:
-        """Remove installed hooks."""
+        """Remove installed hooks and their entries in settings.json."""
         self.info("Uninstalling Claude Code memory awareness hooks...")
 
         try:
+            # Entries first: Claude Code must not call files that are gone
+            self._remove_settings_entries()
+
             if not self.claude_hooks_dir.exists():
                 self.info("No hooks installation found")
                 return True
 
-            # Remove hook files
             files_to_remove = [
-                "core/session-start.js",
-                "core/session-end.js",
-                "core/mid-conversation.js",
+                *(f"core/{script}" for script in self.HOOK_SCRIPTS),
                 "core/memory-retrieval.js",
                 "core/topic-change.js",
                 "memory-mode-controller.js",
                 "test-natural-triggers.js",
                 "test-mcp-hook.js",
-                "debug-pattern-test.js"
+                "test-dual-protocol-hook.js",
+                "debug-pattern-test.js",
+                "tests/integration-test.js",
+                "statusline.sh",
+                "README.md",
+                "config.template.json",
+                *(
+                    f"utilities/{utility.name}"
+                    for utility in (self.script_dir / "utilities").glob("*.js")
+                ),
             ]
-
-            # Remove utilities
-            utility_files = [
-                "utilities/adaptive-pattern-detector.js",
-                "utilities/performance-manager.js",
-                "utilities/mcp-client.js",
-                "utilities/memory-client.js",
-                "utilities/tiered-conversation-monitor.js"
-            ]
-            files_to_remove.extend(utility_files)
 
             removed_count = 0
             for file in files_to_remove:
@@ -1764,9 +1785,12 @@ Features:
         overall_success = False
 
     # Configure Claude Code settings
-    if not installer.configure_claude_settings(install_mid_conversation=install_natural_triggers,
-                                              install_auto_capture=install_auto_capture,
-                                              install_permission_hook=install_permission_hook):
+    if not installer.configure_claude_settings(
+        install_mid_conversation=install_natural_triggers,
+        install_auto_capture=install_auto_capture,
+        install_permission_hook=install_permission_hook,
+        install_session_hooks=install_basic,
+    ):
         overall_success = False
 
     # Run tests to verify installation

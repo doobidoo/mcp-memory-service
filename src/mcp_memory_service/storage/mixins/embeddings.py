@@ -407,7 +407,7 @@ class EmbeddingsMixin:
             raise
         except Exception as e:
             logger.error("Failed to initialize embedding model: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             if not (_HASH_FALLBACK_WARNED or getattr(self, '_hash_fallback_warned', False)):
                 logger.warning(
                     "No embedding backend available; using hash embeddings (reduced quality). "

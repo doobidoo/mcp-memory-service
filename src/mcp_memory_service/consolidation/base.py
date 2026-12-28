@@ -87,12 +87,10 @@ class ConsolidationConfig:
     # Compression settings
     compression_enabled: bool = True
     max_summary_length: int = 500
-    preserve_originals: bool = True
     
     # Forgetting settings
     forgetting_enabled: bool = True
     relevance_threshold: float = 0.1
-    access_threshold_days: int = 90
     archive_location: Optional[str] = None
     forgetting_min_age_days: int = 365  # Floor for forgetting candidate age; stale tail reachable past horizon window
 

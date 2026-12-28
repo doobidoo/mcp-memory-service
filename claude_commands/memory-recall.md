@@ -29,7 +29,7 @@ claude /memory-recall --project "mcp-memory-service" "last month's progress"
 
 ## Implementation:
 
-I'll connect to your MCP Memory Service at `https://memory.local:8443/` and use its API endpoints. The recall process involves:
+I'll use the HTTP API of your MCP Memory Service. The server address is `$MEMORY_URL`, or `http://127.0.0.1:8000` if that is not set. I send `$MCP_API_KEY` in the `X-API-Key` header when it is set, and use curl's `-k` flag only for a self-signed certificate.
 
 1. **Query Processing**: Parse the natural language time expression and extract context clues
 2. **Memory Retrieval**: Use the appropriate API endpoints:
@@ -40,8 +40,6 @@ I'll connect to your MCP Memory Service at `https://memory.local:8443/` and use 
 3. **Context Matching**: Filter results based on current project and directory context
 4. **Relevance Scoring**: Use similarity scores from the API responses
 5. **Result Presentation**: Format memories with timestamps, tags, and relevance context
-
-All requests use curl with `-k` flag for HTTPS and proper JSON formatting.
 
 For each recalled memory, I'll show:
 - **Content**: The actual memory content

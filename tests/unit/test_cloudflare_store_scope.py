@@ -6,6 +6,7 @@ three hash-addressed paths add ``AND store = ?`` when a store is named. These
 tests run the real SQL against an in-memory SQLite database standing in for D1.
 """
 
+import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -79,7 +80,7 @@ async def test_metadata_update_in_the_same_store_applies(cloudflare_storage, d1)
     )
 
     assert ok, msg
-    assert '"owner": "b"' in d1.row(h)["metadata_json"]
+    assert json.loads(d1.row(h)["metadata_json"])["owner"] == "b"
 
 
 @pytest.mark.asyncio
@@ -276,6 +277,16 @@ async def test_tag_counts_and_timestamps_are_confined(cloudflare_storage, two_st
     assert len(await cloudflare_storage.get_memory_timestamps(store="a")) == 1
     assert len(await cloudflare_storage.get_memory_timestamps(days=1, store="a")) == 1
     assert len(await cloudflare_storage.get_memory_timestamps()) == 2
+
+
+@pytest.mark.asyncio
+async def test_tag_counts_leave_out_deleted_memories(cloudflare_storage, two_stores):
+    ok, msg = await cloudflare_storage.delete(two_stores["b"])
+    assert ok, msg
+
+    counts = {row["tag"]: row["count"] for row in
+              await cloudflare_storage.get_all_tags_with_counts()}
+    assert counts == {"shared": 1, "only-a": 1, "only-b": 0}
 
 
 @pytest.mark.asyncio

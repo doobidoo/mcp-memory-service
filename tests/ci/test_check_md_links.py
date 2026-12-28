@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,6 +36,31 @@ def test_extract_skips_code_and_keeps_line_numbers():
     ]
 
 
+def test_fence_with_a_language_does_not_close_a_block():
+    # A stray fence made every later link in an archived guide look like code.
+    text = (
+        "```\n[code](a.md)\n```bash\n[code](b.md)\n```\n"
+        "[text](c.md)\n"
+        "````\n```\n[code](d.md)\n````\n"
+        "```inline``` [text](e.md)\n"
+        "- ```\n  [code](f.md)\n  ```\n[text](g.md)\n"
+        "```\n[code](h.md)\n```~\n[code](i.md)\n```\n"
+        "~~~~\n[unclosed](j.md)\n~~~\n"
+    )
+    assert links.extract_links(text) == [
+        (6, "c.md"), (11, "e.md"), (15, "g.md"), (22, "j.md")]
+
+
+@pytest.mark.parametrize("marker", ["-", "1.", "10.", "100)"])
+def test_block_in_a_list_item_ends_at_its_indented_fence(marker):
+    pad = " " * (len(marker) + 1)
+    text = (
+        f"{marker} ```\n{pad}[code](a.md)\n{pad}```\n\n"
+        "[text](b.md)\n\n```\n[code](c.md)\n```\n"
+    )
+    assert links.extract_links(text) == [(5, "b.md")]
+
+
 @pytest.mark.parametrize("target, expected", [
     ("../x.md#part", "x.md"),
     ("/docs/y.md", "docs/y.md"),
@@ -61,6 +87,25 @@ def test_check_internal_reports_only_missing_targets(tmp_path, monkeypatch):
         "[ok](docs/ok.md)\n[gone](docs/gone.md)\n[web](https://example.org)\n")
     monkeypatch.setattr(links, "REPO_ROOT", tmp_path)
     assert links.check_internal(["README.md"]) == ["README.md:2: docs/gone.md"]
+
+
+def test_archive_is_checked_for_internal_links_only(tmp_path, monkeypatch):
+    # #2452 moved a document and broke a link in an archived one, unnoticed.
+    archived = tmp_path / "docs" / "archive" / "old.md"
+    archived.parent.mkdir(parents=True)
+    archived.write_text("[moved](../moved.md)\n")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    monkeypatch.setattr(links, "REPO_ROOT", tmp_path)
+    assert links.check_internal(links.markdown_files()) == [
+        "docs/archive/old.md:1: ../moved.md"]
+    assert links.markdown_files(include_archive=False) == []
+    assert links.main([]) == 1
+    checked = []
+    monkeypatch.setattr(
+        links, "check_external", lambda files: (checked.extend(files), ([], []))[1])
+    assert links.main(["--external"]) == 0
+    assert checked == []
 
 
 def test_deleted_but_unstaged_source_is_skipped(tmp_path, monkeypatch):

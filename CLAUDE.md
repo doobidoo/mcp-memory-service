@@ -133,12 +133,12 @@ for automatic cleanup. Never use that tag for real data.
 
 ## Configuration
 
-Full variable list: `.env.example`. Precedence: environment variables, then `.env`, then global Claude config, then defaults. After changing `.env`, run `memory restart`.
+Every setting with its default: [configuration guide](docs/mastery/configuration-guide.md). Document a default there and link to it from elsewhere; `scripts/ci/check_doc_settings.py` checks it. Template: `.env.example`. Precedence: environment variables, then `.env`, then global Claude config, then defaults. After changing `.env`, run `memory restart`.
 
 Settings that cause real incidents when wrong (values and reasons: [`storage-backends`](.claude/directives/storage-backends.md)):
 
 - `MCP_MEMORY_SQLITE_PRAGMAS`: WAL is the default, never override `journal_mode` with anything else. When the HTTP and MCP servers share a database, set `busy_timeout=15000` to avoid "database is locked".
-- Hybrid mode needs `MCP_HYBRID_SYNC_OWNER=http`, so only the HTTP server syncs to Cloudflare.
+- Hybrid mode: `memory server` ignores `MCP_HYBRID_SYNC_OWNER`. With `hybrid` it needs the Cloudflare credentials and exits without them; with `sqlite_vec` on the same database its writes stay local until the HTTP server is told to push them.
 - `MCP_INIT_TIMEOUT` needs raising on slow Windows machines.
 - External embedding APIs work only on the `sqlite_vec` backend. Changing the embedding dimensions means re-embedding every memory.
 
@@ -156,7 +156,7 @@ Cyclomatic complexity stays at 8 or lower per function (Radon, in pre-commit, PR
 
 ### Log injection guard
 
-Rule 7 in practice: `_sanitize_log_value()` prevents log forging and ANSI injection (CodeQL GHSA-84hp-mqvj-3p8h). Check 6.5 of `pre_pr_check.sh` flags unwrapped f-string logger calls. For paths, validate with `Path(user_input).resolve()` and verify the result is under the expected base directory.
+Rule 7 in practice: `_sanitize_log_value()` prevents log forging and ANSI injection (CodeQL GHSA-84hp-mqvj-3p8h). Check 6.5 of `pre_pr_check.sh` flags unwrapped f-string logger calls. Never use `logger.exception()` or `exc_info=True`: they write the traceback unescaped. Pass `_sanitize_log_value(traceback.format_exc())` as an argument instead. For paths, validate with `Path(user_input).resolve()` and verify the result is under the expected base directory.
 
 ### Memory field access (cause of three production bugs)
 
