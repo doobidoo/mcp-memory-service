@@ -80,10 +80,8 @@ def _make_config(**overrides):
         clustering_algorithm="simple",
         compression_enabled=True,
         max_summary_length=200,
-        preserve_originals=True,
         forgetting_enabled=True,
         relevance_threshold=0.1,
-        access_threshold_days=30,
         archive_location=tempfile.mkdtemp(),
     )
     kwargs.update(overrides)
