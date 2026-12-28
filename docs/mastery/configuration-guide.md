@@ -229,7 +229,7 @@ issuer URL, including the prefix.
 
 TLS:
 
-- `MCP_HTTPS_ENABLED`: `true|false` (default `false`). Applied by `memory launch` and `scripts/server/run_http_server.py`; `memory server --http` ignores it and serves plain HTTP.
+- `MCP_HTTPS_ENABLED`: `true|false` (default `false`). Applied by `memory launch`, `memory server --http` and `scripts/server/run_http_server.py`. Without certificate paths they generate a self-signed certificate.
 - `MCP_SSL_CERT_FILE`, `MCP_SSL_KEY_FILE`: Certificate and key paths.
 
 | Variable | Default | Purpose |
