@@ -43,6 +43,18 @@ def add_ingestion_commands(cli_group):
     cli_group.add_command(list_formats)
 
 
+def _parse_cli_tags(tags: tuple[str, ...]) -> list[str]:
+    """Parse repeated and comma-separated CLI ``--tags`` values."""
+    return list(
+        dict.fromkeys(
+            tag.strip()
+            for value in tags
+            for tag in value.split(",")
+            if tag.strip()
+        )
+    )
+
+
 @click.command()
 @click.argument('file_path', type=click.Path(exists=True, path_type=Path))
 @click.option('--tags', '-t', multiple=True, help='Tags to apply to all memories (can be used multiple times)')
@@ -106,6 +118,7 @@ def ingest_document(
                 click.echo(f"🔧 Using loader: {loader.__class__.__name__}")
                 click.echo(f"⚙️  Chunk size: {chunk_size}, Overlap: {chunk_overlap}")
             
+            cli_tags = _parse_cli_tags(tags)
             start_time = time.time()
             chunks_processed = 0
             chunks_stored = 0
@@ -120,7 +133,7 @@ def ingest_document(
                     
                     try:
                         # Combine CLI tags with chunk metadata tags
-                        all_tags = list(tags)
+                        all_tags = list(cli_tags)
                         if chunk.metadata.get('tags'):
                             # Handle tags from chunk metadata (can be string or list)
                             chunk_tags = chunk.metadata['tags']
@@ -271,6 +284,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                     click.echo(f"   📄 {file_path}")
                 return True
             
+            cli_tags = _parse_cli_tags(tags)
             start_time = time.time()
             total_chunks_processed = 0
             total_chunks_stored = 0
@@ -309,7 +323,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                                 chunk,
                                 storage,
                                 file_path.name,
-                                base_tags=list(tags),
+                                base_tags=cli_tags,
                                 context_tags={
                                     "source_dir": directory_path.name,
                                     "file_type": file_path.suffix.lstrip('.')

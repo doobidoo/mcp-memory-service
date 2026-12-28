@@ -16,6 +16,11 @@ updates:
     ignore:
       - dependency-name: "setuptools"
         versions: [">=82"]
+      # Keep the weekly group within the tokenizers bounds in pyproject.toml
+      # (ml, nli and sqlite). Remove this with the three caps once transformers
+      # supports 1.x. Review security alerts separately.
+      - dependency-name: "tokenizers"
+        versions: [">=1.0"]
       # The upper bound on mcp is load-bearing, not stale hygiene, and a group
       # bump rewrites the constraint in pyproject.toml rather than respecting
       # it. mcp 2.x drops `mcp.shared.session`, which breaks import of

@@ -342,12 +342,12 @@ If you run the service on one machine and connect to it from other devices on yo
 
 **1. Bind to a specific interface, not `0.0.0.0`.**
 
-Setting `--sse-host 0.0.0.0` (or `MCP_SSE_HOST=0.0.0.0`) exposes the service on every network interface, including any VPN / guest / IoT network your host joins. Prefer binding to the single LAN interface IP:
+Setting `MCP_HTTP_HOST=0.0.0.0` exposes the service on every network interface, including any VPN / guest / IoT network your host joins. Prefer binding to the single LAN interface IP:
 
 ```ini
 [Service]
-Environment=MCP_SSE_HOST=192.168.1.42
-Environment=MCP_SSE_PORT=8765
+Environment=MCP_HTTP_HOST=192.168.1.42
+Environment=MCP_HTTP_PORT=8000
 ExecStart=%h/repositories/mcp-memory-service/venv/bin/python %h/repositories/mcp-memory-service/scripts/server/run_http_server.py
 ```
 
@@ -357,8 +357,8 @@ A `/24` subnet rule trusts every device on the LAN. Prefer explicit per-device r
 
 ```bash
 # Example: allow only your two workstation IPs
-sudo ufw allow from 192.168.1.10 to any port 8765 proto tcp
-sudo ufw allow from 192.168.1.11 to any port 8765 proto tcp
+sudo ufw allow from 192.168.1.10 to any port 8000 proto tcp
+sudo ufw allow from 192.168.1.11 to any port 8000 proto tcp
 ```
 
 **3. Restrict database file permissions.**
@@ -371,7 +371,7 @@ chmod 700 ~/.local/share/mcp-memory/
 
 **4. Never expose this service to the public internet without TLS + auth.**
 
-The streamable-HTTP / SSE transport speaks plain HTTP with no built-in authentication. For anything beyond a trusted LAN, put it behind:
+The HTTP server speaks plain HTTP unless HTTPS is enabled; it authenticates with `MCP_API_KEY` or OAuth. For anything beyond a trusted LAN, put it behind:
 
 - a WireGuard / Tailscale overlay (easiest), or
 - a reverse proxy terminating TLS and enforcing auth (e.g. Caddy with basic-auth or OAuth2).
@@ -401,7 +401,6 @@ loginctl disable-linger $USER
 
 - [HTTP Server Management](../http-server-management.md) - General server management
 - [Troubleshooting Guide](https://github.com/doobidoo/mcp-memory-service/wiki/07-TROUBLESHOOTING) - Common issues
-- [Claude Code Hooks Configuration](../../CLAUDE.md#claude-code-hooks-configuration-) - Hooks setup
 - [systemd.service(5)](https://www.freedesktop.org/software/systemd/man/systemd.service.html) - systemd documentation
 
 ---

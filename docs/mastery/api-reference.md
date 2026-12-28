@@ -2,7 +2,7 @@
 
 This document catalogs available APIs exposed via the MCP servers and summarizes request and response patterns.
 
-## MCP (FastMCP HTTP) Tools
+## MCP Tools
 
 The core of the unified MCP tool surface introduced in v10.0.0. This table is the
 orientation set, not the full list — the authoritative list is
@@ -35,25 +35,25 @@ Deprecated v9-and-earlier tool names **no longer resolve**. The alias layer
 (`compat.DEPRECATED_TOOLS`) was removed in v11.0.0, so old names now fail rather than
 warn — see `docs/MIGRATION.md` for the mapping.
 
-Transport: `mcp.run("streamable-http")`, default host `0.0.0.0`, default port `8000` or `MCP_SERVER_PORT`/`MCP_SERVER_HOST`.
+Transport of `mcp-memory-server`: `mcp.run("streamable-http")`, default host `127.0.0.1` (loopback only), port `8000`, set by `MCP_HTTP_HOST`/`MCP_HTTP_PORT`.
 
 ## MCP (stdio) Server Tools and Prompts
 
-Defined in `src/mcp_memory_service/server.py` using `mcp.server.Server`. Exposes a broader set of tools/prompts beyond the core FastMCP tools above.
+Defined in `src/mcp_memory_service/server_impl.py` using `mcp.server.Server`. Exposes a broader set of tools/prompts beyond the core tools above.
 
 Highlights:
 
 - Core memory ops via the unified memory_* tool surface: memory_store, memory_search, memory_list (tag/filter), memory_delete (by hash/tag/timeframe), memory_cleanup, memory_update.
-- Analysis/export: knowledge_analysis, knowledge_export (supports `format: json|markdown|text`, optional filters).
+- Analysis/export: memory_analysis (prompt), knowledge_export (prompt; supports `format: json|markdown|text`, optional filters).
 - Maintenance: memory_cleanup (duplicate detection heuristics), health/stats, tag listing.
 - Consolidation (optional): association, clustering, compression, forgetting tasks and schedulers when enabled.
 
-Note: The stdio server dynamically picks storage mode for multi-client scenarios (direct SQLite-vec with WAL vs. HTTP coordination), suppresses stdout for Claude Desktop, and prints richer diagnostics for LM Studio.
+Note: The stdio server dynamically picks storage settings for multi-client scenarios (direct SQLite-vec with WAL), suppresses stdout for Claude Desktop, and prints richer diagnostics for LM Studio.
 
 ## HTTP Interface
 
 - For FastMCP, HTTP transport is used to carry MCP protocol; endpoints are handled by the FastMCP layer and not intended as a REST API surface.
-- A dedicated HTTP API and dashboard exist under `src/mcp_memory_service/web/` in some distributions. In this repo version, coordination HTTP is internal and the recommended external interface is MCP.
+- A REST API and dashboard live under `src/mcp_memory_service/web/` (`memory launch`).
 
 ### GET /api/memories/hashes — Bulk Content Hash Listing
 
@@ -169,7 +169,7 @@ Store memory:
 
 ```
 tool: memory_store
-args: { "content": "Refactored auth flow to use OAuth 2.1", "tags": ["auth", "refactor"], "memory_type": "note" }
+args: { "content": "Refactored auth flow to use OAuth 2.1", "metadata": { "tags": ["auth", "refactor"], "type": "note" } }
 ```
 
 Retrieve by query:
@@ -183,7 +183,7 @@ Search by tags:
 
 ```
 tool: memory_list
-args: { "tags": ["auth", "refactor"], "match_all": true }
+args: { "tags": ["auth", "refactor"], "tag_match": "all" }
 ```
 
 Delete by hash:

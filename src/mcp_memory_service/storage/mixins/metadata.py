@@ -333,7 +333,11 @@ class MetadataMixin:
 
         except Exception as e:
             error_msg = f"Error updating memory metadata: {str(e)}"
-            logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+            logger.error(
+                "%s\n%s",
+                _sanitize_log_value(error_msg),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return False, error_msg
 
     async def update_memories_batch(self, memories: List[Memory], preserve_timestamps: bool = False) -> List[bool]:
@@ -428,7 +432,11 @@ class MetadataMixin:
         except Exception as e:
             if self.conn:
                 await self._run_in_thread(self.conn.rollback)
-            logger.error("Batch update failed: %s\n%s", _sanitize_log_value(str(e)), traceback.format_exc())
+            logger.error(
+                "Batch update failed: %s\n%s",
+                _sanitize_log_value(str(e)),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return [False] * len(memories)
 
     def _read_superseded_at(self, content_hash: str) -> float | None:
