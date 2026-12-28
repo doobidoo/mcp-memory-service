@@ -50,7 +50,8 @@ async def test_restore_replaces_commits_still_in_the_wal(service, db_path, live)
     assert _values(db_path) == ["in backup"]
     assert live.execute("SELECT v FROM t").fetchall() == [("in backup",)]
     # The state before the restore stays recoverable, WAL content included.
-    assert _values(db_path.with_suffix(".db.pre_restore")) == ["in backup", "after backup"]
+    saved = db_path.with_suffix(".db.pre_restore")
+    assert _values(saved) == ["in backup", "after backup"]
 
 
 @pytest.mark.asyncio
@@ -63,12 +64,14 @@ async def test_restore_replaces_a_database_sqlite_cannot_read(service, db_path, 
 
     assert result["success"], result
     assert _values(db_path) == ["in backup"]
-    assert db_path.with_suffix(".db.pre_restore").read_bytes().startswith(b"not a database")
+    saved = db_path.with_suffix(".db.pre_restore")
+    assert saved.read_bytes().startswith(b"not a database")
 
 
 @pytest.mark.asyncio
 async def test_unreadable_backup_leaves_the_database_alone(service, db_path, live):
-    (service.backups_dir / "memory_backup_broken.db").write_bytes(b"not a database" * 1000)
+    broken = service.backups_dir / "memory_backup_broken.db"
+    broken.write_bytes(b"not a database" * 1000)
 
     result = await service.restore_backup("memory_backup_broken.db")
 

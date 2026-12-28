@@ -117,7 +117,10 @@ def _save_before_restore(db_path: Path, saved_path: Path) -> None:
     except sqlite3.OperationalError:
         raise  # Locked, disk full, ...: says nothing about the file's content
     except sqlite3.DatabaseError as e:
-        logger.warning("Current database is unreadable, moving it aside: %s", _sanitize_log_value(e))
+        logger.warning(
+            "Current database is unreadable, moving it aside: %s",
+            _sanitize_log_value(e),
+        )
         for suffix in ("", "-wal", "-shm"):
             part = Path(f"{db_path}{suffix}")
             if part.exists():
@@ -369,7 +372,9 @@ class BackupService:
             if self.db_path.exists():
                 current_backup = self.db_path.with_suffix('.db.pre_restore')
                 # Use asyncio.to_thread to avoid blocking the event loop
-                await asyncio.to_thread(_save_before_restore, self.db_path, current_backup)
+                await asyncio.to_thread(
+                    _save_before_restore, self.db_path, current_backup
+                )
                 logger.info("Created pre-restore backup: %s", _sanitize_log_value(current_backup))
 
             # Restore from backup
