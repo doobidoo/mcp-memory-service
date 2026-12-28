@@ -6732,6 +6732,9 @@ class MemoryDashboard {
             const result = await this.apiCall('/manage/bulk-delete', 'POST', {
                 before_date: date,
                 confirm_count: count
+            }).catch((error) => {
+                console.error('Bulk delete by date failed:', error);
+                return { success: false };
             });
 
             if (result.success) {
@@ -6740,7 +6743,7 @@ class MemoryDashboard {
             } else {
                 this._reportOperationError(
                     'bulk-delete-date',
-                    (result.message ? { fallback: result.message } : { key: 'toast.operationFailed', fallback: 'Operation failed' }),
+                    (result.message ? { fallback: result.message } : { key: 'toast.bulkDeleteFailed', fallback: 'Bulk delete operation failed' }),
                     { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' }
                 );
             }

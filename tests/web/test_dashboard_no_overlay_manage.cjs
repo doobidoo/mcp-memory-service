@@ -211,6 +211,22 @@ test('an incomplete delete by date shows the error and refreshes the page data',
     assert.equal(refreshed, 2);
 });
 
+test('a delete by date that throws shows the error and refreshes the page data', async () => {
+    const deleteByDateBtn = button();
+    const { app, island } = dashboard({ deleteByDateBtn, deleteDateInput: { value: '2026-01-01' } });
+    let refreshed = 0;
+    app.loadManageData = app.loadDashboardData = async () => { refreshed += 1; };
+    app.apiCall = async (path) => {
+        if (path.startsWith('/manage/before-date')) return { count: 3 };
+        throw new Error('HTTP 500');
+    };
+    await app.handleBulkDeleteByDate();
+    assert.equal(island.reports.at(-1)[1].state, 'error');
+    assert.equal(island.reports.at(-1)[1].text.key, 'toast.bulkDeleteFailed');
+    assert.equal(refreshed, 2);
+    assert.equal(deleteByDateBtn.disabled, false);
+});
+
 test('bulk delete by date sends nothing when there is no match or the user cancels', async () => {
     for (const [count, questions] of [[0, 0], [3, 1]]) {
         const deleteByDateBtn = button();
