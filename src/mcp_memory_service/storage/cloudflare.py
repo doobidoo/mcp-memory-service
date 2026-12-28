@@ -22,7 +22,6 @@ import hashlib
 import json
 import logging
 import math
-import string
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -34,7 +33,7 @@ from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
 from ..quality.metadata_codec import PACKED_FIELDS
-from .base import MemoryStorage
+from .base import _ASCII_LOWER_TABLE, MemoryStorage
 from .shared import (
     _access_metadata_merge_sql,
     _safe_json_loads,
@@ -170,9 +169,6 @@ def normalize_operation(operation: Optional[str]) -> str:
         normalized = "AND"
 
     return normalized
-
-
-_ASCII_LOWER_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 def _normalize_tags_ascii_lower(tags: List[str]) -> List[str]:
@@ -2796,6 +2792,10 @@ class CloudflareStorage(MemoryStorage):
         except Exception as e:
             logger.error("Recall failed: %s", _sanitize_log_value(e))
             return []
+
+    def listing_tag_key(self, tag: str) -> str:
+        """Use the same ASCII case handling as the D1 equality filter."""
+        return tag.translate(_ASCII_LOWER_TABLE)
 
     async def get_all_memories(
         self,

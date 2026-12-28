@@ -5271,6 +5271,10 @@ class MilvusMemoryStorage(MemoryStorage):
     async def get_recent_memories(self, n: int = 10) -> List[Memory]:
         return await self.get_all_memories(limit=n, offset=0)
 
+    def listing_tag_key(self, tag: str) -> str:
+        """Use the same case-sensitive comparison as the Milvus tag filter."""
+        return tag.strip()
+
     async def get_all_memories(
         self,
         limit: Optional[int] = None,
