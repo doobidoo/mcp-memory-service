@@ -148,6 +148,9 @@ docker run -d -p 8000:8000 \
 # Use SQLite-vec optimized image
 docker run -d -p 8000:8000 \
   -v $(pwd)/data:/app/sqlite_db \
+  -e MCP_MODE=http \
+  -e MCP_HTTP_HOST=0.0.0.0 \
+  -e MCP_API_KEY=your-api-key \
   -e MCP_MEMORY_STORAGE_BACKEND=sqlite_vec \
   --name memory-service \
   mcp-memory-service:sqlite-vec
@@ -160,7 +163,7 @@ docker run -d -p 8000:8000 \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | Storage backend (`sqlite_vec`, `cloudflare`, `hybrid`) |
-| `MCP_HTTP_HOST` | `0.0.0.0` | HTTP server bind address |
+| `MCP_HTTP_HOST` | `127.0.0.1` | HTTP server bind address. Set `0.0.0.0` in a container, otherwise the published port does not answer |
 | `MCP_HTTP_PORT` | `8000` | HTTP server port |
 | `MCP_HTTP_ROOT_PATH` | empty | External path prefix removed by a reverse proxy, such as `/memory` |
 | `MCP_MODE` | `mcp` | `mcp`, `http` or `streamable-http` |
@@ -394,6 +397,8 @@ services:
   mcp-memory-service:
     environment:
       - MCP_MODE=http
+      - MCP_HTTP_HOST=0.0.0.0
+      - MCP_API_KEY=${MCP_API_KEY}
       - MCP_METRICS_ENABLED=true
     ports:
       - "8000:8000"  # /metrics is served on the HTTP port
@@ -423,6 +428,8 @@ services:
     tty: true
     environment:
       - MCP_MODE=http
+      - MCP_HTTP_HOST=0.0.0.0
+      - MCP_API_KEY=${MCP_API_KEY}
 ```
 
 #### 2. Permission Issues
@@ -456,7 +463,7 @@ docker run -d \
 
 **Symptom**: Cannot connect to containerized service
 
-**Solution**: Check port mapping and firewall:
+**Solution**: Set `MCP_HTTP_HOST=0.0.0.0`. The default `127.0.0.1` is only reachable inside the container. Then check port mapping and firewall:
 
 ```bash
 # Test container networking
@@ -608,6 +615,7 @@ docker run -d \
   -e MCP_API_KEY=$API_KEY \
   -p 8000:8000 \
   -e MCP_MODE=http \
+  -e MCP_HTTP_HOST=0.0.0.0 \
   mcp-memory-service
 ```
 
@@ -620,6 +628,8 @@ services:
     environment:
       - MCP_HTTPS_ENABLED=true
       - MCP_MODE=http
+      - MCP_HTTP_HOST=0.0.0.0
+      - MCP_API_KEY=${MCP_API_KEY}
       - MCP_HTTPS_PORT=8443
       - MCP_SSL_CERT_FILE=/app/certs/cert.pem
       - MCP_SSL_KEY_FILE=/app/certs/key.pem

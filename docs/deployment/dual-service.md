@@ -112,8 +112,6 @@ Ensure these packages are installed in the virtual environment:
 - `MCP_MEMORY_STORAGE_BACKEND=sqlite_vec`
 - `MCP_MDNS_ENABLED=true`
 - `MCP_HTTP_ENABLED=true`
-- `MCP_SERVER_HOST=0.0.0.0`
-- `MCP_SERVER_PORT=8000`
 - `MCP_HTTP_PORT=8080`
 
 ### Storage
