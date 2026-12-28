@@ -169,8 +169,14 @@ async def test_partial_bulk_delete_cleans_only_deleted_edges(service, monkeypatc
 
 async def test_count_before_date_matches_the_delete(service):
     svc, storage = service
-    for content in ("alpha note about module-d", "beta note about module-d"):
-        assert (await svc.store_memory(content, tags=["shared-d"]))["success"]
+    for name in ("alpha", "beta", "gone"):
+        stored = await svc.store_memory(f"{name} note about module-d", tags=["d"])
+        assert stored["success"], stored
+    # A memory that is already marked as deleted is neither counted nor deleted.
+    ok, message = await storage.update_memory_metadata(
+        stored["memory"]["content_hash"], {"deleted_at": time.time()}
+    )
+    assert ok, message
     tomorrow = date.today() + timedelta(days=1)
 
     assert await storage.count_memories_before_date(date(2020, 1, 1)) == 0

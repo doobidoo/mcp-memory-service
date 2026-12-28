@@ -3066,7 +3066,9 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             raise RuntimeError("Milvus storage not initialized")
         before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
-        return len(await self._collect_hashes(f"created_at < {before_ts}"))
+        return len(await self._collect_hashes(
+            f"created_at < {before_ts}", require_live=True,
+        ))
 
     async def delete_before_date(
         self,
@@ -3092,6 +3094,7 @@ class MilvusMemoryStorage(MemoryStorage):
         count, _ = await self._delete_matching_parts(
             filter_expr,
             f"Deleted {{count}} memories before {before_date}{suffix}",
+            require_live=True,
             any_of_tags=[tag] if tag else None,
         )
         return count, f"Deleted {count} memories before {before_date}{suffix}"

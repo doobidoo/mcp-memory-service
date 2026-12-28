@@ -22,7 +22,7 @@ import asyncio
 import logging
 import weakref
 from typing import Any, List, Optional
-from datetime import date, datetime
+from datetime import date
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
