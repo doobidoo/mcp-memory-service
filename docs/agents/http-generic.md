@@ -5,7 +5,7 @@ Connect any agent framework or HTTP client to mcp-memory-service using the REST 
 ## Server Setup
 
 ```bash
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 MCP_ALLOW_ANONYMOUS_ACCESS=true memory server --http
 # Running at http://localhost:8000
 ```
