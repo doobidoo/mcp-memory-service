@@ -89,13 +89,19 @@ test('visible rename and delete buttons still delegate the exact tag and count',
     assert.deepEqual(calls, [['rename', 'twice'], ['delete', 'twice', 2]]);
 });
 
-function withAnswers({ input, confirmed = true }) {
+function withAnswers({ input, confirmed = true, usedTag }) {
     const d = dashboard();
     const calls = [];
     const questions = [];
     d.context.prompt = () => input;
     d.app.confirmBulkOperation = async (message) => { questions.push(message); return confirmed; };
-    d.app.apiCall = async (endpoint, method) => { calls.push([method, endpoint]); return { success: true, affected_count: 2 }; };
+    d.app.apiCall = async (endpoint, method) => {
+        calls.push([method, endpoint]);
+        if (usedTag && !endpoint.endsWith('&merge=true')) {
+            throw Object.assign(new Error('in use'), { status: 409, detail: { error: 'tag_exists', tag: usedTag } });
+        }
+        return { success: true, affected_count: 2 };
+    };
     d.app.loadManageData = d.app.loadDashboardData = async () => {};
     d.app.showToast = () => {};
     return { app: d.app, calls, questions };
@@ -107,10 +113,17 @@ test('rename sends the new name and asks only before merging into a used tag', a
     assert.deepEqual(fresh.calls, [['PUT', '/manage/tags/a%2Fb?new_tag=new%2Fname']]);
     assert.equal(fresh.questions.length, 0);
 
-    const refused = withAnswers({ input: 'often', confirmed: false });
+    // The server decides: it also turns the comma into a hyphen.
+    const first = ['PUT', '/manage/tags/twice?new_tag=top%2Cten'];
+    const refused = withAnswers({ input: 'top,ten', confirmed: false, usedTag: 'top-ten' });
     await refused.app.renameTag('twice');
-    assert.equal(refused.questions.length, 1);
-    assert.deepEqual(refused.calls, []);
+    assert.match(refused.questions[0], /"top-ten"/);
+    assert.deepEqual(refused.calls, [first]);
+
+    const merged = withAnswers({ input: 'top,ten', usedTag: 'top-ten' });
+    await merged.app.renameTag('twice');
+    assert.equal(merged.questions.length, 1);
+    assert.deepEqual(merged.calls, [first, ['PUT', `${first[1]}&merge=true`]]);
 });
 
 test('rename does nothing when cancelled, empty or unchanged', async () => {

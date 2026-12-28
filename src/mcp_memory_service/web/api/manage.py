@@ -18,8 +18,10 @@ Management endpoints for the HTTP interface.
 Provides memory maintenance, bulk operations, and system management tools.
 """
 
+import asyncio
 import logging
-from typing import List, Optional
+import weakref
+from typing import Any, List, Optional
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Depends, Query
@@ -353,9 +355,35 @@ async def get_tag_statistics(
         raise HTTPException(status_code=500, detail=f"Failed to get tag statistics: {str(e)}")
 
 
+_TAG_LOCKS: "weakref.WeakKeyDictionary[Any, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _tag_lock() -> asyncio.Lock:
+    """One lock for tag changes, so two of them never undo each other.
+
+    Per event loop, for the same reason as the split edit lock in memories.py.
+    """
+    # ponytail: covers this process only, a compare-and-set in the storage
+    # backends if several servers ever change tags on one database
+    return _TAG_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
 async def _memories_with_tag(storage: MemoryStorage, tag: str) -> List[Memory]:
     """The tag search may ignore letter case, the tag statistics do not."""
     return [m for m in await storage.search_by_tag([tag]) if tag in m.tags]
+
+
+async def _refuse_used_tag(storage: MemoryStorage, tag: str) -> None:
+    """Answer 409 with the normalized name, so the caller can ask before merging."""
+    if tag in await storage.get_all_tags():
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "tag_exists",
+                "error_description": "The new tag is already in use",
+                "tag": tag,
+            }
+        )
 
 
 async def _replace_tag(
@@ -364,7 +392,11 @@ async def _replace_tag(
     """Replace ``old_tag`` on the given memories; ``None`` removes it."""
     changed = 0
     # ponytail: one update per memory, a storage-level batch if this gets too slow
-    for memory in memories:
+    for found in memories:
+        # The search result can be old by now, and the update writes the whole list.
+        memory = await storage.get_by_hash(found.content_hash)
+        if memory is None or old_tag not in memory.tags:
+            continue
         tags = dict.fromkeys(new_tag if tag == old_tag else tag for tag in memory.tags)
         tags.pop(None, None)
         updated, _ = await storage.update_memory_metadata(
@@ -387,6 +419,7 @@ async def rename_tag(
     old_tag: str,
     new_tag: str,
     confirm_count: Optional[int] = Query(None, description="Confirmation count"),
+    merge: bool = Query(False, description="Merge if the new tag is already in use"),
     storage: MemoryStorage = Depends(get_storage),
     user: AuthenticationResult = Depends(require_write_access)
 ):
@@ -394,7 +427,8 @@ async def rename_tag(
     Rename a tag across all memories.
 
     The new name is normalized like the tags of a new memory (lower case, no
-    commas). If it is already in use, the two tags are merged.
+    commas). If it is already in use, the answer is 409 with the normalized name,
+    unless ``merge`` is set.
     """
     normalized = normalize_tags([new_tag])
     if not normalized or normalized[0] == old_tag:
@@ -402,14 +436,17 @@ async def rename_tag(
             status_code=400, detail="The new tag must be a different, non-empty name"
         )
     try:
-        memories = await _memories_with_tag(storage, old_tag)
-        if confirm_count is not None and confirm_count != len(memories):
-            raise HTTPException(
-                status_code=400,
-                detail="Confirmation count mismatch. "
-                f"Expected {len(memories)}, got {confirm_count}"
-            )
-        return await _replace_tag(storage, memories, old_tag, normalized[0])
+        async with _tag_lock():
+            memories = await _memories_with_tag(storage, old_tag)
+            if confirm_count is not None and confirm_count != len(memories):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Confirmation count mismatch. "
+                    f"Expected {len(memories)}, got {confirm_count}"
+                )
+            if not merge:
+                await _refuse_used_tag(storage, normalized[0])
+            return await _replace_tag(storage, memories, old_tag, normalized[0])
     except HTTPException:
         raise
     except Exception as e:
@@ -427,8 +464,9 @@ async def delete_tag(
 ):
     """Remove a tag from all memories. The memories themselves are kept."""
     try:
-        memories = await _memories_with_tag(storage, tag)
-        return await _replace_tag(storage, memories, tag, None)
+        async with _tag_lock():
+            memories = await _memories_with_tag(storage, tag)
+            return await _replace_tag(storage, memories, tag, None)
     except HTTPException:
         raise
     except Exception as e:

@@ -4,6 +4,8 @@ The dashboard buttons used to end in "not yet implemented", and the rename
 route answered 501.
 """
 
+import asyncio
+
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
@@ -11,6 +13,7 @@ from fastapi.testclient import TestClient
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
+from mcp_memory_service.web.api import manage
 from mcp_memory_service.web.app import app
 from mcp_memory_service.web.dependencies import set_storage
 from mcp_memory_service.web.oauth.middleware import (
@@ -86,12 +89,60 @@ async def test_rename_changes_only_the_exact_tag(client, storage):
 
 @pytest.mark.asyncio
 async def test_rename_to_a_used_tag_merges_without_duplicates(client, storage):
-    response = client.put("/api/manage/tags/draft", params={"new_tag": "final"})
+    response = client.put(
+        "/api/manage/tags/draft", params={"new_tag": "final", "merge": True}
+    )
 
     assert response.json()["affected_count"] == 2
     tags = await _tags(storage)
     assert tags["first"] == ["final", "garden"]
     assert tags["second"] == ["final"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_tag, used", [("Final", "final"), ("top,ten", "top-ten")])
+async def test_rename_to_a_used_tag_needs_merge(client, storage, new_tag, used):
+    content_hash = generate_content_hash("third note about the harbour")
+    await storage.update_memory_metadata(content_hash, {"tags": ["Draft", "top-ten"]})
+    before = await _tags(storage)
+
+    response = client.put("/api/manage/tags/draft", params={"new_tag": new_tag})
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["tag"] == used
+    assert await _tags(storage) == before
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_changes_do_not_undo_each_other(storage):
+    results = await asyncio.gather(
+        manage.rename_tag("draft", "sketch", None, False, storage, None),
+        manage.rename_tag("garden", "plants", None, False, storage, None),
+        manage.delete_tag("final", storage, None),
+    )
+
+    assert [result.success for result in results] == [True, True, True]
+    tags = await _tags(storage)
+    assert tags["first"] == ["sketch", "plants"]
+    assert tags["second"] == ["sketch"]
+
+
+@pytest.mark.asyncio
+async def test_a_change_after_the_search_is_kept(storage, monkeypatch):
+    content_hash = generate_content_hash("first note about the garden")
+    search = manage._memories_with_tag
+
+    async def search_then_edit(storage, tag):
+        found = await search(storage, tag)
+        await storage.update_memory_metadata(
+            content_hash, {"tags": ["draft", "garden", "new"]}
+        )
+        return found
+
+    monkeypatch.setattr(manage, "_memories_with_tag", search_then_edit)
+    await manage.rename_tag("draft", "sketch", None, False, storage, None)
+
+    assert (await _tags(storage))["first"] == ["sketch", "garden", "new"]
 
 
 @pytest.mark.asyncio

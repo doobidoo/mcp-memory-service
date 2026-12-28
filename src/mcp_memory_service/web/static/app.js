@@ -6527,7 +6527,6 @@ class MemoryDashboard {
         const container = document.getElementById('tagManagementContainer');
         if (!container) return;
 
-        this.managedTags = data.tags.map(tagStat => tagStat.tag);
         const minimum = this.tagManagementMinCount ?? 2;
         let html = '<div class="tag-management-filter">';
         html += `<label for="tagManagementMinCount" data-i18n="manage.tags.minimumCount">${this.escapeHtml(this.t('manage.tags.minimumCount', 'Show tags used at least N times'))}</label> `;
@@ -6816,12 +6815,11 @@ class MemoryDashboard {
         const newTag = (input || '').trim().toLowerCase();
         if (!newTag || newTag === oldTag) return;
 
-        if (this.managedTags?.includes(newTag)
-            && !await this.confirmBulkOperation(this.t('manage.tags.mergeConfirm', 'Tag "{tag}" already exists. Merge both tags?', { tag: newTag }))) {
-            return;
+        const endpoint = `/manage/tags/${encodeURIComponent(oldTag)}?new_tag=${encodeURIComponent(newTag)}`;
+        const usedTag = await this._changeTag(endpoint, 'PUT');
+        if (usedTag && await this.confirmBulkOperation(this.t('manage.tags.mergeConfirm', 'Tag "{tag}" already exists. Merge both tags?', { tag: usedTag }))) {
+            await this._changeTag(`${endpoint}&merge=true`, 'PUT');
         }
-
-        await this._changeTag(`/manage/tags/${encodeURIComponent(oldTag)}?new_tag=${encodeURIComponent(newTag)}`, 'PUT');
     }
 
     /**
@@ -6836,7 +6834,8 @@ class MemoryDashboard {
     }
 
     /**
-     * Send a tag change and refresh the tag table and the statistics
+     * Send a tag change and refresh the tag table and the statistics.
+     * Returns the name the server refused because that tag is already in use.
      */
     async _changeTag(endpoint, method) {
         try {
@@ -6848,6 +6847,7 @@ class MemoryDashboard {
             await this.loadManageData();
             await this.loadDashboardData();
         } catch (error) {
+            if (error.detail?.error === 'tag_exists') return error.detail.tag;
             console.error('Tag change failed:', error);
             this.showToast(error.message || this.t('toast.operationFailed', 'Operation failed'), 'error');
         }
