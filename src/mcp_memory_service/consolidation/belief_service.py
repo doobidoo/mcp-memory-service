@@ -15,6 +15,8 @@ import traceback
 from datetime import datetime, timezone
 from typing import List, Optional
 
+import numpy as np
+
 from .belief import (
     CONFIDENCE_FLOOR,
     LAMBDA,
@@ -542,17 +544,45 @@ class BeliefService:
         return items
 
     @staticmethod
-    def _members_from_seed(items: list, seed_idx: int, used: set, threshold: float) -> list:
+    def _members_from_seed(
+        items: list, seed_idx: int, used: set, threshold: float,
+        normalized: np.ndarray | None = None,
+    ) -> list:
         """Members of the seed's group: the seed plus every later unused item with
         cosine >= threshold against it (single-linkage from the seed)."""
         seed = items[seed_idx]
         members = [seed]
-        for j in range(seed_idx + 1, len(items)):
+        start = seed_idx + 1
+        if normalized is None:
+            indices = range(start, len(items))
+        else:
+            # One row at a time keeps the cap effective without an n x n matrix.
+            scores = np.einsum("ij,j->i", normalized[start:], normalized[seed_idx])
+            indices = start + np.flatnonzero(scores >= threshold - 1e-12)
+        for j in indices:
             if items[j][0] in used:
                 continue
-            if _cosine(seed[4], items[j][4]) >= threshold:
+            # A rounding difference at the threshold must never trigger a merge.
+            if normalized is not None and scores[j - start] > threshold + 1e-12:
+                members.append(items[j])
+            elif _cosine(seed[4], items[j][4]) >= threshold:
                 members.append(items[j])
         return members
+
+    @staticmethod
+    def _normalized_vectors(items: list) -> np.ndarray | None:
+        """Return unit vectors, keeping zero vectors and falling back on mixed data."""
+        if len(items) < 2:
+            return None
+        # Older stores may contain vectors from different embedding models.
+        if any(len(item[4]) != len(items[0][4]) for item in items):
+            return None
+        vectors = np.asarray([item[4] for item in items], dtype=np.float64)
+        if not np.isfinite(vectors).all():
+            return None
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        vectors /= np.where(norms == 0, 1.0, norms)
+        return vectors
 
     @staticmethod
     def _group_by_cosine(items: list, threshold: float, cap: int | None = None) -> list:
@@ -567,12 +597,15 @@ class BeliefService:
         does not compare the whole remaining corpus for groups it will discard
         (Greptile P2 #1733). None = no cap.
         """
+        normalized = BeliefService._normalized_vectors(items)
         used = set()
         groups = []
         for i in range(len(items)):
             if items[i][0] in used:
                 continue
-            members = BeliefService._members_from_seed(items, i, used, threshold)
+            members = BeliefService._members_from_seed(
+                items, i, used, threshold, normalized
+            )
             if len(members) < 2:
                 continue
             used.update(m[0] for m in members)
