@@ -23,6 +23,29 @@ replying, resolving, merging or deleting branches.
 - Run `bash scripts/pr/pre_pr_check.sh` for maintainer PRs. Outside
   contributors can report the focused checks they ran instead.
 
+## Check documentation claims before pushing
+
+Do this when a change states how the software behaves: documentation, settings,
+setup steps, script descriptions. Finish it before the first push, not after the
+first review.
+
+1. Have someone who did not write the text check the finished diff against the
+   code, for example a fresh subagent. Ask for the wrong statements only, each
+   with `file:line` evidence and replacement text:
+   - Follow each value from where it is read to every place it is used. Is it
+     used at all, and on which entry points and backends?
+   - Test absolute words: "only", "all", "never", "maximum", "no default".
+   - Read the whole function, not an excerpt, and do not trust a docstring or a
+     name.
+   - Walk through instructions from start to end: sign-in, proxy paths,
+     credentials, and every process that has the database open.
+2. Test the situation the text describes, with the real start command and the
+   shipped configuration. A test with dummy credentials proves nothing about a
+   setup without credentials.
+3. Check each reported error in the code. When you apply a correction, keep its
+   qualifiers, such as the backend or entry point it applies to.
+4. Check the text you changed in response the same way before you push again.
+
 ## Open and monitor
 
 Use the [PR template](../../../.github/PULL_REQUEST_TEMPLATE.md). Include the
