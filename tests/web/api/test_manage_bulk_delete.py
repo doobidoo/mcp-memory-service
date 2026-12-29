@@ -136,37 +136,48 @@ async def test_no_filter_returns_400_without_deleting_anything(client, storage):
     assert _live_hashes(storage) == {h_keep}
 
 
-@pytest.mark.asyncio
-async def test_tag_confirm_count_includes_embedding_pending_rows(client, storage):
+async def _seed_ready_and_pending_drafts(
+    storage: SqliteVecMemoryStorage,
+) -> tuple[str, str, str]:
     h_ready = await _add_memory(storage, "ready draft memory", ["draft"])
     h_pending = await _add_memory(storage, "pending draft memory", ["draft"])
     h_other = await _add_memory(storage, "unrelated memory", ["other"])
-    h_already_deleted = await _add_memory(storage, "deleted draft memory", ["draft"])
-    ok, _ = await storage.delete(h_already_deleted)
-    assert ok
-
+    h_deleted = await _add_memory(storage, "deleted draft memory", ["draft"])
+    await storage.delete(h_deleted)
     storage.conn.execute(
         "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
         (h_pending,),
     )
     storage.conn.commit()
+    return h_ready, h_pending, h_other
 
-    # Confirm the fixture genuinely has 1 search-visible row and 1 pending row.
+
+@pytest.mark.asyncio
+async def test_tag_confirm_count_1_returns_400_and_keeps_ready_and_pending_rows(
+    client, storage
+):
+    h_ready, h_pending, h_other = await _seed_ready_and_pending_drafts(storage)
+
     assert len(await storage.search_by_tag(["draft"])) == 1
     assert await storage.count_memories_by_tag(["draft"]) == 2
 
-    # confirm_count=1 must fail with 400 and leave both live draft rows intact.
     mismatch = client.post(
         "/api/manage/bulk-delete", json={"tag": "draft", "confirm_count": 1}
     )
+
     assert mismatch.status_code == 400
     assert "Expected 2, got 1" in mismatch.json()["detail"]
     assert _live_hashes(storage) == {h_ready, h_pending, h_other}
 
-    # confirm_count=2 matches both rows that delete_by_tag removes.
+
+@pytest.mark.asyncio
+async def test_tag_confirm_count_2_deletes_both_ready_and_pending_rows(client, storage):
+    _, _, h_other = await _seed_ready_and_pending_drafts(storage)
+
     confirmed = client.post(
         "/api/manage/bulk-delete", json={"tag": "draft", "confirm_count": 2}
     )
+
     assert confirmed.status_code == 200
     body = confirmed.json()
     assert body["success"] is True
@@ -175,36 +186,33 @@ async def test_tag_confirm_count_includes_embedding_pending_rows(client, storage
 
 
 @pytest.mark.asyncio
-async def test_single_filter_behaviors_preserved(client, storage):
-    h_tag = await _add_memory(
-        storage, "tagged memory", ["cleanup"], created_at=NEW_TS, memory_type="note"
-    )
-    h_old = await _add_memory(
-        storage, "old memory", ["keep"], created_at=OLD_TS, memory_type="note"
-    )
+async def test_single_tag_filter_without_confirm_count_preserved(client, storage):
+    await _add_memory(storage, "tagged memory", ["cleanup"], created_at=NEW_TS)
+    h_keep = await _add_memory(storage, "other memory", ["keep"], created_at=NEW_TS)
+
+    response = client.post("/api/manage/bulk-delete", json={"tag": "cleanup"})
+
+    assert response.status_code == 200
+    assert response.json()["affected_count"] == 1
+    assert _live_hashes(storage) == {h_keep}
+
+
+@pytest.mark.asyncio
+async def test_single_before_date_and_memory_type_filters_preserved(client, storage):
+    await _add_memory(storage, "old memory", ["keep"], created_at=OLD_TS)
     h_new = await _add_memory(
         storage, "new memory", ["keep"], created_at=NEW_TS, memory_type="decision"
     )
 
-    # Single tag filter without confirm_count keeps working.
-    tag_resp = client.post("/api/manage/bulk-delete", json={"tag": "cleanup"})
-    assert tag_resp.status_code == 200
-    assert tag_resp.json()["affected_count"] == 1
-    assert _live_hashes(storage) == {h_old, h_new}
-
-    # Single before_date filter with matching confirm_count keeps working.
     date_resp = client.post(
         "/api/manage/bulk-delete", json={"before_date": CUTOFF_DAY, "confirm_count": 1}
     )
+    type_resp = client.post("/api/manage/bulk-delete", json={"memory_type": "decision"})
+
     assert date_resp.status_code == 200
     assert date_resp.json()["affected_count"] == 1
-    assert _live_hashes(storage) == {h_new}
-
-    # Single memory_type filter keeps returning 501 without deleting anything.
-    type_resp = client.post("/api/manage/bulk-delete", json={"memory_type": "decision"})
     assert type_resp.status_code == 501
     assert _live_hashes(storage) == {h_new}
-    assert h_tag not in _live_hashes(storage)
 
 
 @pytest.mark.asyncio
