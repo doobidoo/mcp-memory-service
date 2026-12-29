@@ -27,7 +27,7 @@ import traceback
 import json
 import platform
 import logging
-from collections import deque
+from collections import Counter, deque
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 
@@ -2408,55 +2408,70 @@ class MemoryServer:
 
         # Batch rewrite via LLM
         from .harvest.rewriter import HarvestRewriter
-        from pathlib import Path as _Path
         rewriter = HarvestRewriter()
 
         items = [{"content": m["content"][:800], "memory_type": m["memory_type"]} for m in candidates]
         batch_results = await rewriter.rewrite_batch(items)
 
-        stored = []
-        skipped = 0
+        results = []
         distilled_at = datetime.now(timezone.utc).isoformat()
         for mem, result in zip(candidates, batch_results):
             if not result:
-                skipped += 1
+                results.append({"hash": mem["content_hash"], "status": "skipped"})
                 continue
             # Note: no meta-filter here — LLM already decides what's actionable.
             # Meta-filter is for harvest (raw conversations), not distill (curated memories).
-            # Store insight
-            original_tags = mem.get("tags", "")
-            if isinstance(original_tags, list):
-                original_tags = ",".join(original_tags)
-            new_tags = f"memory-distill,consolidado,{original_tags}".rstrip(",")
-            # #2312: the rewrite says what the source said, so it keeps the source's
-            # date; the time of this run goes into the metadata.
-            await self.memory_service.store_memory(
-                content=result.content,
-                tags=new_tags,
-                memory_type=result.memory_type,
-                metadata={"source_hash": mem["content_hash"], "distilled_at": distilled_at},
-                created_at=mem.get("created_at"),
-                origin=CONSOLIDATION,
-            )
-            # Mark original as processed
-            if isinstance(original_tags, list):
-                tag_list = [t.strip() for t in original_tags if t.strip()]
-            else:
-                tag_list = [t.strip() for t in original_tags.split(",") if t.strip()]
-            tag_list.append("memory-distilled")
-            await self.memory_service.storage.update_memory_metadata(
-                mem["content_hash"], {"tags": tag_list}
-            )
-            stored.append({"hash": mem["content_hash"], "insight": result.content[:100], "type": result.memory_type})
+            results.append(await self._store_distilled_insight(
+                mem, result.content, result.memory_type, distilled_at
+            ))
 
+        counts = Counter(item["status"] for item in results)
         output = {
             "dry_run": False,
             "processed": len(candidates),
-            "stored": len(stored),
-            "skipped": skipped,
-            "insights": stored,
+            "stored": counts["stored"],
+            "existing": counts["existing"],
+            "rejected": counts["rejected"],
+            "skipped": counts["skipped"],
+            "mark_failed": sum("mark_error" in item for item in results),
+            "insights": [item for item in results if item["status"] == "stored"],
+            "results": results,
         }
         return [types.TextContent(type="text", text=_json.dumps(output, indent=2))]
+
+    async def _store_distilled_insight(
+        self, mem: dict, content: str, memory_type: str, distilled_at: str
+    ) -> dict:
+        """Store one rewrite and mark its source only after confirming the write."""
+        source_hash = mem["content_hash"]
+        tag_list = [tag.strip() for tag in mem["tags"] if tag.strip()]
+        outcome = {"hash": source_hash, "insight": content[:100], "type": memory_type}
+        # #2312: keep the source's date; record the run time in metadata.
+        write = await self.memory_service.store_memory(
+            content=content,
+            tags=["memory-distill", "consolidado", *tag_list],
+            memory_type=memory_type,
+            metadata={"source_hash": source_hash, "distilled_at": distilled_at},
+            created_at=mem.get("created_at"),
+            origin=CONSOLIDATION,
+        )
+        if not (write["success"] and not write.get("failed_chunks")):
+            # An exact match (including every chunk) also permits retrying a
+            # failed source mark or completing an earlier partial write.
+            if not await self.memory_service.has_stored_content(content):
+                return dict(
+                    outcome, status="rejected",
+                    error=write.get("error", "Incomplete insight write"),
+                )
+        outcome["status"] = "stored" if write["success"] else "existing"
+
+        marked, message = await self.memory_service.storage.update_memory_metadata(
+            source_hash, {"tags": [*tag_list, "memory-distilled"]}, store="default"
+        )
+        outcome["marked"] = marked
+        if not marked:
+            outcome["mark_error"] = message
+        return outcome
 
     async def handle_get_quarantined_memories(self, arguments: dict) -> List[types.TextContent]:
         """List quarantined memories."""

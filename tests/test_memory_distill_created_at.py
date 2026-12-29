@@ -7,11 +7,13 @@ time goes into metadata as ``distilled_at``, and ``MemoryService.store_memory`` 
 optional ``created_at`` (single and chunked path) for callers that carry a date over.
 """
 
+import json
 import time
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from mcp import types
 
 import mcp_memory_service.harvest.rewriter as rewriter_module
 import mcp_memory_service.services.memory_service as memory_service_module
@@ -106,14 +108,10 @@ class _FakeRewriter:
         return [SimpleNamespace(content=REWRITE, memory_type="learning") for _ in items]
 
 
-async def _noop():
-    return None
-
-
 @pytest.fixture
 def server(memory_service, monkeypatch):
     monkeypatch.setattr(rewriter_module, "HarvestRewriter", _FakeRewriter)
-    return SimpleNamespace(memory_service=memory_service, _ensure_storage_initialized=_noop)
+    return MemoryServer(storage=memory_service.storage)
 
 
 @pytest.mark.asyncio
@@ -147,3 +145,183 @@ async def test_as_of_before_the_run_returns_the_rewrite(memory_service, server):
     results = await memory_service.storage.retrieve(REWRITE, n_results=10, as_of=point_in_time)
 
     assert rewrite.content_hash in [r.memory.content_hash for r in results]
+
+
+@pytest.fixture
+def mcp_server(memory_service, monkeypatch):
+    async def rewrite_batch(self, items):
+        return [rewriter_module.RewriteResult(REWRITE, "insight") for _ in items]
+
+    monkeypatch.setattr(rewriter_module.HarvestRewriter, "rewrite_batch", rewrite_batch)
+    monkeypatch.setenv("MCP_MEMORY_TOOL_PROFILE", "core")
+    return MemoryServer(storage=memory_service.storage)
+
+
+async def _distill(server, dry_run=False):
+    request = types.CallToolRequest(
+        method="tools/call",
+        params=types.CallToolRequestParams(
+            name="memory_maintain",
+            arguments={"action": "distill", "dry_run": dry_run},
+        ),
+    )
+    handler = server.server.request_handlers[types.CallToolRequest]
+    result = (await handler(request)).root
+    assert not result.isError, result.content
+    return json.loads(result.content[0].text)
+
+
+def _assert_counts(result, stored=0, existing=0, rejected=0, mark_failed=0):
+    expected = {
+        "processed": stored + existing + rejected,
+        "stored": stored,
+        "existing": existing,
+        "rejected": rejected,
+        "mark_failed": mark_failed,
+        "skipped": 0,
+    }
+    assert {key: result[key] for key in expected} == expected
+    assert len(result["insights"]) == stored
+
+
+def _reject_source_mark(storage):
+    storage.conn.execute("""
+        CREATE TRIGGER reject_mark BEFORE UPDATE ON memories
+        WHEN NEW.tags LIKE '%memory-distilled%' AND OLD.memory_type = 'decision'
+        BEGIN SELECT RAISE(ABORT, 'mark rejected'); END
+    """)
+
+
+async def _assert_source_marked(storage, server, source):
+    assert "memory-distilled" in (await storage.get_by_hash(source.content_hash)).tags
+    assert (await _distill(server, True))["candidates_found"] == 0
+
+
+@pytest.mark.asyncio
+async def test_distill_retries_refused_write(memory_service, mcp_server):
+    storage = memory_service.storage
+    source = await _store_dated(
+        memory_service, OLD_NOTE, time.time() - 30 * DAY, memory_type="decision"
+    )
+    storage.conn.execute("""
+        CREATE TRIGGER reject_insight BEFORE INSERT ON memories
+        WHEN NEW.memory_type = 'insight'
+        BEGIN SELECT RAISE(ABORT, 'insight rejected'); END
+    """)
+    refused = await _distill(mcp_server)
+    remaining = await storage.get_all_memories()
+    preview = await _distill(mcp_server, True)
+    assert refused["stored"] == 0, (refused, remaining[0].tags, preview)
+    _assert_counts(refused, rejected=1)
+    assert "insight rejected" in refused["results"][0]["error"]
+    assert [m.content_hash for m in remaining] == [source.content_hash]
+    assert preview["candidates_found"] == 1
+
+    storage.conn.execute("DROP TRIGGER reject_insight")
+    _assert_counts(await _distill(mcp_server), stored=1)
+    assert len(await storage.get_all_memories()) == 2
+    await _assert_source_marked(storage, mcp_server, source)
+
+
+@pytest.mark.asyncio
+async def test_distill_retries_failed_mark(memory_service, mcp_server):
+    storage = memory_service.storage
+    source = await _store_dated(memory_service, OLD_NOTE, time.time(), "decision")
+    _reject_source_mark(storage)
+    partial = await _distill(mcp_server)
+    _assert_counts(partial, stored=1, mark_failed=1)
+    assert not partial["results"][0]["marked"]
+    assert "mark rejected" in partial["results"][0]["mark_error"]
+    assert (await _distill(mcp_server, True))["candidates_found"] == 1
+
+    storage.conn.execute("DROP TRIGGER reject_mark")
+    retried = await _distill(mcp_server)
+    _assert_counts(retried, existing=1)
+    assert retried["results"][0]["marked"]
+    assert len(await storage.get_all_memories()) == 2
+    await _assert_source_marked(storage, mcp_server, source)
+
+
+@pytest.mark.asyncio
+async def test_distill_mixed_batch_counts(memory_service, mcp_server, monkeypatch):
+    storage = memory_service.storage
+    await _store_dated(memory_service, REWRITE, time.time(), "insight")
+    existing = await _store_dated(
+        memory_service, "Existing: " + OLD_NOTE, time.time(), "decision"
+    )
+    rejected = await _store_dated(
+        memory_service, "Rejected: " + OLD_NOTE, time.time(), "observation"
+    )
+    fresh = await _store_dated(
+        memory_service, "Fresh: " + OLD_NOTE, time.time(), "reference"
+    )
+    rewrites = {
+        "decision": REWRITE,
+        "observation": "Reject this insight",
+        "reference": "Use a proxy for backups",
+    }
+
+    async def mixed_batch(self, items):
+        return [
+            rewriter_module.RewriteResult(rewrites[item["memory_type"]], "insight")
+            for item in items
+        ]
+
+    monkeypatch.setattr(rewriter_module.HarvestRewriter, "rewrite_batch", mixed_batch)
+    storage.conn.execute("""
+        CREATE TRIGGER reject_one BEFORE INSERT ON memories
+        WHEN NEW.content = 'Reject this insight'
+        BEGIN SELECT RAISE(ABORT, 'insight rejected'); END
+    """)
+    mixed = await _distill(mcp_server)
+    _assert_counts(mixed, stored=1, existing=1, rejected=1)
+    assert {item["hash"]: item["status"] for item in mixed["results"]} == {
+        existing.content_hash: "existing",
+        rejected.content_hash: "rejected",
+        fresh.content_hash: "stored",
+    }
+    assert (await _distill(mcp_server, True))["candidates"] == [
+        {
+            "hash": rejected.content_hash,
+            "type": "observation",
+            "preview": rejected.content[:150],
+        }
+    ]
+    assert len(await storage.get_all_memories()) == 5
+
+
+@pytest.mark.asyncio
+async def test_distill_recovers_incomplete_chunk_write_and_failed_mark(
+    memory_service, mcp_server, monkeypatch
+):
+    storage = memory_service.storage
+    source = await _store_dated(memory_service, OLD_NOTE, time.time(), "decision")
+    monkeypatch.setattr(memory_service_module, "ENABLE_AUTO_SPLIT", True)
+    monkeypatch.setattr(type(storage), "max_content_length", 120, raising=False)
+    rewrite = " ".join(f"Sentence {i} of the distilled insight." for i in range(8))
+
+    async def rewrite_batch(self, items):
+        return [rewriter_module.RewriteResult(rewrite, "insight") for _ in items]
+
+    monkeypatch.setattr(rewriter_module.HarvestRewriter, "rewrite_batch", rewrite_batch)
+    storage.conn.execute("""
+        CREATE TRIGGER reject_chunk BEFORE INSERT ON memories
+        WHEN NEW.memory_type = 'insight' AND json_extract(NEW.metadata, '$.chunk_index') = 1
+        BEGIN SELECT RAISE(ABORT, 'chunk rejected'); END
+    """)
+    _assert_counts(await _distill(mcp_server), rejected=1)
+    assert (await _distill(mcp_server, True))["candidates_found"] == 1
+    incomplete_count = len(await storage.get_all_memories())
+    assert incomplete_count > 1
+
+    storage.conn.execute("DROP TRIGGER reject_chunk")
+    _reject_source_mark(storage)
+    _assert_counts(await _distill(mcp_server), stored=1, mark_failed=1)
+    chunks = await storage.get_all_memories(memory_type="insight")
+    assert len(chunks) == chunks[0].metadata["total_chunks"]
+    assert len(chunks) + 1 > incomplete_count
+
+    storage.conn.execute("DROP TRIGGER reject_mark")
+    _assert_counts(await _distill(mcp_server), existing=1)
+    assert len(await storage.get_all_memories()) == len(chunks) + 1
+    await _assert_source_marked(storage, mcp_server, source)
