@@ -55,7 +55,7 @@ test('findMemoriesByTags posts an all-tags search and returns the memories', asy
         assert.deepStrictEqual(result, { success: true, memories: [memory] });
         assert.strictEqual(requests[0].method, 'POST');
         assert.strictEqual(requests[0].url, '/api/search/by-tag');
-        assert.deepStrictEqual(requests[0].body, { tags: ['sys:claude-session:abc'], match_all: true, limit: 5 });
+        assert.deepStrictEqual(requests[0].body, { tags: ['sys:claude-session:abc'], match_all: true, limit: 5, store: 'default' });
         assert.strictEqual(requests[0].headers['x-api-key'], 'test-key');
     });
 });
@@ -132,7 +132,7 @@ test('updateMemory PUTs the new fields and returns the new version hash', async 
 
         assert.deepStrictEqual(result, { success: true, contentHash: 'h2' });
         assert.strictEqual(requests[0].method, 'PUT');
-        assert.strictEqual(requests[0].url, '/api/memories/h1');
+        assert.strictEqual(requests[0].url, '/api/memories/h1?store=default');
         assert.deepStrictEqual(requests[0].body, {
             content: 'new summary',
             tags: ['a'],
@@ -173,7 +173,7 @@ test('deleteMemory sends DELETE and treats 404 as already deleted', async () => 
         assert.deepStrictEqual(await client.deleteMemory('gone'), { success: true });
         assert.deepStrictEqual(await client.deleteMemory('h2'), { success: false, error: 'HTTP 500: {"detail":"x"}' });
         assert.deepStrictEqual(requests.map((r) => `${r.method} ${r.url}`), [
-            'DELETE /api/memories/h1', 'DELETE /api/memories/gone', 'DELETE /api/memories/h2',
+            'DELETE /api/memories/h1?store=default', 'DELETE /api/memories/gone?store=default', 'DELETE /api/memories/h2?store=default',
         ]);
     });
 });
