@@ -110,6 +110,24 @@ async def test_post_api_memories_harvest_origin_surfaces_in_search(real_storage)
     assert "Origin: direct\n" in await _search_by_hash(server, direct_hash)
 
 
+async def _post_memory(client: AsyncClient, payload: dict) -> str:
+    resp = await client.post("/api/memories", json=payload)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["content_hash"]
+
+
+async def _put_memory(client: AsyncClient, content_hash: str, payload: dict) -> str:
+    resp = await client.put(f"/api/memories/{content_hash}", json=payload)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body.get("success", True) is True
+    return body.get("content_hash", content_hash)
+
+
+async def _assert_origin(server: SimpleNamespace, content_hash: str, expected: str):
+    assert expected in await _search_by_hash(server, content_hash)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("versioned", [True, False])
 async def test_put_api_memories_origin_rules(real_storage, versioned):
@@ -120,23 +138,22 @@ async def test_put_api_memories_origin_rules(real_storage, versioned):
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         # 1. Start with a direct summary memory.
-        create_resp = await client.post(
-            "/api/memories",
-            json={
+        direct_hash = await _post_memory(
+            client,
+            {
                 "content": f"Initial direct summary ({versioned}).",
                 "tags": ["session:s1"],
                 "memory_type": "session",
                 "metadata": {"session_id": "s1"},
             },
         )
-        assert create_resp.status_code == 200, create_resp.text
-        direct_hash = create_resp.json()["content_hash"]
-        assert "Origin: direct\n" in await _search_by_hash(server, direct_hash)
+        await _assert_origin(server, direct_hash, "Origin: direct\n")
 
         # 2. Metadata-only PUT with write_origin=harvest keeps stored origin=direct.
-        meta_resp = await client.put(
-            f"/api/memories/{direct_hash}",
-            json={
+        await _put_memory(
+            client,
+            direct_hash,
+            {
                 "metadata": {
                     "session_id": "s1",
                     "write_origin": "harvest",
@@ -144,70 +161,63 @@ async def test_put_api_memories_origin_rules(real_storage, versioned):
                 }
             },
         )
-        assert meta_resp.status_code == 200, meta_resp.text
-        assert "Origin: direct\n" in await _search_by_hash(server, direct_hash)
+        await _assert_origin(server, direct_hash, "Origin: direct\n")
 
         # 3. Resumed-session content PUT with write_origin=harvest re-labels to harvest.
-        upgrade_resp = await client.put(
-            f"/api/memories/{direct_hash}",
-            json={
+        harvest_hash = await _put_memory(
+            client,
+            direct_hash,
+            {
                 "content": f"Updated resumed session summary ({versioned}).",
                 "tags": ["session:s1"],
                 "memory_type": "session",
                 "metadata": {"session_id": "s1", "write_origin": "harvest"},
             },
         )
-        assert upgrade_resp.status_code == 200, upgrade_resp.text
-        harvest_hash = upgrade_resp.json()["content_hash"]
-        assert upgrade_resp.json()["success"] is True
-        assert "Origin: harvest (not a direct write)" in await _search_by_hash(
-            server, harvest_hash
+        await _assert_origin(
+            server, harvest_hash, "Origin: harvest (not a direct write)"
         )
 
         # 4. Content PUT with write_origin=direct cannot downgrade harvest -> direct.
-        downgrade_resp = await client.put(
-            f"/api/memories/{harvest_hash}",
-            json={
+        final_hash = await _put_memory(
+            client,
+            harvest_hash,
+            {
                 "content": f"Later edit trying to claim direct ({versioned}).",
                 "tags": ["session:s1"],
                 "memory_type": "session",
                 "metadata": {"session_id": "s1", "write_origin": "direct"},
             },
         )
-        assert downgrade_resp.status_code == 200, downgrade_resp.text
-        final_hash = downgrade_resp.json()["content_hash"]
-        assert "Origin: harvest (not a direct write)" in await _search_by_hash(
-            server, final_hash
+        await _assert_origin(
+            server, final_hash, "Origin: harvest (not a direct write)"
         )
 
         # 5. Non-direct memory (document) updated via content PUT with
         #    write_origin=harvest keeps its stored origin instead of becoming harvest.
-        doc_resp = await client.post(
-            "/api/memories",
-            json={
+        doc_hash = await _post_memory(
+            client,
+            {
                 "content": f"Documented reference note ({versioned}).",
                 "tags": ["docs"],
                 "memory_type": "reference",
                 "metadata": {"write_origin": "document"},
             },
         )
-        assert doc_resp.status_code == 200, doc_resp.text
-        doc_hash = doc_resp.json()["content_hash"]
-        assert "Origin: document (not a direct write)" in await _search_by_hash(
-            server, doc_hash
+        await _assert_origin(
+            server, doc_hash, "Origin: document (not a direct write)"
         )
 
-        doc_put_resp = await client.put(
-            f"/api/memories/{doc_hash}",
-            json={
+        doc_final_hash = await _put_memory(
+            client,
+            doc_hash,
+            {
                 "content": f"Documented reference note updated ({versioned}).",
                 "tags": ["docs"],
                 "memory_type": "reference",
                 "metadata": {"write_origin": "harvest"},
             },
         )
-        assert doc_put_resp.status_code == 200, doc_put_resp.text
-        doc_final_hash = doc_put_resp.json()["content_hash"]
-        assert "Origin: document (not a direct write)" in await _search_by_hash(
-            server, doc_final_hash
+        await _assert_origin(
+            server, doc_final_hash, "Origin: document (not a direct write)"
         )
