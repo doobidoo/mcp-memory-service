@@ -22,12 +22,12 @@
  * The Chinese (Simplified) branch of each regex has no \b anchor - Chinese
  * has no word boundaries - so its terms are kept to stated forms: bare
  * 决定 also matches 你来决定吧 / 还没决定, and 不要再 is everyday speech,
- * so neither is a trigger on its own (#2391). 定了 counts only when no
- * Chinese character precedes it, because it also ends 稳定了 and 规定了.
+ * so neither is a trigger on its own (#2391). 定了 also ends words that
+ * state no decision (稳定了, 规定了, 一定了解); the lookbehind lists them.
  */
 const PATTERNS = {
     decision: {
-        regex: /\b(decided|chose|will use|let's go with|i'll use|we'll use|settled on|going with|picked|selected|opting for|entschieden|gewählt|nehmen wir|verwenden wir|machen wir|nutzen wir|ausgewählt)|(?:就这么定了|(?<![\u4e00-\u9fff])定了|决定了|已经决定|已决定|决定采用|决定用|我们决定|就这么决定|采用|选用|选定|以后都|批准)/i,
+        regex: /\b(decided|chose|will use|let's go with|i'll use|we'll use|settled on|going with|picked|selected|opting for|entschieden|gewählt|nehmen wir|verwenden wir|machen wir|nutzen wir|ausgewählt)|(?:就这么定了|(?<![稳固规设指锁绑判鉴测限特给假镇肯否确一必认预约])定了|决定了|已经决定|已决定|决定采用|决定用|我们决定|就这么决定|采用|选用|选定|以后都|批准)/i,
         memoryType: 'decision',
         priority: 1,
         confidence: 0.9,

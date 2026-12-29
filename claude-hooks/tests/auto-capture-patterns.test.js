@@ -103,7 +103,7 @@ for (const phrase of ['不要再问我了', '你来决定吧', '这个还没决�
 }
 
 // Bare 定了 also ends ordinary words: 稳定了 (became stable), 规定了 (stipulated).
-for (const phrase of ['网络已经稳定了', '参数设定了', '文档里规定了格式', '你一定了解这个']) {
+for (const phrase of ['网络已经稳定了', '参数设定了', '文档里规定了格式', '你一定了解这个', '端口已经绑定了', '原因确定了']) {
     test(`a status update containing "${phrase}" is not a decision`, () => {
         const result = detectPatterns(phrase + '。' + ZH_FILLER + ZH_FILLER);
         assert.strictEqual(result.isValuable, false,
@@ -116,7 +116,7 @@ test('a fix report ending in 稳定了 is captured as error, not decision', () =
     assert.strictEqual(result.matchedPattern, 'error');
 });
 
-for (const phrase of ['定了，备份每天凌晨跑', '就这么定了', '我们决定了']) {
+for (const phrase of ['定了，备份每天凌晨跑', '就这么定了', '我们决定了', '方案定了', '时间定了', '敲定了发布日期']) {
     test(`the stated decision "${phrase}" is still captured as decision`, () => {
         const result = detectPatterns(phrase + '。' + ZH_FILLER + ZH_FILLER);
         assert.strictEqual(result.matchedPattern, 'decision');
