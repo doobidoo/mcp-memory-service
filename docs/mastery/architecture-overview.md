@@ -31,7 +31,7 @@ This document summarizes the Memory Service architecture, components, data flow,
 2. Server resolves the configured backend via `config/` and lazy/eager initializes storage.
 3. For SQLite-vec:
    - Embeddings generated via `sentence-transformers` (or ONNX disabled path) and stored alongside content and metadata in SQLite; vector search via `vec0` virtual table.
-   - WAL mode + busy timeouts for concurrent access; many clients share one HTTP server instead (see integration/multi-client.md).
+   - WAL mode + busy timeouts for concurrent access; many clients share one HTTP server instead (see [Multi-Client Setup](../integrations/multi-client.md)).
 4. For Cloudflare: Vectorize (vectors), D1 (metadata), R2 (large content); HTTPx for API calls.
 5. For Hybrid: reads served from local SQLite-vec; writes mirror to a secondary backend (Cloudflare or remote HTTP), with Cloudflare-only steps capability-gated via a background sync task (see `MCP_HYBRID_SYNC_OWNER`).
 6. Results map back to `Memory`/`MemoryQueryResult` and are returned to the MCP client.

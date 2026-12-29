@@ -1,9 +1,9 @@
-# Migration Guide
+# Storage backend migration
 
 > **ChromaDB was removed in v8.0.0.** This page covers moving between the
 > backends current releases support. Legacy ChromaDB data needs one extra step on
 > the v7.6.0 release; see
-> [ChromaDB Migration](chromadb-migration.md).
+> [ChromaDB Migration](../guides/chromadb-migration.md).
 
 ## Current Backends
 
@@ -14,9 +14,24 @@
 | Cloudflare | Hybrid | Configure `MCP_MEMORY_STORAGE_BACKEND=hybrid` — startup pulls missing Cloudflare memories into the local database |
 | Cloudflare | SQLite-vec | No dedicated script; run Hybrid until the local file is populated, or export through the REST API |
 
-Choosing a backend, credentials and configuration are covered in
-[Storage Backends](STORAGE_BACKENDS.md). The commands below are the operational
-short version.
+## Before uploading to Cloudflare
+
+**Use the migration script only for a database that uses the default store
+exclusively.** It reads from every store and omits the store name from the
+export. Both direct migration and JSON import write to the default Cloudflare
+store. If you use named stores, these commands would lose their separation.
+
+1. From a source checkout, install the package in a virtual environment
+   with `python -m pip install -e ".[sqlite]"`. Export the
+   [Cloudflare settings](../cloudflare-setup.md#step-3-configure-environment-variables)
+   in the shell running the script. Check the account, database and index.
+2. Stop the HTTP server and quit every client that opens the source database,
+   including stdio MCP clients. Keep writers stopped during export so writes
+   cannot shift rows between pages.
+3. [Back up the database](#backup-before-migrating). Keep it until you have
+   [verified the destination](#verify-the-result).
+
+## Moving memories
 
 ### SQLite-vec → Cloudflare
 
@@ -26,27 +41,22 @@ python scripts/migration/migrate_to_cloudflare.py migrate \
 ```
 
 Use the `export` and `import` subcommands instead of `migrate` if you want an
-intermediate JSON backup.
+intermediate JSON file. Keep this file private because it contains your memories.
+
+```bash
+python scripts/migration/migrate_to_cloudflare.py export \
+  --source sqlite_vec --source-path /path/to/sqlite_vec.db --output memories.json
+python scripts/migration/migrate_to_cloudflare.py import --input memories.json
+```
 
 ### SQLite-vec → Hybrid
 
 Switching to `hybrid` does not upload a database that already exists locally.
-Initial sync only pulls Cloudflare memories that are missing from the local
-store, and the background sync service only pushes operations queued after
-startup. Upload first:
-
-```bash
-memory stop
-# Quit every client that uses the database too, then:
-
-python scripts/migration/migrate_to_cloudflare.py migrate \
-  --source sqlite_vec --source-path /path/to/sqlite_vec.db
-
-export MCP_MEMORY_STORAGE_BACKEND=hybrid
-```
-
-Restart the service once both steps are done. Without the upload, existing
-memories stay local-only and are not backed up to Cloudflare.
+For a Cloudflare secondary, upload the existing memories with the
+SQLite-vec to Cloudflare steps above. Then set
+`MCP_MEMORY_STORAGE_BACKEND=hybrid` in the service environment and restart.
+See [Storage Backends](../guides/STORAGE_BACKENDS.md#recommended-configuration)
+for which processes sync subsequent writes.
 
 ### Cloudflare → Hybrid
 
@@ -97,14 +107,23 @@ place:
 ```bash
 memory stop
 # Quit every client that uses the database, then:
-mv ~/.local/share/mcp-memory/sqlite_vec.db ~/.local/share/mcp-memory/sqlite_vec.db.before-restore
-rm -f ~/.local/share/mcp-memory/sqlite_vec.db-wal ~/.local/share/mcp-memory/sqlite_vec.db-shm
-cp memory_backup.db ~/.local/share/mcp-memory/sqlite_vec.db
-memory launch
+(
+  set -e
+  db="$HOME/.local/share/mcp-memory/sqlite_vec.db"
+  test -s memory_backup.db
+  previous=$(mktemp -d "$db.before-restore.XXXXXX")
+  for file in "$db" "$db-wal" "$db-shm"; do
+    if [ -e "$file" ]; then
+      mv "$file" "$previous/"
+    fi
+  done
+  cp memory_backup.db "$db"
+)
 ```
 
-Removing the sidecars matters: a WAL left by the old database can be replayed
-over the restored file, losing or corrupting the restored rows.
+Check that the copy succeeded before restarting the service. Keeping old
+sidecars with the previous database prevents an old WAL from being replayed
+over the restored file.
 
 ## Verify the Result
 
@@ -114,29 +133,18 @@ the configured database is an embedding invariant, and it reports PASS while
 "skipping check" if the file or its `memories` table is missing, so a green run
 does not prove the migration worked.
 
-Check the converted database directly, then exercise it through the service:
+Compare the export and import counts with the number of active rows in
+the source. Investigate skipped rows or failed imports before switching
+clients. For a SQLite-vec source, run this against the original database.
 
 ```bash
-# Active row count in the database this guide migrates
-sqlite3 /path/to/sqlite_vec.db "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL;"
-
-# Run schema/search checks (temporary databases) and the configured-DB embedding check
-python scripts/database/db_health_check.py
-
-# Check the environment
-python scripts/validation/verify_environment.py
+sqlite3 -readonly /path/to/sqlite_vec.db "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL;"
 ```
 
-Then start the service and run sample searches for content you know existed
-before the migration; confirm tags, memory types and timestamps survived.
-
-## Next Steps
-
-1. ✅ Test memory operations (store, retrieve, search)
-2. ✅ Confirm tags and timestamps survived the migration
-3. ✅ Update any scripts or tools that reference storage paths
-4. ✅ Keep the old database until the new one has been verified
-5. ✅ Remove the old data once you are satisfied
+Start the service with the destination backend. Search for known content
+and check tags, memory types and timestamps. Test a new write and retrieval
+before updating other clients. Keep the original database and backup until
+you have verified the new backend.
 
 ## Support
 

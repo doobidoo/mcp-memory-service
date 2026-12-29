@@ -209,7 +209,7 @@ Several MCP clients (Claude Desktop, VS Code, Cursor) can share one SQLite-vec d
   writer waits instead of failing with "database is locked".
 - **Several machines, or many clients:** run one HTTP server (`memory launch`) and point the
   clients at it - REST API, or the MCP-over-HTTP transport. See
-  [integration/multi-client.md](integration/multi-client.md).
+  [integrations/multi-client.md](integrations/multi-client.md).
 
 Earlier releases documented a third mode, "HTTP coordination", in which a stdio server would
 detect a running HTTP server and proxy to it through `storage/http_client.py`. That code had not
@@ -464,7 +464,7 @@ For production with multi-device sync, use the **Hybrid** backend instead (local
    curl http://localhost:8000/api/health
    ```
    Point remote clients at the REST API or the MCP-over-HTTP transport instead of the file.
-   See [integration/multi-client.md](integration/multi-client.md).
+   See [integrations/multi-client.md](integrations/multi-client.md).
 
 ### Performance Tips
 
