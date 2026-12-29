@@ -146,6 +146,32 @@ async def _delete_before(
     )
 
 
+def _validate_bulk_delete_filters(request: BulkDeleteRequest) -> None:
+    """Reject missing or combined bulk-delete filters before touching storage."""
+    supplied = [
+        name
+        for name, value in (
+            ("tag", request.tag),
+            ("before_date", request.before_date),
+            ("memory_type", request.memory_type),
+        )
+        if value
+    ]
+    if not supplied:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one filter (tag, before_date, or memory_type) must be specified",
+        )
+    if len(supplied) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Only one filter (tag, before_date, or memory_type) may be specified "
+                f"per request; got: {', '.join(supplied)}"
+            ),
+        )
+
+
 @router.post("/bulk-delete", response_model=BulkOperationResponse, tags=["management"])
 async def bulk_delete_memories(
     request: BulkDeleteRequest,
@@ -155,25 +181,22 @@ async def bulk_delete_memories(
     """
     Perform bulk delete operations on memories.
 
-    Supports deletion by tag or by date. ``before_date`` needs the exact
-    ``confirm_count`` from ``GET /api/manage/before-date/count``; for a tag it is
-    optional. Deletion by memory type answers 501.
+    Accepts exactly one filter: ``tag``, ``before_date``, or ``memory_type``;
+    supplying multiple filters answers 400 before deleting anything.
+    ``before_date`` needs the exact ``confirm_count`` from
+    ``GET /api/manage/before-date/count``; for a tag it is optional. Deletion
+    by memory type answers 501.
     """
     try:
-        if request.before_date and not request.tag:
+        _validate_bulk_delete_filters(request)
+
+        if request.before_date:
             return await _delete_before(
                 storage, request.before_date, request.confirm_count
             )
 
         affected_count = 0
         operation_desc = ""
-
-        # Validate that at least one filter is provided
-        if not any([request.tag, request.before_date, request.memory_type]):
-            raise HTTPException(
-                status_code=400,
-                detail="At least one filter (tag, before_date, or memory_type) must be specified"
-            )
 
         # Count memories that would be affected
         if request.tag:
