@@ -253,7 +253,11 @@ async function retrieve(config, project, state, deadline) {
                 memories.push(item);
             }
         }
-        memories.sort((a, b) => (b.score ?? b.memory?.score ?? 0) - (a.score ?? a.memory?.score ?? 0));
+        // One store keeps the server's order, which may already be reranked.
+        if (config.readStores.length > 1) {
+            const score = item => item.similarity_score ?? item.memory?.similarity_score ?? 0;
+            memories.sort((a, b) => score(b) - score(a));
+        }
         const contents = [];
         for (const item of memories) {
             const memory = item.memory || item;
@@ -501,7 +505,11 @@ async function runHook(event, options = {}) {
     const stateDir = config.stateDir || path.join(codexHome(), 'memory-service', 'state');
     await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
     // Never use caller-provided session ids as paths.
-    const filename = path.join(stateDir, `${hash(JSON.stringify([event.session_id, path.resolve(event.cwd), project, config.endpoint]))}.json`);
+    // Checkpoints belong to the store they were written to. 'default' keeps the
+    // original key, so existing checkpoints stay valid.
+    const identity = [event.session_id, path.resolve(event.cwd), project, config.endpoint,
+        ...(config.writeStore === 'default' ? [] : [config.writeStore])];
+    const filename = path.join(stateDir, `${hash(JSON.stringify(identity))}.json`);
     const lockname = `${filename}.lock`;
     const lock = await acquireLock(lockname);
     if (!lock) return null;

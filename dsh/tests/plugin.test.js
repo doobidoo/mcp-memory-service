@@ -382,3 +382,18 @@ test('capture writes to writeStore and snapshot searches every readStore', async
   const searches = calls.filter((call) => call.url.endsWith('/api/search'))
   assert.deepEqual(searches.map((call) => call.body.store), ['default', 'dsh'])
 })
+
+test('snapshot ranks merged stores and applies limit once', async () => {
+  const hit = (content, similarity_score) => ({ memory: memory(content), similarity_score })
+  const byStore = { default: [hit('shared low', 0.2), hit('shared mid', 0.5)], dsh: [hit('private high', 0.9), hit('private mid', 0.4)] }
+  await withFetch(async (url, init) => (
+    { ok: true, json: async () => ({ results: byStore[JSON.parse(init.body).store] }) }
+  ), async () => {
+    const { handlers, contexts } = harness({ writeStore: 'dsh', limit: 2 })
+    const agent = agentFor()
+    await handlers.get('agent/created')({ agent, source: 'startup' })
+    const text = contexts[0].text({ agent })
+    assert.ok(text.indexOf('private high') >= 0 && text.indexOf('private high') < text.indexOf('shared mid'), text)
+    assert.ok(!text.includes('shared low') && !text.includes('private mid'), text)
+  })
+})

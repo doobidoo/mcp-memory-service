@@ -13,7 +13,7 @@ const { scoreMemoryRelevance, analyzeMemoryAgeDistribution, calculateAdaptiveGit
 const { formatMemoriesForContext } = require('../utilities/context-formatter');
 const { detectContextShift, extractCurrentContext, determineRefreshStrategy } = require('../utilities/context-shift-detector');
 const { analyzeGitContext, buildGitContextQuery } = require('../utilities/git-analyzer');
-const { MemoryClient } = require('../utilities/memory-client');
+const { MemoryClient, normalizeStores, readsOnlyDefaultStore } = require('../utilities/memory-client');
 const { getVersionInfo, formatVersionDisplay } = require('../utilities/version-checker');
 const { detectUserOverrides, logOverride } = require('../utilities/user-override-detector');
 const { collectInboxBlock } = require('../utilities/inbox');
@@ -422,8 +422,12 @@ async function queryMemoryService(memoryClient, query, config) {
 
     try {
         // Check if code execution is enabled
-        const codeExecutionEnabled = config?.codeExecution?.enabled !== false; // Default true
-        const fallbackToMCP = config?.codeExecution?.fallbackToMCP !== false; // Default true
+        // The Python search has no store parameter: with configured stores only
+        // the client can answer, whatever the code execution settings say (#2396).
+        const readStores = memoryClient?.readStores ?? normalizeStores(config?.memoryService).readStores;
+        const defaultStoreOnly = readsOnlyDefaultStore(readStores);
+        const codeExecutionEnabled = defaultStoreOnly && config?.codeExecution?.enabled !== false; // Default true
+        const fallbackToMCP = !defaultStoreOnly || config?.codeExecution?.fallbackToMCP !== false; // Default true
         const enableMetrics = config?.codeExecution?.enableMetrics !== false;
 
         // Phase 1: Try code execution first (75% token reduction)
@@ -1450,6 +1454,7 @@ module.exports = {
     // Exported for tests: this is the only place that decides whether session
     // start bypasses checkIntervalMinutes.
     deliverInbox,
+    _internal: { queryMemoryService },
     config: {
         async: true,
         timeout: 15000, // Increased timeout for git analysis

@@ -259,8 +259,117 @@ async function testHttpStoreAndSearchUseConfiguredStores() {
     }
 }
 
+// --- Review findings on #2424 ---
+
+/** Server whose /api/search* answers come from rowsByStore[store]. */
+async function withStoreServer(rowsByStore, fn) {
+    const requests = [];
+    const { server, endpoint } = await startMockServer((req, res) => {
+        let data = '';
+        req.on('data', (chunk) => (data += chunk));
+        req.on('end', () => {
+            const body = JSON.parse(data || '{}');
+            requests.push({ url: req.url, body });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ results: rowsByStore[body.store] || [] }));
+        });
+    });
+    try { await fn(endpoint, requests); } finally { await stopServer(server); }
+}
+
+const row = (hash, score, extra = {}) => ({
+    memory: { content: hash, content_hash: hash, tags: [], ...extra }, similarity_score: score,
+});
+
+async function testShippedConfigReadsPrivateWriteStoreBack() {
+    // Setting only writeStore in the shipped files must not leave readStores at ["default"].
+    for (const file of ['../config.json', '../config.template.json',
+        '../../codex/config.example.json', '../../opencode/memory-plugin.config.example.json']) {
+        const shipped = require(file);
+        const stores = shipped.memoryService || shipped;
+        assert.deepStrictEqual(normalizeStores({ ...stores, writeStore: 'mine' }),
+            { writeStore: 'mine', readStores: ['default', 'mine'] }, file);
+    }
+}
+
+async function testSingleStoreKeepsServerOrder() {
+    // The server may rerank (quality boost); one store must not be re-sorted.
+    await withStoreServer({ default: [row('a', 0.2), row('b', 0.9)] }, async (endpoint) => {
+        const client = new MemoryClient({ protocol: 'http', http: { endpoint } });
+        client.activeProtocol = 'http';
+        assert.deepStrictEqual((await client.queryMemories('q', 5)).map((m) => m.content_hash), ['a', 'b']);
+    });
+}
+
+async function testMergeWithoutScoresKeepsNewestFromEveryStore() {
+    await withStoreServer({
+        default: [row('old1', null, { created_at: 100 }), row('old2', null, { created_at: 90 })],
+        claude: [row('new', null, { created_at: 200 })],
+    }, async (endpoint) => {
+        const client = new MemoryClient({ protocol: 'http', http: { endpoint }, writeStore: 'claude' });
+        client.activeProtocol = 'http';
+        assert.deepStrictEqual((await client.queryMemoriesByTime('last week', 2)).map((m) => m.content_hash), ['new', 'old1']);
+    });
+}
+
+async function testSummaryLookupUsesWriteStoreOnly() {
+    await withStoreServer({ default: [row('foreign', 1)], claude: [row('own', 1)] }, async (endpoint, requests) => {
+        const client = new MemoryClient({
+            protocol: 'http', http: { endpoint }, writeStore: 'claude', readStores: ['default'],
+        });
+        client.activeProtocol = 'http';
+        const result = await client.findMemoriesByTags(['x']);
+        assert.deepStrictEqual(result.memories.map((m) => m.content_hash), ['own']);
+        assert.deepStrictEqual(requests.map((r) => r.body.store), ['claude']);
+    });
+}
+
+async function testHookCallersPassConfiguredStores() {
+    await withStoreServer({ claude: [row('private', 0.9)] }, async (endpoint, requests) => {
+        const stores = { writeStore: 'claude' };
+        const retrieval = require('../core/memory-retrieval')._internal;
+        const topic = require('../core/topic-change')._internal;
+        const { DynamicContextUpdater } = require('../utilities/dynamic-context-updater');
+        const start = require('../core/session-start')._internal;
+        const updater = new DynamicContextUpdater();
+        const client = new MemoryClient({ protocol: 'http', http: { endpoint }, ...stores });
+        client.activeProtocol = 'http';
+        const config = { memoryService: { http: { endpoint }, ...stores }, codeExecution: { pythonPath: 'false' } };
+        const calls = {
+            retrieval: () => retrieval.queryMemoryService(endpoint, '', { semanticQuery: 'q' }, false, stores),
+            topic: () => topic.queryMemoryService(endpoint, '', 'q', stores),
+            updater: () => updater.retrieveRelevantMemories([{ query: 'q', limit: 3 }], config.memoryService),
+            // Must not depend on the MCP fallback switch: the Python path has no store support.
+            start: () => start.queryMemoryService(client, { semanticQuery: 'q', limit: 3 },
+                { ...config, codeExecution: { fallbackToMCP: false } }),
+        };
+        for (const [name, call] of Object.entries(calls)) {
+            requests.length = 0;
+            const found = await call();
+            assert.deepStrictEqual(requests.map((r) => r.body.store), ['default', 'claude'], name);
+            assert.deepStrictEqual(found.map((m) => m.content_hash), ['private'], name);
+        }
+    });
+}
+
+async function testMcpErrorTextIsNotAnEmptyStore() {
+    const mcp = new MCPClient(['node', '--version']);
+    for (const text of ['Error searching memories: database is locked', 'Error retrieving memories: boom', 'Error recalling memories: boom']) {
+        mcp.callTool = async () => ({ content: [{ type: 'text', text }] });
+        await assert.rejects(() => mcp.queryMemories('q'), /Error \w+ memories/);
+        await assert.rejects(() => mcp.queryMemoriesByTime('q'), /Error \w+ memories/);
+    }
+    mcp.callTool = async () => ({ content: [{ type: 'text', text: 'No memories found' }] });
+    assert.deepStrictEqual(await mcp.queryMemories('q'), []);
+}
+
 async function run() {
     const results = [];
+    for (const test of [testShippedConfigReadsPrivateWriteStoreBack, testSingleStoreKeepsServerOrder,
+        testMergeWithoutScoresKeepsNewestFromEveryStore, testSummaryLookupUsesWriteStoreOnly,
+        testHookCallersPassConfiguredStores, testMcpErrorTextIsNotAnEmptyStore]) {
+        results.push(await runTest(test.name, test));
+    }
     results.push(await runTest('testHttpStoreSuccess', testHttpStoreSuccess));
     results.push(await runTest('testMcpStoreSuccess', testMcpStoreSuccess));
     results.push(await runTest('testStoreNoActiveProtocol', testStoreNoActiveProtocol));

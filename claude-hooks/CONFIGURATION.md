@@ -65,10 +65,11 @@ a store the key may write (for example `"claude"`) so captures do not land in
 the shared `default` store. An invalid `writeStore` (including `"all"`,
 which is not a supported store) skips capture with a warning instead of
 falling back to `"default"`, so a typo cannot write private captures into
-the shared store.
+the shared store. The optional session harvest can only write to `default`,
+so it is skipped with a warning when `writeStore` names another store.
 
 **`readStores`** (Array of String): Store partitions searched for context
-injection; results are merged and deduplicated. When omitted it defaults to
+injection; results are merged and deduplicated. When omitted or `null` it defaults to
 `["default", writeStore]`. Invalid values (including `"all"`) fall back to
 the defaults, with a warning.
 

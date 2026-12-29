@@ -52,6 +52,20 @@ function isStoreForbidden(error) {
     return error?.status === 403 || /\bHTTP 403\b/.test(error?.message || '');
 }
 
+/** Creation time of a search hit in ms, 0 when unknown. */
+function createdMs(item) {
+    const memory = item?.memory || item;
+    return Number(memory?.created_at) || Date.parse(memory?.created_at_iso ?? memory?.created_at) || 0;
+}
+
+/**
+ * True when retrieval only reads the shared 'default' store. The Python
+ * search path of session-start has no store parameter and is valid only then.
+ */
+function readsOnlyDefaultStore(readStores) {
+    return readStores.length === 1 && readStores[0] === 'default';
+}
+
 class MemoryClient {
     constructor(config) {
         this.config = config;
@@ -76,14 +90,12 @@ class MemoryClient {
     }
 
     /**
-     * Gate TLS verification bypass behind explicit opt-in, warning every time.
-     * @private
-     */
-    /**
      * Run fetchOne(store) for every readStore, merge, dedupe and rank.
      * A store the key cannot read (403) is skipped so it cannot hide the
      * others; any other failure (network, 5xx) propagates instead of
-     * looking like an empty store.
+     * looking like an empty store. Ranks by similarity, then recency, because
+     * time searches carry no score. A single store keeps the server's order,
+     * which may already be reranked.
      */
     async _mergeStores(fetchOne, limit) {
         const merged = [];
@@ -104,11 +116,17 @@ class MemoryClient {
                 merged.push(item);
             }
         }
-        merged.sort((a, b) => ((b?.similarity_score ?? b?.memory?.similarity_score ?? 0)
-            - (a?.similarity_score ?? a?.memory?.similarity_score ?? 0)));
+        if (this.readStores.length > 1) {
+            const score = (item) => item?.similarity_score ?? item?.memory?.similarity_score ?? 0;
+            merged.sort((a, b) => (score(b) - score(a)) || (createdMs(b) - createdMs(a)));
+        }
         return limit ? merged.slice(0, limit) : merged;
     }
 
+    /**
+     * Gate TLS verification bypass behind explicit opt-in, warning every time.
+     * @private
+     */
     _applySelfSignedCertsOption(requestOptions, isHttps) {
         applySelfSignedCertsOption(requestOptions, isHttps, this.allowSelfSignedCerts);
     }
@@ -530,6 +548,8 @@ class MemoryClient {
 
     /**
      * Find memories carrying tags, newest first (POST /api/search/by-tag).
+     * Searches writeStore only, not readStores: the caller updates or deletes
+     * what it finds, and those requests go to writeStore.
      * HTTP only: the MCP client has no tag lookup, so over MCP this reports
      * failure and the caller falls back.
      * @param {string[]} tags
@@ -540,29 +560,23 @@ class MemoryClient {
         if (this.activeProtocol !== 'http') {
             return { success: false, memories: [], error: `tag lookup not supported over ${this.activeProtocol || 'no connection'}` };
         }
-        let memories;
-        try {
-            memories = await this._mergeStores(async (store) => {
-                const result = await this._requestJson('POST', '/api/search/by-tag', {
-                    tags,
-                    match_all: matchAll,
-                    limit,
-                    store,
-                }, timeoutMs);
-                if (!result.ok) {
-                    // 403: this partition is not readable with the key, skip it.
-                    // Anything else is a real failure, not an empty partition.
-                    const error = new Error(result.error);
-                    error.status = result.status;
-                    throw error;
-                }
-                const results = Array.isArray(result.body?.results) ? result.body.results : [];
-                return results.map((r) => r && r.memory).filter(Boolean);
-            }, limit);
-        } catch (error) {
-            return { success: false, memories: [], error: error.message };
+        if (!this.writeStore) {
+            return { success: false, memories: [], error: 'Invalid writeStore; skipping lookup' };
         }
-        return { success: true, memories };
+        const result = await this._requestJson('POST', '/api/search/by-tag', {
+            tags,
+            match_all: matchAll,
+            limit,
+            store: this.writeStore,
+        }, timeoutMs);
+        if (!result.ok) {
+            return { success: false, memories: [], error: result.error };
+        }
+        const results = Array.isArray(result.body?.results) ? result.body.results : [];
+        return {
+            success: true,
+            memories: results.map((r) => r && r.memory).filter(Boolean),
+        };
     }
 
     /**
@@ -834,7 +848,7 @@ class MemoryClient {
             } catch (error) {
                 // If tag search fails, fall back to time-only search
                 console.warn('[Memory Client] Tag search failed, falling back to time-only search:', error.message);
-                return this.queryMemoriesByTimeHTTP(timeQuery, limit, semanticQuery);
+                return this.queryMemoriesByTime(timeQuery, limit, semanticQuery);
             }
         } else {
             throw new Error('No active connection available');
@@ -946,4 +960,4 @@ async function queryHttpMemories(endpoint, apiKey, query, options = {}) {
     }
 }
 
-module.exports = { MemoryClient, queryHttpMemories, resolveHttpConfig, normalizeStores };
+module.exports = { MemoryClient, queryHttpMemories, resolveHttpConfig, normalizeStores, readsOnlyDefaultStore };

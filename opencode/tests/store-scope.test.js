@@ -4,7 +4,7 @@ import http from 'node:http'
 
 import { _internal } from '../memory-plugin.js'
 
-const { normalizeStores, searchInboxMemories, searchMemories, storeMemoryHttp } = _internal
+const { normalizeStores, postHarvest, searchInboxMemories, searchMemories, storeMemoryHttp } = _internal
 
 function configFor(endpoint, memoryService = {}) {
   return {
@@ -145,5 +145,37 @@ test('capture writes to writeStore and search reads every readStore', async () =
     const searches = requests.filter((r) => r.url === '/api/search')
     assert.deepEqual(searches.map((r) => r.body.store), ['default', 'opencode'])
     assert.equal(memories.length, 1)
+  })
+})
+
+test('merged searches rank before applying the limit, with and without tags', async () => {
+  const hit = (content, similarity_score) => ({ memory: { content, content_hash: content, tags: ['proj'] }, similarity_score })
+  const byStore = { default: [hit('a', 0.2), hit('b', 0.3)], opencode: [hit('c', 0.9)] }
+  const server = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ results: byStore[JSON.parse(body).store] }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const endpoint = `http://127.0.0.1:${server.address().port}`
+    const merged = configFor(endpoint, { writeStore: 'opencode' })
+    for (const tags of [['proj'], []]) {
+      assert.deepEqual((await searchMemories(merged, 'q', tags, 2)).map((m) => m.content), ['c', 'b'])
+    }
+    // One store: keep the server's order, it may have reranked.
+    assert.deepEqual((await searchMemories(configFor(endpoint), 'q', [], 2)).map((m) => m.content), ['a', 'b'])
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('harvest is refused when writeStore is not the default store', async () => {
+  await withServer((req, res) => res.end(JSON.stringify({ results: [] })), async (endpoint, requests) => {
+    await assert.rejects(postHarvest(configFor(endpoint, { writeStore: 'opencode' }), {}), /harvest.*default/i)
+    assert.equal(requests.length, 0)
+    await postHarvest(configFor(endpoint), {})
+    assert.equal(requests.length, 1)
   })
 })

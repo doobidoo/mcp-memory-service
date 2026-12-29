@@ -44,7 +44,7 @@
     "sourceDisplayMode": "brief",
     "allowSelfSignedCerts": false,
     "writeStore": "default",
-    "readStores": ["default"]
+    "readStores": null
   },
   "projectDetection": {
     "gitRepository": true,

@@ -255,7 +255,7 @@ class MCPClient extends EventEmitter {
             store: store
         });
 
-        return this.parseToolResponse(result.content);
+        return this.parseSearchResponse(result.content);
     }
 
     /**
@@ -268,7 +268,19 @@ class MCPClient extends EventEmitter {
             store: store
         });
 
-        return this.parseToolResponse(result.content);
+        return this.parseSearchResponse(result.content);
+    }
+
+    /**
+     * Parse a search response. The server reports a failed search as plain
+     * text, which would otherwise parse as "no memories".
+     */
+    parseSearchResponse(content) {
+        const text = Array.isArray(content) ? content.find(c => c.type === 'text')?.text : content?.text ?? content;
+        if (typeof text === 'string' && /^Error (searching|retrieving|recalling) memories\b/.test(text.trim())) {
+            throw new Error(text.trim().slice(0, 200));
+        }
+        return this.parseToolResponse(content);
     }
 
     /**

@@ -162,7 +162,9 @@ function normalizeMemories(body) {
   if (!Array.isArray(list)) return []
   // /api/search wraps each hit as { memory, similarity_score }; the semantic
   // search endpoint used by older clients returns the memory object directly.
-  return list.map((entry) => entry?.memory ?? entry)
+  return list.map((entry) => (entry?.memory
+    ? { ...entry.memory, similarity_score: entry.similarity_score }
+    : entry))
 }
 
 function memoryLine(memory) {
@@ -218,6 +220,7 @@ function headersFor(config) {
 }
 
 async function searchMemories(config, query, outerSignal) {
+  const limit = Math.max(1, Number(config.limit) || DEFAULT_CONFIG.limit)
   const memories = []
   const seen = new Set()
   for (const store of config.readStores) {
@@ -226,7 +229,7 @@ async function searchMemories(config, query, outerSignal) {
       headers: headersFor(config),
       body: JSON.stringify({
         query,
-        n_results: Math.max(1, Number(config.limit) || DEFAULT_CONFIG.limit),
+        n_results: limit,
         store,
       }),
       signal: requestSignal(config, outerSignal),
@@ -242,7 +245,11 @@ async function searchMemories(config, query, outerSignal) {
       memories.push(memory)
     }
   }
-  return memories
+  // One store keeps the server's order, which may already be reranked.
+  if (config.readStores.length > 1) {
+    memories.sort((a, b) => (b?.similarity_score ?? 0) - (a?.similarity_score ?? 0))
+  }
+  return memories.slice(0, limit)
 }
 
 async function storeMemory(config, payload, outerSignal) {

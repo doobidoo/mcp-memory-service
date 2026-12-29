@@ -654,6 +654,11 @@ async function storeMemoryHttp(config, content, tags, memoryType, metadata = {})
 }
 
 async function postHarvest(config, body) {
+  // /api/harvest has no store parameter and always writes to 'default'. Whoever
+  // set a private writeStore must not get memories there (#2396).
+  if (normalizeStores(config.memoryService).writeStore !== "default") {
+    throw new Error("harvest can only write to the 'default' store and writeStore is set to another one")
+  }
   return requestJson(config, "/api/harvest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -674,7 +679,8 @@ async function searchMemories(config, query, tags, limit) {
 
   const memories = []
   const seen = new Set()
-  for (const store of normalizeStores(config.memoryService).readStores) {
+  const { readStores } = normalizeStores(config.memoryService)
+  for (const store of readStores) {
     let result
     try {
       result = await requestJson(config, "/api/search", {
@@ -713,10 +719,13 @@ async function searchMemories(config, query, tags, limit) {
     normalized = normalized.filter((memory) =>
       memory.tags.some((tag) => wanted.has(tag)),
     )
-    normalized = normalized.slice(0, limit)
+  }
+  // One store keeps the server's order, which may already be reranked.
+  if (readStores.length > 1) {
+    normalized.sort((a, b) => b.score - a.score)
   }
 
-  return normalized
+  return normalized.slice(0, limit)
 }
 
 function inboxStateKey(config) {
@@ -1990,6 +1999,7 @@ export const _internal = {
   inboxStateKey,
   loadConfig,
   normalizeStores,
+  postHarvest,
   searchInboxMemories,
   searchMemories,
   storeMemoryHttp,

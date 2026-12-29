@@ -179,8 +179,8 @@ skips capture with a warning instead of falling back to `"default"`, so a
 typo cannot write private captures into the shared store. Invalid
 `readStores` fall back to the default list, also with a warning. Known
 limitation: the optional
-harvest endpoint does not accept a store parameter yet, so harvested
-memories always land in `default`.
+harvest endpoint does not accept a store parameter yet, so the harvest is
+skipped with a warning when `writeStore` is not `"default"`.
 
 Environment-only example:
 

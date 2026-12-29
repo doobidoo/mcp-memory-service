@@ -12,7 +12,5 @@
   "maxCapturesPerRun": 3,
   "sessionSummary": true,
   "writeStore": "default",
-  "readStores": [
-    "default"
-  ]
+  "readStores": null
 }

@@ -264,6 +264,7 @@ async function fixture(t) {
     let rejectStores = false;
     let rejectSearch = false;
     const searchStatusByStore = {};
+    const searchResultsByStore = {};
     const server = http.createServer(async (req, res) => {
         let body = '';
         for await (const chunk of req) body += chunk;
@@ -277,6 +278,8 @@ async function fixture(t) {
             const storeStatus = searchStatusByStore[requests.at(-1).body.store];
             if (storeStatus) { res.statusCode = storeStatus; res.end('{}'); return; }
             if (rejectSearch) { res.statusCode = 503; res.end('{}'); return; }
+            const storeResults = searchResultsByStore[requests.at(-1).body.store];
+            if (storeResults) { res.end(JSON.stringify({ results: storeResults })); return; }
             res.end(JSON.stringify({ results: [
                 { memory: { content: 'unrelated project', tags: ['elsewhere'] } },
                 { memory: { content: 'Use transactions for writes.', tags: ['project'] } },
@@ -310,7 +313,7 @@ async function fixture(t) {
     const transcript = path.join(dir, 'rollout.jsonl');
     const event = { session_id: '../../untrusted-session', cwd: dir, transcript_path: transcript, hook_event_name: 'Stop' };
     const write = rows => fs.writeFile(transcript, rows.map(JSON.stringify).join('\n'));
-    return { dir, requests, memories, config, event, write, searchStatusByStore, reject: value => { rejectStores = value; }, failSearch: () => { rejectSearch = true; } };
+    return { dir, requests, memories, config, event, write, searchResultsByStore, searchStatusByStore, reject: value => { rejectStores = value; }, failSearch: () => { rejectSearch = true; } };
 }
 
 test('startup injects bounded project-scoped context and sends the configured API key', async t => {
@@ -753,4 +756,30 @@ test('capture writes to writeStore and retrieval searches every readStore', asyn
     await runHook({ ...f.event, hook_event_name: 'SessionStart' }, { ...f.config, writeStore: 'codex' });
     const searches = f.requests.filter(request => request.url === '/api/search');
     assert.deepEqual(searches.map(request => request.body.store), ['default', 'codex']);
+});
+
+test('changing writeStore re-captures the session into the new store', async t => {
+    const f = await fixture(t);
+    await f.write([message('user', 'hello'), message('assistant', decision, 'final_answer')]);
+    const writes = () => f.requests.filter(request => request.url === '/api/memories').map(request => request.body.store);
+    await runHook(f.event, f.config);
+    const first = writes().length;
+    assert.ok(first >= 1);
+    await runHook(f.event, { ...f.config, writeStore: 'default' });
+    assert.equal(writes().length, first, 'the default store keeps its existing checkpoint');
+    await runHook(f.event, { ...f.config, writeStore: 'codex' });
+    assert.ok(writes().slice(first).length >= 1);
+    assert.ok(writes().slice(first).every(store => store === 'codex'));
+});
+
+test('merged search ranks by similarity_score, a single store keeps the server order', async t => {
+    const hit = (content, similarity_score) => ({ memory: { content, tags: ['project'] }, similarity_score });
+    const f = await fixture(t);
+    f.searchResultsByStore.default = [hit('shared low', 0.2), hit('shared mid', 0.5)];
+    f.searchResultsByStore.codex = [hit('private high', 0.9)];
+    const start = { ...f.event, hook_event_name: 'SessionStart' };
+    const merged = await runHook(start, { ...f.config, writeStore: 'codex', maxMemories: 1 });
+    assert.match(merged.hookSpecificOutput.additionalContext, /private high/);
+    const single = await runHook(start, { ...f.config, maxMemories: 1 });
+    assert.match(single.hookSpecificOutput.additionalContext, /shared low/);
 });
