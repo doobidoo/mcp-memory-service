@@ -92,7 +92,7 @@ Symptoms:
 
 Status/Fixes:
 
-- There is no auto-detected coordination mode any more. Each stdio MCP server opens the SQLite database directly with WAL mode; for several clients, run one HTTP server (`memory launch`) and point the clients at it (see [integration/multi-client.md](../integration/multi-client.md)). If you still see `http_client`/`http_server` in a log, the process is running a build older than v11.12.
+- There is no auto-detected coordination mode any more. Each stdio MCP server opens the SQLite database directly with WAL mode; for several clients, run one HTTP server (`memory launch`) and point the clients at it (see [integrations/multi-client.md](../integrations/multi-client.md)). If you still see `http_client`/`http_server` in a log, the process is running a build older than v11.12.
 
 ## File Permission or Path Errors
 

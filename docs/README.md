@@ -5,7 +5,7 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 ## Quick Start
 
 - **New Users**: Start with the [Setup Guide](setup-guide.md)
-- **Multi-Client Setup**: See [Multi-Client Integration](integration/multi-client.md)
+- **Multi-Client Setup**: See [Multi-Client Integration](integrations/multi-client.md)
 - **Docker Users**: Check out [Docker Deployment](deployment/docker.md)
 - **Settings**: Every environment variable is in the [Configuration Guide](mastery/configuration-guide.md)
 - **Troubleshooting**: Visit [General Troubleshooting](troubleshooting/general.md)
@@ -19,9 +19,8 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 
 ### 🔗 Integration & Connectivity
 
-- **[Multi-Client Setup](integration/multi-client.md)** - Share memory across multiple applications
+- **[Integrations](integrations.md)** - Connect MCP clients, agent frameworks, Home Assistant, and mobile apps
 - **[IDE Compatibility](ide-compatability.md)** - VS Code, Continue, and other IDE integrations
-- **[Groq Bridge](integrations/groq-bridge.md)** - Groq LLM integration for quality scoring
 
 ### 🚀 Deployment
 
@@ -34,7 +33,7 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 
 - **[MCP Protocol Enhancements](guides/mcp-enhancements.md)** - Resources, Prompts, and Progress Tracking (v4.1.0)
 - **[Storage Backends](guides/STORAGE_BACKENDS.md)** - SQLite-vec / Cloudflare / Hybrid comparison and configuration
-- **[Migration Guide](guides/migration.md)** - Migrate between storage backends and versions
+- **[Migration Guides](migration/README.md)** - Update client tools, switch storage backends, or migrate graph data
 - **[Scripts Reference](guides/scripts.md)** - Available utility scripts
 
 ### 🎯 Natural Memory Triggers
@@ -113,7 +112,7 @@ Every release is in [CHANGELOG.md](../CHANGELOG.md); older entries live in
 
 - **Installation Issues**: Check the [Setup Guide](setup-guide.md) and platform-specific guides
 - **Configuration Problems**: See the [Configuration Guide](mastery/configuration-guide.md) and [Troubleshooting](troubleshooting/general.md)
-- **Multi-Client Setup**: Follow the [Multi-Client Guide](integration/multi-client.md)
+- **Multi-Client Setup**: Follow the [Multi-Client Guide](integrations/multi-client.md)
 
 ### Support Resources
 

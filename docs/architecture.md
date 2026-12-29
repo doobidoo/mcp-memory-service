@@ -147,7 +147,7 @@ There is no separate client backend. Several MCP clients on one machine share a
 SQLite-vec database through WAL mode plus `busy_timeout` (see `MCP_MEMORY_SQLITE_PRAGMAS`),
 and remote or many-client setups run one HTTP server that everyone talks to
 (`memory launch`, then the REST API or the MCP-over-HTTP shim in `web/api/mcp.py`).
-Details: [integration/multi-client.md](integration/multi-client.md). A proxy backend
+Details: [integrations/multi-client.md](integrations/multi-client.md). A proxy backend
 (`storage/http_client.py`) that auto-detected a running HTTP server existed until v11.11;
 it had been unable to start since v7.5.0 and was removed.
 
