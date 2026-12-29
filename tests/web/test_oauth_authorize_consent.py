@@ -30,6 +30,7 @@ import base64
 import hashlib
 import re
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import FastAPI
@@ -272,6 +273,39 @@ async def test_stored_backslash_redirect_uri_is_refused_at_authorize(
     for resp in (page, granted):
         assert resp.status_code == 400, resp.text
         assert "code=" not in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["invalid_scope", "server_error"])
+async def test_authorize_post_error_redirect_uses_get(
+    http, storage, open_dcr, monkeypatch, error
+):
+    client_id = await _store_client(storage, "read")
+    scope = "write" if error == "invalid_scope" else "read"
+
+    if error == "server_error":
+        async def unavailable(**kwargs):
+            raise RuntimeError("Storage unavailable")
+
+        monkeypatch.setattr(storage, "store_authorization_code", unavailable)
+
+    response = http.post(
+        "/oauth/authorize",
+        params=_authorize_params(client_id, scope),
+        data={"api_key": OWNER_KEY},
+    )
+    assert response.status_code == 303
+    assert response.next_request.method == "GET"
+    assert response.next_request.content == b""
+    _assert_error_callback(response.headers["location"], error)
+
+
+def _assert_error_callback(location, error):
+    assert location.startswith(ATTACKER_CB + "?")
+    query = parse_qs(urlsplit(location).query)
+    assert query["error"] == [error]
+    assert query["state"] == ["x"]
+    assert OWNER_KEY not in location
 
 
 @pytest.mark.asyncio

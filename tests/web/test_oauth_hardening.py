@@ -22,9 +22,12 @@ at rest, the consolidated redirect-URI validator, the request body-size cap,
 and the in-process auth rate limiter.
 """
 
-import pytest
+import os
+import subprocess
+import sys
 from unittest.mock import patch
 
+import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
@@ -276,7 +279,7 @@ def test_limit_for_path_tiers():
     from mcp_memory_service.config import HTTP_MAX_BODY_BYTES, OAUTH_MAX_BODY_BYTES
     assert _limit_for_path("/oauth/token") == OAUTH_MAX_BODY_BYTES
     assert _limit_for_path("/api/memories") == HTTP_MAX_BODY_BYTES
-    assert _limit_for_path("/api/documents/upload") is None  # exempt
+    assert _limit_for_path("/api/documents/upload") is not None
 
 
 def _body_limit_client():
@@ -308,12 +311,12 @@ def test_body_limit_rejects_oversized_oauth_body():
     assert small.status_code == 200
 
 
-def test_body_limit_exempts_documents():
+def test_body_limit_applies_to_other_document_routes():
     client = _body_limit_client()
     from mcp_memory_service.config import HTTP_MAX_BODY_BYTES
     big = b"x" * (HTTP_MAX_BODY_BYTES + 1024)
     resp = client.post("/api/documents/echo", content=big)
-    assert resp.status_code == 200
+    assert resp.status_code == 413
 
 
 def test_body_limit_global_cap():
@@ -620,9 +623,6 @@ def test_max_state_len_default_accommodates_long_clients():
     Runs in a fresh process with MCP_OAUTH_MAX_STATE_LEN unset so local
     developer settings cannot cause false failures.
     """
-    import os
-    import subprocess
-    import sys
 
     code = """
 import os
@@ -662,9 +662,6 @@ def test_max_state_len_is_env_configurable():
     Uses an isolated subprocess so the module is imported with the env var
     already set (avoids relying on reload of an already-imported module).
     """
-    import os
-    import subprocess
-    import sys
 
     code = """
 import os

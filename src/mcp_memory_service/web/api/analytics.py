@@ -639,7 +639,7 @@ async def get_memory_type_distribution(
 
         # Try to get accurate counts from storage layer if available
         if hasattr(storage, 'get_type_counts'):
-            type_counts_data = await storage.get_type_counts()
+            type_counts_data = await storage.get_type_counts(store=scope)
             type_counts = dict(type_counts_data)
             total_memories = sum(type_counts.values())
         # For Hybrid storage, access underlying SQLite primary storage

@@ -424,15 +424,19 @@ class TestDreamInspiredConsolidator:
         captured_args = {}
         original_fn = mock_storage.get_memories_by_time_range
 
-        async def _spy(start_time, end_time, include_embeddings=False):
+        async def _spy(start_time, end_time, include_embeddings=False, store=None):
             captured_args["start_time"] = start_time
             captured_args["end_time"] = end_time
-            return await original_fn(start_time, end_time, include_embeddings=include_embeddings)
+            captured_args["store"] = store
+            return await original_fn(
+                start_time, end_time, include_embeddings=include_embeddings, store=store
+            )
 
         mock_storage.get_memories_by_time_range = _spy
 
         await consolidator._get_forgetting_candidates("weekly")
 
+        assert captured_args["store"] == "default"
         # The stale-tail query must start at 0.0, NOT at min_age_cutoff
         assert captured_args["start_time"] == 0.0, (
             f"Expected start_time=0.0 (stale tail), got {captured_args['start_time']}"

@@ -4610,8 +4610,8 @@ class MilvusMemoryStorage(MemoryStorage):
             expected_count=expected_count,
         )
 
-    async def get_type_counts(self) -> Dict[str, int]:
-        """Return memory counts grouped by memory_type.
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Return memory counts grouped by memory_type within the requested store.
 
         Mirrors the SQLite aggregate the analytics endpoint prefers, including
         its mapping of NULL/empty types to ``"untyped"``. Without this the
@@ -4621,9 +4621,12 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             return {}
 
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return {}
         try:
             rows = await self._drain_rows(
-                "", ["id", "memory_type", "metadata"],
+                self._store_filter(confine_to) or "", ["id", "memory_type", "metadata"],
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("get_type_counts failed: %s", _sanitize_log_value(exc))
