@@ -19,11 +19,26 @@ name as client_id; the legacy MCP_API_KEY keeps full access. Store
 enforcement itself is the existing require_store_scope layer.
 """
 
-import pytest
-from fastapi import HTTPException
+import asyncio
+import base64
+import hashlib
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
 
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from mcp_memory_service.config import transport
 from mcp_memory_service.config.transport import parse_api_keys
-from mcp_memory_service.web.oauth import middleware
+from mcp_memory_service.discovery import mdns_service
+from mcp_memory_service.utils import startup_orchestrator
+from mcp_memory_service.web.oauth import authorization, middleware
+from mcp_memory_service.web.oauth.models import RegisteredClient
+from mcp_memory_service.web.oauth.storage.memory import MemoryOAuthStorage
 
 
 @pytest.fixture(autouse=True)
@@ -118,8 +133,6 @@ def test_placeholder_key_rejected():
 
 
 def _set_raw_api_keys(monkeypatch, raw):
-    from mcp_memory_service.config import transport
-
     monkeypatch.setattr(transport, "_API_KEYS_RAW", raw)
     monkeypatch.setattr(transport, "API_KEYS", parse_api_keys(raw))
     return transport
@@ -145,19 +158,12 @@ def test_unset_api_keys_pass(monkeypatch, raw):
 
 
 def test_mcp_transport_bind_refuses_all_malformed_keys_even_on_loopback(monkeypatch):
-    from mcp_memory_service.utils import startup_orchestrator
-
     _set_raw_api_keys(monkeypatch, "broken-entry")
     with pytest.raises(RuntimeError, match="MCP_API_KEYS"):
         startup_orchestrator._assert_bind_is_authenticated("127.0.0.1", 8765)
 
 
 def test_http_app_refuses_to_load_with_all_malformed_keys(tmp_path):
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
-
     repo_root = Path(__file__).resolve().parents[2]
     env = {
         **os.environ,
@@ -176,8 +182,6 @@ def test_http_app_refuses_to_load_with_all_malformed_keys(tmp_path):
 
 
 def test_mdns_advertises_auth_for_scoped_keys_only(monkeypatch):
-    from mcp_memory_service.discovery import mdns_service
-
     monkeypatch.setattr(mdns_service, "API_KEY", None)
     monkeypatch.setattr(
         mdns_service, "API_KEYS", parse_api_keys("codex:codex-secret:read:shared")
@@ -187,22 +191,11 @@ def test_mdns_advertises_auth_for_scoped_keys_only(monkeypatch):
     monkeypatch.setattr(mdns_service, "API_KEYS", ())
     assert mdns_service.ServiceAdvertiser().api_key_required is False
     # An explicit argument still wins over the configured keys.
-    assert mdns_service.ServiceAdvertiser(api_key_required=True).api_key_required is True
+    advertiser = mdns_service.ServiceAdvertiser(api_key_required=True)
+    assert advertiser.api_key_required is True
 
 
 def test_oauth_consent_page_accepts_only_master_key(monkeypatch):
-    import asyncio
-    import base64
-    import hashlib
-    import time
-
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from mcp_memory_service.web.oauth import authorization
-    from mcp_memory_service.web.oauth.models import RegisteredClient
-    from mcp_memory_service.web.oauth.storage.memory import MemoryOAuthStorage
-
     store = MemoryOAuthStorage()
     monkeypatch.setattr(authorization, "get_oauth_storage", lambda: store)
     monkeypatch.setattr(authorization, "API_KEY", "master-secret-key")
@@ -242,11 +235,15 @@ def test_oauth_consent_page_accepts_only_master_key(monkeypatch):
 
     # A scoped key is a valid API credential elsewhere, but consent is the
     # owner's decision: only the master key may approve.
-    scoped = http.post("/oauth/authorize", params=params, data={"api_key": "codex-secret-key"})
+    scoped = http.post(
+        "/oauth/authorize", params=params, data={"api_key": "codex-secret-key"}
+    )
     assert scoped.status_code == 403
     assert "Invalid API key" in scoped.text
 
-    master = http.post("/oauth/authorize", params=params, data={"api_key": "master-secret-key"})
+    master = http.post(
+        "/oauth/authorize", params=params, data={"api_key": "master-secret-key"}
+    )
     assert master.status_code == 200, master.text
 
 

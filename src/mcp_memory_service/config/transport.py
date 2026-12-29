@@ -81,7 +81,8 @@ def _parse_api_key_entry(chunk: str) -> tuple:
         raise ValueError("a scope is in the key position, is the name missing?")
     if key.lower() in PLACEHOLDER_API_KEYS:
         raise ValueError("placeholder key")
-    if not (_KEY_NAME.match(name) and key and scopes and all(map(_SCOPE_TOKEN.match, scopes))):
+    scopes_ok = scopes and all(map(_SCOPE_TOKEN.match, scopes))
+    if not (_KEY_NAME.match(name) and key and scopes_ok):
         raise ValueError("invalid name, key or scope")
     return name, key, " ".join(scopes)
 
