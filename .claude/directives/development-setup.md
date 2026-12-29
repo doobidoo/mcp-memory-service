@@ -58,7 +58,9 @@ names under it. That is an environment failure, not a broken change. Repair it w
 
 ```bash
 uv pip install --python .venv/bin/python pip pytest pytest-cov pytest-asyncio \
-    pytest-subtests pytest-timeout pytest-mock
+    pytest-subtests pytest-timeout pytest-mock pytest-xdist
 ```
 
 `pytest-timeout` is required, not optional -- the gate passes `--timeout=120`.
+`pytest-xdist` is optional: with it the gate spreads the full suite and large selections
+over the CPU cores, without it they run in one process and take more than twice as long.

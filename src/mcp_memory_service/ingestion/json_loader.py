@@ -249,17 +249,12 @@ class JSONLoader(DocumentLoader):
             else:  # 'expand' - default
                 # Expand arrays as separate entries
                 for i, item in enumerate(data):
-                    if isinstance(item, (dict, list)):
-                        new_prefix = f"{prefix}[{i}]"
-                        flattened_item = self._flatten_json(
-                            item, new_prefix, flatten_strategy, max_depth,
-                            current_depth + 1, include_types, array_handling
-                        )
-                        lines.append(flattened_item)
-                    else:
-                        # Simple values in arrays
-                        type_info = f" ({type(item).__name__})" if include_types else ""
-                        lines.append(f"{prefix}[{i}]: {self._format_scalar(item)}{type_info}\n")
+                    new_prefix = f"{prefix}[{i}]"
+                    flattened_item = self._flatten_json(
+                        item, new_prefix, flatten_strategy, max_depth,
+                        current_depth + 1, include_types, array_handling
+                    )
+                    lines.append(flattened_item)
         else:
             # Primitive values
             type_info = f" ({type(data).__name__})" if include_types else ""

@@ -53,12 +53,7 @@ That's it! The client will automatically find and connect to available services.
 
 ### Server Configuration
 
-| Environment Variable | Default | Description |
-|---------------------|---------|-------------|
-| `MCP_MDNS_ENABLED` | `true` | Enable/disable mDNS advertisement |
-| `MCP_MDNS_SERVICE_NAME` | `"MCP Memory Service"` | Display name for the service |
-| `MCP_MDNS_SERVICE_TYPE` | `"_mcp-memory._tcp.local."` | RFC-compliant service type |
-| `MCP_MDNS_DISCOVERY_TIMEOUT` | `5` | Discovery timeout in seconds |
+The server settings and their defaults are in the [configuration guide](../mastery/configuration-guide.md#mdns-service-discovery).
 
 ### Client Configuration
 
@@ -66,7 +61,7 @@ That's it! The client will automatically find and connect to available services.
 |---------------------|---------|-------------|
 | `MCP_MEMORY_AUTO_DISCOVER` | `false` | Enable automatic service discovery |
 | `MCP_MEMORY_PREFER_HTTPS` | `true` | Prefer HTTPS services over HTTP |
-| `MCP_HTTP_ENDPOINT` | (none) | Manual fallback endpoint |
+| `MCP_MEMORY_HTTP_ENDPOINT` | (none) | Manual fallback endpoint |
 | `MCP_MEMORY_API_KEY` | (none) | API key for authentication |
 
 ## HTTPS Integration
@@ -83,11 +78,13 @@ memory launch
 Output:
 ```
 Generating self-signed certificate for HTTPS...
-Generated self-signed certificate: /tmp/mcp-memory-certs/cert.pem
+Generated certificate: ~/.local/share/mcp-memory/certs/cert.pem
 WARNING: This is a development certificate. Use proper certificates in production.
-Starting MCP Memory Service HTTPS server on 0.0.0.0:8000
+Starting MCP Memory Service HTTPS server on 127.0.0.1:8000
 mDNS service advertisement started
 ```
+
+On Windows the certificate is written to `%LOCALAPPDATA%\mcp-memory\certs`.
 
 ### Custom Certificates
 
@@ -210,7 +207,7 @@ Client connects to HTTP instead of HTTPS service.
 2. Use manual endpoint override (client bridge):
    ```bash
    export MCP_MEMORY_AUTO_DISCOVER=false
-   export MCP_HTTP_ENDPOINT="https://preferred-server:8000/api"
+   export MCP_MEMORY_HTTP_ENDPOINT="https://preferred-server:8000/api"
    ```
 
 ### Debug Mode
@@ -270,13 +267,6 @@ memory launch
 ```
 
 Clients will discover both and can select based on preferences.
-
-### Load Balancing
-
-With multiple identical services, clients automatically distribute load by:
-1. Health check response times
-2. Connection success rates
-3. Round-robin selection among healthy services
 
 ### Service Monitoring
 
@@ -358,11 +348,13 @@ export MCP_MEMORY_PREFER_HTTPS=true  # client bridge preference
 version: '3.8'
 services:
   mcp-memory:
-    build: .
+    image: doobidoo/mcp-memory-service:latest
     ports:
       - "8000:8000"
     environment:
+      - MCP_MODE=http  # the image defaults to stdio MCP
       - MCP_HTTPS_ENABLED=true
+      - MCP_HTTPS_PORT=8000
       - MCP_MDNS_ENABLED=true
       - MCP_MDNS_SERVICE_NAME=Docker Memory Service
       - MCP_API_KEY=your-secure-key
@@ -394,8 +386,14 @@ spec:
       hostNetwork: true  # Required for mDNS
       containers:
       - name: mcp-memory
-        image: mcp-memory-service:latest
+        image: doobidoo/mcp-memory-service:latest
         env:
+        - name: MCP_MODE
+          value: "http"
+        - name: MCP_API_KEY
+          value: "your-secure-key"
+        - name: MCP_HTTPS_PORT
+          value: "8000"
         - name: MCP_MDNS_ENABLED
           value: "true"
         - name: MCP_HTTPS_ENABLED

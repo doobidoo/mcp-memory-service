@@ -3,6 +3,7 @@ import os
 import logging
 
 from .base import safe_get_bool_env, safe_get_int_env
+from ..compat import env_is_true
 
 logger = logging.getLogger(__name__)
 
@@ -155,13 +156,13 @@ SSL_CERT_FILE = os.getenv('MCP_SSL_CERT_FILE', None)
 SSL_KEY_FILE = os.getenv('MCP_SSL_KEY_FILE', None)
 
 # mDNS Service Discovery Configuration
-MDNS_ENABLED = os.getenv('MCP_MDNS_ENABLED', 'true').lower() == 'true'
+MDNS_ENABLED = env_is_true(os.getenv('MCP_MDNS_ENABLED', 'true'))
 MDNS_SERVICE_NAME = os.getenv('MCP_MDNS_SERVICE_NAME', 'MCP Memory Service')
 MDNS_SERVICE_TYPE = os.getenv('MCP_MDNS_SERVICE_TYPE', '_mcp-memory._tcp.local.')
 MDNS_DISCOVERY_TIMEOUT = safe_get_int_env('MCP_MDNS_DISCOVERY_TIMEOUT', 5, min_value=1, max_value=60)
 
 # Peer Discovery TLS Configuration
-PEER_VERIFY_SSL = os.getenv('MCP_PEER_VERIFY_SSL', 'true').lower() == 'true'
+PEER_VERIFY_SSL = env_is_true(os.getenv('MCP_PEER_VERIFY_SSL', 'true'))
 PEER_SSL_CA_FILE = os.getenv('MCP_PEER_SSL_CA_FILE', None)
 
 # MCP Transport (SSE / Streamable HTTP) Timeout Configuration

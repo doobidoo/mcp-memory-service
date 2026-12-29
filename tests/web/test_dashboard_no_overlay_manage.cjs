@@ -183,7 +183,12 @@ test('bulk delete by date shows no overlay, disables its button and reports busy
     const deleteByDateBtn = button();
     const { app, island } = dashboard({ deleteByDateBtn, deleteDateInput: { value: '2026-01-01' } });
     let release;
-    app.apiCall = () => new Promise((resolve) => { release = resolve; });
+    const deletions = [];
+    app.apiCall = (path, method, body) => {
+        if (path === '/manage/before-date/count?before_date=2026-01-01') return Promise.resolve({ count: 3 });
+        deletions.push([path, method, { ...body }]);
+        return new Promise((resolve) => { release = resolve; });
+    };
     const pending = app.handleBulkDeleteByDate();
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(deleteByDateBtn.disabled, true);
@@ -193,6 +198,49 @@ test('bulk delete by date shows no overlay, disables its button and reports busy
     await pending;
     assert.equal(deleteByDateBtn.disabled, false);
     assert.ok(island.cleared.includes('bulk-delete-date'));
+    assert.deepEqual(deletions, [['/manage/bulk-delete', 'POST', { before_date: '2026-01-01', confirm_count: 3 }]]);
+});
+
+test('an incomplete delete by date shows the error and refreshes the page data', async () => {
+    const { app, island } = dashboard({ deleteByDateBtn: button(), deleteDateInput: { value: '2026-01-01' } });
+    let refreshed = 0;
+    app.loadManageData = app.loadDashboardData = async () => { refreshed += 1; };
+    app.apiCall = async (path) => (path.startsWith('/manage/before-date') ? { count: 3 } : { success: false, message: 'only 1 of 3' });
+    await app.handleBulkDeleteByDate();
+    assert.equal(island.reports.at(-1)[1].text.fallback, 'only 1 of 3');
+    assert.equal(refreshed, 2);
+});
+
+test('a delete by date that throws shows the error and refreshes the page data', async () => {
+    const deleteByDateBtn = button();
+    const { app, island } = dashboard({ deleteByDateBtn, deleteDateInput: { value: '2026-01-01' } });
+    let refreshed = 0;
+    app.loadManageData = app.loadDashboardData = async () => { refreshed += 1; };
+    app.apiCall = async (path) => {
+        if (path.startsWith('/manage/before-date')) return { count: 3 };
+        throw new Error('HTTP 500');
+    };
+    await app.handleBulkDeleteByDate();
+    assert.equal(island.reports.at(-1)[1].state, 'error');
+    assert.equal(island.reports.at(-1)[1].text.key, 'toast.bulkDeleteFailed');
+    assert.equal(refreshed, 2);
+    assert.equal(deleteByDateBtn.disabled, false);
+});
+
+test('bulk delete by date sends nothing when there is no match or the user cancels', async () => {
+    for (const [count, questions] of [[0, 0], [3, 1]]) {
+        const deleteByDateBtn = button();
+        const { app, island } = dashboard({ deleteByDateBtn, deleteDateInput: { value: '2026-01-01' } });
+        const calls = [];
+        const asked = [];
+        app.apiCall = async (path) => { calls.push(path); return { count }; };
+        app.confirmBulkOperation = async (message) => { asked.push(message); return false; };
+        await app.handleBulkDeleteByDate();
+        assert.deepEqual(calls, ['/manage/before-date/count?before_date=2026-01-01']);
+        assert.equal(asked.length, questions);
+        assert.equal(island.reports.length, 0);
+        assert.equal(deleteByDateBtn.disabled, false);
+    }
 });
 
 test('delete untagged shows no overlay, disables its button and reports busy', async () => {

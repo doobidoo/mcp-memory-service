@@ -25,11 +25,9 @@ CONSOLIDATION_QUALITY_VARS = {
     "MCP_CLUSTERING_MIN_SIZE": 5,
     "MCP_COMPRESSION_MAX_LENGTH": 500,
     "MCP_FORGETTING_RELEVANCE_THRESHOLD": 0.1,
-    "MCP_FORGETTING_ACCESS_THRESHOLD": 90,
     "MCP_FORGETTING_MIN_AGE_DAYS": 365,
     "MCP_CONSOLIDATION_BATCH_SIZE": 500,
     "MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR": 1.2,
-    "MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY": 0.7,
     "MCP_QUALITY_BOOST_WEIGHT": 0.3,
     "MCP_MAINTAIN_AUTO_RESOLVE_THRESHOLD": 0.95,
     "MCP_AUTO_EXTRACT_MIN_CONFIDENCE": 0.6,
@@ -47,13 +45,10 @@ PROBE = (
     "'MCP_CLUSTERING_MIN_SIZE': cfg['min_cluster_size'],"
     "'MCP_COMPRESSION_MAX_LENGTH': cfg['max_summary_length'],"
     "'MCP_FORGETTING_RELEVANCE_THRESHOLD': cfg['relevance_threshold'],"
-    "'MCP_FORGETTING_ACCESS_THRESHOLD': cfg['access_threshold_days'],"
     "'MCP_FORGETTING_MIN_AGE_DAYS': cfg['forgetting_min_age_days'],"
     "'MCP_CONSOLIDATION_BATCH_SIZE': cfg['batch_size'],"
     "'MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR':"
     " c.MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR,"
-    "'MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY':"
-    " c.MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY,"
     "'MCP_QUALITY_BOOST_WEIGHT': q.MCP_QUALITY_BOOST_WEIGHT,"
     "'MCP_MAINTAIN_AUTO_RESOLVE_THRESHOLD': q.MAINTAIN_AUTO_RESOLVE_THRESHOLD,"
     "'MCP_AUTO_EXTRACT_MIN_CONFIDENCE': q.MCP_AUTO_EXTRACT_MIN_CONFIDENCE}))"
@@ -162,7 +157,6 @@ def test_valid_numeric_env_values_are_honored(tmp_path: Path) -> None:
         # Ranges that were already validated before this change.
         ("MCP_QUALITY_BOOST_WEIGHT", "2", 0.3),
         ("MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR", "3", 1.2),
-        ("MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY", "-0.5", 0.7),
         ("MCP_AUTO_EXTRACT_MIN_CONFIDENCE", "1.5", 0.6),
     ],
 )
@@ -184,12 +178,10 @@ def test_range_boundaries_are_accepted(tmp_path: Path) -> None:
         CONSOLIDATION_QUALITY_VARS,
         MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR="1.0",
         MCP_QUALITY_BOOST_WEIGHT="0.0",
-        MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY="0.0",
         MCP_AUTO_EXTRACT_MIN_CONFIDENCE="0.0",
     )
     assert lower["MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR"] == pytest.approx(1.0)
     assert lower["MCP_QUALITY_BOOST_WEIGHT"] == pytest.approx(0.0)
-    assert lower["MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY"] == pytest.approx(0.0)
     assert lower["MCP_AUTO_EXTRACT_MIN_CONFIDENCE"] == pytest.approx(0.0)
     upper = _run_probe(
         tmp_path,
@@ -197,12 +189,10 @@ def test_range_boundaries_are_accepted(tmp_path: Path) -> None:
         CONSOLIDATION_QUALITY_VARS,
         MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR="2.0",
         MCP_QUALITY_BOOST_WEIGHT="1.0",
-        MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY="1.0",
         MCP_AUTO_EXTRACT_MIN_CONFIDENCE="1.0",
     )
     assert upper["MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR"] == pytest.approx(2.0)
     assert upper["MCP_QUALITY_BOOST_WEIGHT"] == pytest.approx(1.0)
-    assert upper["MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY"] == pytest.approx(1.0)
     assert upper["MCP_AUTO_EXTRACT_MIN_CONFIDENCE"] == pytest.approx(1.0)
 
 

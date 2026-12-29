@@ -95,7 +95,7 @@ def _lookup_cursor(sql: str):
         and "JSON_" not in compact
         and " FROM BELIEFS" not in compact
     ):
-        return _Cursor(row=(1, "abc"))
+        return _Cursor(row=(1, "abc", f"t\n{FORGED}"))
     return _Cursor()
 
 

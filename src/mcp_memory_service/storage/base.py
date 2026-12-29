@@ -19,6 +19,7 @@ Licensed under the MIT License. See LICENSE file in the project root for full li
 """
 import asyncio
 import logging
+import string
 import time
 from abc import ABC, abstractmethod
 from typing import List, Optional, Dict, Any, Sequence, Tuple, Set
@@ -28,6 +29,8 @@ from ..models.memory import Memory, MemoryQueryResult
 from ..models.ontology import SEARCH_HIDDEN_TYPES
 
 logger = logging.getLogger(__name__)
+
+_ASCII_LOWER_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 def _without_search_hidden(results: list[MemoryQueryResult]) -> list[MemoryQueryResult]:
@@ -42,12 +45,13 @@ def _without_search_hidden(results: list[MemoryQueryResult]) -> list[MemoryQuery
 def _matches_tag_filter(
     memory_tags: list[str] | None, tags: list[str], tag_match: str
 ) -> bool:
-    """Whether a memory's tags satisfy a search tag filter, ignoring letter case.
+    """Whether a memory's tags satisfy a tag filter, ignoring letter case.
 
     The SQL tag filters use ``LIKE``, which ignores case, and the MCP tools
     lowercase the tags they are asked for. Stored tags can still be mixed-case
     (document ingestion keeps them as typed), so a plain ``in`` here would drop
-    memories the SQL filters find. Search only: deletes keep their own matching.
+    memories the SQL filters find. ``delete_memories()`` and the backends'
+    ``delete_by_tags()`` use it too, so a dry run lists what the delete removes.
     """
     present = {tag.lower() for tag in memory_tags or []}
     found = (isinstance(tag, str) and tag.strip().lower() in present for tag in tags)
@@ -669,7 +673,8 @@ class MemoryStorage(ABC):
         Args:
             content_hash: Specific memory hash to delete (ignores other filters if provided)
             tags: List of tags to filter by
-            tag_match: "any" to match ANY tag, "all" to match ALL tags (default: "any")
+            tag_match: "any" to match ANY tag, "all" to match ALL tags (default: "any").
+                Both ignore letter case.
             before: Delete memories created before this ISO date (YYYY-MM-DD)
             after: Delete memories created after this ISO date (YYYY-MM-DD)
             dry_run: If True, preview deletions without executing (default: False)
@@ -852,15 +857,8 @@ class MemoryStorage(ABC):
 
                     for memory in all_memories:
                         # Tag filter
-                        if tags:
-                            if tag_match == "any":
-                                # Match ANY tag
-                                if not any(tag in memory.tags for tag in tags):
-                                    continue
-                            else:  # tag_match == "all"
-                                # Match ALL tags
-                                if not all(tag in memory.tags for tag in tags):
-                                    continue
+                        if tags and not _matches_tag_filter(memory.tags, tags, tag_match):
+                            continue
 
                         # Time filters
                         created_at = memory.created_at
@@ -1020,6 +1018,12 @@ class MemoryStorage(ABC):
                 final_results.append(res)
         return final_results
 
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Return outgoing partial corrections, or none without graph support."""
+        return []
+
     async def mark_superseded_batch(self, pairs: list[tuple[str, str]]) -> int:
         """Mark memories as superseded in a single batch operation.
 
@@ -1089,6 +1093,10 @@ class MemoryStorage(ABC):
     async def search(self, query: str, n_results: int = 5) -> List[MemoryQueryResult]:
         """Search memories. Default implementation uses retrieve."""
         return await self.retrieve(query, n_results)
+
+    def listing_tag_key(self, tag: str) -> str:
+        """Return the comparison key used when get_all_memories filters tags."""
+        return tag.strip().translate(_ASCII_LOWER_TABLE)
 
     # NOTE: ``include_embeddings`` is a new kwarg (see #881). The three
     # overriding subclasses (sqlite_vec, hybrid, cloudflare) still carry
@@ -1176,6 +1184,15 @@ class MemoryStorage(ABC):
         # Default implementation: search then count
         memories = await self.search_by_tag(tags)
         return len(memories)
+
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete.
+
+        A failed read raises. Returning 0 would tell the caller nothing matches.
+        """
+        raise NotImplementedError(
+            "count_memories_before_date not supported by this backend"
+        )
 
     async def count_untagged_memories(self) -> int:
         """Count memories with no tags (NULL, empty string, or whitespace only)."""

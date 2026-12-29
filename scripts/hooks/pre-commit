@@ -4,14 +4,14 @@
 # Installation: ln -s ../../scripts/hooks/pre-commit .git/hooks/pre-commit
 #
 # This hook checks:
-# 1. Code complexity (blocks if >8, warns if >7)
+# 1. Cyclomatic complexity (Radon, independent of the LLM)
 # 2. Security vulnerabilities (blocks on any findings)
 # 3. Basic code quality issues
 #
 # LLM Selection Priority:
 # 1. Groq API (fast, simple API key auth, 200-300ms)
 # 2. Gemini CLI (fallback, slower, browser OAuth)
-# 3. Skip checks (if neither available)
+# 3. Skip model checks (if neither available)
 
 set -e
 
@@ -51,6 +51,8 @@ else
     echo -e "${YELLOW}⚠️${NC} gitleaks not installed, skipping secret scan"
 fi
 
+"$PYTHON_BIN" "$SCRIPT_DIR/scripts/pr/lib/check_complexity.py" --staged
+
 # Determine which LLM to use (Groq preferred, Gemini fallback)
 LLM_CMD=""
 LLM_NAME=""
@@ -67,7 +69,7 @@ elif command -v gemini &> /dev/null; then
     echo -e "${YELLOW}⚠️${NC} Using Gemini CLI (may require browser auth)"
 # Skip checks if neither available
 else
-    echo -e "${YELLOW}⚠️  No LLM available (Groq or Gemini), skipping quality checks${NC}"
+    echo -e "${YELLOW}⚠️  No LLM available (Groq or Gemini), skipping model checks${NC}"
     echo "To enable automated quality gates:"
     echo "  - Install Groq: export GROQ_API_KEY=your-key (recommended)"
     echo "  - OR install Gemini CLI: npm install -g @google/generative-ai-cli"
@@ -108,7 +110,6 @@ echo "Checking staged files:"
 echo "$staged_files"
 echo ""
 
-high_complexity=0
 security_issues=0
 
 while IFS= read -r file; do
@@ -117,27 +118,6 @@ while IFS= read -r file; do
     fi
 
     echo "=== Checking: $file ==="
-
-    # Complexity check
-    echo "Checking complexity..."
-    complexity_result=$($LLM_CMD "Analyze code complexity. Rate each function 1-10. Report ONLY functions with score >7 in format: 'FunctionName: Score X'. Be concise. File:
-
-$(cat "$file")" || echo "")
-
-    if echo "$complexity_result" | grep -qi "score [89]\|score 10"; then
-        echo -e "${RED}🔴 CRITICAL: Very high complexity detected${NC}"
-        echo "$complexity_result"
-        echo ""
-        echo "Functions with score >8 must be refactored before committing."
-        security_issues=1  # Block commit
-    elif echo "$complexity_result" | grep -qi "score 7"; then
-        echo -e "${YELLOW}⚠️  High complexity detected (score 7)${NC}"
-        echo "$complexity_result"
-        high_complexity=1
-    else
-        echo -e "${GREEN}✓${NC} Complexity OK"
-    fi
-    echo ""
 
     # Security check
     echo "Checking for security issues..."
@@ -169,24 +149,10 @@ echo ""
 if [ $security_issues -eq 1 ]; then
     echo -e "${RED}❌ COMMIT BLOCKED${NC}"
     echo ""
-    echo "Security issues or critical complexity detected."
+    echo "Security issues detected."
     echo "Please fix the issues above and try again."
     echo ""
     exit 1
-fi
-
-if [ $high_complexity -eq 1 ]; then
-    echo -e "${YELLOW}⚠️  HIGH COMPLEXITY WARNING${NC}"
-    echo ""
-    echo "Some functions have high complexity (score 7)."
-    echo "Consider refactoring to improve maintainability."
-    echo ""
-    echo -n "Continue with commit anyway? (y/n) "
-    read -r response
-    if [ "$response" != "y" ]; then
-        echo "Commit cancelled."
-        exit 1
-    fi
 fi
 
 echo -e "${GREEN}✅ Pre-commit checks passed${NC}"

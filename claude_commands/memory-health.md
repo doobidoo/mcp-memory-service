@@ -4,7 +4,7 @@ I'll help you check the health and status of your MCP Memory Service, providing 
 
 ## What I'll do:
 
-1. **Service Discovery**: I'll locate your MCP Memory Service using mDNS auto-discovery or configured endpoints.
+1. **Service Discovery**: I'll locate your MCP Memory Service at its configured address.
 
 2. **Connectivity Test**: I'll verify that the service is running and accessible from Claude Code.
 
@@ -25,12 +25,11 @@ claude /memory-health --export-report
 
 ## Implementation:
 
-I'll perform comprehensive health checks using your MCP Memory Service at `https://memory.local:8443/`:
+I'll use the HTTP API of your MCP Memory Service. The server address is `$MEMORY_URL`, or `http://127.0.0.1:8000` if that is not set. I send `$MCP_API_KEY` in the `X-API-Key` header when it is set, and use curl's `-k` flag only for a self-signed certificate.
 
 1. **Service Detection**: 
-   - Connect to configured HTTPS endpoint
+   - Connect to the server address above
    - Check health endpoint at `/api/health/detailed`
-   - Verify HTTPS connectivity with `-k` flag for self-signed certificates
 
 2. **Basic Health Check**:
    - Service responsiveness via `/api/health` endpoint
@@ -104,7 +103,7 @@ I'll perform comprehensive health checks using your MCP Memory Service at `https
 
 ## Advanced Diagnostics:
 
-- **Network Connectivity**: Test mDNS discovery and HTTP endpoints
+- **Network Connectivity**: Test the HTTP endpoints
 - **Database Integrity**: Verify database consistency and repair if needed
 - **Model Health**: Check embedding model files and performance
 - **Configuration Validation**: Verify environment variables and settings

@@ -4,6 +4,7 @@ A failed edit on a row the secondary already holds must be retried, not skipped,
 live-store lookup must ignore tombstoned rows.
 """
 
+import json
 import sqlite3
 
 import pytest
@@ -74,8 +75,10 @@ async def test_recreated_row_refreshes_tags_on_the_secondary(
     hub, spoke, d1, cloudflare_storage  # noqa: F811
 ):
     """Delete + re-create with new tags before forwarding: the delete is skipped as
-    stale, the create is refused as a duplicate, and the old tags must still be replaced."""
+    stale, the create is refused as a duplicate, and the old tags and metadata must
+    still be replaced."""
     memory = _memory("Recreated on the spoke with different tags.")
+    memory.metadata = {"draft": True}
     await _spoke_writes_reach_hub(spoke, hub, memory)
     await forward_to_secondary(hub)
 
@@ -83,6 +86,7 @@ async def test_recreated_row_refreshes_tags_on_the_secondary(
     assert ok, msg
     again = _memory(memory.content)
     again.tags = ["spoke", "recreated"]
+    again.metadata = {"final": True}
     ok, msg = await spoke.store(again, skip_semantic_dedup=True)
     assert ok, msg
     _hub_applies_spoke_log(spoke, hub)
@@ -96,3 +100,6 @@ async def test_recreated_row_refreshes_tags_on_the_secondary(
         (memory.content_hash,),
     ).fetchall()}
     assert tags == {"spoke", "recreated"}
+    metadata = json.loads(d1.row(memory.content_hash)["metadata_json"])
+    assert metadata.get("final") is True
+    assert "draft" not in metadata

@@ -92,13 +92,13 @@ If you encounter sqlite-vec installation failures on Python 3.13:
 brew install python@3.12
 python3.12 -m venv .venv
 source .venv/bin/activate
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 
 # Ubuntu/Linux
 sudo apt install python3.12 python3.12-venv
 python3.12 -m venv .venv
 source .venv/bin/activate
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 ```
 
 **Option 2: Manual sqlite-vec Installation**
@@ -131,7 +131,7 @@ hash -r  # Refresh command cache
 python3 --version  # Verify you're using Homebrew Python
 
 # Then install MCP Memory Service
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 ```
 
 **Option 2: pyenv with Extension Support**
@@ -176,7 +176,7 @@ python3 -m venv venv
 source venv/bin/activate
 
 # Install the service
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 
 # Start the service (HTTP server, background)
 memory launch
@@ -201,16 +201,15 @@ pip install sentence-transformers torch
 ```bash
 # Fix permissions
 chmod +x scripts/*.sh
-sudo chown -R $USER:$USER ~/.mcp_memory_service/
+sudo chown -R "$USER" ~/.local/share/mcp-memory/  # macOS: "$HOME/Library/Application Support/mcp-memory"
 ```
 
 ### Issue: Service Doesn't Start After Download
 **Solution:**
 1. Check logs: `memory logs` or start in foreground: `memory launch --foreground --debug`
 2. Verify installation: `memory server --help`
-3. Restart with clean state:
+3. Restart the server:
    ```bash
-   rm -rf ~/.mcp_memory_service
    memory server
    ```
 
@@ -229,9 +228,7 @@ memory server --help
 Expected response:
 ```json
 {
-  "status": "healthy",
-  "storage_backend": "sqlite_vec",
-  "model_loaded": true
+  "status": "healthy"
 }
 ```
 
@@ -247,7 +244,7 @@ Once you see the success indicators and the warnings have disappeared on subsequ
 
 - The model download is a one-time operation
 - Downloaded models are cached in `~/.cache/huggingface/`
-- The service creates a database in `~/.mcp_memory_service/`
+- The service creates a database in the app-data directory `mcp-memory` (macOS `~/Library/Application Support/mcp-memory`, Linux `~/.local/share/mcp-memory`, Windows `%LOCALAPPDATA%\mcp-memory`)
 - All warnings shown during first-time setup are expected behavior
 - If you see different errors (not warnings), check the [Troubleshooting Guide](troubleshooting/general.md)
 

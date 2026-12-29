@@ -17,7 +17,7 @@ import os
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
-from ..compat import _sanitize_log_value
+from ..compat import _sanitize_log_value, env_is_true
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,9 @@ def load_near_identical_threshold(environ: Optional[Mapping[str, str]] = None) -
 def apply_semantic_dedup_config(target: object, environ: Optional[Mapping[str, str]] = None) -> None:
     """Copy the ``MCP_SEMANTIC_DEDUP_*`` knobs onto a storage instance."""
     env = os.environ if environ is None else environ
-    target.semantic_dedup_enabled = env.get("MCP_SEMANTIC_DEDUP_ENABLED", "true").lower() == "true"
+    target.semantic_dedup_enabled = env_is_true(
+        env.get("MCP_SEMANTIC_DEDUP_ENABLED", "true")
+    )
     target.semantic_dedup_time_window = int(env.get("MCP_SEMANTIC_DEDUP_TIME_WINDOW_HOURS", "24"))
     target.semantic_dedup_threshold = float(env.get("MCP_SEMANTIC_DEDUP_THRESHOLD", "0.85"))
     target.semantic_dedup_mode = load_dedup_mode(env)

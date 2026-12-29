@@ -428,7 +428,7 @@ def create_app() -> FastAPI:
     except Exception as e:
         logger.error("✗ Failed to include documents router: %s", _sanitize_log_value(e))
         import traceback  # inline import: only reached on this router-import failure
-        logger.error(traceback.format_exc())
+        logger.error("%s", _sanitize_log_value(traceback.format_exc()))
 
     # Include consolidation router
     app.include_router(consolidation_router, tags=["consolidation"])

@@ -25,11 +25,13 @@ HybridMemoryStorage is patched throughout: a real one starts a background sync
 task, which has no business running inside the unit suite.
 """
 
+import inspect
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from mcp_memory_service.cli import utils
+from mcp_memory_service.storage.hybrid import HybridMemoryStorage
 
 COMPLETE_CF = {
     "CLOUDFLARE_API_TOKEN": "token",
@@ -112,7 +114,7 @@ class TestConstructionMatchesTheServer:
         await utils.get_storage("hybrid")
         kwargs = hybrid_cls.call_args.kwargs
         assert kwargs["sync_interval"] == 300
-        assert kwargs["batch_size"] == 50
+        assert kwargs["batch_size"] == 100
 
 
 class TestIncompleteCloudflareConfig:
@@ -142,3 +144,9 @@ class TestIncompleteCloudflareConfig:
         assert cf is not None
         assert cf["api_token"] == "token"
         assert cf["d1_database_id"] == "d1"
+
+
+def test_storage_default_batch_size_matches_the_setting():
+    """Callers that pass no batch size get the default of MCP_HYBRID_BATCH_SIZE."""
+    default = inspect.signature(HybridMemoryStorage).parameters["batch_size"].default
+    assert default == 100

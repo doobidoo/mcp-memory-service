@@ -105,6 +105,7 @@ def _split_preserving_boundaries(content: str, max_length: int, overlap: int) ->
     """
     chunks = []
     remaining = content
+    carried = 0  # leading chars of remaining already stored in the previous chunk
 
     while remaining:
         if len(remaining) <= max_length:
@@ -112,7 +113,7 @@ def _split_preserving_boundaries(content: str, max_length: int, overlap: int) ->
             break
 
         # Find the best split point within max_length
-        split_point = _find_best_split_point(remaining, max_length)
+        split_point = _find_best_split_point(remaining, max_length, carried)
 
         # Extract chunk and prepare next iteration
         chunk = remaining[:split_point].rstrip()
@@ -128,34 +129,41 @@ def _split_preserving_boundaries(content: str, max_length: int, overlap: int) ->
             continue
         chunks.append(chunk)
 
-        # Calculate overlap start to prevent infinite loop
-        if split_point <= overlap:
-            # Not enough text to overlap, or overlap would cause an infinite loop.
-            # Advance past the current chunk without creating an overlap.
-            next_start = split_point
-        else:
-            # Calculate overlap start (go back overlap characters but respect boundaries)
-            overlap_start = max(0, split_point - overlap)
-            # Find a good boundary for overlap start if possible
-            if overlap > 0 and overlap_start > 0:
-                # Try to start overlap at a space
-                space_pos = remaining[overlap_start:split_point].find(' ')
-                if space_pos != -1:
-                    overlap_start += space_pos + 1
-            next_start = overlap_start
+        # Everything up to split_point is stored, and so is any whitespace after it
+        unseen = remaining[split_point:].lstrip()
+        remaining = remaining[_next_start(remaining, split_point, overlap):].lstrip()
+        carried = len(remaining) - len(unseen)
+        if carried >= max_length:
+            # A long run of whitespace would push all new text out of the window
+            remaining, carried = unseen, 0
 
-        remaining = remaining[next_start:].lstrip()
-
-        # Prevent infinite loop in edge cases
-        if not remaining:
+        # Only overlap is left, and the previous chunk already holds it
+        if not unseen:
             break
 
     return chunks
 
 
-def _find_best_split_point(text: str, max_length: int) -> int:
+def _next_start(text: str, split_point: int, overlap: int) -> int:
+    """Offset where the next chunk starts: split_point, less the overlap."""
+    if split_point <= overlap:
+        # Not enough text to overlap, or overlap would cause an infinite loop.
+        # Advance past the current chunk without creating an overlap.
+        return split_point
+
+    start = split_point - overlap
+    # Try to start overlap at a space
+    space_pos = text[start:split_point].find(' ')
+    return start + space_pos + 1 if space_pos != -1 else start
+
+
+def _find_best_split_point(text: str, max_length: int, carried: int = 0) -> int:
     """
     Find the best position to split text within max_length.
+
+    The first ``carried`` characters are overlap from the previous chunk. A
+    boundary inside them is skipped: splitting there would produce a chunk that
+    only repeats text the previous chunk already holds.
 
     Returns the character index where the split should occur.
     """
@@ -165,12 +173,12 @@ def _find_best_split_point(text: str, max_length: int) -> int:
     text_to_search = text[:max_length]
 
     # Priority 1: Double newline (paragraph break)
-    pos = text_to_search.rfind('\n\n')
+    pos = text_to_search.rfind('\n\n', max(0, carried - 1))
     if pos != -1:
         return pos + 2
 
     # Priority 2: Single newline
-    pos = text_to_search.rfind('\n')
+    pos = text_to_search.rfind('\n', carried)
     if pos != -1:
         return pos + 1
 
@@ -179,13 +187,13 @@ def _find_best_split_point(text: str, max_length: int) -> int:
     matches = [
         match
         for match in re.finditer(sentence_pattern, text[:max_length + 1])
-        if match.end() <= max_length
+        if carried < match.end() <= max_length
     ]
     if matches:
         return matches[-1].end()
 
     # Priority 4: Word boundary (space)
-    pos = text_to_search.rfind(' ')
+    pos = text_to_search.rfind(' ', carried)
     if pos != -1:
         return pos + 1
 
