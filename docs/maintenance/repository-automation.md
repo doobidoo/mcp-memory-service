@@ -92,6 +92,15 @@ review reconciliation and daily health jobs together for the pilot.
   nothing. The bot takes work, checks the head again, reports privately and
   acknowledges only completed work. An abandoned lease expires in one hour.
   Delivery is at least once if a process stops between posting and acknowledging.
+- For a Greptile filename finding, both review prompts ask the bot to run
+  `/opt/homebrew/bin/python3.11 ~/.orca/bots/maintainer/scripts/fragment_review.py PR_NUMBER HEAD_SHA`
+  with the reserved head. The helper recognizes the wording used in #2451
+  (“Fragment lacks its PR number”). It suggests
+  a rename in the private chat when a single newly added fragment matches
+  the requested PR number and category. It skips numbered files, existing
+  destinations and threads with follow-up comments. The helper reads GitHub
+  metadata without checking out contributor code. It prints JSON or `null`
+  and exits with status 2 if the lookup fails.
 - The daily check detects missing starts, repeated access failures, stale scans,
   overdue reports, incomplete security coverage and failed maintenance runs.
   After delivering the private report from `health.py show`, run
