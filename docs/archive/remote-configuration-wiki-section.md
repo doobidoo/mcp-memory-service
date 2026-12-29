@@ -1,6 +1,6 @@
 # Remote Server Configuration (Wiki Section)
 
-> **Archived.** This document is no longer maintained and may describe behavior that has changed or been removed. Current version: [multi-client.md](../integration/multi-client.md).
+> **Archived.** This document is no longer maintained and may describe behavior that has changed or been removed. Current version: [multi-client.md](../integrations/multi-client.md).
 
 This content can be added to the **03 Integration Guide** wiki page under the "1. Claude Desktop Integration" section.
 

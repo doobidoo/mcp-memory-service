@@ -136,7 +136,13 @@ async def test_put_api_memories_origin_rules(real_storage, versioned):
         # 2. Metadata-only PUT with write_origin=harvest keeps stored origin=direct.
         meta_resp = await client.put(
             f"/api/memories/{direct_hash}",
-            json={"metadata": {"session_id": "s1", "write_origin": "harvest", "note": "meta"}},
+            json={
+                "metadata": {
+                    "session_id": "s1",
+                    "write_origin": "harvest",
+                    "note": "meta",
+                }
+            },
         )
         assert meta_resp.status_code == 200, meta_resp.text
         assert "Origin: direct\n" in await _search_by_hash(server, direct_hash)
@@ -158,7 +164,7 @@ async def test_put_api_memories_origin_rules(real_storage, versioned):
             server, harvest_hash
         )
 
-        # 4. Content PUT attempting write_origin=direct cannot downgrade harvest -> direct.
+        # 4. Content PUT with write_origin=direct cannot downgrade harvest -> direct.
         downgrade_resp = await client.put(
             f"/api/memories/{harvest_hash}",
             json={
@@ -174,8 +180,8 @@ async def test_put_api_memories_origin_rules(real_storage, versioned):
             server, final_hash
         )
 
-        # 5. Non-direct memory (document) updated via content PUT with write_origin=harvest
-        #    keeps its stored origin and is NOT re-labeled to harvest.
+        # 5. Non-direct memory (document) updated via content PUT with
+        #    write_origin=harvest keeps its stored origin instead of becoming harvest.
         doc_resp = await client.post(
             "/api/memories",
             json={

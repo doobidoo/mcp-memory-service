@@ -716,5 +716,5 @@ docker push mcp-memory-service:latest
 ## Related Documentation
 
 - [Setup Guide](../setup-guide.md) - General installation instructions
-- [Multi-Client Setup](../integration/multi-client.md) - Multi-client configuration
+- [Multi-Client Setup](../integrations/multi-client.md) - Multi-client configuration
 - [Troubleshooting](../troubleshooting/general.md) - Docker-specific troubleshooting

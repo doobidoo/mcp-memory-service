@@ -52,7 +52,7 @@ function startCaptureServer(existing = []) {
                 return;
             }
             if (req.method === 'PUT' && req.url.startsWith('/api/memories/')) {
-                const hash = req.url.split('/').pop();
+                const hash = req.url.split('?')[0].split('/').pop();
                 res.end(JSON.stringify({
                     success: true,
                     content_hash: hash,
@@ -113,7 +113,7 @@ test('session-end.js stamps write_origin=harvest on POST and PUT', async (t) => 
     await sessionEnd.storeSessionMemory(
         s2.endpoint, '', 'Updated summary text', projectContext, analysis(25), false, { sessionId }
     );
-    const putReq = s2.requests.find((r) => r.method === 'PUT' && r.url === `/api/memories/${oldHash}`);
+    const putReq = s2.requests.find((r) => r.method === 'PUT' && r.url.split('?')[0] === `/api/memories/${oldHash}`);
     assert.ok(putReq, 'expected PUT /api/memories/{hash}');
     assert.equal(putReq.body.metadata.write_origin, 'harvest');
 

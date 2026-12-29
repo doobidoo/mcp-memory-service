@@ -334,6 +334,26 @@ async function main() {
         }
     }));
 
+    results.push(await runTest('private_write_store_skips_harvest', async () => {
+        // /api/harvest has no store parameter and always writes to 'default' (#2396).
+        const { server, url, requests } = await startMockServer((_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ dry_run: false, results: [] }));
+        });
+        try {
+            for (const [writeStore, expected] of [['claude', 0], ['all', 0], ['default', 1], [undefined, 2]]) {
+                const hook = withConfig(freshHook(), {
+                    memoryService: { writeStore },
+                    sessionHarvest: { enabled: true, endpoint: url },
+                });
+                await hook(buildContext());
+                assert.strictEqual(requests.length, expected, `writeStore=${writeStore}`);
+            }
+        } finally {
+            await stopServer(server);
+        }
+    }));
+
     results.push(await runTest('count_transcript_messages', async () => {
         const { countTranscriptMessages } = freshHook()._internal;
         const fs = require('fs');

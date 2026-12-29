@@ -756,7 +756,7 @@ async function reconcileSessionSummary(client, sessionId, sessionLength, fields,
  * history record as a new version). `deadline` (epoch ms) caps the lookup so
  * the fallback store still fits in the SessionEnd budget.
  */
-async function storeSessionMemory(endpoint, apiKey, content, projectContext, analysis, allowSelfSignedCerts = false, { sessionId = null, deadline = null } = {}) {
+async function storeSessionMemory(endpoint, apiKey, content, projectContext, analysis, allowSelfSignedCerts = false, { sessionId = null, deadline = null, writeStore = undefined, readStores = undefined } = {}) {
     const normalizedSessionId = normalizeSessionId(sessionId);
     const tags = buildSessionTags(projectContext, analysis, normalizedSessionId);
 
@@ -765,6 +765,8 @@ async function storeSessionMemory(endpoint, apiKey, content, projectContext, ana
         preferredProtocol: 'http',
         http: { endpoint, apiKey },
         allowSelfSignedCerts,
+        writeStore,
+        readStores,
     });
 
     try {
@@ -888,7 +890,7 @@ async function onSessionEnd(context) {
             projectContext,
             analysis,
             config.memoryService?.allowSelfSignedCerts === true,
-            { sessionId: context.sessionId, deadline: context.deadline }
+            { sessionId: context.sessionId, deadline: context.deadline, writeStore: config.memoryService?.writeStore, readStores: config.memoryService?.readStores }
         );
 
         if (result.skipped) {
