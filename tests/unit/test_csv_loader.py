@@ -97,6 +97,35 @@ Book,12.99,Media"""
         assert "category: Electronics" in content
 
     @pytest.mark.asyncio
+    async def test_only_row_is_kept_as_data(self):
+        """A single row used to be taken for a header, which left nothing to store."""
+        loader = CSVLoader(chunk_size=1000, chunk_overlap=200)
+
+        chunks = await extract_chunks_from_temp_file(
+            loader, "test.csv", "Rotate the signing key,platform team\n"
+        )
+
+        assert len(chunks) == 1
+        assert "Rotate the signing key" in chunks[0].content
+        assert "platform team" in chunks[0].content
+        assert chunks[0].metadata["has_header"] is False
+        assert chunks[0].metadata["row_count"] == 1
+
+    @pytest.mark.asyncio
+    async def test_only_row_is_a_header_if_the_caller_says_so(self):
+        """An explicit has_header=True still wins for the same one-row file."""
+        loader = CSVLoader(chunk_size=1000, chunk_overlap=200)
+
+        chunks = await extract_chunks_from_temp_file(
+            loader,
+            "test.csv",
+            "Rotate the signing key,platform team\n",
+            has_header=True,
+        )
+
+        assert chunks == []
+
+    @pytest.mark.asyncio
     async def test_extract_chunks_csv_no_headers(self):
         """Test extraction from CSV without headers."""
         loader = CSVLoader(chunk_size=1000, chunk_overlap=200)

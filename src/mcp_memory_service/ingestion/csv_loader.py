@@ -237,14 +237,9 @@ class CSVLoader(DocumentLoader):
             # Auto-detect headers if not specified
             detected_header = None
             if has_header is None:
-                # Simple heuristic: if first row contains mostly strings and no numbers,
-                # assume it's a header
-                first_row = rows[0]
-                if len(first_row) > 1:  # Need at least 2 columns
-                    non_numeric_count = sum(1 for cell in first_row if not self._is_numeric(cell))
-                    if non_numeric_count >= len(first_row) * 0.7:  # 70% non-numeric
-                        detected_header = first_row
-                        rows = rows[1:]  # Remove header from data rows
+                if self._starts_with_header(rows):
+                    detected_header = rows[0]
+                    rows = rows[1:]  # Remove header from data rows
             elif has_header:
                 detected_header = rows[0]
                 rows = rows[1:]
@@ -474,6 +469,22 @@ class CSVLoader(DocumentLoader):
             return max(delimiter_scores, key=delimiter_scores.__getitem__)
 
         return ","  # Default fallback
+
+    def _starts_with_header(self, rows: List[List[str]]) -> bool:
+        """Guess whether the first row is a header: mostly text, few numbers.
+
+        Args:
+            rows: Non-empty CSV rows
+
+        Returns:
+            True if the first row appears to name the columns of the others
+        """
+        first_row = rows[0]
+        # A header needs at least 2 columns, and a row below it to describe
+        if len(rows) < 2 or len(first_row) < 2:
+            return False
+        non_numeric_count = sum(1 for cell in first_row if not self._is_numeric(cell))
+        return non_numeric_count >= len(first_row) * 0.7  # 70% non-numeric
 
     def _is_numeric(self, value: str) -> bool:
         """
