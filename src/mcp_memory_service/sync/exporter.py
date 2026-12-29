@@ -19,6 +19,7 @@ Memory export functionality for database synchronization.
 import json
 import os
 import platform
+import tempfile
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +28,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
 from ..storage.base import MemoryStorage
+from ..storage.read_policy import strict_reads
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +82,8 @@ class MemoryExporter:
         logger.info("Starting memory export to %s", _sanitize_log_value(output_file))
         
         # Get all memories from storage
-        all_memories = await self._get_filtered_memories(filter_tags)
+        with strict_reads():
+            all_memories = await self._get_filtered_memories(filter_tags)
         
         # Create export metadata
         export_metadata = {
@@ -108,13 +111,21 @@ class MemoryExporter:
             "memories": exported_memories
         }
         
-        # Write to JSON file
+        # Publish only after the temporary file has been written and closed.
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_file, 'w', encoding='utf-8') as f:
-            json.dump(export_data, f, indent=2, ensure_ascii=False)
-        
+        temp_file = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=output_file.parent, delete=False
+        )
+        temp_path = Path(temp_file.name)
+        try:
+            with temp_file:
+                json.dump(export_data, temp_file, indent=2, ensure_ascii=False)
+            file_size = temp_path.stat().st_size
+            os.replace(temp_path, output_file)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
         # Log success
-        file_size = output_file.stat().st_size
         logger.info(
             "Export completed: %d memories written to %s", len(all_memories), _sanitize_log_value(output_file)
         )

@@ -865,6 +865,8 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Error listing stores: %s", _sanitize_log_value(e))
+            if should_raise_read_error():
+                raise
             return []
 
     async def get_recent_memories(self, n: int = 10) -> List[Memory]:

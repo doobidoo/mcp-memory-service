@@ -6,9 +6,12 @@ memories while reporting success.
 """
 import hashlib
 import json
+import sqlite3
+import sys
 import time
 from pathlib import Path
 
+import pytest
 import pytest_asyncio
 
 from mcp_memory_service.models.memory import Memory
@@ -114,3 +117,86 @@ async def test_import_counts_only_what_the_storage_accepted(target, temp_db_path
     assert "Duplicate" in stats["rejections"][0]["reason"]
     assert stats["sources"]["laptop"]["rejected"] == 1
     assert [m.content_hash for m in await target.get_all_memories(store="docs")] == [doc.content_hash]
+
+
+async def test_export_preserves_previous_file_when_database_is_locked(source, tmp_path):
+    exporter = MemoryExporter(source)
+    output = tmp_path / "export.json"
+    assert (await exporter.export_to_json(output))["exported_count"] == 0
+
+    ok, message = await source.store(_memory("Keep this memory across failed exports."))
+    assert ok, message
+    assert source.conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    source.conn.execute("PRAGMA busy_timeout=25")
+    assert (await exporter.export_to_json(output))["exported_count"] == 1
+    previous = output.read_bytes()
+
+    with sqlite3.connect(source.db_path) as locker:
+        locker.execute("BEGIN EXCLUSIVE")
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                await exporter.export_to_json(output)
+            assert output.read_bytes() == previous
+            assert list(tmp_path.iterdir()) == [output]
+            assert await source.get_stores() == []
+        finally:
+            locker.rollback()
+
+    assert len(await source.get_all_memories()) == 1
+    assert (await exporter.export_to_json(output))["exported_count"] == 1
+
+
+@pytest.mark.parametrize("failure", ["enumerate", "second_store", "write"])
+async def test_failed_export_keeps_previous_file(source, tmp_path, monkeypatch, failure):
+    from scripts.sync import export_memories as cli
+
+    for store in ("default", "docs"):
+        ok, message = await source.store(_memory(f"Memory in {store}."), store=store)
+        assert ok, message
+
+    exporter = MemoryExporter(source)
+    output = tmp_path / "export.json"
+    assert (await exporter.export_to_json(output))["exported_count"] == 2
+    previous = output.read_bytes()
+    execute = source._execute_with_retry
+
+    async def fail_read(operation, *args, **kwargs):
+        if (
+            failure == "enumerate" and operation.__name__ == "_get_stores"
+            or failure == "second_store" and operation.__name__ == "_get_all"
+            and operation.__defaults__[1] == ["docs"]
+        ):
+            raise sqlite3.OperationalError("injected read failure")
+        return await execute(operation, *args, **kwargs)
+
+    def fail_write(data, file, **kwargs):
+        file.write("{")
+        raise OSError("injected write failure")
+
+    with monkeypatch.context() as patch:
+        if failure == "write":
+            patch.setattr(json, "dump", fail_write)
+        else:
+            patch.setattr(source, "_execute_with_retry", fail_read)
+
+        error = OSError if failure == "write" else sqlite3.OperationalError
+        with pytest.raises(error, match="injected"):
+            await exporter.export_to_json(output)
+        assert output.read_bytes() == previous
+        assert list(tmp_path.iterdir()) == [output]
+        if failure == "second_store":
+            assert await source.get_all_memories(store="docs") == []
+
+        # Run the CLI entry point over the same real storage and injected fault.
+        patch.setattr(cli, "SqliteVecMemoryStorage", lambda *a, **kw: source)
+        patch.setattr(sys, "argv", [
+            "export_memories.py", "--db-path", str(source.db_path),
+            "--output", str(output),
+        ])
+        with pytest.raises(SystemExit) as exc:
+            await cli.main()
+        assert exc.value.code == 1
+        assert output.read_bytes() == previous
+        assert list(tmp_path.iterdir()) == [output]
+
+    assert (await exporter.export_to_json(output))["exported_count"] == 2

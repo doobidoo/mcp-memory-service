@@ -12,7 +12,7 @@ name, so the file operations are stubbed and only the logging is exercised.
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import mock_open
+from unittest.mock import Mock
 
 import pytest
 
@@ -52,16 +52,17 @@ def exporter(monkeypatch: pytest.MonkeyPatch) -> MemoryExporter:
 
 
 @pytest.mark.asyncio
-async def test_export_logs_do_not_carry_newlines_from_the_output_path(exporter, monkeypatch, caplog):
-    output_file = _NoDiskPath("exports", f"export\n{FORGED}.json")
-    opened = mock_open()
-    monkeypatch.setattr(exporter_module, "open", opened, raising=False)
+async def test_export_logs_do_not_carry_newlines_from_the_output_path(exporter, monkeypatch, caplog, tmp_path):
+    output_file = _NoDiskPath(tmp_path, f"export\n{FORGED}.json")
+    replaced = Mock()
+    monkeypatch.setattr(exporter_module.os, "replace", replaced)
 
     with caplog.at_level(logging.INFO, logger=LOGGER):
         result = await exporter.export_to_json(output_file)
 
     assert result["exported_count"] == 0
-    opened.assert_called_once_with(output_file, "w", encoding="utf-8")
+    replaced.assert_called_once()
+    assert replaced.call_args.args[1] == output_file
     _assert_clean(caplog, "Starting memory export to")
     _assert_clean(caplog, "Export completed: 0 memories written to")
     _assert_clean(caplog, "File size:")
