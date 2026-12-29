@@ -1902,11 +1902,7 @@ class MemoryServer:
     async def handle_store_memory(self, arguments: dict) -> List[types.TextContent]:
         """Store new memory (delegates to handler)."""
         from .server.handlers import memory as memory_handlers
-        result = await memory_handlers.handle_store_memory(self, arguments)
-        # §3: Increment consolidation counter on successful store
-        self._consolidation_counter += 1
-        await self._check_consolidation_threshold()
-        return result
+        return await memory_handlers.handle_store_memory(self, arguments)
 
     async def handle_memory_observe(self, arguments: dict) -> List[types.TextContent]:
         """Observe conversation and auto-capture learnings (delegates to handler)."""
@@ -2696,32 +2692,6 @@ class MemoryServer:
                     )
         except Exception as e:
             logger.warning("Scheduled contradiction_check failed (non-fatal): %s", _sanitize_log_value(e))
-
-    # --- §3: Threshold trigger for consolidation ---
-
-    _consolidation_counter: int = 0
-    _last_consolidation_at: float = 0
-    _consolidation_threshold: int = int(os.environ.get("MCP_CONSOLIDATION_THRESHOLD", "50"))
-    _consolidation_min_interval: int = int(os.environ.get("MCP_CONSOLIDATION_MIN_INTERVAL", "86400"))
-
-    async def _check_consolidation_threshold(self):
-        """Check if consolidation should be triggered based on store count."""
-        if (self._consolidation_counter >= self._consolidation_threshold
-                and (time.time() - self._last_consolidation_at) > self._consolidation_min_interval):
-            self._consolidation_counter = 0
-            task = asyncio.create_task(self._background_consolidation())
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
-
-    async def _background_consolidation(self):
-        """Background: run incremental consolidation."""
-        try:
-            await self._ensure_storage_initialized()
-            await self.handle_memory_consolidate({"time_horizon": "incremental"})
-            self._last_consolidation_at = time.time()
-            logger.info("Background consolidation (threshold-triggered) completed")
-        except Exception as e:
-            logger.warning("Background consolidation failed (non-fatal): %s", _sanitize_log_value(e))
 
     # --- §7: Resource URI helpers ---
 
