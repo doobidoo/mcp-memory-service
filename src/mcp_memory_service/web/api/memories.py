@@ -33,7 +33,14 @@ from ...storage.mixins.base import deserialize_embedding
 from ...storage.resonance_db import ResonanceDB
 from ...models.memory import Memory
 from ...models.ontology import coerce_memory_type, get_all_types
-from ...models.origin import client_origin, without_origin
+from ...models.origin import (
+    DIRECT,
+    HARVEST,
+    ORIGIN_KEY,
+    client_origin,
+    origin_of,
+    without_origin,
+)
 from ...services.memory_service import MemoryService, _chunk_metadata
 from ...utils.hashing import generate_content_hash
 from ...utils.content_splitter import split_content
@@ -546,8 +553,27 @@ async def delete_memory(
         raise HTTPException(status_code=500, detail="Failed to delete memory. Please try again.")
 
 
+def _content_replacement_origin(
+    existing_memory: Memory, request_metadata: Optional[Dict[str, Any]]
+) -> Optional[str]:
+    """Allow a resumed hook content replacement to re-label a direct memory as harvest."""
+    if (request_metadata or {}).get(ORIGIN_KEY) == HARVEST and origin_of(
+        {"metadata": existing_memory.metadata}
+    ) == DIRECT:
+        return HARVEST
+    return None
+
+
+def _stamp_replacement_origin(metadata: Dict[str, Any], origin: Optional[str]) -> None:
+    """Stamp ``harvest`` origin onto replacement metadata when permitted."""
+    if origin == HARVEST:
+        metadata[ORIGIN_KEY] = HARVEST
+
+
 def _build_memory_replacement(
-    existing_memory: Memory, request: MemoryUpdateRequest
+    existing_memory: Memory,
+    request: MemoryUpdateRequest,
+    origin: Optional[str] = None,
 ) -> Memory:
     """Build a replacement while retaining fields omitted by the caller."""
     inherited_metadata = dict(existing_memory.metadata or {})
@@ -556,6 +582,7 @@ def _build_memory_replacement(
     final_metadata = inherited_metadata
     if request.metadata:
         final_metadata.update(without_origin(request.metadata))
+    _stamp_replacement_origin(final_metadata, origin)
     for key in ("tags", "type"):
         final_metadata.pop(key, None)
     content_hash = generate_content_hash(request.content)
@@ -1181,6 +1208,7 @@ async def _update_memory_content(
     # content to 65,535 bytes) reject. The destructive split fallback is only
     # valid on backends without version history.
     max_length = getattr(storage, "max_content_length", None)
+    replacement_origin = _content_replacement_origin(existing_memory, request.metadata)
     if ENABLE_AUTO_SPLIT and max_length and len(request.content) > max_length:
         if hasattr(storage, "update_memory_versioned"):
             return MemoryUpdateResponse(
@@ -1192,7 +1220,9 @@ async def _update_memory_content(
                 content_hash=content_hash,
                 memory=memory_to_response(existing_memory),
             )
-        replacement = _build_memory_replacement(existing_memory, request)
+        replacement = _build_memory_replacement(
+            existing_memory, request, origin=replacement_origin
+        )
         success, message, new_hash, original_kept = await _store_unversioned_split_replacement(
             storage, memory_service, content_hash, store, replacement, max_length
         )
@@ -1208,9 +1238,12 @@ async def _update_memory_content(
             memory_type=request.memory_type,
             metadata=request.metadata,
             store=version_store,
+            origin=replacement_origin,
         )
     else:
-        replacement = _build_memory_replacement(existing_memory, request)
+        replacement = _build_memory_replacement(
+            existing_memory, request, origin=replacement_origin
+        )
         success, message, new_hash, original_kept = await _store_unversioned_replacement(
             storage, memory_service, content_hash, store, replacement
         )

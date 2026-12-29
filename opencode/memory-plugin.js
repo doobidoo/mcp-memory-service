@@ -642,6 +642,7 @@ async function storeMemoryHttp(config, content, tags, memoryType, metadata = {})
     metadata: {
       source: "opencode-plugin",
       ...metadata,
+      write_origin: "harvest",
       captured_at: new Date().toISOString(),
     },
     store: writeStore,

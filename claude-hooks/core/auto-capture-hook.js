@@ -241,6 +241,7 @@ async function storeMemory(config, content, memoryType, tags) {
             metadata: {
                 source: 'auto-capture',
                 hook: 'PostToolUse',
+                write_origin: 'harvest',
                 captured_at: new Date().toISOString(),
             },
         });
