@@ -406,6 +406,7 @@ async function capture(event, config, project, state, deadline, persist) {
                 tags: [project, 'codex', 'auto-captured', detection.matchedPattern || 'explicit'],
                 metadata: {
                     session_id: event.session_id,
+                    write_origin: 'harvest',
                     role: pair ? 'assistant_user_pair' : message.role,
                     ...(pair ? {
                         capture_mode: 'assistant_user_pair',
@@ -438,7 +439,7 @@ async function capture(event, config, project, state, deadline, persist) {
         const result = await storeMemory(config, {
             content: `Session outcomes - ${project}\n\n${batch.map(item => `- ${truncateContent(item.text, 1000)}`).join('\n')}`,
             memory_type: 'session', tags: [project, 'codex', 'session-consolidation'],
-            metadata: { session_id: event.session_id }, conversation_id: event.session_id
+            metadata: { session_id: event.session_id, write_origin: 'harvest' }, conversation_id: event.session_id
         }, deadline);
         for (const item of batch) summarized.add(item.id);
         state.summarized = [...summarized];

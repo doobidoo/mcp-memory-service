@@ -493,6 +493,9 @@ class BackgroundSyncService:
     - Graceful degradation when cloud is unavailable
     """
 
+    _SHUTDOWN_TIMEOUT = 5.0
+    _ENQUEUE_TIMEOUT = 5.0
+
     def __init__(self,
                  primary_storage: SqliteVecMemoryStorage,
                  secondary_storage: MemoryStorage,
@@ -520,7 +523,13 @@ class BackgroundSyncService:
         # Sync queues and state
         self.operation_queue = asyncio.Queue(maxsize=self.max_queue_size)
         self.failed_operations = deque(maxlen=100)  # Keep track of failed operations
-        self.is_running = False
+        self._started = False
+        self._cycle_lock = asyncio.Lock()
+        self._pause_owners: set[object] = set()
+        self._active_fallbacks = 0
+        self._fallbacks_idle = asyncio.Event()
+        self._wake = asyncio.Event()
+        self._pending: deque[SyncOperation] = deque()
         self.sync_task = None
         self.last_sync_time = 0
 
@@ -564,63 +573,99 @@ class BackgroundSyncService:
             'limit_warnings': []
         }
 
-    async def start(self):
+    @property
+    def is_running(self) -> bool:
+        """Whether the worker is active and allowed to sync."""
+        return self._started and not self._pause_owners
+
+    @property
+    def pending_count(self) -> int:
+        """Include uploads already taken off the queue by the worker."""
+        return self.operation_queue.qsize() + len(self._pending)
+
+    async def pause(self, owner: object) -> None:
+        """Acquire a pause between cycles, leaving no state if the wait is cancelled."""
+        async with self._cycle_lock:
+            # A producer may already be uploading outside the full queue.
+            while self._started and self._active_fallbacks:
+                self._fallbacks_idle.clear()
+                await self._fallbacks_idle.wait()
+            if not self._started:
+                raise RuntimeError("Background sync stopped while waiting to pause")
+            self._pause_owners.add(owner)
+
+    def resume(self, owner: object) -> bool:
+        """Release this owner's pause and return whether any other pause remains."""
+        self._pause_owners.discard(owner)
+        if self._pause_owners:
+            return True
+        self._wake.set()
+        return False
+
+    async def start(self) -> None:
         """Start the background sync service."""
-        if self.is_running:
+        if self.sync_task and not self.sync_task.done():
             logger.warning("Background sync service is already running")
             return
 
-        self.is_running = True
+        self._started = True
+        self._wake.clear()
         self.sync_task = asyncio.create_task(self._sync_loop())
         logger.info("Background sync service started with %ss interval", self.sync_interval)
 
-    async def stop(self):
-        """Stop the background sync service and process remaining operations."""
-        if not self.is_running:
+    async def stop(self) -> None:
+        """Give the single worker a bounded interval to finish outstanding work."""
+        if not self.sync_task or self.sync_task.done():
             return
 
-        self.is_running = False
-
-        # Process remaining operations in queue
-        remaining_operations = []
-        while not self.operation_queue.empty():
-            try:
-                operation = self.operation_queue.get_nowait()
-                remaining_operations.append(operation)
-            except asyncio.QueueEmpty:
-                break
-
-        if remaining_operations:
-            logger.info("Processing %s remaining operations before shutdown", len(remaining_operations))
-            await self._process_operations_batch(remaining_operations)
-
-        # Cancel the sync task
-        if self.sync_task:
-            self.sync_task.cancel()
-            try:
+        self._started = False
+        self._fallbacks_idle.set()
+        self._wake.set()
+        try:
+            async with asyncio.timeout(self._SHUTDOWN_TIMEOUT):
                 await self.sync_task
-            except asyncio.CancelledError:
-                pass  # Expected when task is cancelled during shutdown
-
+        except TimeoutError:
+            logger.warning("Sync shutdown timed out, %s pending", self.pending_count)
         logger.info("Background sync service stopped")
 
-    async def enqueue_operation(self, operation: SyncOperation):
+    def _defer_if_paused(self, operation: SyncOperation) -> bool:
+        """Keep writes ordered when a paused worker cannot free queue space."""
+        if not self._pause_owners:
+            return False
+        if self.operation_queue.full():
+            # The normal full-queue fallback would upload during maintenance.
+            # Prefetch at most one batch, then wait for capacity as usual.
+            if len(self._pending) >= self.batch_size:
+                return False
+            self._pending.append(self.operation_queue.get_nowait())
+        self.operation_queue.put_nowait(operation)
+        return True
+
+    async def enqueue_operation(self, operation: SyncOperation) -> None:
         """Enqueue a sync operation for background processing."""
+        if self._defer_if_paused(operation):
+            return
         try:
             # Add 5-second timeout to prevent indefinite blocking (v8.47.1)
             await asyncio.wait_for(
                 self.operation_queue.put(operation),
-                timeout=5.0
+                timeout=self._ENQUEUE_TIMEOUT
             )
             logger.debug("Enqueued %s operation", _sanitize_log_value(operation.operation))
-        except asyncio.TimeoutError:
-            # Queue full and can't add within timeout - fallback to immediate sync
-            logger.warning("Sync queue full (timeout), processing operation immediately")
-            await self._process_single_operation(operation)
-        except asyncio.QueueFull:
-            # If queue is full, process immediately to avoid blocking
+        except (TimeoutError, asyncio.QueueFull):
+            # A pause may have started while waiting for queue capacity.
+            if self._defer_if_paused(operation):
+                return
+            if self._pause_owners:
+                raise TimeoutError("Sync queue full while paused") from None
             logger.warning("Sync queue full, processing operation immediately")
-            await self._process_single_operation(operation)
+            self._active_fallbacks += 1
+            try:
+                await self._process_single_operation(operation)
+            finally:
+                self._active_fallbacks -= 1
+                if not self._active_fallbacks:
+                    self._fallbacks_idle.set()
 
     async def _fetch_secondary_hashes(self) -> Optional[set]:
         """
@@ -952,7 +997,7 @@ class BackgroundSyncService:
 
     async def get_sync_status(self) -> Dict[str, Any]:
         """Get current sync service status and statistics."""
-        queue_size = self.operation_queue.qsize()
+        queue_size = self.pending_count
 
         status = {
             'is_running': self.is_running,
@@ -1056,53 +1101,66 @@ class BackgroundSyncService:
                 'warnings': []
             }
 
-    async def _sync_loop(self):
+    async def _sync_loop(self) -> None:
         """Main background sync loop."""
         logger.info("Background sync loop started")
 
-        while self.is_running:
+        while self._started:
+            delay = 5
             try:
-                # Process queued operations
-                await self._process_operation_queue()
-
-                # Periodic full sync if enough time has passed
-                current_time = time.time()
-                if current_time - self.last_sync_time >= self.sync_interval:
-                    await self._periodic_sync()
-                    self.last_sync_time = current_time
-
-                # Daily tombstone purge (v8.64.0+)
-                if current_time - self.last_purge_time >= self.purge_interval:
-                    await self._purge_old_tombstones()
-                    self.last_purge_time = current_time
-
-                # Sleep before next iteration
-                await asyncio.sleep(5)  # Check every 5 seconds
-
+                async with self._cycle_lock:
+                    if self.is_running:
+                        await self._sync_cycle()
             except Exception as e:
                 logger.error("Error in sync loop: %s", _sanitize_log_value(e))
                 self.consecutive_failures += 1
 
                 if self.consecutive_failures >= self.max_consecutive_failures:
                     logger.warning("Too many consecutive sync failures (%s), backing off for %ss", self.consecutive_failures, self.backoff_time)
-                    await asyncio.sleep(self.backoff_time)
+                    delay = self.backoff_time
                     self.backoff_time = min(self.backoff_time * 2, 1800)  # Max 30 minutes
                 else:
-                    await asyncio.sleep(1)
+                    delay = 1
 
-    async def _process_operation_queue(self):
+            try:
+                async with asyncio.timeout(delay):
+                    await self._wake.wait()
+            except TimeoutError:
+                # The polling interval elapsed without an early wake-up.
+                pass
+            self._wake.clear()
+
+        # Only the worker consumes the queue, including during shutdown.
+        if not self._pause_owners:
+            await self._process_operation_queue(drain=True)
+
+    async def _sync_cycle(self) -> None:
+        await self._process_operation_queue()
+        if not self._started:
+            return
+        current_time = time.time()
+        if current_time - self.last_sync_time >= self.sync_interval:
+            await self._periodic_sync()
+            self.last_sync_time = current_time
+
+        if current_time - self.last_purge_time >= self.purge_interval:
+            await self._purge_old_tombstones()
+            self.last_purge_time = current_time
+
+    async def _process_operation_queue(self, *, drain: bool = False) -> None:
         """Process operations from the queue in batches."""
         operations = []
 
         # Collect up to batch_size operations
-        for _ in range(self.batch_size):
+        limit = self.operation_queue.qsize() if drain else self.batch_size
+        for _ in range(limit):
             try:
                 operation = self.operation_queue.get_nowait()
                 operations.append(operation)
             except asyncio.QueueEmpty:
                 break
 
-        if operations:
+        if operations or self._pending:
             await self._process_operations_batch(operations)
 
     async def _purge_old_tombstones(self):
@@ -1128,17 +1186,22 @@ class BackgroundSyncService:
             except Exception as e:
                 logger.error("Error purging old %s tombstones: %s", label, _sanitize_log_value(e))
 
-    async def _process_operations_batch(self, operations: List[SyncOperation]):
+    async def _process_operations_batch(self, operations: List[SyncOperation]) -> None:
         """Process a batch of sync operations."""
         logger.debug("Processing batch of %s sync operations", len(operations))
 
-        for operation in operations:
+        # Keep the unacknowledged suffix ahead of newer uploads even if cancellation
+        # interrupts a store or its retry handler while producers refill the queue.
+        self._pending.extend(operations)
+        while self._pending:
+            operation = self._pending[0]
             try:
                 await self._process_single_operation(operation)
                 self.sync_stats['operations_processed'] += 1
 
             except Exception as e:
                 await self._handle_sync_error(e, operation)
+            self._pending.popleft()
 
     async def _handle_sync_error(self, error: Exception, operation: SyncOperation):
         """
@@ -3241,75 +3304,30 @@ class HybridMemoryStorage(MemoryStorage):
 
         return await self.sync_service.get_sync_status()
 
-    async def pause_sync(self) -> Dict[str, Any]:
-        """Pause background sync operations for safe database operations."""
+    async def pause_sync(self, *, owner: object = None) -> Dict[str, Any]:
+        """Pause between cycles. Ownerless calls share a maintenance pause."""
         if not self.sync_service:
-            return {
-                'success': False,
-                'message': 'Sync service not available'
-            }
+            return {"success": False, "message": "Sync service not available"}
 
-        try:
-            if not self.sync_service.is_running:
-                self._sync_paused = True  # Ensure flag is set even if already paused
-                return {
-                    'success': True,
-                    'message': 'Sync already paused'
-                }
+        await self.sync_service.pause(owner)
+        self._sync_paused = True
+        return {"success": True, "message": "Sync paused successfully"}
 
-            # Set pause flag before stopping sync (v8.47.1 - fix consolidation hang)
-            self._sync_paused = True
-
-            # Stop the sync service
-            await self.sync_service.stop()
-            logger.info("Background sync paused")
-
-            return {
-                'success': True,
-                'message': 'Sync paused successfully'
-            }
-
-        except Exception as e:
-            logger.error("Failed to pause sync: %s", _sanitize_log_value(e))
-            return {
-                'success': False,
-                'message': f'Failed to pause sync: {str(e)}'
-            }
-
-    async def resume_sync(self) -> Dict[str, Any]:
-        """Resume background sync operations after pause."""
+    async def resume_sync(self, *, owner: object = None) -> Dict[str, Any]:
+        """Release only the caller's pause, without starting a stopped worker."""
         if not self.sync_service:
-            return {
-                'success': False,
-                'message': 'Sync service not available'
-            }
+            return {"success": False, "message": "Sync service not available"}
 
-        try:
-            if self.sync_service.is_running:
-                self._sync_paused = False  # Ensure flag is cleared even if already running
-                return {
-                    'success': True,
-                    'message': 'Sync already running'
-                }
-
-            # Clear pause flag before starting sync (v8.47.1 - fix consolidation hang)
-            self._sync_paused = False
-
-            # Start the sync service
-            await self.sync_service.start()
-            logger.info("Background sync resumed")
-
-            return {
-                'success': True,
-                'message': 'Sync resumed successfully'
-            }
-
-        except Exception as e:
-            logger.error("Failed to resume sync: %s", _sanitize_log_value(e))
-            return {
-                'success': False,
-                'message': f'Failed to resume sync: {str(e)}'
-            }
+        self._sync_paused = self.sync_service.resume(owner)
+        return {
+            "success": True,
+            "is_paused": self._sync_paused,
+            "message": (
+                "Sync remains paused"
+                if self._sync_paused
+                else "Sync resumed successfully"
+            ),
+        }
 
     async def wait_for_sync_completion(self, timeout: int = 600) -> Dict[str, Any]:
         """Wait for sync queue to drain after bulk operations.
@@ -3343,7 +3361,7 @@ class HybridMemoryStorage(MemoryStorage):
         initial_failed = self.sync_service.sync_stats.get('operations_failed', 0)
 
         while time.time() - start < timeout:
-            queue_size = self.sync_service.operation_queue.qsize()
+            queue_size = self.sync_service.pending_count
 
             if queue_size == 0:
                 # Queue drained, calculate stats
@@ -3363,7 +3381,7 @@ class HybridMemoryStorage(MemoryStorage):
         # Timeout reached - return partial stats
         final_processed = self.sync_service.sync_stats.get('operations_processed', 0)
         final_failed = self.sync_service.sync_stats.get('operations_failed', 0)
-        queue_size = self.sync_service.operation_queue.qsize()
+        queue_size = self.sync_service.pending_count
 
         raise TimeoutError(
             f"Sync queue did not drain within {timeout}s. "
