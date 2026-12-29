@@ -564,6 +564,12 @@ def _content_replacement_origin(
     return None
 
 
+def _stamp_replacement_origin(metadata: Dict[str, Any], origin: Optional[str]) -> None:
+    """Stamp ``harvest`` origin onto replacement metadata when permitted."""
+    if origin == HARVEST:
+        metadata[ORIGIN_KEY] = HARVEST
+
+
 def _build_memory_replacement(
     existing_memory: Memory,
     request: MemoryUpdateRequest,
@@ -576,8 +582,7 @@ def _build_memory_replacement(
     final_metadata = inherited_metadata
     if request.metadata:
         final_metadata.update(without_origin(request.metadata))
-    if origin == HARVEST:
-        final_metadata[ORIGIN_KEY] = HARVEST
+    _stamp_replacement_origin(final_metadata, origin)
     for key in ("tags", "type"):
         final_metadata.pop(key, None)
     content_hash = generate_content_hash(request.content)
