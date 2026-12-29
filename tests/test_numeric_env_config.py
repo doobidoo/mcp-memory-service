@@ -202,3 +202,21 @@ def test_malformed_cloudflare_numeric_env_falls_back_to_default(
     probe_all_cloudflare, var: str, default: float, bad: str
 ) -> None:
     assert probe_all_cloudflare(bad)[var] == pytest.approx(default)
+
+
+def test_server_starts_with_removed_consolidation_settings(tmp_path: Path) -> None:
+    """A value left in .env must not stop the server, not even a bad one (#2472)."""
+    probe = (
+        "import json;"
+        "from mcp_memory_service.server import MemoryServer;"
+        "MemoryServer();"
+        "print(json.dumps({'started': True}))"
+    )
+    values = _run_probe(
+        tmp_path,
+        probe,
+        {},
+        MCP_CONSOLIDATION_THRESHOLD="many",
+        MCP_CONSOLIDATION_MIN_INTERVAL="often",
+    )
+    assert values == {"started": True}
