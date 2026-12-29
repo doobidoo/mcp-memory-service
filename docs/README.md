@@ -4,7 +4,7 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 
 ## Quick Start
 
-- **New Users**: Start with the [Setup Guide](setup-guide.md)
+- **New Users**: Start with the [Setup Guide](setup-guide.md) and [check your first run](first-time-setup.md)
 - **Multi-Client Setup**: See [Multi-Client Integration](integrations/multi-client.md)
 - **Docker Users**: Check out [Docker Deployment](deployment/docker.md)
 - **Settings**: Every environment variable is in the [Configuration Guide](mastery/configuration-guide.md)

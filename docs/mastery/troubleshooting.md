@@ -4,57 +4,25 @@ Common issues and proven fixes when running locally or in CI.
 
 ## sqlite-vec Extension Loading Fails
 
-Symptoms:
-
-- Errors like: `SQLite extension loading not supported` or `enable_load_extension not available`.
-- `Failed to load sqlite-vec extension`.
-
-Causes:
-
-- Python’s `sqlite3` not compiled with loadable extensions (macOS system Python is common culprit).
-
-Fixes:
-
-- macOS:
-  - `brew install python` and use Homebrew Python.
-  - Or install via pyenv with extensions: `PYTHON_CONFIGURE_OPTS='--enable-loadable-sqlite-extensions' pyenv install 3.12.x`.
-- Linux:
-  - Install dev headers: `apt install python3-dev sqlite3` and ensure Python was built with `--enable-loadable-sqlite-extensions`.
-- Windows:
-  - Prefer official python.org installer or conda distribution.
-- Alternative: switch backend to `cloudflare` (cloud-only, no local SQLite extension required): `export MCP_MEMORY_STORAGE_BACKEND=cloudflare` and set the `CLOUDFLARE_*` variables from [../cloudflare-setup.md](../cloudflare-setup.md).
+Run the [SQLite extension test](../troubleshooting/general.md#macos-sqlite-extension-issues)
+with the Python interpreter used by the service. The same test works on Linux
+and Windows.
 
 ## `sentence-transformers`/`torch` Not Available
 
-Symptoms:
-
-- Warnings about no embedding model; semantic search returns empty.
-
-Fixes:
-
-- Install ML deps: `pip install sentence-transformers torch` (or `uv add` equivalents).
-- For constrained environments, semantic search can still run once deps are installed; tag-based and metadata operations work without embeddings.
+Check which embedding provider you configured. For local ONNX embeddings,
+follow the [installation instructions](../setup-guide.md#path-1-mcp-only).
+If you selected sentence-transformers, install `sentence-transformers` and
+`torch` in the environment running the service.
 
 ## First-Run Model Downloads
 
-Symptoms:
-
-- Warnings like: `Using TRANSFORMERS_CACHE is deprecated` or `No snapshots directory`.
-
-Status:
-
-- Expected on first run while downloading `all-MiniLM-L6-v2` (~25MB). Subsequent runs use cache.
+See [First run](../first-time-setup.md) for cache warnings and connection checks.
 
 ## Cloudflare Backend Fails on Boot
 
-Symptoms:
-
-- Immediate exit with `Missing required environment variables for Cloudflare backend`.
-
-Fixes:
-
-- Set all required envs: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_VECTORIZE_INDEX`, `CLOUDFLARE_D1_DATABASE_ID`. Optional: `CLOUDFLARE_R2_BUCKET`.
-- Validate resources via Wrangler or dashboard; see `docs/cloudflare-setup.md`.
+Check the [required settings](../cloudflare-setup.md#step-3-configure-environment-variables).
+For 401 or 403 responses, see [Cloudflare authentication](../troubleshooting/cloudflare-authentication.md).
 
 ## HTTP Secondary Refuses to Start: Embedding Model Mismatch
 

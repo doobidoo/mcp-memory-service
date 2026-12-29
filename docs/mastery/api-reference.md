@@ -33,7 +33,7 @@ the Cloudflare backend. Setup, prerequisites and limitations:
 
 Deprecated v9-and-earlier tool names **no longer resolve**. The alias layer
 (`compat.DEPRECATED_TOOLS`) was removed in v11.0.0, so old names now fail rather than
-warn — see `docs/MIGRATION.md` for the mapping.
+warn — see [the tool migration guide](../migration/tool-names.md) for the mapping.
 
 Transport of `mcp-memory-server`: `mcp.run("streamable-http")`, default host `127.0.0.1` (loopback only), port `8000`, set by `MCP_HTTP_HOST`/`MCP_HTTP_PORT`.
 
