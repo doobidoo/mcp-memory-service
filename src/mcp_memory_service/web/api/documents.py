@@ -198,12 +198,12 @@ async def upload_document(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     temp_path = None
     try:
-        # Read file content
-        file_content = await file.read()
-        file_size = len(file_content)
-        logger.info("File content received: %d bytes", file_size)
-
-        # Validate file type
+        # Validate filename and file type before reading content
+        if not file.filename:
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded file must include a filename"
+            )
         file_ext = Path(file.filename).suffix.lower().lstrip('.')
         if file_ext not in SUPPORTED_FORMATS:
             supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
@@ -211,6 +211,11 @@ async def upload_document(
                 status_code=400,
                 detail=f"Unsupported file type: .{file_ext}. Supported: {supported}"
             )
+
+        # Read file content
+        file_content = await file.read()
+        file_size = len(file_content)
+        logger.info("File content received: %d bytes", file_size)
 
         # Parse and validate tags
         tag_list = parse_and_validate_tags(tags)
@@ -312,6 +317,11 @@ async def batch_upload_documents(
 
         # Validate and save all files
         for file in files:
+            if not file.filename:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Uploaded file must include a filename"
+                )
             file_ext = Path(file.filename).suffix.lower().lstrip('.')
             if file_ext not in SUPPORTED_FORMATS:
                 supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
