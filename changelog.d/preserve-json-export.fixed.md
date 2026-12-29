@@ -1,1 +1,0 @@
-- **Preserve the last valid JSON export on failure.** A failed SQLite read or interrupted JSON write could overwrite a previous export with an empty or partial file. Failed reads now abort the export, and the finished JSON replaces the destination atomically.
