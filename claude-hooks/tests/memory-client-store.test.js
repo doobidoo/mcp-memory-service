@@ -312,6 +312,18 @@ async function testMergeWithoutScoresKeepsNewestFromEveryStore() {
     });
 }
 
+async function testSemanticMergeWithoutScoresKeepsRelevanceOrder() {
+    // memory_search over MCP returns text without scores, best match first.
+    const hits = {
+        default: [{ content_hash: 'd1', created_at: 10 }, { content_hash: 'd2', created_at: 300 }],
+        claude: [{ content_hash: 'c1', created_at: 20 }, { content_hash: 'c2', created_at: 400 }],
+    };
+    const client = new MemoryClient({ protocol: 'mcp', writeStore: 'claude' });
+    client.activeProtocol = 'mcp';
+    client.mcpClient = { queryMemories: async (_query, _limit, store) => hits[store] };
+    assert.deepStrictEqual((await client.queryMemories('q', 2)).map((m) => m.content_hash), ['c1', 'd1']);
+}
+
 async function testSummaryLookupUsesWriteStoreOnly() {
     await withStoreServer({ default: [row('foreign', 1)], claude: [row('own', 1)] }, async (endpoint, requests) => {
         const client = new MemoryClient({
@@ -418,7 +430,7 @@ async function run() {
         testMergeWithoutScoresKeepsNewestFromEveryStore, testSummaryLookupUsesWriteStoreOnly,
         testHookCallersPassConfiguredStores, testMcpErrorTextIsNotAnEmptyStore,
         testStoreScopedKeyConnectsDespiteDetailedHealthCheck, testEveryStoreRefusedIsAnError,
-        testFailedTagSearchDoesNotAbortSessionStart]) {
+        testFailedTagSearchDoesNotAbortSessionStart, testSemanticMergeWithoutScoresKeepsRelevanceOrder]) {
         results.push(await runTest(test.name, test));
     }
     results.push(await runTest('testHttpStoreSuccess', testHttpStoreSuccess));

@@ -93,12 +93,15 @@ class MemoryClient {
      * Run fetchOne(store) for every readStore in parallel, merge, dedupe and
      * rank. A store the key cannot read (403) is skipped so it cannot hide the
      * others; any other failure (network, 5xx) and a refusal from every store
-     * propagate instead of looking like an empty store. Ranks by similarity, then recency, because
-     * time searches carry no score. A single store keeps the server's order,
-     * which may already be reranked.
+     * propagate instead of looking like an empty store.
+     * Ranks by similarity, then recency, because time searches carry no score.
+     * With byRank the position within each store goes before recency: the MCP
+     * semantic search answers best match first, but without scores. A single
+     * store keeps the server's order, which may already be reranked.
      */
-    async _mergeStores(fetchOne, limit) {
+    async _mergeStores(fetchOne, limit, { byRank = false } = {}) {
         const merged = [];
+        const ranks = new Map();
         const seen = new Set();
         const refusals = [];
         const perStore = await Promise.all(this.readStores.map(async (store) => {
@@ -112,17 +115,18 @@ class MemoryClient {
         }));
         if (refusals.length === this.readStores.length) throw refusals[0];
         for (const items of perStore) {
-            for (const item of (Array.isArray(items) ? items : [])) {
+            for (const [rank, item] of (Array.isArray(items) ? items : []).entries()) {
                 const memory = item?.memory || item;
                 const key = memory?.content_hash ?? memory?.content;
                 if (key !== undefined && seen.has(key)) continue;
                 if (key !== undefined) seen.add(key);
+                ranks.set(item, byRank ? rank : 0);
                 merged.push(item);
             }
         }
         if (this.readStores.length > 1) {
             const score = (item) => item?.similarity_score ?? item?.memory?.similarity_score ?? 0;
-            merged.sort((a, b) => (score(b) - score(a)) || (createdMs(b) - createdMs(a)));
+            merged.sort((a, b) => (score(b) - score(a)) || (ranks.get(a) - ranks.get(b)) || (createdMs(b) - createdMs(a)));
         }
         return limit ? merged.slice(0, limit) : merged;
     }
@@ -334,7 +338,7 @@ class MemoryClient {
      */
     async queryMemories(query, limit = 10, options = {}) {
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
-            return this._mergeStores(store => this.mcpClient.queryMemories(query, limit, store), limit);
+            return this._mergeStores(store => this.mcpClient.queryMemories(query, limit, store), limit, { byRank: true });
         } else if (this.activeProtocol === 'http') {
             return this._mergeStores(store => this.queryMemoriesHTTP(query, limit, { ...options, store }), limit);
         } else {
