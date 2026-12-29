@@ -155,3 +155,22 @@ test('dsh patterns copy matches the claude-hooks lexicon', async () => {
             detectPatterns(sample).isValuable);
     }
 });
+
+for (const [phrase, expected] of [
+    ['原来是缓存没有刷新', 'learning'],
+    ['新版本已部署到服务器', 'implementation'],
+    ['改之前务必先备份', 'important'],
+]) {
+    test(`"${phrase}" is captured as ${expected}`, () => {
+        const result = detectPatterns(phrase + '，' + ZH_FILLER + ZH_FILLER);
+        assert.strictEqual(result.matchedPattern, expected, result.reason);
+    });
+}
+
+test('Chinese code discussion is captured from 600 effective characters', () => {
+    // Two characters of 接口, then neutral characters that count double.
+    const atFloor = '接口' + '看'.repeat(298);
+    const below = '接口' + '看'.repeat(297) + '.';
+    assert.strictEqual(detectPatterns(atFloor).matchedPattern, 'code');
+    assert.strictEqual(detectPatterns(below).isValuable, false);
+});
