@@ -909,6 +909,47 @@ async def test_the_joined_list_is_as_long_as_an_entity_list(case, monkeypatch):
     assert capped["context"]["unexamined"] == 3
 
 
+async def test_a_recorded_remedy_is_joined_past_a_full_page(case, monkeypatch):
+    extras = [
+        await add_remedy(case, f"extra{index}", f"Remedy {index} of it.")
+        for index in range(5)
+    ]
+    last = max(memory.content_hash for memory in extras)
+    assert (await record_graph(
+        case, record(case, "success", STALE, "tried", remedy=last)
+    ))["status"] == "recorded"
+    monkeypatch.setattr(graph_handlers, "_MAX_JOINED_CANDIDATES", 1)
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    response = await explore(case, context=context(case, STALE))
+
+    assert [entry["hash"] for entry in response["context"]["joined"]] == [last]
+    assert verdicts_of(response) == ["matches"]
+
+
+async def test_superseded_remedies_do_not_fill_the_page(case, monkeypatch):
+    extras = sorted(
+        [
+            await add_remedy(case, f"extra{index}", f"Remedy {index} of it.")
+            for index in range(5)
+        ],
+        key=lambda memory: memory.content_hash,
+    )
+    newest = extras[-1].content_hash
+    replaced = [case.hashes["wait"], case.hashes["reread"]]
+    replaced += [memory.content_hash for memory in extras[:-1]]
+    assert await case.storage.mark_superseded_batch(
+        [(newest, old) for old in replaced]
+    ) == len(replaced)
+    monkeypatch.setattr(graph_handlers, "_MAX_JOINED_CANDIDATES", 1)
+    only_the_note_is_retrieved(case, monkeypatch)
+
+    response = await explore(case, context=context(case, STALE))
+
+    assert [entry["hash"] for entry in response["context"]["joined"]] == [newest]
+    assert response["context"]["unexamined"] == 0
+
+
 async def test_what_was_not_looked_at_is_not_held_back(case, monkeypatch):
     await seeded(case)
     for index in range(4):

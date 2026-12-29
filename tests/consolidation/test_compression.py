@@ -576,12 +576,14 @@ class TestSemanticCompressionEngine:
         assert "Kubernetes" not in results[0].compressed_memory.content
 
     @pytest.mark.asyncio
-    async def test_cluster_without_representative_sentence_is_not_stored(self, compression_engine):
-        """No pattern memory when no sentence carries a key concept (#1492).
+    async def test_cluster_without_representative_sentence_gets_central_one(
+        self, compression_engine
+    ):
+        """Never the overview line alone when no sentence carries a key concept (#1492).
 
         Layout words of session summaries and dedup reports ("Session", "User",
-        "copies", "Hash") are not concepts, so nothing here covers one, and the
-        summary would otherwise be the generated overview line alone.
+        "copies", "Hash") are not concepts, so nothing here covers one. The
+        memory closest to the centroid is the excerpt then (#2387).
         """
         base_time = datetime.now().timestamp()
         memories = [
@@ -596,7 +598,10 @@ class TestSemanticCompressionEngine:
         ]
         cluster = self._cluster_of(memories, ["Session", "User"])
 
-        assert await compression_engine._compress_cluster(cluster, memories) is None
+        result = await compression_engine._compress_cluster(cluster, memories)
+
+        assert result.key_concepts == []
+        assert memories[0].content in result.compressed_memory.content
 
     @pytest.mark.asyncio
     async def test_cluster_whose_sentences_exceed_summary_length_is_not_stored(self, compression_engine):

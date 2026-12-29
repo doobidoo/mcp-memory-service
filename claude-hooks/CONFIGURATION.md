@@ -86,7 +86,6 @@ the defaults, with a warning.
 **`serverWorkingDir`** (String): Working directory for the MCP server process.
 - **Relative paths**: `"../"` assumes hooks are in a subdirectory (e.g., `project/claude-hooks/`)
 - **Absolute paths**: Use full path for explicit configuration
-- **Environment variables**: Consider using `process.env.MCP_MEMORY_PROJECT_ROOT` for flexibility
 
 **Directory Structure Assumption (for `../` relative path):**
 ```

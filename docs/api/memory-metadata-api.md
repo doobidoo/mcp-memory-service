@@ -139,20 +139,20 @@ The API is implemented in the storage abstraction layer:
    - Abstract method definition
    - Consistent interface across storage backends
 
-2. **SQLite-vec Implementation** (`storage/sqlite_vec.py`)
+2. **SQLite-vec Implementation** (`storage/mixins/metadata.py`)
    - Efficient upsert operation preserving embeddings
    - Metadata merging with validation
    - Timestamp synchronization
 
 3. **Cloudflare and Hybrid Implementations** (`storage/cloudflare.py`, `storage/hybrid.py`)
-   - Same `BaseStorage` contract
+   - Same `MemoryStorage` contract
    - Hybrid mirrors writes from local SQLite-vec to Cloudflare via background sync
 
 ### MCP Protocol Integration
 
 The API is exposed via the MCP protocol:
 
-1. **Tool Registration** - Available as `update_memory_metadata` tool
+1. **Tool Registration** - Available as `memory_update` tool
 2. **Input Validation** - Comprehensive parameter validation
 3. **Error Handling** - Clear error messages for debugging
 4. **Logging** - Detailed operation logging for monitoring
@@ -200,11 +200,6 @@ The API is exposed via the MCP protocol:
 3. **Invalid Tags Format**
    ```
    Error: Tags must be provided as a list of strings
-   ```
-
-4. **Storage Not Initialized**
-   ```
-   Error: Collection not initialized, cannot update memory metadata
    ```
 
 ### Error Recovery

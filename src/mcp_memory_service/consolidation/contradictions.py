@@ -10,17 +10,23 @@ Integration: maintain Step 7 + opt-in MCP_CONTRADICTION_ON_STORE=true.
 
 import logging
 import os
+import traceback
 
 from .base import is_protected_memory
+from ..storage.shared import partial_correction_partners
 
 logger = logging.getLogger(__name__)
 
 
-from ..compat import _sanitize_log_value
+from ..compat import _sanitize_log_value, env_is_true
 
 # Configuration
-CONTRADICTION_ENABLED = os.environ.get("MCP_CONTRADICTION_DETECTION_ENABLED", "false").lower() == "true"
-CONTRADICTION_ON_STORE = os.environ.get("MCP_CONTRADICTION_ON_STORE", "false").lower() == "true"
+CONTRADICTION_ENABLED = env_is_true(
+    os.environ.get("MCP_CONTRADICTION_DETECTION_ENABLED", "false")
+)
+CONTRADICTION_ON_STORE = env_is_true(
+    os.environ.get("MCP_CONTRADICTION_ON_STORE", "false")
+)
 SIMILARITY_MIN = float(os.environ.get("MCP_CONTRADICTION_SIM_MIN", "0.4"))
 SIMILARITY_MAX = float(os.environ.get("MCP_CONTRADICTION_SIM_MAX", "0.75"))
 KNN_K = int(os.environ.get("MCP_CONTRADICTION_KNN_K", "10"))
@@ -100,10 +106,24 @@ async def _loser_protected(older_hash: str, state: dict) -> bool:
     return older is None or is_protected_memory(older)
 
 
+async def _unresolved_candidates(
+    storage, content_hash: str, memory_type, similar: list
+) -> list[tuple]:
+    """Keep explicit partial corrections out of temporal supersession."""
+    band = list(_band_candidates(content_hash, memory_type, similar))
+    corrections = await partial_correction_partners(
+        storage, content_hash, {h for h, _, _ in band}
+    )
+    return [item for item in band if item[0] not in corrections]
+
+
 async def _collect_pairs(memory, similar: list, state: dict, results: dict) -> None:
     """Append this memory's contradiction pairs, each pair and each loser at most once."""
     losers = state["losers"]
-    for cand_hash, similarity, candidate in _band_candidates(memory.content_hash, memory.memory_type, similar):
+    candidates = await _unresolved_candidates(
+        state["storage"], memory.content_hash, memory.memory_type, similar
+    )
+    for cand_hash, similarity, candidate in candidates:
         key = frozenset((memory.content_hash, cand_hash))
         if key in state["seen_pairs"]:
             continue
@@ -217,7 +237,11 @@ async def detect_contradictions(storage, dry_run: bool = True, graph=None) -> di
 
     except Exception as e:
         results["error"] = str(e)
-        logger.error(f"[contradiction] Error: {_sanitize_log_value(e)}", exc_info=True)
+        logger.error(
+            "[contradiction] Error: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
 
     return results
 
@@ -246,7 +270,8 @@ async def check_contradiction_on_store(storage, content: str, content_hash: str,
         search_result = await storage.search_memories(query=content, limit=KNN_K)
         similar = search_result.get("memories", []) if isinstance(search_result, dict) else []
 
-        for cand_hash, similarity, _ in _band_candidates(content_hash, None, similar):
+        candidates = await _unresolved_candidates(storage, content_hash, None, similar)
+        for cand_hash, similarity, _ in candidates:
             if await _supersede_on_store(storage, graph, content_hash, cand_hash, similarity):
                 return {
                     "contradicts": cand_hash[:12],

@@ -232,7 +232,7 @@ MCP_DCR_REGISTRATION_KEY=your-secret-registration-key
 
 ### 3. (Optional) Docker deployment
 
-See [docs/docker-optimized-build.md](../docker-optimized-build.md) for a production Docker Compose setup.
+See [docs/docker-optimized-build.md](docker-optimized-build.md) for a production Docker Compose setup.
 
 ### 4. Verify
 

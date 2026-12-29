@@ -15,7 +15,8 @@ logger = logging.getLogger(__name__)
 MCP_QUALITY_SYSTEM_ENABLED = safe_get_bool_env('MCP_QUALITY_SYSTEM_ENABLED', True)
 
 # Quality scoring provider configuration
-# Options: 'local' (ONNX ranker), 'groq', 'gemini', 'auto' (fallback chain), 'none' (disabled)
+# Options: 'local' (ONNX ranker), 'openai-compatible', 'groq',
+#          'auto' (fallback chain), 'none' (implicit signals only)
 MCP_QUALITY_AI_PROVIDER = os.getenv('MCP_QUALITY_AI_PROVIDER', 'local').lower()
 
 # Local ONNX model configuration

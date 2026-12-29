@@ -4,8 +4,8 @@
 # wired up for this repo, and direct upload works the same from any forge. Keeping
 # wrangler means the deploy path does not change when the forge does.
 #
-# Trigger: any push to main that touches site/** (e.g. the release PR bumping
-# version strings in site/index.html), or manual workflow_dispatch.
+# Validate site and generator pushes once. Only site changes or a manual
+# workflow_dispatch on main may deploy.
 #
 # Required repo secrets (Settings -> Secrets and variables -> Actions):
 #   CLOUDFLARE_API_TOKEN   API token with "Cloudflare Pages: Edit" permission
@@ -19,11 +19,32 @@ name: Deploy Site (Cloudflare Pages)
 on:
   push:
     branches: [main]
-    paths: ['site/**']
+    paths:
+      - 'site/**'
+      - 'scripts/maintenance/generate_localized_site.py'
+      - 'scripts/maintenance/site_locales/**'
+      - 'tests/ci/test_localized_site.py'
+      - 'tests/ci/test_demo_page.py'
+      - '.github/workflows/site.yml'
+      - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/site.yml
+
   deploy:
+    needs: checks
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || needs.checks.outputs.changed == 'true')
+    concurrency:
+      group: cloudflare-pages-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     name: wrangler pages deploy
     timeout-minutes: 15
@@ -31,8 +52,16 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Verify generated language pages
-      run: python3 scripts/maintenance/generate_localized_site.py --check
+    - name: Reject a superseded deployment after waiting for the upload slot
+      run: |
+        git fetch --no-tags --depth=1 origin refs/heads/main
+        current=$(git rev-parse FETCH_HEAD:site)
+        checked=$(git rev-parse "$GITHUB_SHA:site")
+        if [[ "$current" != "$checked" ]]; then
+          echo "::error::A newer site is already on main"
+          exit 1
+        fi
+        printf '%s\n' "$GITHUB_SHA" > site/deployment.txt
 
     - name: Deploy site/ to Cloudflare Pages
       env:
@@ -45,10 +74,15 @@ jobs:
           --branch main \
           --commit-dirty=true
 
-    - name: Verify deployed version
+    - name: Verify deployed commit
+      timeout-minutes: 3
       run: |
-        sleep 10
-        expected=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' site/index.html | head -1)
-        live=$(node -e "fetch('https://mcpmemory-services.pages.dev').then(r=>r.text()).then(t=>console.log((t.match(/<title>[^<]*(v[0-9]+\.[0-9]+\.[0-9]+)/)||[,'unknown'])[1]))")
-        echo "expected=$expected live=$live"
-        [ "$expected" = "$live" ] || { echo "::warning::live version ($live) != expected ($expected) — CDN cache may lag"; }
+        url="https://mcpmemory-services.pages.dev/deployment.txt?sha=$GITHUB_SHA"
+        for attempt in {1..12}; do
+          if live=$(curl -fsS --max-time 5 "$url") && [[ "$live" == "$GITHUB_SHA" ]]; then
+            exit 0
+          fi
+          sleep 5
+        done
+        echo "::error::Cloudflare Pages did not serve the checked commit"
+        exit 1

@@ -5,7 +5,7 @@ Connect any agent framework or HTTP client to mcp-memory-service using the REST 
 ## Server Setup
 
 ```bash
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 MCP_ALLOW_ANONYMOUS_ACCESS=true memory server --http
 # Running at http://localhost:8000
 ```
@@ -158,7 +158,7 @@ async def search_memory(query: str, n_results: int = 5) -> list[dict]:
 
 
 async def search_by_tag(tags: list[str], match_all: bool = True, limit: int = 50) -> list[dict]:
-    """Every memory carrying the tags. The endpoint has no limit of its own, so cap here.
+    """Every memory carrying the tags. Without "limit" (1-100) the endpoint returns all of them; this caps client-side.
 
     match_all=True means a memory must carry ALL the tags; the endpoint's own default
     is ANY, which quietly widens a two-tag scope into a union.
@@ -221,22 +221,10 @@ async def list_by_tag(tag: str, page: int = 1) -> list[dict]:
     async with httpx.AsyncClient() as client:
         response = await client.get(
             f"{BASE_URL}/api/memories",
-            params={"tags": tag, "page": page, "page_size": 20},
+            params={"tag": tag, "page": page, "page_size": 20},
         )
         response.raise_for_status()
         return response.json()["memories"]
-```
-
-### Query knowledge graph
-
-```python
-async def get_associations(content_hash: str) -> list[dict]:
-    async with httpx.AsyncClient() as client:
-        response = await client.get(
-            f"{BASE_URL}/api/graph/associations/{content_hash}",
-        )
-        response.raise_for_status()
-        return response.json()["associations"]
 ```
 
 ## cURL Examples
@@ -258,9 +246,34 @@ curl -X POST http://localhost:8000/api/search/by-tag \
   -H "Content-Type: application/json" \
   -d '{"tags": ["agent:researcher"]}'
 
+# Upload a document; it is split into chunks and stored in the background
+curl -X POST http://localhost:8000/api/documents/upload \
+  -H "Authorization: Bearer $MCP_API_KEY" \
+  -F "file=@manual.pdf" \
+  -F "tags=docs,manual"
+
 # Health check
 curl http://localhost:8000/api/health
 ```
+
+### Store each commit from a git hook
+
+Save as `.git/hooks/post-commit` and make it executable. It needs `jq`, and `MCP_API_KEY` in the environment unless the server allows anonymous writes. The commit succeeds even if the server is down. The `conversation_id` turns off the check for similar content, so that commits with similar messages are all stored.
+
+```bash
+#!/bin/bash
+set -o pipefail
+URL="${MEMORY_URL:-http://127.0.0.1:8000}"
+jq -n --arg content "$(git log -1 --pretty=format:'%h %s%n%n%b')" \
+      --arg repo "$(basename "$(git rev-parse --show-toplevel)")" \
+      --arg sha "$(git rev-parse HEAD)" \
+      '{content: $content, tags: ["git-commit", $repo], conversation_id: $sha}' |
+  curl -sf --max-time 5 -X POST "$URL/api/memories" \
+    -H "Content-Type: application/json" -H "X-API-Key: $MCP_API_KEY" -d @- |
+  jq -e '.success' >/dev/null || echo "commit not stored in the memory service" >&2
+```
+
+The same call works as a CI step if the runner can reach the server. Keep the key in the CI secret store.
 
 ## SSE (Server-Sent Events) — Real-time Updates
 
@@ -269,14 +282,20 @@ Subscribe to memory events for reactive agent coordination:
 ```python
 import httpx
 
+# Not needed when the server allows anonymous access
+HEADERS = {"Authorization": "Bearer your-secret-key"}
+
 async def subscribe_to_memory_events():
-    async with httpx.AsyncClient() as client:
-        async with client.stream("GET", f"{BASE_URL}/sse/events") as response:
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream("GET", f"{BASE_URL}/api/events", headers=HEADERS) as response:
+            response.raise_for_status()
             async for line in response.aiter_lines():
-                if line.startswith("data:"):
+                if line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
                     import json
                     event_data = json.loads(line[5:].strip())
-                    event_type = event_data.get("event_type")
+                    event_type = event_name
 
                     if event_type == "memory_stored":
                         print(f"New memory: {event_data['content_hash']}")

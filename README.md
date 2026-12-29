@@ -380,8 +380,8 @@ Releases, good first issues and new Discussions are announced on our
 [Discord server](https://discord.gg/zrsNMEzmCj), which is also the place for informal chat.
 Claiming an issue, decisions and reviews stay on GitHub.
 
-Who authors this project, who holds copyright, and what every change passes before
-it reaches `main`: [AUTHORSHIP.md](https://github.com/doobidoo/mcp-memory-service/blob/main/AUTHORSHIP.md).
+Who authors this project, who holds copyright, and how changes are reviewed and
+checked: [AUTHORSHIP.md](https://github.com/doobidoo/mcp-memory-service/blob/main/AUTHORSHIP.md).
 
 **Quick Development Setup:**
 ```bash

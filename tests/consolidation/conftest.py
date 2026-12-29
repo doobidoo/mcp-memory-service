@@ -56,12 +56,10 @@ def consolidation_config(temp_archive_path):
         # Compression settings
         compression_enabled=True,
         max_summary_length=500,  # Production default; 200 left no room for a source sentence
-        preserve_originals=True,
         
         # Forgetting settings
         forgetting_enabled=True,
         relevance_threshold=0.1,
-        access_threshold_days=30,  # Shorter for tests
         archive_location=temp_archive_path
     )
 

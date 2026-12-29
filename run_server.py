@@ -29,9 +29,11 @@ if __name__ == "__main__":
     logger.info(f"  HTTPS Enabled: {_sanitize_log_value(os.environ.get('MCP_HTTPS_ENABLED', 'false'))}")
     logger.info(f"  HTTPS Port: {_sanitize_log_value(os.environ.get('MCP_HTTPS_PORT', '8443'))}")
     logger.info(f"  mDNS Enabled: {_sanitize_log_value(os.environ.get('MCP_MDNS_ENABLED', 'false'))}")
-    logger.info(f"  API Key Set: {'Yes' if os.environ.get('MCP_API_KEY') else 'No'}")
+    logger.info("  API Key Set: %s", 'Yes' if os.environ.get('MCP_API_KEY') else 'No')
 
     http_port = int(os.environ.get('MCP_HTTP_PORT', 8000))
+    # Default for containers: a published port only reaches a wildcard bind.
+    http_host = os.environ.get('MCP_HTTP_HOST') or '0.0.0.0'
 
     # Check if HTTPS is enabled. Matches the accepted values of
     # config.base.safe_get_bool_env() without importing it: this script
@@ -54,12 +56,16 @@ if __name__ == "__main__":
         if cert_file and key_file:
             # Use provided certificates
             if not os.path.exists(cert_file):
-                logger.error(f"Certificate file not found: {cert_file}")
+                logger.error(
+                    "Certificate file not found: %s", _sanitize_log_value(cert_file)
+                )
                 sys.exit(1)
             if not os.path.exists(key_file):
-                logger.error(f"Key file not found: {key_file}")
+                logger.error("Key file not found: %s", _sanitize_log_value(key_file))
                 sys.exit(1)
-            logger.info(f"Using provided certificates: {cert_file}")
+            logger.info(
+                "Using provided certificates: %s", _sanitize_log_value(cert_file)
+            )
         else:
             # Generate self-signed certificate if needed
             cert_dir = os.path.expanduser("~/.mcp_memory_certs")
@@ -76,13 +82,15 @@ if __name__ == "__main__":
                     "-days", "365", "-nodes",
                     "-subj", "/C=US/ST=State/L=City/O=MCP/CN=localhost"
                 ], check=True)
-                logger.info(f"Certificate generated at {cert_dir}")
+                logger.info("Certificate generated at %s", cert_dir)
         
         # Run with HTTPS
-        logger.info(f"Starting HTTPS server on port {https_port}")
+        logger.info(
+            "Starting HTTPS server on %s:%s", _sanitize_log_value(http_host), https_port
+        )
         uvicorn.run(
             "mcp_memory_service.web.app:app",
-            host="0.0.0.0",
+            host=http_host,
             port=https_port,
             ssl_keyfile=key_file,
             ssl_certfile=cert_file,
@@ -91,10 +99,12 @@ if __name__ == "__main__":
         )
     else:
         # Run HTTP only
-        logger.info(f"Starting HTTP server on port {http_port}")
+        logger.info(
+            "Starting HTTP server on %s:%s", _sanitize_log_value(http_host), http_port
+        )
         uvicorn.run(
             "mcp_memory_service.web.app:app",
-            host="0.0.0.0",
+            host=http_host,
             port=http_port,
             reload=False,
             log_level="info"

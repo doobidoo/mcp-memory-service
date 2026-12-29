@@ -167,3 +167,41 @@ async def test_live_candidate_is_found_behind_superseded_rows(storage):
 
     assert "1 conflict(s) detected" in msg
     assert frozenset((live, probe)) in await _pairs(storage)
+
+
+@pytest.mark.parametrize("scope", ["partial", "full"])
+async def test_store_reference_without_quality_boost(storage, scope):
+    from types import SimpleNamespace
+
+    from mcp_memory_service.server.handlers import memory as handlers
+    from mcp_memory_service.services.memory_service import MemoryService
+
+    async def ensure():
+        return storage
+
+    server = SimpleNamespace(
+        storage=storage,
+        memory_service=MemoryService(storage),
+        _ensure_storage_initialized=ensure,
+    )
+    old, _ = await _store(storage, "config|Retry twice")
+    content = "config|Retry once"
+    new = generate_content_hash(content)
+    response = await handlers.handle_store_memory(server, {
+        "content": content,
+        "metadata": {"quality_score": 0.3},
+        "reference": {"hash": old[:8], "scope": scope},
+    })
+    assert "reference_status: applied" in response[0].text
+    source = await storage.get_by_hash(old)
+    assert (await storage.get_by_hash(new)).metadata["quality_score"] == 0.3
+    if scope == "full":
+        assert source.metadata["superseded_by"] == new
+    else:
+        assert not source.metadata.get("superseded_by")
+        hits = await handlers.handle_memory_search(server, {"content_hash": old})
+        assert f"partially_superseded_by: {new}" in hits[0].text
+        latest, _ = await _store(storage, "config|Retry three times")
+        await storage.mark_superseded_batch([(latest, new)])
+        hits = await handlers.handle_memory_search(server, {"content_hash": old})
+        assert "partially_superseded_by" not in hits[0].text

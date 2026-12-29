@@ -105,21 +105,14 @@ If you're migrating from a local model to an external API (or vice versa), ensur
 
 ## Fallback Behavior
 
-If the external API is unavailable at startup, MCP Memory Service will fall back to local embedding models (ONNX → SentenceTransformer → Hash embeddings).
-
-To require external embeddings without fallback, you can set:
-
-```bash
-export MCP_MEMORY_USE_ONNX=false  # Disable ONNX fallback
-# Don't install sentence-transformers # Disable ST fallback
-```
+If the external API is unreachable at startup, the service refuses to start with a RuntimeError; it does not fall back to a local model.
 
 ## Performance Considerations
 
 - **Batching**: The adapter batches requests (default 32 sentences) for efficiency
 - **Caching**: Embedding models are cached per API URL + model combination
 - **Timeout**: Default 30 second timeout per request (configurable)
-- **Retry**: Currently no automatic retry; failures fall back to local models
+- **Retry**: No automatic retry; a failed request raises an error
 
 ## Troubleshooting
 

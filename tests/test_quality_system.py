@@ -48,6 +48,23 @@ class TestQualityConfig:
         assert config.boost_weight == 0.5
         assert config.groq_api_key == 'test-key'
 
+    @pytest.mark.parametrize('api_key', [None, 'test-key'])
+    def test_retired_gemini_provider_becomes_none(self, monkeypatch, caplog, api_key):
+        """An old MCP_QUALITY_AI_PROVIDER=gemini must not stop the server."""
+        monkeypatch.setenv('MCP_QUALITY_AI_PROVIDER', 'gemini')
+        monkeypatch.setenv('GROQ_API_KEY', 'test-key')
+        monkeypatch.delenv('GEMINI_API_KEY', raising=False)
+        if api_key:
+            monkeypatch.setenv('GEMINI_API_KEY', api_key)
+
+        with caplog.at_level('WARNING'):
+            config = QualityConfig.from_env()
+
+        assert config.ai_provider == 'none'
+        assert config.validate() is True
+        assert config.can_use_groq is False  # no switch to another cloud provider
+        assert 'gemini' in caplog.text
+
     def test_config_validation(self):
         """Test configuration validation."""
         config = QualityConfig(ai_provider='local')

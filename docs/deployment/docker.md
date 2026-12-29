@@ -7,7 +7,6 @@ This comprehensive guide covers deploying MCP Memory Service using Docker, inclu
 MCP Memory Service provides Docker support with multiple deployment configurations:
 
 - **Standard Mode**: For MCP clients (Claude Desktop, VS Code, etc.)
-- **Standalone Mode**: For testing and development (prevents boot loops)
 - **HTTP/SSE Mode**: For web services and multi-client access
 - **Production Mode**: For scalable server deployments
 
@@ -28,10 +27,10 @@ git clone https://github.com/doobidoo/mcp-memory-service.git
 cd mcp-memory-service
 
 # Start with standard configuration
-docker-compose up -d
+docker compose -f tools/docker/docker-compose.yml up -d
 
 # View logs
-docker-compose logs -f
+docker compose -f tools/docker/docker-compose.yml logs -f
 ```
 
 This will:
@@ -63,10 +62,10 @@ services:
 
 ```bash
 # Deploy standard configuration
-docker-compose up -d
+docker compose -f tools/docker/docker-compose.yml up -d
 ```
 
-### 2. Standalone Configuration (`docker-compose.standalone.yml`)
+### 2. HTTP Configuration (`docker-compose.http.yml`)
 
 **Best for**: Testing, development, and preventing boot loops when no MCP client is connected
 
@@ -83,49 +82,20 @@ services:
       - ./data/sqlite_data:/app/sqlite_data
       - ./data/backups:/app/backups
     environment:
-      - MCP_STANDALONE_MODE=1
+      - MCP_MODE=http
       - MCP_HTTP_HOST=0.0.0.0
       - MCP_HTTP_PORT=8000
+      - MCP_API_KEY=${MCP_API_KEY}
     restart: unless-stopped
 ```
 
 ```bash
-# Deploy standalone configuration
-docker-compose -f docker-compose.standalone.yml up -d
+# Deploy HTTP configuration (MCP_API_KEY is required)
+export MCP_API_KEY=$(openssl rand -hex 32)
+docker compose -f tools/docker/docker-compose.http.yml up -d
 
 # Test connectivity
-curl http://localhost:8000/health
-```
-
-### 3. UV Configuration (`docker-compose.uv.yml`)
-
-**Best for**: Enhanced dependency management with UV package manager
-
-```yaml
-version: '3.8'
-services:
-  mcp-memory-service:
-    build: .
-    stdin_open: true
-    tty: true
-    ports:
-      - "8000:8000"
-    volumes:
-      - ./data/sqlite_data:/app/sqlite_data
-      - ./data/backups:/app/backups
-    environment:
-      - UV_ACTIVE=1
-      - MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
-    restart: unless-stopped
-```
-
-### 4. Python Path Configuration (`docker-compose.pythonpath.yml`)
-
-**Best for**: Custom Python path configurations and development mode
-
-```bash
-# Deploy with Python path configuration
-docker-compose -f docker-compose.pythonpath.yml up -d
+curl http://localhost:8000/api/health
 ```
 
 ## Manual Docker Commands
@@ -144,17 +114,17 @@ docker run -d --name memory-service \
   -v $(pwd)/data/sqlite_db:/app/sqlite_db \
   -v $(pwd)/data/backups:/app/backups \
   -e MCP_MEMORY_STORAGE_BACKEND=sqlite_vec \
-  --stdin --tty \
+  --interactive --tty \
   mcp-memory-service
 
-# Run in standalone/HTTP mode
+# Run in HTTP mode
 docker run -d -p 8000:8000 --name memory-service \
   -v $(pwd)/data/sqlite_db:/app/sqlite_db \
   -v $(pwd)/data/backups:/app/backups \
-  -e MCP_STANDALONE_MODE=1 \
+  -e MCP_MODE=http \
   -e MCP_HTTP_HOST=0.0.0.0 \
   -e MCP_HTTP_PORT=8000 \
-  --stdin --tty \
+  --interactive --tty \
   mcp-memory-service
 ```
 
@@ -165,19 +135,31 @@ somewhere else, and give it a **file** path — pointing it at a directory is
 rejected with an explanatory error rather than sqlite's "unable to open database
 file".
 
+### Build Variants
+
+The default build contains SQLite-vec and ONNX Runtime for embeddings, without PyTorch.
+
+```bash
+# Smaller image, published as :slim
+docker build -f tools/docker/Dockerfile.slim -t mcp-memory-service:slim .
+
+# With PyTorch and sentence-transformers, for other embedding models
+docker build -f tools/docker/Dockerfile -t mcp-memory-service:full \
+  --build-arg INSTALL_EXTRA="[sqlite-ml]" .
+
+# Skip the model download at build time; the first start downloads it instead
+docker build -f tools/docker/Dockerfile -t mcp-memory-service \
+  --build-arg SKIP_MODEL_DOWNLOAD=true .
+```
+
 ### Using Specific Docker Images
 
 ```bash
-# Use pre-built Glama deployment image
-docker run -d -p 8000:8000 \
-  -v $(pwd)/data:/app/data \
-  -e MCP_API_KEY=your-api-key \
-  --name memory-service \
-  mcp-memory-service:glama
-
 # Use SQLite-vec optimized image
 docker run -d -p 8000:8000 \
-  -v $(pwd)/data:/app/data \
+  -v $(pwd)/data:/app/sqlite_db \
+  -e MCP_MODE=http \
+  -e MCP_API_KEY=your-api-key \
   -e MCP_MEMORY_STORAGE_BACKEND=sqlite_vec \
   --name memory-service \
   mcp-memory-service:sqlite-vec
@@ -190,10 +172,10 @@ docker run -d -p 8000:8000 \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | Storage backend (`sqlite_vec`, `cloudflare`, `hybrid`) |
-| `MCP_HTTP_HOST` | `0.0.0.0` | HTTP server bind address |
+| `MCP_HTTP_HOST` | unset | Bind address in `http` mode; unset means all interfaces. With `127.0.0.1` a published port does not reach the server; use it only with host networking |
 | `MCP_HTTP_PORT` | `8000` | HTTP server port |
 | `MCP_HTTP_ROOT_PATH` | empty | External path prefix removed by a reverse proxy, such as `/memory` |
-| `MCP_STANDALONE_MODE` | `false` | Enable standalone HTTP mode |
+| `MCP_MODE` | `mcp` | `mcp`, `http` or `streamable-http` |
 | `MCP_API_KEY` | `none` | API key for authentication |
 
 ### Docker-Specific Variables
@@ -243,7 +225,7 @@ services:
       - MCP_HTTP_HOST=0.0.0.0
       - MCP_API_KEY=REDACTED
     volumes:
-      - memory_data:/app/data
+      - memory_data:/app/sqlite_db
     secrets:
       - api_key
     deploy:
@@ -308,7 +290,7 @@ spec:
               key: api-key
         volumeMounts:
         - name: data-volume
-          mountPath: /app/data
+          mountPath: /app/sqlite_db
         resources:
           limits:
             cpu: 1000m
@@ -345,7 +327,7 @@ docker volume create mcp_memory_backups
 
 # Use named volumes
 docker run -d \
-  -v mcp_memory_data:/app/data \
+  -v mcp_memory_data:/app/sqlite_db \
   -v mcp_memory_backups:/app/backups \
   mcp-memory-service
 
@@ -370,9 +352,6 @@ docker exec memory-service ls scripts/maintenance scripts/migration
 # database from the memories table and carries graph edges and beliefs over.
 docker exec -it memory-service sh -c \
     'python scripts/migration/migrate_sqlite_vec_embeddings.py "$MCP_MEMORY_SQLITE_PATH"'
-
-# Remove test memories and orphaned data (supports --dry-run)
-docker exec memory-service python scripts/maintenance/cleanup_memories.py --dry-run
 ```
 
 The migration writes a timestamped `.backup_*` file next to the database before
@@ -389,7 +368,7 @@ services:
   mcp-memory-service:
     build: .
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -426,10 +405,11 @@ version: '3.8'
 services:
   mcp-memory-service:
     environment:
-      - MCP_MEMORY_ENABLE_METRICS=true
-      - MCP_MEMORY_METRICS_PORT=9090
+      - MCP_MODE=http
+      - MCP_API_KEY=${MCP_API_KEY}
+      - MCP_METRICS_ENABLED=true
     ports:
-      - "9090:9090"
+      - "8000:8000"  # /metrics is served on the HTTP port
   
   prometheus:
     image: prom/prometheus
@@ -447,7 +427,7 @@ services:
 
 **Symptom**: Container exits immediately with code 0
 
-**Solution**: Use standalone mode or ensure proper TTY configuration:
+**Solution**: Use HTTP mode or ensure proper TTY configuration:
 
 ```yaml
 services:
@@ -455,7 +435,8 @@ services:
     stdin_open: true
     tty: true
     environment:
-      - MCP_STANDALONE_MODE=1
+      - MCP_MODE=http
+      - MCP_API_KEY=${MCP_API_KEY}
 ```
 
 #### 2. Permission Issues
@@ -481,7 +462,7 @@ docker run --user $(id -u):$(id -g) mcp-memory-service
 ```bash
 docker run -d \
   -e MCP_MEMORY_STORAGE_BACKEND=sqlite_vec \
-  -v $(pwd)/data:/app/data \
+  -v $(pwd)/data:/app/sqlite_db \
   mcp-memory-service
 ```
 
@@ -489,7 +470,7 @@ docker run -d \
 
 **Symptom**: Cannot connect to containerized service
 
-**Solution**: Check port mapping and firewall:
+**Solution**: Make sure `MCP_MODE=http` is set. The default mode speaks stdio and opens no port. Then check port mapping and firewall:
 
 ```bash
 # Test container networking
@@ -499,7 +480,7 @@ docker exec memory-service netstat -tlnp
 docker port memory-service
 
 # Test external connectivity
-curl http://localhost:8000/health
+curl http://localhost:8000/api/health
 ```
 
 #### 5. Model Download Issues
@@ -535,7 +516,7 @@ docker run -d --name memory-service \
   -e HTTPS_PROXY=http://your-proxy:port \
   -e HTTP_PROXY=http://your-proxy:port \
   -e NO_PROXY=localhost,127.0.0.1 \
-  -v $(pwd)/data:/app/data \
+  -v $(pwd)/data:/app/sqlite_db \
   mcp-memory-service
 ```
 
@@ -548,7 +529,7 @@ docker run -d --name memory-service \
   -e HF_HUB_OFFLINE=1 \
   -e TRANSFORMERS_OFFLINE=1 \
   -e HF_DATASETS_OFFLINE=1 \
-  -v $(pwd)/data:/app/data \
+  -v $(pwd)/data:/app/sqlite_db \
   mcp-memory-service
 ```
 
@@ -597,13 +578,13 @@ docker stats memory-service
 
 ```bash
 # Test HTTP endpoints
-curl http://localhost:8000/health
-curl http://localhost:8000/stats
+curl http://localhost:8000/api/health
+curl -H "Authorization: Bearer $MCP_API_KEY" http://localhost:8000/api/health/detailed
 
 # Check database connectivity
 docker exec memory-service python -c "
-from src.mcp_memory_service.storage.sqlite_vec import SqliteVecStorage
-storage = SqliteVecStorage()
+import os, sqlite3
+sqlite3.connect(os.environ['MCP_MEMORY_SQLITE_PATH']).execute('SELECT count(*) FROM memories')
 print('Database accessible')
 "
 ```
@@ -640,6 +621,7 @@ API_KEY=$(openssl rand -hex 32)
 docker run -d \
   -e MCP_API_KEY=$API_KEY \
   -p 8000:8000 \
+  -e MCP_MODE=http \
   mcp-memory-service
 ```
 
@@ -651,7 +633,9 @@ services:
   mcp-memory-service:
     environment:
       - MCP_HTTPS_ENABLED=true
-      - MCP_HTTP_PORT=8443
+      - MCP_MODE=http
+      - MCP_API_KEY=${MCP_API_KEY}
+      - MCP_HTTPS_PORT=8443
       - MCP_SSL_CERT_FILE=/app/certs/cert.pem
       - MCP_SSL_KEY_FILE=/app/certs/key.pem
     volumes:
@@ -696,15 +680,15 @@ services:
 # Optimized Dockerfile
 FROM python:3.11-slim as builder
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --user -r requirements.txt
+COPY . .
+RUN pip install --user ".[sqlite]"
 
 FROM python:3.11-slim
 WORKDIR /app
 COPY --from=builder /root/.local /root/.local
 COPY . .
 ENV PATH=/root/.local/bin:$PATH
-CMD ["python", "src/mcp_memory_service/server.py"]
+CMD ["python", "-m", "mcp_memory_service.server"]
 ```
 
 ## Development Workflow
@@ -712,12 +696,6 @@ CMD ["python", "src/mcp_memory_service/server.py"]
 ### Development with Docker
 
 ```bash
-# Development with live reload
-docker-compose -f docker-compose.dev.yml up
-
-# Run tests in container
-docker exec memory-service pytest tests/
-
 # Debug with interactive shell
 docker exec -it memory-service bash
 ```

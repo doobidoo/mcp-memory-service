@@ -385,6 +385,10 @@ RELATIONSHIPS: Final[Dict[str, Dict[str, List[str]]]] = {
             "planning → milestone",
         ]
     },
+    "partially_superseded_by": {
+        "description": "B corrects part of A. Both remain current.",
+        "valid_patterns": ["any → any"],
+    },
     "follows": {
         "description": "A follows B (temporal/sequential relationship)",
         "valid_patterns": ["observation → observation", "decision → decision", "any → any"]
@@ -413,7 +417,9 @@ SYMMETRIC_RELATIONSHIPS: Final[set] = {"related", "contradicts", "shares_entity"
 # Relationships inference must never emit. has_entity points a memory at an
 # entity key, not at another memory, so an inferred one would link two memory
 # hashes under a label the entity graph reads as an entity link.
-NON_INFERABLE_RELATIONSHIPS: Final[frozenset] = frozenset({"has_entity"})
+NON_INFERABLE_RELATIONSHIPS: Final[frozenset] = frozenset(
+    {"has_entity", "partially_superseded_by"}
+)
 
 # Relationship inference by base-type pair: (source, target) -> (relationship,
 # confidence). Each pair must be allowed by that relationship's valid_patterns

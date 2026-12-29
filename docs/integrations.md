@@ -49,12 +49,16 @@ LAN without patching anything: [Home Assistant setup](integration/home-assistant
 
 ### Mobile (REST API)
 
+[SecondBrain Pro](integrations/secondbrain-pro.md) supports capture and search
+on iPhone and iPad with your own server. The guide includes setup prompts for
+your AI agent.
+
 iPhone and iPad can save text and links from the share sheet with a four-action Apple
 Shortcut: [iOS Shortcut setup](integrations/ios-shortcut.md).
 
 ## Official Integrations
 
-### [MCP Memory Dashboard](https://github.com/doobidoo/mcp-memory-dashboard)(This is still wip!)
+### [MCP Memory Dashboard](https://github.com/doobidoo/mcp-memory-service/wiki/Web-Dashboard-Guide)
 
 A web-based dashboard for viewing, searching, and managing your MCP Memory Service data. The dashboard allows you to:
 - Browse and search memories
