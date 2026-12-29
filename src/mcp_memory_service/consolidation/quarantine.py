@@ -183,7 +183,7 @@ async def check_beliefs_on_store(
 
     O custo é limitado por dois tetos, ambos configuráveis: o número de crenças
     comparadas (MCP_QUARANTINE_MAX_BELIEFS) e o tempo total do check
-    (MCP_NLI_ON_STORE_BUDGET_S, default 1 s). O orçamento é fail-open: ao
+    (MCP_NLI_ON_STORE_BUDGET_S, default 2 s). O orçamento é fail-open: ao
     estourar, a verificação para e a gravação segue — sem exceção. Uma linha
     INFO por execução registra duração, comparações e motivo da parada, para
     que o custo deixe de ser invisível (issue #1630).

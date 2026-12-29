@@ -82,10 +82,6 @@ GitHub Copilot CLI · Continue · Zed · Cody
 
 All of them sit at layer 1.
 
-`docs/integrations/gemini.md` is context for an agent working *inside this
-repository* — it describes how to build and run the server, not how to connect a
-Gemini client — so the Gemini clients are listed here instead of under Client guides.
-
 ## Adding an agent
 
 An integration that installs something gets a directory here, `agents/<name>/`,

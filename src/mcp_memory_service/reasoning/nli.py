@@ -525,6 +525,13 @@ async def detect_contradictions_nli(
             band_hashes.add(h)
             band_memories[h] = m
 
+    # Inline and background checks share this path. A symmetric contradicts
+    # edge would overwrite a directed correction, including its detail.
+    from ..storage.shared import partial_correction_partners
+
+    band_hashes -= await partial_correction_partners(
+        storage, memory_hash, band_hashes, store
+    )
     if not band_hashes:
         return result
 

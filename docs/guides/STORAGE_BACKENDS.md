@@ -18,7 +18,7 @@
 | **Scale ceiling** | ~100K+ memories | Vectorize-limited (millions) | Same as Cloudflare | ~1M (Lite) / billions (server, Zilliz Cloud) |
 | **External embedding APIs** | Supported (Ollama, vLLM, TEI, OpenAI-compatible) | Not supported | Not supported | Not supported (uses local sentence-transformers) |
 
-All four backends implement the same `BaseStorage` interface and expose identical MCP tools and REST endpoints. The choice is about where data lives, not what you can do with it.
+All four backends implement the same `MemoryStorage` interface and expose identical MCP tools and REST endpoints. The choice is about where data lives, not what you can do with it.
 
 ## When to Choose SQLite-vec
 
@@ -73,10 +73,15 @@ pip install -e ".[full]"
 - Local SQLite-vec handles all reads → ~5ms latency, same as pure SQLite-vec
 - Background worker syncs writes to Cloudflare (D1 + Vectorize) on a configurable interval
 - Survives Cloudflare outages (keeps serving local reads) and local disk loss (can restore from Cloudflare)
-- Default configuration: sync every 5 minutes, batch size 50
+- Default configuration: sync every 5 minutes, batch size 100
 
 ### Recommended Configuration:
-Set `MCP_HYBRID_SYNC_OWNER=http` so that **only the HTTP server** performs Cloudflare sync. The MCP server (Claude Desktop) then runs in pure SQLite-vec mode and doesn't need Cloudflare credentials in `claude_desktop_config.json`. This is the correct separation of concerns: Claude Desktop = memory access, HTTP server = sync infrastructure.
+By default, each process uploads only the memories it writes itself. For the MCP server a client starts with `memory server`, there are two ways to run it next to the HTTP server:
+
+- **`hybrid` with the Cloudflare credentials** in its environment: it syncs its own writes. Without the credentials it exits at startup.
+- **`sqlite_vec` on the same database**: it needs no credentials, and its writes stay local until the HTTP server pushes them. Either call `POST /api/sync/force` there, or let it forward new writes on a schedule: set `MCP_SYNC_EVENTLOG=on` for both processes and `MCP_SYNC_SCHEDULE=15m` for the HTTP server. The schedule covers what is written after its first cycle.
+
+`MCP_HYBRID_SYNC_OWNER=http` switches `mcp-memory-server` to the local database, but it still needs the credentials to start. `memory server` ignores the setting.
 
 ### HTTP Secondary Backend (Alternative to Cloudflare):
 For self-hosted or on-premise deployments, the Hybrid backend can sync to a remote HTTP MCP Memory Service instead of Cloudflare:
@@ -251,7 +256,7 @@ Config (Zilliz Cloud):
 
 ## Feature Parity
 
-All three backends expose identical capabilities via the `BaseStorage` interface:
+All four backends expose identical capabilities via the `MemoryStorage` interface:
 - Semantic search (KNN over embeddings)
 - Tag-based filtering
 - Natural-language time queries ("yesterday", "last week")
@@ -304,8 +309,8 @@ Full environment variable list: see [`.env.example`](../../.env.example).
 export MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
 export MCP_MEMORY_SQLITE_PATH="$HOME/.mcp-memory/memory.db"
 
-# CRITICAL when running HTTP + MCP servers concurrently
-export MCP_MEMORY_SQLITE_PRAGMAS="journal_mode=WAL,busy_timeout=15000,cache_size=20000"
+# Recommended when running HTTP + MCP servers concurrently (WAL is already the default)
+export MCP_MEMORY_SQLITE_PRAGMAS="busy_timeout=15000,cache_size=20000"
 
 # Optional: use an external embedding API (sqlite_vec only)
 # export MCP_EXTERNAL_EMBEDDING_URL=http://localhost:8890/v1/embeddings
@@ -356,16 +361,16 @@ export CLOUDFLARE_ACCOUNT_ID="your-account-id"
 export CLOUDFLARE_D1_DATABASE_ID="your-d1-db-id"
 export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
 
-# Recommended: only the HTTP server syncs to Cloudflare
+# mcp-memory-server then uses the local database only; memory server ignores this
 export MCP_HYBRID_SYNC_OWNER=http
 
 # Optional sync tuning
 # export MCP_HYBRID_SYNC_INTERVAL=300     # seconds
-# export MCP_HYBRID_BATCH_SIZE=50
+# export MCP_HYBRID_BATCH_SIZE=100
 # export MCP_HYBRID_SYNC_ON_STARTUP=true
 ```
 
-**Claude Desktop config (hybrid with `MCP_HYBRID_SYNC_OWNER=http` on the HTTP server):**
+**Claude Desktop config without Cloudflare credentials** (the HTTP server runs `hybrid` on the same database):
 ```json
 {
   "mcpServers": {
@@ -373,13 +378,13 @@ export MCP_HYBRID_SYNC_OWNER=http
       "command": "python",
       "args": ["-m", "mcp_memory_service.server"],
       "env": {
-        "MCP_MEMORY_STORAGE_BACKEND": "hybrid"
+        "MCP_MEMORY_STORAGE_BACKEND": "sqlite_vec"
       }
     }
   }
 }
 ```
-No Cloudflare token needed in the MCP server's env when the HTTP server owns sync — the MCP server reads directly from SQLite-vec and the HTTP server (with the `.env` file) handles all Cloudflare I/O.
+This MCP server works on the local database only. How its memories reach Cloudflare: [Recommended Configuration](#recommended-configuration). To let it sync them itself, use `hybrid` and add the four `CLOUDFLARE_*` variables to `env`.
 
 ### Milvus
 ```bash
@@ -451,8 +456,8 @@ Start: Choose Storage Backend
 
 | Issue | Backend | Fix |
 |-------|---------|-----|
-| `database is locked` under concurrent HTTP + MCP access | sqlite_vec, hybrid | Add `journal_mode=WAL` to `MCP_MEMORY_SQLITE_PRAGMAS`, restart both servers |
-| Cloudflare 401 on MCP server startup | hybrid | Set `MCP_HYBRID_SYNC_OWNER=http` so MCP server skips Cloudflare init entirely |
+| `database is locked` under concurrent HTTP + MCP access | sqlite_vec, hybrid | Set `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000,cache_size=20000` (WAL is already the default), restart both servers |
+| Cloudflare 401 on MCP server startup | hybrid | Check the token. For a client that should not talk to Cloudflare, set `MCP_MEMORY_STORAGE_BACKEND=sqlite_vec`; `memory server` ignores `MCP_HYBRID_SYNC_OWNER` |
 | Cloudflare 403 / sync stopped working | cloudflare, hybrid | IPv6 token allowlist mismatch — see [cloudflare-ipv6-issue](../troubleshooting/cloudflare-authentication.md) |
 | Token rotation didn't take effect | cloudflare, hybrid | Rotating the token in the Cloudflare dashboard does **not** update local `.env` — update `CLOUDFLARE_API_TOKEN` manually and restart |
 | Wrong backend reported on startup | any | Run `python scripts/validation/diagnose_backend_config.py` |
@@ -465,4 +470,3 @@ Full troubleshooting index: [`docs/troubleshooting/`](../troubleshooting/).
 - [Migration Guide](migration.md)
 - [Setup Guide](../setup-guide.md)
 - [Cloudflare API Token Setup](../troubleshooting/cloudflare-api-token-setup.md)
-- [Sync Issues Troubleshooting](../troubleshooting/sync-issues.md)

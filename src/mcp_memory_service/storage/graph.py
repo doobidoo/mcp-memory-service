@@ -826,11 +826,13 @@ class GraphStorage:
     ) -> Tuple[List[str], int]:
         """Sources of the ``relationship_type`` edges that end at one memory.
 
-        Returns the first ``limit`` of them, in hash order, and how many there
-        are, so a caller can say how much it left out without reading it all
-        (#1580). ``exclude`` drops hashes the caller already holds. An edge
-        with a memory still waiting for its embedding is left out, as
-        get_incident_edges leaves it out. ``store`` confines the page and the
+        Returns the first ``limit`` of them and how many there are, so a caller
+        can say how much it left out without reading it all (#1580). Edges with
+        recorded evidence come first, then hash order, so a full page does not
+        hide a remedy that was tried (#2405). ``exclude`` drops hashes the
+        caller already holds. An edge with a memory still waiting for its
+        embedding is left out, as get_incident_edges leaves it out, and so is
+        a superseded source. ``store`` confines the page and the
         count to one store, so another store's edges neither fill the page nor
         show up in the count (see _store_predicate).
 
@@ -844,7 +846,10 @@ class GraphStorage:
             "AND NOT EXISTS (SELECT 1 FROM memories p "
             "WHERE p.content_hash IN "
             "(memory_graph.source_hash, memory_graph.target_hash)"
-            f" AND p.embedding_pending = 1 AND p.deleted_at IS NULL) {store_filter}"
+            " AND p.embedding_pending = 1 AND p.deleted_at IS NULL) "
+            "AND NOT EXISTS (SELECT 1 FROM memories s "
+            "WHERE s.content_hash = memory_graph.source_hash "
+            f"AND s.superseded_by != '' AND s.deleted_at IS NULL) {store_filter}"
         )
         params: List[Any] = [
             target_hash, relationship_type, json.dumps(sorted(set(exclude))),
@@ -853,7 +858,12 @@ class GraphStorage:
         conn = await self._get_connection()
         cursor = conn.cursor()
         try:
-            page = f"SELECT DISTINCT source_hash {where} ORDER BY source_hash"
+            page = (
+                f"SELECT source_hash {where} GROUP BY source_hash "
+                "ORDER BY MAX(CASE WHEN json_valid(metadata) "
+                f"THEN json_type(metadata, '$.{NAMESPACE}') IS 'object' ELSE 0 END) DESC, "
+                "source_hash"
+            )
             if limit is None:
                 cursor.execute(page, params)
             else:

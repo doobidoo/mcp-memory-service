@@ -237,7 +237,8 @@ class SecondaryForwarder:
                    "metadata": memory.metadata}
         await self.hybrid.sync_service._process_single_operation(
             SyncOperation(operation="update", content_hash=memory.content_hash,
-                          updates=updates, preserve_timestamps=True)
+                          updates=updates, preserve_timestamps=True,
+                          replace_metadata=True)
         )
 
     async def _forward_edit(self, memory: Any) -> str:

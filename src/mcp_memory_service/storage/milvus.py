@@ -89,7 +89,7 @@ except ImportError:
     SENTENCE_TRANSFORMERS_AVAILABLE = False
     SentenceTransformer = None  # type: ignore
 
-from .base import MemoryStorage, UntaggedCountChanged
+from .base import MemoryStorage, UntaggedCountChanged, _matches_tag_filter
 from .semantic_dedup import (
     NEAR_IDENTICAL_DEFAULT,
     SUPERSEDE_REASON,
@@ -839,7 +839,12 @@ class MilvusMemoryStorage(MemoryStorage):
                     "Milvus Lite reconnect succeeded; %s retried OK", method_name,
                 )
                 return result
-            logger.exception("Milvus RPC failed on %s: %s", method_name, _sanitize_log_value(exc))
+            logger.error(
+                "Milvus RPC failed on %s: %s\n%s",
+                method_name,
+                _sanitize_log_value(exc),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             raise
 
     @staticmethod
@@ -1844,6 +1849,49 @@ class MilvusMemoryStorage(MemoryStorage):
 
         return results
 
+    async def reference_candidates(self, prefix: str, store: str) -> list[str]:
+        """Resolve a hex prefix among live, current rows in the requested store."""
+        refused, confine = self._store_scope(store)
+        if refused:
+            return []
+        expr = self._combine_filter(
+            f'id like "{escape_expr_value(prefix)}%"', self._store_filter(confine)
+        )
+        rows = await self._drain_live_rows(expr, ["id"])
+        return [row["id"] for row in rows if not self._row_is_superseded(row)][:2]
+
+    async def apply_reference(
+        self, old: str, new: str, store: str, reference: dict
+    ) -> bool:
+        """Serialize explicit replacements with versioned and semantic writes."""
+        async with self._versioned_lineage_lock():
+            for key in (old, new):
+                memory = await self.get_by_hash(key, store=store)
+                if not memory or (memory.metadata or {}).get("superseded_by"):
+                    return False
+            if reference["scope"] == "partial":
+                graph = await self._get_graph_storage()
+                return await graph.store_association(
+                    old, new, 1.0, ["explicit"], metadata=reference,
+                    relationship_type="partially_superseded_by",
+                )
+            linked, _ = await self.update_memory_metadata(
+                old, {"metadata": {"superseded_by": new}},
+                preserve_timestamps=True, store=store,
+            )
+            if linked:
+                await self._clear_partner_conflict_tags([old], also=(new,))
+            return linked
+
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Batch outgoing corrections for a search page."""
+        graph = await self._get_graph_storage()
+        return await graph._query_edges(
+            "source_hash", hashes, ["partially_superseded_by"], store
+        )
+
     async def resolve_conflict(
         self, winner_hash: str, loser_hash: str
     ) -> Tuple[bool, str]:
@@ -2428,7 +2476,11 @@ class MilvusMemoryStorage(MemoryStorage):
             return True, annotate_store_message(message, supersede_hash)
 
         except Exception as exc:  # noqa: BLE001 — contract requires (bool, str) not a raise
-            logger.error("Failed to store memory: %s\n%s", _sanitize_log_value(exc), traceback.format_exc())
+            logger.error(
+                "Failed to store memory: %s\n%s",
+                _sanitize_log_value(exc),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return False, f"Failed to store memory: {exc}"
 
     async def _prepare_batch_entity(
@@ -2931,12 +2983,9 @@ class MilvusMemoryStorage(MemoryStorage):
         if refused:
             return 0, f"Store-scoped delete is not supported by this collection", []
 
-        tag_filter, matched = self._tag_like_clauses(tags, joiner="or")
-        if not matched:
-            return 0, f"No memories found matching any of the {len(tags)} tags", []
-
+        # ``like`` is case-sensitive, so _collect_hashes compares the tags (#2399).
         hashes = await self._collect_hashes(
-            self._combine_filter(tag_filter, self._store_filter(confine_to)),
+            self._combine_filter('tags != ""', self._store_filter(confine_to)),
             any_of_tags=tags,
         )
         if not hashes:
@@ -3009,6 +3058,15 @@ class MilvusMemoryStorage(MemoryStorage):
         )
         return count, f"Deleted {count} memories from {start_date} to {end_date}{suffix}"
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        if not self._ensure_initialized():
+            raise RuntimeError("Milvus storage not initialized")
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+        return len(await self._collect_hashes(
+            f"created_at < {before_ts}", require_live=True,
+        ))
+
     async def delete_before_date(
         self,
         before_date: date,
@@ -3033,6 +3091,7 @@ class MilvusMemoryStorage(MemoryStorage):
         count, _ = await self._delete_matching_parts(
             filter_expr,
             f"Deleted {{count}} memories before {before_date}{suffix}",
+            require_live=True,
             any_of_tags=[tag] if tag else None,
         )
         return count, f"Deleted {count} memories before {before_date}{suffix}"
@@ -3096,14 +3155,13 @@ class MilvusMemoryStorage(MemoryStorage):
         a ``like`` pattern, and Milvus has not handled escaped wildcards the
         same way in every server version (milvus-io/milvus#43864). On a read an
         over-match shows one extra row; on a delete it removes one, so the
-        delete paths do not rely on the server alone (#1684).
+        delete paths do not rely on the server alone (#1684). The re-check
+        ignores letter case, as ``delete_memories()`` does (#2399).
         """
         output_fields = ["id"]
         if require_live:
             output_fields.append("metadata")
-        wanted = None
         if any_of_tags is not None:
-            wanted = {t.strip() for t in any_of_tags if isinstance(t, str) and t.strip()}
             output_fields.append("tags")
         rows = await self._drain_rows(filter_expr, output_fields)
         return [
@@ -3111,7 +3169,10 @@ class MilvusMemoryStorage(MemoryStorage):
             for row in rows
             if row.get("id")
             and (not require_live or self._row_is_live(row))
-            and (wanted is None or not wanted.isdisjoint(_string_to_tags(row.get("tags"))))
+            and (
+                any_of_tags is None
+                or _matches_tag_filter(_string_to_tags(row.get("tags")), any_of_tags, "any")
+            )
         ]
 
     # -- Reads ---------------------------------------------------------------
@@ -5218,6 +5279,10 @@ class MilvusMemoryStorage(MemoryStorage):
 
     async def get_recent_memories(self, n: int = 10) -> List[Memory]:
         return await self.get_all_memories(limit=n, offset=0)
+
+    def listing_tag_key(self, tag: str) -> str:
+        """Use the same case-sensitive comparison as the Milvus tag filter."""
+        return tag.strip()
 
     async def get_all_memories(
         self,

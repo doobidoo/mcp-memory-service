@@ -111,7 +111,9 @@ def test_refused_update_drops_the_pr_and_moves_on_to_the_next():
 
 def test_refused_update_branch_call_reports_failure(monkeypatch):
     def fake_gh(*args):
-        raise train.subprocess.CalledProcessError(1, "gh", stderr="HTTP 422: cannot push")
+        if "PUT" in args:
+            raise train.subprocess.CalledProcessError(1, "gh", stderr="HTTP 422: cannot push")
+        return page([live_pr(5, isCrossRepository=True, maintainerCanModify=False)])
 
     monkeypatch.setattr(train, "gh", fake_gh)
     assert train.update("o/r", pr(5, "BEHIND")) is False
@@ -140,3 +142,96 @@ def test_fetch_reads_every_page(monkeypatch):
     monkeypatch.setattr(train, "gh", fake_gh)
     assert [p["number"] for p in train.fetch("o", "r")] == [1, 2]
     assert "cursor=c1" in seen[1]
+
+
+def test_only_main_is_queried():
+    assert 'baseRefName: "main"' in train.QUERY
+
+
+def live_pr(number=42, **changes):
+    return dict(pr(number, "BEHIND"), baseRefName="main", state="OPEN", **changes)
+
+
+@pytest.mark.parametrize("message", ["HTTP 503", "HTTP 403 rate limit", "timeout"])
+def test_update_error_preserves_queue(monkeypatch, message):
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        if "PUT" in args:
+            raise train.subprocess.CalledProcessError(1, "gh", stderr=message)
+        assert args[:2] == ("api", "graphql")
+        return page([live_pr()])
+
+    monkeypatch.setattr(train, "gh", fake)
+    monkeypatch.setattr(train.time, "sleep", lambda _: None)
+    with pytest.raises(train.QueueError):
+        train.run([live_pr()], REQUIRED, train.actor("o/r", False))
+    assert 1 <= sum("PUT" in call for call in calls) <= 2
+    assert "disablePullRequestAutoMerge" not in str(calls)
+
+
+@pytest.mark.parametrize("change", [{"headRefOid": "new"}, {"autoMergeRequest": None}])
+def test_raced_update_never_drops_or_retries(monkeypatch, change):
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        if "PUT" in args:
+            raise train.subprocess.CalledProcessError(1, "gh", stderr="HTTP 422")
+        return page([{**live_pr(), **change}])
+
+    monkeypatch.setattr(train, "gh", fake)
+    train.run([live_pr()], REQUIRED, train.actor("o/r", False))
+    assert sum("PUT" in call for call in calls) == 1
+    assert "disablePullRequestAutoMerge" not in str(calls)
+
+
+@pytest.mark.parametrize("failure", [True, False])
+def test_disable_must_be_confirmed_before_comment(monkeypatch, failure):
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        assert "comment" not in args
+        if "disablePullRequestAutoMerge" in str(args) and failure:
+            raise train.subprocess.CalledProcessError(1, "gh", stderr="HTTP 503")
+        return page([dict(live_pr(), mergeStateStatus="DIRTY")])
+
+    monkeypatch.setattr(train, "gh", fake)
+    with pytest.raises(train.QueueError):
+        train.drop("o/r", dict(live_pr(), mergeStateStatus="DIRTY"), "it has a merge conflict with main")
+    assert "disablePullRequestAutoMerge" in str(calls)
+
+
+def test_drop_reports_only_confirmed_disable(monkeypatch):
+    calls = []
+    state = dict(live_pr(), mergeStateStatus="DIRTY")
+
+    def fake(*args):
+        calls.append(args)
+        if "disablePullRequestAutoMerge" in str(args):
+            state["autoMergeRequest"] = None
+            return "{}"
+        return page([state])
+
+    monkeypatch.setattr(train, "gh", fake)
+    train.drop("o/r", dict(live_pr(), mergeStateStatus="DIRTY"), "it has a merge conflict with main")
+    with pytest.raises(train.QueueChanged):
+        train.drop("o/r", dict(live_pr(), mergeStateStatus="DIRTY"), "it has a merge conflict with main")
+    assert sum("comment" in call for call in calls) == 1
+
+
+def test_same_head_with_successful_rerun_is_not_dropped(monkeypatch):
+    failed = pr(4, checks=(run("Analyze Python Code", conclusion="FAILURE"),))
+    passed = pr(4, checks=GREEN)
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        return page([passed])
+
+    monkeypatch.setattr(train, "gh", fake)
+    steps = train.run([failed], REQUIRED, train.actor("o/r", False, REQUIRED))
+    assert steps[0][1] == "wait"
+    assert "disablePullRequestAutoMerge" not in str(calls)

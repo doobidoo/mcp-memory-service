@@ -484,4 +484,4 @@ Copy this checklist into your PR review comment:
 
 **Last Updated:** 2025-11-05
 **Version:** 1.0
-**Related:** [Issue Management Guide](issue-management.md), [Release Checklist](release-checklist.md)
+**Related:** [Release Checklist](release-checklist.md)

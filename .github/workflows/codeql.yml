@@ -24,6 +24,12 @@ on:
     - cron: '0 0 * * 1'
   workflow_dispatch:
 
+# Supersede only earlier runs for the same PR. Pushes, scheduled baselines
+# and manual scans each keep a separate run, even at the same commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
