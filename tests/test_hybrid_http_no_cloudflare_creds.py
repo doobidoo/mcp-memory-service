@@ -16,28 +16,27 @@ import sys
 import pytest
 
 
-def _import_storage_config(env: dict) -> subprocess.CompletedProcess:
-    """Import mcp_memory_service.config.storage in a subprocess with the given env.
+REQUIRED = (
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_VECTORIZE_INDEX",
+    "CLOUDFLARE_D1_DATABASE_ID",
+)
+HYBRID = {
+    "MCP_MEMORY_STORAGE_BACKEND": "hybrid",
+    "MCP_HYBRID_SECONDARY_BACKEND": "cloudflare",
+}
 
-    Returns the CompletedProcess (returncode 0 = import succeeded without sys.exit).
-    """
+
+def _import_storage_config(env: dict) -> subprocess.CompletedProcess:
+    """Import in a fresh process without picking up credentials from a local .env."""
     full_env = os.environ.copy()
-    # Force-empty the Cloudflare creds so a local .env cannot reintroduce them.
-    # config.base loads .env with load_dotenv(override=False), so setting these to
-    # "" (rather than popping) guarantees dotenv will NOT restore real values, and
-    # the validator treats empty strings as missing (`if not CLOUDFLARE_...`).
-    for k in (
-        "CLOUDFLARE_API_TOKEN",
-        "CLOUDFLARE_ACCOUNT_ID",
-        "CLOUDFLARE_VECTORIZE_INDEX",
-        "CLOUDFLARE_D1_DATABASE_ID",
-    ):
-        full_env[k] = ""
+    for name in REQUIRED:
+        full_env.pop(name, None)
     full_env.update(env)
     code = (
-        "import importlib; "
+        "import sys; sys.modules['dotenv'] = None; "
         "import mcp_memory_service.config.storage as s; "
-        "import importlib as _i; _i.reload(s); "
         "print('BACKEND=' + str(s.STORAGE_BACKEND)); "
         "print('SECONDARY=' + str(s.MCP_HYBRID_SECONDARY_BACKEND))"
     )
@@ -68,17 +67,40 @@ def test_hybrid_http_secondary_does_not_require_cloudflare_creds():
 
 
 def test_hybrid_cloudflare_secondary_still_requires_creds():
-    """Guard against over-correction: hybrid + secondary=cloudflare WITHOUT creds must still fail."""
-    result = _import_storage_config(
-        {
-            "MCP_MEMORY_STORAGE_BACKEND": "hybrid",
-            "MCP_HYBRID_SECONDARY_BACKEND": "cloudflare",
-        }
-    )
-    assert result.returncode != 0, (
-        "hybrid+cloudflare without creds must still sys.exit(1).\n"
-        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
-    )
+    result = _import_storage_config(HYBRID)
+    assert result.returncode == 1
+    for name in REQUIRED:
+        assert name in result.stderr
+    assert "MCP_MEMORY_STORAGE_BACKEND=sqlite_vec" in result.stderr
+
+
+@pytest.mark.parametrize("missing", REQUIRED)
+@pytest.mark.parametrize("empty", [False, True], ids=["absent", "empty"])
+def test_incomplete_hybrid_names_only_the_missing_setting(missing, empty):
+    settings = dict.fromkeys(REQUIRED, "test-value")
+    if empty:
+        settings[missing] = ""
+    else:
+        del settings[missing]
+    result = _import_storage_config({**HYBRID, **settings})
+    assert result.returncode == 1
+    assert missing in result.stderr
+    assert "MCP_MEMORY_STORAGE_BACKEND=sqlite_vec" in result.stderr
+    assert "test-value" not in result.stderr
+    assert not any(name in result.stderr for name in REQUIRED if name != missing)
+
+
+def test_complete_hybrid_imports_without_contacting_cloudflare():
+    result = _import_storage_config({**HYBRID, **dict.fromkeys(REQUIRED, "test-value")})
+    assert result.returncode == 0, result.stderr
+    assert "BACKEND=hybrid" in result.stdout
+    assert "SECONDARY=cloudflare" in result.stdout
+
+
+def test_explicit_sqlite_vec_needs_no_cloudflare_settings():
+    result = _import_storage_config({"MCP_MEMORY_STORAGE_BACKEND": "sqlite_vec"})
+    assert result.returncode == 0, result.stderr
+    assert "BACKEND=sqlite_vec" in result.stdout
 
 
 def test_cloudflare_backend_still_requires_creds():
