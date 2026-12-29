@@ -4345,6 +4345,33 @@ class MilvusMemoryStorage(MemoryStorage):
             }
         return response
 
+    def _search_request_filter(
+        self,
+        request: Dict[str, Any],
+        start_time: Optional[float],
+        end_time: Optional[float],
+    ) -> Tuple[str, Optional[str]]:
+        """Build the caller's filter and the optional tag fallback intersection."""
+        combined_filter, error = self._search_filter(
+            start_time,
+            end_time,
+            request["tags"],
+            request["tag_match"],
+            request["store"],
+            request["agent_id"],
+        )
+        if error:
+            return combined_filter, error
+
+        if not request["query"] and request["fallback_tags"]:
+            fallback_filter, matched = self._tag_like_clauses(
+                request["fallback_tags"], joiner="or"
+            )
+            if not matched:
+                return "", "No valid fallback tags"
+            combined_filter = self._combine_filter(combined_filter, fallback_filter)
+        return combined_filter, None
+
     async def _search_impl(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Run one search call. The public method only adapts its signature."""
         def _error(message: str) -> Dict[str, Any]:
@@ -4367,14 +4394,7 @@ class MilvusMemoryStorage(MemoryStorage):
         as_of_ts, error = self._search_as_of(request["as_of"])
         if error:
             return _error(error)
-        combined_filter, error = self._search_filter(
-            start_time,
-            end_time,
-            request["tags"],
-            request["tag_match"],
-            request["store"],
-            request["agent_id"],
-        )
+        combined_filter, error = self._search_request_filter(request, start_time, end_time)
         if error:
             return _error(error)
 
@@ -4461,12 +4481,14 @@ class MilvusMemoryStorage(MemoryStorage):
         store: str = "default",
         agent_id: Optional[str] = None,
         as_of: Optional[str] = None,
+        fallback_tags: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Unified memory search with Milvus-native filtering.
 
         Pushes time and tag filters into Milvus filter expressions for
         server-side filtering instead of Python-side post-filtering.
         Supports all modes: semantic, exact, hybrid, ranked.
+        ``fallback_tags`` adds an any-match group to a tag-only fallback.
 
         ``agent_id`` is pushed into the Milvus filter before candidate
         selection, matching native list/count filtering. Collections created
@@ -4484,6 +4506,7 @@ class MilvusMemoryStorage(MemoryStorage):
             "limit": limit,
             "tags": tags,
             "tag_match": tag_match,
+            "fallback_tags": fallback_tags,
             "time_expr": time_expr,
             "after": after,
             "before": before,
