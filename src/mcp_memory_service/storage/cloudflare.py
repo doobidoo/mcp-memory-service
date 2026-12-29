@@ -1901,6 +1901,16 @@ class CloudflareStorage(MemoryStorage):
             raise ValueError(f"D1 query failed: {result.get('errors')}")
         return (result.get("result") or [{}])[0].get("results") or []
 
+    async def _matching_tag_names(self, tags: List[str]) -> List[str]:
+        """Return the stored tag names that match ANY of the given tags.
+
+        Python compares them (#2399), as the dry run of ``delete_memories()`` does:
+        D1 folds the case of ASCII letters only. The tag tables hold the current
+        tags; an edit does not reach the ``memories.tags`` column.
+        """
+        rows = await self._d1_rows("SELECT name FROM tags", [])
+        return [row["name"] for row in rows if _matches_tag_filter([row["name"]], tags, "any")]
+
     async def delete_by_tags(self, tags: List[str], store: Optional[str] = None) -> Tuple[int, str, List[str]]:
         """
         Delete memories matching ANY of the given tags (optimized for Issue #374).
@@ -1914,14 +1924,7 @@ class CloudflareStorage(MemoryStorage):
             if not tags:
                 return 0, "No tags provided", []
 
-            # Python picks the tag names (#2399), as the dry run of delete_memories()
-            # does: D1 folds the case of ASCII letters only. The tag tables hold the
-            # current tags; an edit does not reach the memories.tags column.
-            names = [
-                row["name"]
-                for row in await self._d1_rows("SELECT name FROM tags", [])
-                if _matches_tag_filter([row["name"]], tags, "any")
-            ]
+            names = await self._matching_tag_names(tags)
             store_sql, store_params = _store_clause(store)
             sql = f'''
                 SELECT content_hash FROM memories

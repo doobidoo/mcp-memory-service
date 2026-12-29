@@ -460,6 +460,26 @@ class DeleteMixin:
             logger.error("%s", _sanitize_log_value(error_msg))
             return 0, error_msg
 
+    def _lock_and_read_tagged_rows(self, tags: List[str], store: Optional[str]) -> List[tuple]:
+        """Return (id, content_hash, tags) of live memories with ANY of the tags.
+
+        Takes the write lock before the read, so that no other process can change
+        the tags of a row between this comparison and the caller's update.
+        """
+        if not getattr(self.conn, "in_transaction", False):
+            self.conn.execute("BEGIN IMMEDIATE")
+        query = "SELECT id, content_hash, tags FROM memories WHERE tags != '' AND deleted_at IS NULL"
+        params = []
+        if store is not None:
+            query += " AND store = ?"
+            params.append(store)
+        return [
+            row for row in self.conn.execute(query, params).fetchall()
+            if _matches_tag_filter(
+                [tag.strip() for tag in row[2].split(",") if tag.strip()], tags, "any"
+            )
+        ]
+
     async def delete_by_tags(self, tags: List[str], store: Optional[str] = None) -> Tuple[int, str, List[str]]:
         """Soft-delete memories matching ANY of the given tags, ignoring letter case.
 
@@ -474,30 +494,13 @@ class DeleteMixin:
             if not tags:
                 return 0, "No tags provided", []
 
-            store_clause = ""
-            store_param = []
-            if store is not None:
-                store_clause = " AND store = ?"
-                store_param = [store]
-
-            select_query = f"SELECT id, content_hash, tags FROM memories WHERE tags != ''{store_clause} AND deleted_at IS NULL"
             update_query = (
                 'UPDATE memories SET deleted_at = ? '
                 'WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL'
             )
 
             def _delete_by_tags():
-                # Take the write lock before the read, so that no other process can
-                # change the tags of a row between the comparison and the update.
-                if not getattr(self.conn, "in_transaction", False):
-                    self.conn.execute("BEGIN IMMEDIATE")
-                cursor = self.conn.execute(select_query, store_param)
-                rows = [
-                    row for row in cursor.fetchall()
-                    if _matches_tag_filter(
-                        [tag.strip() for tag in row[2].split(",") if tag.strip()], tags, "any"
-                    )
-                ]
+                rows = self._lock_and_read_tagged_rows(tags, store)
                 memory_ids = [row[0] for row in rows]
                 hashes = [row[1] for row in rows]
 
