@@ -272,7 +272,9 @@ class DynamicContextUpdater {
                     {
                         limit: queryObj.limit,
                         excludeHashes: Array.from(this.loadedMemoryHashes),
-                        allowSelfSignedCerts: memoryServiceConfig?.allowSelfSignedCerts === true
+                        allowSelfSignedCerts: memoryServiceConfig?.allowSelfSignedCerts === true,
+                        writeStore: memoryServiceConfig?.writeStore,
+                        readStores: memoryServiceConfig?.readStores
                     }
                 );
 
@@ -295,12 +297,14 @@ class DynamicContextUpdater {
      * Query the memory service via MemoryClient
      */
     async queryMemoryService(endpoint, apiKey, query, options = {}) {
-        const { limit = 3, excludeHashes = [], allowSelfSignedCerts = false } = options;
+        const { limit = 3, excludeHashes = [], allowSelfSignedCerts = false, writeStore, readStores } = options;
         return queryHttpMemories(endpoint, apiKey, query, {
             limit,
             excludeHashes,
             allowSelfSignedCerts,
             logPrefix: '[Dynamic Context]',
+            writeStore,
+            readStores,
         });
     }
 

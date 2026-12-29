@@ -88,6 +88,21 @@ function Write-DebugLog {
     }
 }
 
+# Same rules as normalizeStores in utilities/memory-client.js (#2396): unset means
+# "default"; an invalid value returns $null, which skips capture instead of
+# writing private content to the shared store.
+function Get-WriteStore {
+    param($MemoryService)
+    # Only a missing setting means "default"; an explicit null is invalid.
+    if ($null -eq $MemoryService -or $null -eq $MemoryService.PSObject.Properties["writeStore"]) { return "default" }
+    $Value = $MemoryService.writeStore
+    if ($Value -is [string] -and $Value.Trim() -and $Value.Trim() -cne "all" -and
+        $Value.Length -le 128 -and $Value -notmatch '[\x00-\x1f\x7f]') {
+        return $Value
+    }
+    return $null
+}
+
 function Get-HookConfig {
     $configPath = Join-Path $PSScriptRoot "..\config.json"
 
@@ -97,6 +112,7 @@ function Get-HookConfig {
             return @{
                 Endpoint = if ($config.memoryService.http.endpoint) { $config.memoryService.http.endpoint } else { $DEFAULT_ENDPOINT }
                 ApiKey = $config.memoryService.http.apiKey
+                WriteStore = Get-WriteStore $config.memoryService
                 MinLength = if ($config.autoCapture.minLength) { $config.autoCapture.minLength } else { $DEFAULT_MIN_LENGTH }
                 MaxLength = if ($config.autoCapture.maxLength) { $config.autoCapture.maxLength } else { $DEFAULT_MAX_LENGTH }
                 Enabled = if ($null -ne $config.autoCapture.enabled) { $config.autoCapture.enabled } else { $true }
@@ -110,6 +126,7 @@ function Get-HookConfig {
     return @{
         Endpoint = $DEFAULT_ENDPOINT
         ApiKey = ""
+        WriteStore = "default"
         MinLength = $DEFAULT_MIN_LENGTH
         MaxLength = $DEFAULT_MAX_LENGTH
         Enabled = $true
@@ -296,6 +313,7 @@ function Send-Memory {
         content = $Content
         memory_type = $MemoryType
         tags = $Tags
+        store = $Config.WriteStore
         metadata = @{
             source = "auto-capture"
             hook = "PostToolUse"
@@ -333,6 +351,11 @@ try {
 
     if (-not $config.Enabled) {
         Write-DebugLog "Auto-capture disabled in configuration"
+        exit 0
+    }
+
+    if (-not $config.WriteStore) {
+        Write-Host "[auto-capture] Invalid writeStore; skipping capture." -ForegroundColor Yellow
         exit 0
     }
 
