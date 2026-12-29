@@ -2774,19 +2774,31 @@ class HybridMemoryStorage(MemoryStorage):
         return await self.primary.get_conflicts()
 
     async def resolve_conflict(
-        self, winner_hash: str, loser_hash: str
+        self, winner_hash: str, loser_hash: str, only_if_open: bool = False
     ) -> tuple[bool, str]:
         """Resolve a conflict in primary storage.
 
         Not queued for secondary sync, like mark_superseded_batch(): the
         supersede is logged as a sync event by the primary itself.
         """
-        return await self.primary.resolve_conflict(winner_hash, loser_hash)
+        return await self.primary.resolve_conflict(
+            winner_hash, loser_hash, only_if_open=only_if_open
+        )
+
+    async def dismiss_conflict(self, hash_a: str, hash_b: str) -> tuple[bool, str]:
+        """Dismiss a conflict in primary storage.
+
+        Not queued for secondary sync, like resolve_conflict(): the edges live
+        only in the primary. A tag that an earlier sync pushed to the secondary
+        can come back with a later pull; reconcile_conflict_tags() clears it.
+        """
+        return await self.primary.dismiss_conflict(hash_a, hash_b)
 
     async def reconcile_conflict_tags(self, dry_run: bool = True) -> dict[str, Any]:
         """Clear stale conflict:unresolved tags in primary storage (#1840).
 
-        Conflict tags live only in the primary; they are never synced.
+        Conflict tags are written in the primary only; a later sync of a memory's
+        tags can carry them along.
         """
         return await self.primary.reconcile_conflict_tags(dry_run=dry_run)
 

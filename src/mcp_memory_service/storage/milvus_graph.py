@@ -47,6 +47,7 @@ except ImportError:
     DataType = None  # type: ignore
 
 from .milvus_expr import escape_expr_value
+from .shared import _safe_json_loads
 from ..compat import _sanitize_log_value
 from ..models.ontology import is_symmetric_relationship, validate_relationship
 
@@ -636,6 +637,72 @@ class MilvusGraphStorage:
         except Exception as exc:
             logger.error("Failed to store association: %s", _sanitize_log_value(exc))
             return False
+
+    def _row_fields(self) -> List[str]:
+        """Every stored edge field except the dummy vector."""
+        if self._has_store is None:
+            raise RuntimeError(
+                "the association collection's store field state is unknown (#2119)"
+            )
+        fields = [
+            "id", "source_hash", "target_hash", "similarity", "connection_types",
+            "metadata", "relationship_type", "created_at",
+        ]
+        return [*fields, "store"] if self._has_store else fields
+
+    async def edges_between(
+        self, hash_a: str, others: List[str], fields: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """The edges between ``hash_a`` and ``others``, both ways.
+
+        Complete rows, as relabel_edges() needs them, unless ``fields`` names some.
+        Reads by id with Strong consistency. By default a server may answer from
+        a state before the latest write, and a QueryIterator ignores the level.
+        Raises on failure.
+        """
+        ids = [
+            edge_id for other in others
+            for edge_id in (_edge_id(hash_a, other), _edge_id(other, hash_a))
+        ]
+        fields = fields or self._row_fields()
+        rows: List[Dict[str, Any]] = []
+        for start in range(0, len(ids), 1000):
+            rows.extend(await self._call_client(
+                "get",
+                collection_name=self.collection_name,
+                ids=ids[start:start + 1000],
+                output_fields=fields,
+                consistency_level="Strong",
+            ) or [])
+        return rows
+
+    async def relabel_edges(
+        self,
+        rows: List[Dict[str, Any]],
+        relationship_type: str,
+        extra_metadata: Dict[str, Any],
+    ) -> None:
+        """Change the type of edges_between() rows and add ``extra_metadata``.
+
+        Every other field keeps its value.
+        store_association() writes both directions of a symmetric type, so it
+        would replace a different edge that runs the other way. Raises on failure.
+        """
+        updated = [
+            {
+                **{field: row[field] for field in self._row_fields()},
+                "metadata": json.dumps({
+                    **_safe_json_loads(row["metadata"] or "", "relabel_edges"),
+                    **extra_metadata,
+                }),
+                "relationship_type": relationship_type,
+                "_dummy_vec": _DUMMY_VEC_VALUE,
+            }
+            for row in rows
+        ]
+        await self._call_client(
+            "upsert", collection_name=self.collection_name, data=updated
+        )
 
     # -- BFS traversal -------------------------------------------------------
 

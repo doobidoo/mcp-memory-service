@@ -65,6 +65,8 @@ async def sdk_call(server, name, args):
     ("memory_quality", "conflicts", "memory_conflicts", {}),
     ("memory_quality", "resolve", "memory_resolve",
      {"winner_hash": "a", "loser_hash": "b"}),
+    ("memory_quality", "dismiss", "memory_quality",
+     {"action": "dismiss", "hash_a": "a", "hash_b": "b"}),
     ("memory_graph", "explore", "memory_explore", {"query": "x"}),
     ("memory_graph", "ontology_get", "memory_ontology", {"action": "get"}),
     ("memory_health", "stats", "memory_stats", {}),
