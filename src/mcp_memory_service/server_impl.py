@@ -2455,14 +2455,14 @@ class MemoryServer:
             created_at=mem.get("created_at"),
             origin=CONSOLIDATION,
         )
-        if not (write["success"] and not write.get("failed_chunks")):
-            # An exact match (including every chunk) also permits retrying a
-            # failed source mark or completing an earlier partial write.
-            if not await self.memory_service.has_stored_content(content):
-                return dict(
-                    outcome, status="rejected",
-                    error=write.get("error", "Incomplete insight write"),
-                )
+        complete = write["success"] and not write.get("failed_chunks")
+        # An exact match (including every chunk) also permits retrying a
+        # failed source mark or completing an earlier partial write.
+        if not complete and not await self.memory_service.has_stored_content(content):
+            return dict(
+                outcome, status="rejected",
+                error=write.get("error", "Incomplete insight write"),
+            )
         outcome["status"] = "stored" if write["success"] else "existing"
 
         marked, message = await self.memory_service.storage.update_memory_metadata(

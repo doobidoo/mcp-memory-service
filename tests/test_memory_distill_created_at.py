@@ -10,7 +10,6 @@ optional ``created_at`` (single and chunked path) for callers that carry a date 
 import json
 import time
 from datetime import datetime
-from types import SimpleNamespace
 
 import pytest
 from mcp import types
@@ -103,19 +102,10 @@ REPLACEMENT = "Port moved to 8080."
 REWRITE = "Clear the cache by hand after a schema change; the migration script leaves it."
 
 
-class _FakeRewriter:
-    async def rewrite_batch(self, items):
-        return [SimpleNamespace(content=REWRITE, memory_type="learning") for _ in items]
-
-
-@pytest.fixture
-def server(memory_service, monkeypatch):
-    monkeypatch.setattr(rewriter_module, "HarvestRewriter", _FakeRewriter)
-    return MemoryServer(storage=memory_service.storage)
-
-
 @pytest.mark.asyncio
-async def test_distill_rewrite_keeps_source_date_and_records_run(memory_service, server):
+async def test_distill_rewrite_keeps_source_date_and_records_run(
+    memory_service, mcp_server
+):
     source = await _store_dated(memory_service, OLD_NOTE, time.time() - 30 * DAY)
     # The note that replaced part of the source, written after it and before the run.
     # 'note' is not a distill candidate type, so only the source is rewritten.
@@ -123,7 +113,7 @@ async def test_distill_rewrite_keeps_source_date_and_records_run(memory_service,
                                      memory_type="note")
 
     before_run = time.time()
-    await MemoryServer.handle_memory_distill(server, {"batch_size": 5, "dry_run": False})
+    await _distill(mcp_server)
 
     rewrite = await _by_content(memory_service, REWRITE)
     assert rewrite.metadata["source_hash"] == source.content_hash
@@ -135,10 +125,10 @@ async def test_distill_rewrite_keeps_source_date_and_records_run(memory_service,
 
 
 @pytest.mark.asyncio
-async def test_as_of_before_the_run_returns_the_rewrite(memory_service, server):
+async def test_as_of_before_the_run_returns_the_rewrite(memory_service, mcp_server):
     """Accepted consequence: as_of filters on created_at, and the source was known then."""
     await _store_dated(memory_service, OLD_NOTE, time.time() - 30 * DAY)
-    await MemoryServer.handle_memory_distill(server, {"batch_size": 5, "dry_run": False})
+    await _distill(mcp_server)
 
     rewrite = await _by_content(memory_service, REWRITE)
     point_in_time = time.time() - 29 * DAY  # after the source, before the distill run
