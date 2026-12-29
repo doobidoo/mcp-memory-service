@@ -1673,7 +1673,7 @@ class HybridMemoryStorage(MemoryStorage):
     def __init__(self,
                  sqlite_db_path: str,
                  embedding_model: str = "all-MiniLM-L6-v2",
-                 cloudflare_config: Dict[str, Any] = None,
+                 cloudflare_config: Optional[Dict[str, Any]] = None,
                  sync_interval: int = 300,
                  batch_size: int = 100,
                  secondary_backend: Optional[str] = None,
@@ -1688,7 +1688,7 @@ class HybridMemoryStorage(MemoryStorage):
         Args:
             sqlite_db_path: Path to SQLite-vec database file
             embedding_model: Embedding model name for SQLite-vec
-            cloudflare_config: Cloudflare configuration dict
+            cloudflare_config: Cloudflare settings, or None for an HTTP secondary.
             sync_interval: Background sync interval in seconds (default: 5 minutes)
             batch_size: Batch size for sync operations (default: 100)
             secondary_backend: Optional secondary backend type ('http' or 'cloudflare')

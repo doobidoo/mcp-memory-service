@@ -111,6 +111,23 @@ class TestConstructionMatchesTheServer:
         assert kwargs["sync_interval"] == 300
         assert kwargs["batch_size"] == 100
 
+    @pytest.mark.asyncio
+    async def test_http_factory_matches_cli_defaults(
+        self, cfg, hybrid_cls, monkeypatch
+    ):
+        """Selecting hybrid after config import leaves the sync settings unset."""
+        from mcp_memory_service.storage.factory import create_storage_instance
+
+        monkeypatch.setattr(cfg, "STORAGE_BACKEND", "hybrid")
+        monkeypatch.setattr(cfg.storage, "MCP_HYBRID_SECONDARY_BACKEND", "http")
+        hybrid_cls.__name__ = "HybridMemoryStorage"
+        await utils.get_storage("hybrid")
+        cli_args = hybrid_cls.call_args.kwargs
+        hybrid_cls.reset_mock()
+
+        await create_storage_instance(cfg.SQLITE_VEC_PATH)
+        hybrid_cls.assert_called_once_with(**cli_args)
+
 
 class TestHybridSecondary:
     @pytest.mark.asyncio
