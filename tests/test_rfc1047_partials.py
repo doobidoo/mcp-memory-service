@@ -1,7 +1,6 @@
 """Tests for RFC 1047 §3 and §7 partial closures.
 
 A. Contradiction search in scheduler
-B. Threshold trigger for consolidation
 C. Resource URI for bootstrap profile
 
 These tests verify the logic without importing MemoryServer directly
@@ -11,7 +10,6 @@ These tests verify the logic without importing MemoryServer directly
 import asyncio
 import json
 import logging
-import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -110,89 +108,6 @@ class TestContradictionScheduler:
             await _scheduled_contradiction_check(server)
 
         assert not any("unresolved" in r.message for r in caplog.records)
-
-
-# =============================================================================
-# B. Threshold Trigger for Consolidation (§3)
-# =============================================================================
-
-
-class TestThresholdConsolidation:
-    """§3: memory_store triggers consolidation when threshold reached."""
-
-    @pytest.mark.asyncio
-    async def test_threshold_triggers_background_consolidation(self):
-        """When counter >= threshold and last_consolidation > min_interval, triggers."""
-        background_called = False
-
-        async def _check_consolidation_threshold(counter, last_at, threshold, min_interval):
-            nonlocal background_called
-            if counter >= threshold and (time.time() - last_at) > min_interval:
-                background_called = True
-                return True
-            return False
-
-        result = await _check_consolidation_threshold(
-            counter=50,
-            last_at=time.time() - 86401,  # >24h ago
-            threshold=50,
-            min_interval=86400
-        )
-        assert result is True
-        assert background_called is True
-
-    @pytest.mark.asyncio
-    async def test_threshold_not_triggered_if_recent_consolidation(self):
-        """If consolidation ran recently (<min_interval), don't trigger."""
-        background_called = False
-
-        async def _check_consolidation_threshold(counter, last_at, threshold, min_interval):
-            nonlocal background_called
-            if counter >= threshold and (time.time() - last_at) > min_interval:
-                background_called = True
-                return True
-            return False
-
-        result = await _check_consolidation_threshold(
-            counter=100,
-            last_at=time.time() - 3600,  # 1h ago — too recent
-            threshold=50,
-            min_interval=86400
-        )
-        assert result is False
-        assert background_called is False
-
-    @pytest.mark.asyncio
-    async def test_threshold_not_triggered_if_below_count(self):
-        """If counter < threshold, don't trigger even if interval passed."""
-        background_called = False
-
-        async def _check_consolidation_threshold(counter, last_at, threshold, min_interval):
-            nonlocal background_called
-            if counter >= threshold and (time.time() - last_at) > min_interval:
-                background_called = True
-                return True
-            return False
-
-        result = await _check_consolidation_threshold(
-            counter=10,
-            last_at=time.time() - 86401,
-            threshold=50,
-            min_interval=86400
-        )
-        assert result is False
-        assert background_called is False
-
-    @pytest.mark.asyncio
-    async def test_background_consolidation_uses_incremental(self):
-        """Background consolidation calls consolidate with time_horizon='incremental'."""
-        consolidate_handler = AsyncMock(return_value=[])
-
-        async def _background_consolidation(handler):
-            await handler({"time_horizon": "incremental"})
-
-        await _background_consolidation(consolidate_handler)
-        consolidate_handler.assert_called_once_with({"time_horizon": "incremental"})
 
 
 # =============================================================================

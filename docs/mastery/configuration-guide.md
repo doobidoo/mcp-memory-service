@@ -353,8 +353,6 @@ repeats the comparison and refuses to score a stage that degraded to fail-open.
 | `MCP_CONSOLIDATION_BATCH_SIZE` | `500` | Caps the memories of a daily to yearly run (only with `MCP_CONSOLIDATION_INCREMENTAL`) and, separately, the forgetting candidates. The `incremental` horizon is not capped. |
 | `MCP_CONSOLIDATION_INCREMENTAL` | `true` | Daily to yearly runs process the oldest memories of their window first, up to the batch size; `false` processes the whole window. The `incremental` horizon always takes everything since its last run. |
 | `MCP_CONSOLIDATION_RUN_LOG_KEEP` | `50` | Number of run-log memories each node keeps, at least 1. |
-| `MCP_CONSOLIDATION_THRESHOLD` | `50` | Read, but currently without effect: `memory_store` does not reach the counter it controls. Use the `MCP_SCHEDULE_*` settings. |
-| `MCP_CONSOLIDATION_MIN_INTERVAL` | `86400` | Read, but currently without effect, for the same reason. |
 | `MCP_CONSOLIDATION_STORE_ASSOCIATIONS` | `true` | Also writes associations as memory records; needs graph storage mode `memories_only` or `dual_write`. |
 | `MCP_TYPED_EDGES_ENABLED` | `false` | Keeps inferred relationship type labels on graph edges. |
 | `MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED` | `true` | Boosts the relevance of well-connected memories during decay. |
