@@ -2413,19 +2413,33 @@ class MemoryServer:
         items = [{"content": m["content"][:800], "memory_type": m["memory_type"]} for m in candidates]
         batch_results = await rewriter.rewrite_batch(items)
 
-        results = []
+        counts = Counter()
+        insights = []
+        errors = []
         distilled_at = datetime.now(timezone.utc).isoformat()
         for mem, result in zip(candidates, batch_results):
             if not result:
-                results.append({"hash": mem["content_hash"], "status": "skipped"})
+                counts["skipped"] += 1
                 continue
             # Note: no meta-filter here — LLM already decides what's actionable.
             # Meta-filter is for harvest (raw conversations), not distill (curated memories).
-            results.append(await self._store_distilled_insight(
+            status, error = await self._store_distilled_insight(
                 mem, result.content, result.memory_type, distilled_at
-            ))
+            )
+            counts[status] += 1
+            if status == "stored":
+                insights.append({
+                    "hash": mem["content_hash"],
+                    "insight": result.content[:100],
+                    "type": result.memory_type,
+                })
+            if error is not None:
+                errors.append({
+                    "hash": mem["content_hash"],
+                    "stage": "store" if status == "rejected" else "mark",
+                    "error": error,
+                })
 
-        counts = Counter(item["status"] for item in results)
         output = {
             "dry_run": False,
             "processed": len(candidates),
@@ -2433,19 +2447,18 @@ class MemoryServer:
             "existing": counts["existing"],
             "rejected": counts["rejected"],
             "skipped": counts["skipped"],
-            "mark_failed": sum("mark_error" in item for item in results),
-            "insights": [item for item in results if item["status"] == "stored"],
-            "results": results,
+            "mark_failed": sum(error["stage"] == "mark" for error in errors),
+            "insights": insights,
+            "errors": errors,
         }
         return [types.TextContent(type="text", text=_json.dumps(output, indent=2))]
 
     async def _store_distilled_insight(
         self, mem: dict, content: str, memory_type: str, distilled_at: str
-    ) -> dict:
-        """Store one rewrite and mark its source only after confirming the write."""
+    ) -> tuple[str, str | None]:
+        """Return the write status and any storage or source-marking error."""
         source_hash = mem["content_hash"]
         tag_list = [tag.strip() for tag in mem["tags"] if tag.strip()]
-        outcome = {"hash": source_hash, "insight": content[:100], "type": memory_type}
         # #2312: keep the source's date; record the run time in metadata.
         write = await self.memory_service.store_memory(
             content=content,
@@ -2459,19 +2472,13 @@ class MemoryServer:
         # An exact match (including every chunk) also permits retrying a
         # failed source mark or completing an earlier partial write.
         if not complete and not await self.memory_service.has_stored_content(content):
-            return dict(
-                outcome, status="rejected",
-                error=write.get("error", "Incomplete insight write"),
-            )
-        outcome["status"] = "stored" if write["success"] else "existing"
+            return "rejected", write.get("error", "Incomplete insight write")
+        status = "stored" if write["success"] else "existing"
 
         marked, message = await self.memory_service.storage.update_memory_metadata(
             source_hash, {"tags": [*tag_list, "memory-distilled"]}, store="default"
         )
-        outcome["marked"] = marked
-        if not marked:
-            outcome["mark_error"] = message
-        return outcome
+        return status, None if marked else message
 
     async def handle_get_quarantined_memories(self, arguments: dict) -> List[types.TextContent]:
         """List quarantined memories."""
