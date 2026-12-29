@@ -1,7 +1,7 @@
 name: Bug Report
 description: Report a bug or unexpected behavior
 title: "[Bug]: "
-labels: ["bug", "triage"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
@@ -171,3 +171,12 @@ body:
           required: true
         - label: I've redacted sensitive information (API keys, tokens)
           required: true
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      description: Wait for assignment and confirmation before starting work.
+      options:
+        - label: I'd like to implement this fix and submit a pull request.
+          required: false

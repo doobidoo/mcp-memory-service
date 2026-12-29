@@ -42,7 +42,7 @@ ALLOWED_UNKNOWN = {
     "MCP_MEMORY": "prefix used with grep",
     "MCP_TEST_ALLOW_CLOUD_BACKEND": "read by tests/conftest.py",
     "MCP_TIMEOUT": "read by Claude Code, not by this project",
-    # Listed as deprecated or unused in docs/integration/multi-client.md.
+    # Listed as deprecated or unused in docs/integrations/multi-client.md.
     "MCP_MEMORY_HTTP_HOST": "deprecated",
     "MCP_MEMORY_HTTP_PORT": "deprecated",
     "MCP_MEMORY_ENABLE_WAL": "deprecated",

@@ -41,6 +41,6 @@ with an auth gateway in front:
 
 ## Related
 
-- [Multi-Client Setup](../integration/multi-client.md) — share memory across Claude Desktop, VS Code, OpenCode, etc.
+- [Multi-Client Setup](../integrations/multi-client.md) — share memory across Claude Desktop, VS Code, OpenCode, etc.
 - [Storage Backends](../guides/STORAGE_BACKENDS.md) — backend comparison + tuning
 - [General Troubleshooting](../troubleshooting/general.md)

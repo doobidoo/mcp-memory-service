@@ -15,52 +15,15 @@ This setup provides global distribution, automatic scaling, and cost-effective p
 > instead (`MCP_HYBRID_SECONDARY_BACKEND=http`); see the
 > [self-hosted sync hub guide](guides/self-hosted-sync-hub.md).
 
-## 🚀 Quick Start
+## Quick Start
 
-For users who want to get started immediately:
-
-### Prerequisites
-1. **Cloudflare Account**: You need a Cloudflare account with Workers/D1/Vectorize access
-2. **API Token**: Create an API token with these permissions:
-   - **Vectorize Edit** (for creating and managing vector indexes)
-   - **D1 Edit** (for creating and managing databases)
-   - **R2 Edit** (optional, for large content storage)
-   - **Workers AI Read** (for embedding generation)
-
-### Quick Setup Commands
-
-```bash
-# 1. Install dependencies
-pip install httpx>=0.24.0
-
-# 2. Create Cloudflare resources (requires wrangler CLI)
-wrangler vectorize create mcp-memory-index --dimensions=768 --metric=cosine
-wrangler d1 create mcp-memory-db
-wrangler r2 bucket create mcp-memory-content  # Optional
-
-# 3. Configure environment
-export MCP_MEMORY_STORAGE_BACKEND=cloudflare
-export CLOUDFLARE_API_TOKEN="your-api-token"
-export CLOUDFLARE_ACCOUNT_ID="your-account-id"
-export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
-export CLOUDFLARE_D1_DATABASE_ID="your-d1-database-id"
-export CLOUDFLARE_R2_BUCKET="mcp-memory-content"  # Optional
-
-# 4. Test and start
-memory launch                   # HTTP server (background, recommended)
-
-# Alternative startup methods:
-# memory server                 # MCP stdio (for Claude Desktop)
-# python -m mcp_memory_service.server  # MCP stdio (module form)
-```
-
-> **⚠️ Important**: Cloudflare backend uses Workers AI for embedding generation, so do not force offline mode. Use the standard startup methods above instead.
-
-## Prerequisites
-
-1. **Cloudflare Account**: Sign up at [cloudflare.com](https://www.cloudflare.com/)
-2. **Cloudflare Services**: Access to Vectorize, D1, and optionally R2
-3. **API Token**: With appropriate permissions
+1. [Create the resources](#step-1-create-cloudflare-resources) in one Cloudflare
+   account. If you already have an index and a D1 database, check their names
+   and IDs in the dashboard.
+2. [Create a token](#step-2-configure-api-token) for that account and
+   [configure the service](#step-3-configure-environment-variables).
+3. [Install the package](#step-4-install-dependencies) and
+   [test the connection](#step-5-initialize-and-test).
 
 ## Step 1: Create Cloudflare Resources
 
@@ -97,22 +60,31 @@ wrangler r2 bucket create mcp-memory-content
 
 ### 2.1 Create API Token
 
-1. Go to [Cloudflare Dashboard → My Profile → API Tokens](https://dash.cloudflare.com/profile/api-tokens)
-2. Click "Create Token"
-3. Use "Custom Token" template
-4. Configure permissions:
-   - **Account**: `Read` (to access account resources)
-   - **Vectorize**: `Edit` (to manage vector operations)
-   - **D1**: `Edit` (to manage database operations)
-   - **R2**: `Edit` (if using R2 for large content)
-   - **Workers AI**: `Read` (for embedding generation)
-5. If you set **Client IP Address Filtering**, allow your IPv6 /64 network as well as your IPv4 address. Python prefers IPv6, and Cloudflare answers 403 when only the IPv4 address is allowed. `curl -4 https://ifconfig.me` and `curl -6 https://ifconfig.me` show both addresses.
+Open [My Profile > API Tokens](https://dash.cloudflare.com/profile/api-tokens),
+choose **Create Token**, then **Custom token**. Under **Account Resources**,
+select the account that owns the index and database. Add the following
+[account permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
+
+| Service | Access | Used for |
+| --- | --- | --- |
+| D1 | Edit | Initialize tables and read and write memory metadata |
+| Vectorize | Edit | Insert, query and delete vectors |
+| Workers AI | Read | [Run the embedding model](https://developers.cloudflare.com/api/resources/ai/methods/run/) |
+| Workers R2 Storage | Edit | Store and delete large objects when you configure an R2 bucket |
+
+Omit the R2 permission if you do not use R2. If you restrict client IPs,
+include the outbound addresses the service uses, including IPv6 where applicable.
+
+Review the scope and expiration, create the token and save it in a secret
+manager. Cloudflare shows the secret once. A token created under My Profile
+belongs to the user even when restricted to a single account. For an existing
+account-owned token, use the corresponding
+[verification endpoint](troubleshooting/cloudflare-authentication.md#verify-the-token).
 
 ### 2.2 Get Account ID
 
-1. Go to [Cloudflare Dashboard](https://dash.cloudflare.com/)
-2. Select your domain or go to overview
-3. Copy the Account ID from the right sidebar
+Copy the account ID from the Cloudflare dashboard for the account you selected.
+Use the D1 database ID from step 1 separately.
 
 ### 2.3 Manual Resource Creation (Alternative)
 
@@ -170,7 +142,9 @@ curl -X POST "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/r2/b
 
 ## Step 3: Configure Environment Variables
 
-Set the following environment variables:
+Set the required values in the environment that starts the service. Keep real
+tokens out of version control and shell history. For Claude Desktop, use the
+memory server's `env` block in [the client configuration](#2-configure-each-machine).
 
 ```bash
 # Required Configuration
@@ -181,7 +155,7 @@ export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
 export CLOUDFLARE_D1_DATABASE_ID="your-d1-database-id"
 
 # Optional Configuration
-export CLOUDFLARE_R2_BUCKET="mcp-memory-content"  # For large content
+# export CLOUDFLARE_R2_BUCKET="mcp-memory-content"  # When using R2
 export CLOUDFLARE_EMBEDDING_MODEL="@cf/baai/bge-base-en-v1.5"  # Default
 export CLOUDFLARE_LARGE_CONTENT_THRESHOLD="1048576"  # 1MB threshold
 export CLOUDFLARE_MAX_RETRIES="3"  # API retry attempts
@@ -203,7 +177,7 @@ CLOUDFLARE_VECTORIZE_INDEX=mcp-memory-index
 CLOUDFLARE_D1_DATABASE_ID=your-d1-database-id
 
 # Optional Settings
-CLOUDFLARE_R2_BUCKET=mcp-memory-content
+# CLOUDFLARE_R2_BUCKET=mcp-memory-content
 CLOUDFLARE_EMBEDDING_MODEL=@cf/baai/bge-base-en-v1.5
 CLOUDFLARE_LARGE_CONTENT_THRESHOLD=1048576
 CLOUDFLARE_MAX_RETRIES=3
@@ -229,165 +203,48 @@ claude mcp add memory \
 
 ## Step 4: Install Dependencies
 
-The Cloudflare backend dependencies ship with the package:
+Install the service and its HTTP client together.
 
 ```bash
-# Install the package
-pip install mcp-memory-service
-
-# Or install manually
-pip install httpx>=0.24.0
+python -m pip install mcp-memory-service
 ```
 
 ## Step 5: Initialize and Test
 
-### 5.1 Start the Service
+For HTTP, start the service from the configured environment and check the
+[health endpoint](first-time-setup.md#check-the-connection).
 
 ```bash
-# Start MCP Memory Service with Cloudflare backend
-python -m src.mcp_memory_service.server
+memory launch
 ```
 
-### 5.2 Verify Configuration
-
-The service will automatically:
-1. Initialize the D1 database schema
-2. Verify access to the Vectorize index
-3. Check R2 bucket access (if configured)
-
-Look for these success messages in the logs:
-```
-INFO:mcp_memory_service.config:Using Cloudflare backend with:
-INFO:mcp_memory_service.config:  Vectorize Index: mcp-memory-index
-INFO:mcp_memory_service.config:  D1 Database: your-d1-database-id
-INFO:mcp_memory_service.server:Created Cloudflare storage with Vectorize index: mcp-memory-index
-INFO:mcp_memory_service.storage.cloudflare:Cloudflare storage backend initialized successfully
-```
-
-### 5.3 Test Basic Operations
-
-**Option A: Comprehensive Test Suite**
-```bash
-# Run comprehensive automated tests
-python scripts/testing/test_cloudflare_backend.py
-```
-
-**Option B: Manual API Testing**
-```bash
-# Store a test memory
-curl -X POST http://localhost:8000/api/memories \
-  -H "Content-Type: application/json" \
-  -d '{
-    "content": "This is a test memory for Cloudflare backend",
-    "tags": ["test", "cloudflare"]
-  }'
-
-# Search memories
-curl -X POST http://localhost:8000/api/search \
-  -H "Content-Type: application/json" \
-  -d '{
-    "query": "test memory",
-    "n_results": 5
-  }'
-
-# Get statistics
-curl http://localhost:8000/api/memory-stats
-```
-
-**Option C: Automated Resource Setup**
-```bash
-# Set up Cloudflare resources automatically
-python scripts/installation/setup_cloudflare_resources.py
-```
+For stdio, restart the client that launches `memory server`. In either case,
+store a test memory and search for it to exercise the backend. If a request
+fails, check [Cloudflare authentication](troubleshooting/cloudflare-authentication.md)
+and the resource IDs. See [Cloudflare backend testing](testing-cloudflare-backend.md)
+for additional checks.
 
 ## Architecture Details
 
-### Data Flow
-
-1. **Content Storage**:
-   - Small content (<1MB): Stored directly in D1
-   - Large content (>1MB): Stored in R2, referenced in D1
-
-2. **Vector Processing**:
-   - Content → Workers AI → Embedding Vector
-   - Vector stored in Vectorize with metadata
-   - Semantic search via Vectorize similarity
-
-3. **Metadata Management**:
-   - Memory metadata stored in D1 SQLite
-   - Tags stored in relational tables
-   - Full ACID compliance for data integrity
-
-### Performance Optimizations
-
-- **Connection Pooling**: Reused HTTP connections
-- **Embedding Caching**: 1000-entry LRU cache
-- **Batch Operations**: Bulk vector operations
-- **Smart Retries**: Exponential backoff for rate limits
-- **Async Operations**: Non-blocking I/O throughout
-
-### Security Features
-
-- **API Key Security**: Never logged or exposed
-- **Input Validation**: SQL injection prevention
-- **Rate Limiting**: Built-in protection
-- **Secure Headers**: Proper HTTP security
+D1 stores metadata, tags and inline content. When R2 is configured, the
+backend can store large objects there and keep their references in D1.
+Workers AI generates embeddings for the Vectorize index. For the differences
+between remote and local storage, see [Storage Backends](guides/STORAGE_BACKENDS.md).
 
 ## Migration from Other Backends
 
-### From SQLite-vec
-
-```bash
-# Export existing data
-python scripts/migration/migrate_to_cloudflare.py export --source sqlite_vec --source-path /path/to/sqlite_vec.db --output cloudflare_export.json
-
-# Switch to Cloudflare backend
-export MCP_MEMORY_STORAGE_BACKEND=cloudflare
-
-# Import data
-python scripts/migration/migrate_to_cloudflare.py import --input cloudflare_export.json
-```
-
-### From Legacy ChromaDB Data
-
-ChromaDB was removed in v8.0.0, and no current release ships a converter. Convert the old database to SQLite-vec with the v7.6.0 release on the [`chromadb-legacy-final`](https://github.com/doobidoo/mcp-memory-service/tree/chromadb-legacy-final) tag first (see [guides/chromadb-migration.md](guides/chromadb-migration.md)), then export that database to JSON on main and import it into Cloudflare:
-
-```bash
-# On the current release: SQLite-vec -> JSON -> Cloudflare (Cloudflare credentials set as above)
-export MCP_MEMORY_STORAGE_BACKEND=cloudflare
-python scripts/migration/migrate_to_cloudflare.py export \
-    --source sqlite_vec --source-path ~/chroma_export.db --output ~/chromadb_backup.json
-python scripts/migration/migrate_to_cloudflare.py import --input ~/chromadb_backup.json
-```
+Follow the [storage migration guide](migration/storage-backends.md) to back up
+the source database, upload existing memories and verify the result. For
+legacy ChromaDB data, start with [the conversion guide](guides/chromadb-migration.md).
 
 ## Troubleshooting
 
 ### Common Issues
 
-#### 1. Authentication Errors (401)
+#### 1. Authentication Errors (401 or 403)
 
-```
-ERROR: Missing required environment variables for Cloudflare backend: CLOUDFLARE_API_TOKEN
-ERROR: Unauthorized - Invalid API token
-```
-
-**Solution**: 
-- Verify all required environment variables are set
-- Check API token has correct permissions (Vectorize:Edit, D1:Edit, Workers AI:Read)
-- Ensure token is not expired
-- Verify account ID is correct
-- Ask Cloudflare whether the token is valid. The endpoint depends on the token type, see
-  [Cloudflare Authentication](troubleshooting/cloudflare-authentication.md):
-
-```bash
-# Account-scoped token
-curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens/verify"
-
-# User token
-curl -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-  https://api.cloudflare.com/client/v4/user/tokens/verify
-```
+[Check the token owner, permissions and IP filters](troubleshooting/cloudflare-authentication.md)
+before replacing a token.
 
 #### 2. Resource Not Found (404)
 
@@ -422,15 +279,8 @@ HTTP 400: Invalid vector data format
 
 #### 4. D1 Database Access Issues
 
-```
-ValueError: Failed to initialize D1 schema
-HTTP 403: Insufficient permissions
-```
-
-**Solution**: 
-- Verify D1 database ID and API token permissions
-- Ensure database exists and is accessible
-- Check API token has D1:Edit permissions
+[Run a read-only D1 query](troubleshooting/cloudflare-authentication.md#check-resource-access)
+to check access to the configured database.
 
 #### 5. API Rate Limits (429)
 
@@ -447,93 +297,23 @@ HTTP 429: Too Many Requests
 
 ### Debug Mode
 
-Enable detailed logging:
+For HTTP startup errors, run `memory launch --foreground --debug` with the
+same settings after stopping the background instance. Redact credentials
+before sharing logs.
 
-```bash
-export LOG_LEVEL=DEBUG
-python -m src.mcp_memory_service.server --debug
-```
+## Using Cloudflare on multiple machines
 
-### Health Check
+With `MCP_MEMORY_STORAGE_BACKEND=cloudflare`, clients share the remote
+database and index. For a local SQLite-vec copy with background sync, see
+[the hybrid configuration](guides/STORAGE_BACKENDS.md#recommended-configuration).
 
-```bash
-# Check backend health
-curl http://localhost:8000/api/health
+### 1. Existing data
 
-# Get detailed statistics (authenticated)
-curl http://localhost:8000/api/health/detailed
-```
+For an existing SQLite-vec database, check the
+[store restrictions and backup steps](migration/storage-backends.md#before-uploading-to-cloudflare)
+before uploading any memories.
 
-## Limitations
-
-### Current Limitations
-
-- **Embedding Model**: Fixed to Workers AI BGE model (768 dimensions)
-- **Content Size**: R2 storage recommended for content >1MB
-- **Rate Limits**: Subject to Cloudflare service limits
-- **Region**: Embedding generation uses Cloudflare's global network
-
-### Planned Improvements
-
-- **Local Embedding Fallback**: For offline or restricted environments
-- **Custom Embedding Models**: Support for other embedding models
-- **Enhanced Caching**: Multi-level caching strategy
-- **Batch Import Tools**: Efficient migration utilities
-
-## 🔄 Multi-Machine Bidirectional Sync
-
-**New in v6.13.7**: Cloudflare backend now supports seamless bidirectional sync between multiple machines, making it ideal for distributed teams or as a replacement for failed centralized servers.
-
-### Use Cases
-
-1. **Failed Server Recovery**: Replace a failed narrowbox/central server with Cloudflare
-2. **Multi-Machine Development**: Sync memories across multiple development machines
-3. **Team Collaboration**: Share memory context across team members
-4. **Backup Strategy**: Cloudflare as primary with local sqlite_vec as backup
-
-### Architecture
-
-```
-┌─────────────────┐    ┌─────────────────┐
-│   Machine A     │    │   Machine B     │
-│                 │    │                 │
-│ Claude Desktop  │    │ Claude Desktop  │
-│      ↕          │    │       ↕         │
-│ sqlite_vec      │    │ sqlite_vec      │
-│   (backup)      │    │   (backup)      │
-└─────────┬───────┘    └─────────┬───────┘
-          │                      │
-          └─────────┬────────────┘
-                    ↕
-          ┌─────────────────┐
-          │   Cloudflare    │
-          │                 │
-          │ D1 Database     │
-          │ Vectorize Index │
-          │ Workers AI      │
-          └─────────────────┘
-```
-
-### Setup Process
-
-#### 1. Initial Migration (from failed server)
-
-```bash
-# Export memories from existing machine
-python scripts/migration/migrate_to_cloudflare.py export --source sqlite_vec --source-path /path/to/sqlite_vec.db --output /path/to/export.json
-
-# Set up Cloudflare environment
-export CLOUDFLARE_API_TOKEN="your-token"
-export CLOUDFLARE_ACCOUNT_ID="your-account"
-export CLOUDFLARE_D1_DATABASE_ID="your-d1-id"
-export CLOUDFLARE_VECTORIZE_INDEX="mcp-memory-index"
-export MCP_MEMORY_STORAGE_BACKEND="cloudflare"
-
-# Import to Cloudflare
-python scripts/migration/migrate_to_cloudflare.py import --input /path/to/export.json
-```
-
-#### 2. Configure Each Machine
+### 2. Configure Each Machine
 
 **Claude Desktop Configuration** (`claude_desktop_config.json`):
 ```json
@@ -544,7 +324,6 @@ python scripts/migration/migrate_to_cloudflare.py import --input /path/to/export
       "args": ["server"],
       "env": {
         "MCP_MEMORY_STORAGE_BACKEND": "cloudflare",
-        "MCP_MEMORY_SQLITE_PATH": "/local/backup/path/sqlite_vec.db",
         "CLOUDFLARE_API_TOKEN": "your-token",
         "CLOUDFLARE_ACCOUNT_ID": "your-account",
         "CLOUDFLARE_D1_DATABASE_ID": "your-d1-id",
@@ -555,55 +334,13 @@ python scripts/migration/migrate_to_cloudflare.py import --input /path/to/export
 }
 ```
 
-#### 3. Verification Testing
+### 3. Verify shared access
 
-Test bidirectional sync by storing and retrieving memories from each machine:
-
-```python
-# Test script for verification
-import asyncio
-from mcp_memory_service.storage.cloudflare import CloudflareStorage
-
-async def test_sync():
-    storage = CloudflareStorage(...)
-    await storage.initialize()
-
-    # Store test memory
-    test_memory = Memory(content="Test from Machine A", tags=["sync-test"])
-    success, message = await storage.store(test_memory)
-
-    # Verify from other machine
-    results = await storage.retrieve("Test from Machine A")
-    print(f"Sync verified: {len(results)} results found")
-```
-
-### Important Notes
-
-- **v6.13.7 Required**: This version fixes the critical Vectorize ID length issue
-- **Breaking Change**: Vector IDs changed format from v6.13.6 (removed "mem_" prefix)
-- **Backup Strategy**: Local sqlite_vec files are maintained for fallback
-- **Migration Time**: Allow extra time for initial memory migration to Cloudflare
-
-### Troubleshooting Sync Issues
-
-#### Vector ID Length Error (Fixed in v6.13.7)
-```
-Error: "id too long; max is 64 bytes, got 68 bytes"
-```
-**Solution**: Update to v6.13.7 or later
-
-#### Environment Variable Issues
-**Problem**: Memories not syncing between machines
-**Solution**:
-- Verify identical environment variables on all machines
-- Check Claude Desktop configuration matches exactly
-- Restart Claude Desktop after config changes
-
-#### Sync Verification
-```bash
-# Check memory count on each machine
-memory status
-```
+Restart each client after configuring it. Store a unique test phrase on one
+machine and search for it from another using the same store. Repeat in the
+opposite direction and check the returned content. If the search
+fails, compare the account, D1 database, Vectorize index and store selection.
+Each machine can use its own [API token](#step-2-configure-api-token).
 
 ## Support
 

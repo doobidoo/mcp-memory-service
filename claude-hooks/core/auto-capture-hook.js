@@ -223,6 +223,8 @@ async function storeMemory(config, content, memoryType, tags) {
             apiKey: config.memoryService.http.apiKey,
         },
         allowSelfSignedCerts: config.memoryService.allowSelfSignedCerts === true,
+        writeStore: config.memoryService.writeStore,
+        readStores: config.memoryService.readStores,
     });
 
     try {

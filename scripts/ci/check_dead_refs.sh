@@ -45,7 +45,7 @@ EXCLUDE_PATHS=(
   "docs/legacy"
   "docs/plans"
   "docs/guides/chromadb-migration"
-  "docs/guides/migration"
+  "docs/migration/storage-backends.md"
   "docs/DOCUMENTATION_AUDIT"
   "docs/IMPLEMENTATION_PLAN"
   "CHANGELOG"

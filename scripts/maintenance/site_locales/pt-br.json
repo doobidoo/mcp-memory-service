@@ -43,6 +43,7 @@
   "faq_2_answer": "Na configuração local com SQLite, as memórias ficam guardadas no seu sistema e os embeddings são calculados localmente. Os dados que o seu cliente de IA envia ao provedor do modelo dependem do próprio cliente. O armazenamento no Cloudflare e a sincronização são opções configuradas separadamente.",
   "faq_3_question": "Funciona só com o Claude?",
   "faq_3_answer": "Não. Além do MCP, o serviço oferece uma API REST e uma CLI. Você pode conectar outros clientes compatíveis e as suas próprias aplicações.",
+  "secondbrain_link": "Configurar o SecondBrain Pro no iPhone e no iPad",
   "faq_4_question": "O MCP Memory Service é gratuito?",
   "faq_4_answer": "O serviço é de código aberto, sob a licença Apache 2.0, e você pode hospedá-lo por conta própria. O seu cliente de IA, a hospedagem e os serviços externos opcionais podem ter custos adicionais.",
   "footer_text": "O MCP Memory Service é de código aberto. A documentação completa está em inglês.",

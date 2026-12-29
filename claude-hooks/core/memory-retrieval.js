@@ -36,11 +36,13 @@ async function loadConfig() {
 /**
  * Query memory service for relevant memories
  */
-async function queryMemoryService(endpoint, apiKey, query, allowSelfSignedCerts = false) {
+async function queryMemoryService(endpoint, apiKey, query, allowSelfSignedCerts = false, { writeStore, readStores } = {}) {
     return queryHttpMemories(endpoint, apiKey, query?.semanticQuery || '', {
         limit: query?.limit || 5,
         allowSelfSignedCerts,
         logPrefix: '[Memory Retrieval]',
+        writeStore,
+        readStores,
     });
 }
 
@@ -83,7 +85,8 @@ async function retrieveMemories(context) {
             endpoint,
             apiKey,
             memoryQuery,
-            config.memoryService?.allowSelfSignedCerts === true
+            config.memoryService?.allowSelfSignedCerts === true,
+            config.memoryService
         );
         
         if (memories.length > 0) {

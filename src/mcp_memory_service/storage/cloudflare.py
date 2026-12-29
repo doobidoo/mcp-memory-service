@@ -33,7 +33,7 @@ from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
 from ..quality.metadata_codec import PACKED_FIELDS
-from .base import _ASCII_LOWER_TABLE, MemoryStorage
+from .base import _ASCII_LOWER_TABLE, MemoryStorage, _matches_tag_filter
 from .shared import (
     _access_metadata_merge_sql,
     _safe_json_loads,
@@ -1891,11 +1891,31 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Failed to delete by tag %s: %s", _sanitize_log_value(tag), _sanitize_log_value(e))
             return 0, f"Deletion failed: {str(e)}"
 
+    async def _d1_rows(self, sql: str, params: List[Any]) -> List[Dict[str, Any]]:
+        """Run one D1 query and return its rows; raise if D1 reports a failure."""
+        response = await self._retry_request(
+            "POST", f"{self.d1_url}/query", json={"sql": sql, "params": params}
+        )
+        result = response.json()
+        if not result.get("success"):
+            raise ValueError(f"D1 query failed: {result.get('errors')}")
+        return (result.get("result") or [{}])[0].get("results") or []
+
+    async def _matching_tag_names(self, tags: List[str]) -> List[str]:
+        """Return the stored tag names that match ANY of the given tags.
+
+        Python compares them (#2399), as the dry run of ``delete_memories()`` does:
+        D1 folds the case of ASCII letters only. The tag tables hold the current
+        tags; an edit does not reach the ``memories.tags`` column.
+        """
+        rows = await self._d1_rows("SELECT name FROM tags", [])
+        return [row["name"] for row in rows if _matches_tag_filter([row["name"]], tags, "any")]
+
     async def delete_by_tags(self, tags: List[str], store: Optional[str] = None) -> Tuple[int, str, List[str]]:
         """
         Delete memories matching ANY of the given tags (optimized for Issue #374).
 
-        Uses D1 SQL query with OR conditions for efficient bulk deletion.
+        Letter case is ignored.
 
         Returns:
             Tuple of (count, message, deleted_hashes)
@@ -1904,34 +1924,20 @@ class CloudflareStorage(MemoryStorage):
             if not tags:
                 return 0, "No tags provided", []
 
-            # Build OR condition for tag matching
-            # Pattern matches: tag at start, middle, end, or exact match
-            conditions = []
-            params = []
-            for tag in tags:
-                stripped_tag = tag.strip()
-                conditions.append(_TAG_MATCH_SQL)
-                params.extend(_tag_match_params(stripped_tag))
-
-            where_clause = " OR ".join(conditions)
+            names = await self._matching_tag_names(tags)
             store_sql, store_params = _store_clause(store)
-            params.extend(store_params)
-
-            # Find matching memories
             sql = f'''
                 SELECT content_hash FROM memories
-                WHERE ({where_clause})
+                WHERE id IN (
+                    SELECT mt.memory_id FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE t.name IN (SELECT value FROM json_each(?))
+                )
                 AND deleted_at IS NULL{store_sql}
             '''
-
-            payload = {"sql": sql, "params": params}
-            response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
-            result = response.json()
-
-            if not result.get("success") or not result.get("result", [{}])[0].get("results"):
+            rows = await self._d1_rows(sql, [json.dumps(names), *store_params]) if names else []
+            hashes = [row["content_hash"] for row in rows]
+            if not hashes:
                 return 0, f"No memories found matching tags: {tags}", []
-
-            hashes = [row["content_hash"] for row in result["result"][0]["results"]]
 
             # Delete each matching memory
             deleted_count = 0

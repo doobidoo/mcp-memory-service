@@ -130,6 +130,7 @@ test("tag search excludes the configured agent and exact-old results", async () 
     tags: ["msg:cluster"],
     match_all: false,
     time_filter: "last 2 days",
+    store: "default",
   })
 })
 

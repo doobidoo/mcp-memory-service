@@ -272,7 +272,7 @@ async def performance_test():
 ```
 ERROR: Authentication failed
 ```
-**Solution**: Verify API token has correct permissions (Vectorize:Edit, D1:Edit, etc.)
+**Solution**: Check [token permissions](cloudflare-setup.md#step-2-configure-api-token) and [verify the token](troubleshooting/cloudflare-authentication.md#verify-the-token).
 
 #### Rate Limiting
 ```
