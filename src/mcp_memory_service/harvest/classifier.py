@@ -15,7 +15,12 @@ from typing import List, Optional
 
 from ..compat import _sanitize_log_value
 from .models import HarvestCandidate
-from .rewriter import build_openai_compatible_payload, load_llm_providers, is_usable_provider
+from .rewriter import (
+    build_openai_compatible_payload,
+    has_explicit_provider_chain,
+    is_usable_provider,
+    load_llm_providers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +150,14 @@ class HarvestClassifier:
             logger.info("Harvest classifier: using provider chain [%s]", _sanitize_log_value(provider_names))
             return True
 
+        if has_explicit_provider_chain():
+            logger.warning("HARVEST_LLM_PROVIDERS has no usable provider")
+            return False
+
+        return self._init_legacy_groq()
+
+    def _init_legacy_groq(self) -> bool:
+        """Initialize the bridge only when no provider chain was requested."""
         if not self._api_key:
             logger.warning("No LLM providers configured and no GROQ_API_KEY — LLM classification unavailable")
             return False

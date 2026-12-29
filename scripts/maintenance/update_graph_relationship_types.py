@@ -29,6 +29,7 @@ Production Results (0.4 threshold on 2,392 edges):
 """
 
 import argparse
+import asyncio
 import sqlite3
 import sys
 import json
@@ -45,12 +46,27 @@ from mcp_memory_service.consolidation.relationship_inference import (
 )
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.config import SQLITE_VEC_PATH
+from mcp_memory_service.compat import _sanitize_log_value
 
 # Configure logging
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
+
+
+def _stored_tags(raw: str | None) -> list[str]:
+    """Read comma-separated SQLite tags or a legacy JSON array."""
+    if not isinstance(raw, str):
+        return []
+    if raw.lstrip().startswith("["):
+        try:
+            tags = json.loads(raw)
+        except (ValueError, RecursionError):
+            return []
+    else:
+        tags = raw.split(",")
+    return [tag.strip() for tag in tags if isinstance(tag, str) and tag.strip()]
 
 
 class RelationshipBatchUpdater:
@@ -131,22 +147,11 @@ class RelationshipBatchUpdater:
         # Convert rows to Memory objects
         memories = {}
         for row in rows:
-            # Parse tags safely
-            tags = []
-            if row["tags"]:
-                try:
-                    tags = json.loads(row["tags"])
-                except:
-                    try:
-                        tags = eval(row["tags"])
-                    except:
-                        tags = []
-
             memory = Memory(
                 content=row["content"],
                 content_hash=row["content_hash"],
                 memory_type=row["memory_type"] or "observation",
-                tags=tags,
+                tags=_stored_tags(row["tags"]),
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
             )
@@ -183,7 +188,10 @@ class RelationshipBatchUpdater:
             return True
         except Exception as e:
             logger.error(
-                f"Failed to update relationship {source_hash[:8]} -> {target_hash[:8]}: {e}"
+                "Failed to update relationship %s -> %s: %s",
+                _sanitize_log_value(source_hash[:8]),
+                _sanitize_log_value(target_hash[:8]),
+                _sanitize_log_value(e),
             )
             conn.rollback()
             return False
@@ -205,7 +213,7 @@ class RelationshipBatchUpdater:
 
         # Fetch all edges
         edges = self.get_all_edges()
-        logger.info(f"Found {len(edges)} edges to process")
+        logger.info("Found %d edges to process", len(edges))
 
         # Collect all unique hashes
         all_hashes = set()
@@ -213,11 +221,11 @@ class RelationshipBatchUpdater:
             all_hashes.add(edge[0])  # source_hash
             all_hashes.add(edge[1])  # target_hash
 
-        logger.info(f"Fetching {len(all_hashes)} unique memories...")
+        logger.info("Fetching %d unique memories...", len(all_hashes))
 
         # Fetch all memories in one query
         memory_map = self.get_memories(list(all_hashes))
-        logger.info(f"Fetched {len(memory_map)} memories")
+        logger.info("Fetched %d memories", len(memory_map))
 
         # Process edges
         stats = {
@@ -240,8 +248,9 @@ class RelationshipBatchUpdater:
 
             if not source_memory or not target_memory:
                 logger.warning(
-                    f"Skipping edge {i}/{len(edges)} - missing memory data: "
-                    f"{source_hash[:8]} <-> {target_hash[:8]}"
+                    "Skipping edge %d/%d - missing memory data: %s <-> %s",
+                    i, len(edges), _sanitize_log_value(source_hash[:8]),
+                    _sanitize_log_value(target_hash[:8]),
                 )
                 stats["no_memories"] += 1
                 stats["skipped"] += 1
@@ -263,25 +272,35 @@ class RelationshipBatchUpdater:
                     target_tags=target_memory.tags,
                 )
             except Exception as e:
-                logger.error(f"Failed to infer relationship {i}/{len(edges)}: {e}")
+                logger.error(
+                    "Failed to infer relationship %d/%d: %s",
+                    i, len(edges), _sanitize_log_value(e),
+                )
                 stats["failed"] += 1
                 continue
 
             # Skip if no change
             if inferred_rel == current_rel_type:
                 logger.debug(
-                    f"Skipping edge {i}/{len(edges)} - no change needed: "
-                    f"{current_rel_type} -> {inferred_rel}"
+                    "Skipping edge %d/%d - no change needed: %s",
+                    i, len(edges), _sanitize_log_value(current_rel_type),
                 )
                 stats["skipped"] += 1
                 continue
 
             # Update edge
+            log_args = (
+                i, len(edges),
+                _sanitize_log_value(source_hash[:8]),
+                _sanitize_log_value(target_hash[:8]),
+                _sanitize_log_value(current_rel_type),
+                _sanitize_log_value(inferred_rel),
+                confidence,
+            )
             if dry_run:
                 logger.info(
-                    f"[DRY RUN] Would update edge {i}/{len(edges)}: "
-                    f"{source_hash[:8]} <-> {target_hash[:8]} "
-                    f"({current_rel_type} -> {inferred_rel}, confidence: {confidence:.2f})"
+                    "[DRY RUN] Would update edge %d/%d: %s <-> %s "
+                    "(%s -> %s, confidence: %.2f)", *log_args,
                 )
                 stats["updated"] += 1
             else:
@@ -290,9 +309,8 @@ class RelationshipBatchUpdater:
                 )
                 if success:
                     logger.info(
-                        f"Updated edge {i}/{len(edges)}: "
-                        f"{source_hash[:8]} <-> {target_hash[:8]} "
-                        f"({current_rel_type} -> {inferred_rel}, confidence: {confidence:.2f})"
+                        "Updated edge %d/%d: %s <-> %s (%s -> %s, confidence: %.2f)",
+                        *log_args,
                     )
                     stats["updated"] += 1
                 else:
@@ -300,11 +318,11 @@ class RelationshipBatchUpdater:
 
             # Progress update every 100 edges
             if i % 100 == 0:
-                logger.info(f"Processed {i}/{len(edges)} edges...")
+                logger.info("Processed %d/%d edges...", i, len(edges))
 
             # Periodic commit
             if i % batch_size == 0 and not dry_run:
-                logger.info(f"Committing batch at {i} edges...")
+                logger.info("Committing batch at %d edges...", i)
                 self.connect().commit()
 
         # Final commit
@@ -321,8 +339,6 @@ class RelationshipBatchUpdater:
 
 
 def main():
-    import asyncio
-
     parser = argparse.ArgumentParser(
         description="Batch update relationship types in knowledge graph"
     )
@@ -352,10 +368,10 @@ def main():
     logger.info("=" * 70)
     logger.info("Batch Relationship Type Update Script")
     logger.info("=" * 70)
-    logger.info(f"Database: {args.db_path}")
-    logger.info(f"Dry run: {args.dry_run}")
-    logger.info(f"Batch size: {args.batch_size}")
-    logger.info(f"Min confidence: {args.min_confidence}")
+    logger.info("Database: %s", _sanitize_log_value(args.db_path))
+    logger.info("Dry run: %s", args.dry_run)
+    logger.info("Batch size: %d", args.batch_size)
+    logger.info("Min confidence: %s", args.min_confidence)
     logger.info("=" * 70)
     logger.info("")
 
@@ -376,12 +392,12 @@ def main():
         logger.info("=" * 70)
         logger.info("SUMMARY")
         logger.info("=" * 70)
-        logger.info(f"Total edges: {stats['total']}")
-        logger.info(f"Processed: {stats['processed']}")
-        logger.info(f"Updated: {stats['updated']}")
-        logger.info(f"Skipped: {stats['skipped']}")
-        logger.info(f"Failed: {stats['failed']}")
-        logger.info(f"No memories: {stats['no_memories']}")
+        logger.info("Total edges: %d", stats["total"])
+        logger.info("Processed: %d", stats["processed"])
+        logger.info("Updated: %d", stats["updated"])
+        logger.info("Skipped: %d", stats["skipped"])
+        logger.info("Failed: %d", stats["failed"])
+        logger.info("No memories: %d", stats["no_memories"])
 
         if args.dry_run:
             logger.info("")
@@ -395,7 +411,7 @@ def main():
         return 0
 
     except Exception as e:
-        logger.error(f"Error: {e}", exc_info=True)
+        logger.error("Error: %s", _sanitize_log_value(e))
         return 1
 
 

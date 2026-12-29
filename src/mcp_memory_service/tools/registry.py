@@ -833,6 +833,14 @@ Example: {"sessions":3,"types":["decision","bug"],"dry_run":true}""",
         input_schema={
             "type": "object",
             "properties": {
+                "store": {
+                    "type": "string",
+                    "default": "default",
+                    "description": (
+                        "Destination for harvest and its tracker. 'all' is invalid. "
+                        "auto_commit requires 'default'."
+                    ),
+                },
                 "sessions": {
                     "type": "integer",
                     "default": 1,

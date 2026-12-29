@@ -155,7 +155,7 @@ class TestIncrementalConsolidation:
 
     @pytest.mark.asyncio
     async def test_incremental_uses_time_range(self, tmp_path):
-        """Incremental should call get_memories_by_time_range, not get_all_memories."""
+        """Select by time range and look up only the current store's associations."""
         now = time.time()
         memories = [_make_memory("h1", now - 60)]
         storage = _make_storage_mock(memories)
@@ -165,8 +165,12 @@ class TestIncrementalConsolidation:
 
         await consolidator.consolidate("incremental")
 
-        storage.get_memories_by_time_range.assert_called_once()
-        storage.get_all_memories.assert_not_called()
+        storage.get_memories_by_time_range.assert_awaited_once()
+        query = storage.get_memories_by_time_range.await_args
+        assert query.kwargs["store"] == "default"
+        storage.get_all_memories.assert_awaited_once_with(
+            tags=["association"], store="default"
+        )
 
     @pytest.mark.asyncio
     async def test_incremental_bootstrap_24h_window(self, tmp_path):

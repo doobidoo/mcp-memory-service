@@ -357,14 +357,14 @@ function buildHeaders(config, extraHeaders = {}) {
 }
 
 async function requestJson(config, pathname, init = {}) {
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), config.memoryService.timeoutMs)
+  const controller = init.signal ? null : new AbortController()
+  const timeout = controller && setTimeout(() => controller.abort(), config.memoryService.timeoutMs)
 
   try {
     const response = await httpsFetch(buildUrl(config.memoryService.endpoint, pathname), {
       ...init,
       headers: buildHeaders(config, init.headers || {}),
-      signal: controller.signal,
+      signal: init.signal ?? controller.signal,
       allowSelfSignedCerts: config.memoryService.allowSelfSignedCerts === true,
     })
 
@@ -655,15 +655,20 @@ async function storeMemoryHttp(config, content, tags, memoryType, metadata = {})
 }
 
 async function postHarvest(config, body) {
-  // /api/harvest has no store parameter and always writes to 'default'. Whoever
-  // set a private writeStore must not get memories there (#2396).
-  if (normalizeStores(config.memoryService).writeStore !== "default") {
-    throw new Error("harvest can only write to the 'default' store and writeStore is set to another one")
+  const { writeStore } = normalizeStores(config.memoryService)
+  if (writeStore === null) throw new Error("Invalid harvest writeStore")
+  const scoped = writeStore !== "default"
+  // Charge the capability probe and private write to the same timeout.
+  const signal = scoped ? AbortSignal.timeout(config.memoryService.timeoutMs) : undefined
+  if (scoped) {
+    const support = await requestJson(config, "/api/harvest/capabilities", { signal })
+    if (support?.store !== true) throw new Error("Server did not confirm harvest store support")
   }
-  return requestJson(config, "/api/harvest", {
+  return requestJson(config, scoped ? "/api/harvest/scoped" : "/api/harvest", {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(scoped ? { ...body, store: writeStore } : body),
   })
 }
 

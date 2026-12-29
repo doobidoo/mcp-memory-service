@@ -133,8 +133,7 @@ class SessionHarvester:
                 # endpoint (issue #178).
                 if not rewriter.is_configured:
                     logger.info(
-                        "Harvest rewriter disabled: neither HARVEST_LLM_PROVIDERS "
-                        "nor GROQ_API_KEY is configured"
+                        "Harvest rewriter disabled: no usable provider configured"
                     )
                     self._rewriter = None
                 else:
@@ -258,11 +257,14 @@ class SessionHarvester:
         """Evolve or store one candidate; returns ``stored``, ``skipped`` or ``failed``."""
         try:
             tags, metadata = self._provenance(candidate, session_id)
-            evolved, _new_hash = await self._try_evolve(candidate, config, metadata)
+            evolved, _new_hash = await self._try_evolve(
+                candidate, config, metadata, store=config.store
+            )
             if evolved:
                 return "stored"
             resp = await self.memory_service.store_memory(
                 content=candidate.content,
+                store=config.store,
                 tags=tags,
                 memory_type=candidate.memory_type,
                 metadata=metadata,

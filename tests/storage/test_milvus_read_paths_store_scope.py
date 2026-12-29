@@ -160,6 +160,32 @@ class TestQueryFiltersCarryTheStore:
 
 
 class TestCountAndGraph:
+    @pytest.mark.parametrize("scope", [STORE, "default", "all"])
+    async def test_type_distribution_uses_requested_partition(self, scope):
+        from mcp_memory_service.web.api.analytics import get_memory_type_distribution
+
+        storage = _make_storage()
+        storage._drain_rows = AsyncMock(
+            return_value=[{"memory_type": "note", "metadata": "{}"}]
+        )
+
+        data = await get_memory_type_distribution(store=scope, storage=storage)
+
+        assert data.total_memories == 1
+        query = _captured_filter(storage._drain_rows.call_args)
+        assert query == ("" if scope == "all" else f'store == "{scope}"')
+
+    async def test_type_distribution_refuses_named_store_on_legacy_collection(self):
+        from mcp_memory_service.web.api.analytics import get_memory_type_distribution
+
+        storage = _make_storage(has_store=False)
+        storage._drain_rows = AsyncMock(return_value=[])
+
+        data = await get_memory_type_distribution(store=STORE, storage=storage)
+
+        assert data.total_memories == 0
+        storage._drain_rows.assert_not_awaited()
+
     async def test_count_all_memories(self):
         storage = _make_storage()
         storage._drain_rows = AsyncMock(return_value=[])

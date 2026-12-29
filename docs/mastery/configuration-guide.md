@@ -353,8 +353,6 @@ repeats the comparison and refuses to score a stage that degraded to fail-open.
 | `MCP_CONSOLIDATION_BATCH_SIZE` | `500` | Caps the memories of a daily to yearly run (only with `MCP_CONSOLIDATION_INCREMENTAL`) and, separately, the forgetting candidates. The `incremental` horizon is not capped. |
 | `MCP_CONSOLIDATION_INCREMENTAL` | `true` | Daily to yearly runs process the oldest memories of their window first, up to the batch size; `false` processes the whole window. The `incremental` horizon always takes everything since its last run. |
 | `MCP_CONSOLIDATION_RUN_LOG_KEEP` | `50` | Number of run-log memories each node keeps, at least 1. |
-| `MCP_CONSOLIDATION_THRESHOLD` | `50` | Read, but currently without effect: `memory_store` does not reach the counter it controls. Use the `MCP_SCHEDULE_*` settings. |
-| `MCP_CONSOLIDATION_MIN_INTERVAL` | `86400` | Read, but currently without effect, for the same reason. |
 | `MCP_CONSOLIDATION_STORE_ASSOCIATIONS` | `true` | Also writes associations as memory records; needs graph storage mode `memories_only` or `dual_write`. |
 | `MCP_TYPED_EDGES_ENABLED` | `false` | Keeps inferred relationship type labels on graph edges. |
 | `MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED` | `true` | Boosts the relevance of well-connected memories during decay. |
@@ -445,9 +443,9 @@ Provider selection (shared by harvest, NLI `cascade` and search summaries):
 | `HARVEST_LLM_<NAME>_BASE_URL` | unset | OpenAI-compatible base URL of the provider. |
 | `HARVEST_LLM_<NAME>_MODEL` | unset | Model name of the provider. |
 | `HARVEST_LLM_<NAME>_API_KEY` | unset | API key of the provider; may stay unset for self-hosted endpoints. |
-| `HARVEST_LLM_PROVIDER` | `groq` | Legacy single provider; only `groq` works. Used when `HARVEST_LLM_PROVIDERS` is unset, or has no usable entry while `GROQ_API_KEY` is set. |
+| `HARVEST_LLM_PROVIDER` | `groq` | Legacy single provider for the rewriter. Only `groq` works. When `HARVEST_LLM_PROVIDERS` is unset or empty, the classifier can use `GROQ_API_KEY` directly. |
 | `HARVEST_LLM_MODEL` | `llama-3.3-70b-versatile` | Model of the legacy Groq provider. |
-| `GROQ_API_KEY` | unset | Key of the legacy Groq provider. When it is set, content goes to Groq if `HARVEST_LLM_PROVIDERS` has no usable entry. |
+| `GROQ_API_KEY` | unset | Key of the legacy Groq provider. A nonempty `HARVEST_LLM_PROVIDERS` disables this fallback, even if all entries are incomplete. |
 
 ## Machine Identification
 
@@ -686,7 +684,8 @@ Delta sync between instances, and TLS settings of the discovery client library.
 | --- | --- | --- |
 | `MCP_RATE_LIMIT_PER_MINUTE` | unset | MCP tool calls per minute per caller and tool; unset or `0` means unlimited. REST routes are not limited. A caller is identified by its `X-Agent-ID` header, else by IP, so this is not abuse protection. |
 | `MCP_RATE_LIMIT_<tool>` | unset | Limit for one tool, overriding the general limit. `memory server` and the `/mcp` endpoint use the full-profile name, such as `MCP_RATE_LIMIT_memory_store`; `mcp-memory-server` uses its own tool names, such as `MCP_RATE_LIMIT_store_memory`. |
-| `MCP_HTTP_MAX_BODY_BYTES` | `1048576` | Maximum request body of the HTTP server in bytes, 4096 to 1 GiB; `/api/documents` routes are exempt. Not applied to the SSE and Streamable HTTP transports. |
+| `MCP_HTTP_MAX_BODY_BYTES` | `1048576` | Maximum request body of the HTTP server in bytes, 4096 to 1 GiB. OAuth and document uploads have separate limits. The SSE and Streamable HTTP transports do not use this limit. |
+| `MCP_DOCUMENT_UPLOAD_MAX_BODY_BYTES` | `67108864` | Maximum request body in bytes for POST requests to `/api/documents/upload` and `/api/documents/batch-upload`, 4096 to 1 GiB. The 64 MiB default covers the whole batch including multipart form overhead. Larger requests return HTTP 413. |
 | `MCP_OAUTH_MAX_BODY_BYTES` | `65536` | Maximum body of `/oauth/` requests in bytes, from 1024 up to the general maximum. Unset or out of range gives 65536 even if the general maximum is lower. |
 | `MCP_OAUTH_MAX_SCOPE_LEN` | `1024` | Maximum length of the OAuth `scope` parameter, 256-8192. |
 | `MCP_OAUTH_MAX_STATE_LEN` | `4096` | Maximum length of `state`, 256-16384. |

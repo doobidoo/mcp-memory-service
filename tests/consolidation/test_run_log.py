@@ -71,6 +71,36 @@ async def _runs(storage, node="node-a"):
     )
 
 
+async def _store_association_examples(storage):
+    for store in ("default", "project"):
+        for age in (0, 730):
+            content = f"Archive schedule for {store} at {age} days"
+            memory = Memory(
+                content=content,
+                content_hash=generate_content_hash(content),
+                created_at=time.time() - age * 86400,
+                tags=["association"],
+                metadata={"source_memory_hashes": [store, "source"]},
+            )
+            ok, message = await storage.store(
+                memory, store=store, skip_semantic_dedup=True
+            )
+            assert ok, message
+
+
+@pytest.mark.asyncio
+async def test_consolidation_uses_its_output_partition(storage, consolidator):
+    await _store_association_examples(storage)
+    recent = await consolidator._get_memories_for_horizon("weekly")
+    stale = await consolidator._get_forgetting_candidates("monthly")
+    assert [m.content for m in recent] == ["Archive schedule for default at 0 days"]
+    assert [m.content for m in stale] == ["Archive schedule for default at 730 days"]
+    assert await consolidator._get_existing_associations() == {("default", "source")}
+    report = await consolidator.consolidate("daily")
+    assert report.memories_processed == 1
+    assert await storage.count_all_memories(store="project") == 2
+
+
 @pytest.mark.asyncio
 async def test_a_manual_run_leaves_one_log(storage, consolidator, unique_content):
     await _store(storage, unique_content("nightly backup moved to three"))
