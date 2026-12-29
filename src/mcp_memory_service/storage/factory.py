@@ -100,6 +100,7 @@ async def create_storage_instance(sqlite_path: str, server_type: str = None) -> 
         CLOUDFLARE_LARGE_CONTENT_THRESHOLD, CLOUDFLARE_MAX_RETRIES,
         CLOUDFLARE_BASE_DELAY,
         HYBRID_SYNC_INTERVAL, HYBRID_BATCH_SIZE, HYBRID_SYNC_OWNER,
+        hybrid_cloudflare_config,
         MILVUS_URI, MILVUS_TOKEN, MILVUS_COLLECTION_NAME
     )
 
@@ -160,25 +161,10 @@ async def create_storage_instance(sqlite_path: str, server_type: str = None) -> 
         )
 
     elif StorageClass.__name__ == "HybridMemoryStorage":
-        # Prepare Cloudflare configuration dict
-        cloudflare_config = None
-        if all([CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID]):
-            cloudflare_config = {
-                'api_token': CLOUDFLARE_API_TOKEN,
-                'account_id': CLOUDFLARE_ACCOUNT_ID,
-                'vectorize_index': CLOUDFLARE_VECTORIZE_INDEX,
-                'd1_database_id': CLOUDFLARE_D1_DATABASE_ID,
-                'r2_bucket': CLOUDFLARE_R2_BUCKET,
-                'embedding_model': CLOUDFLARE_EMBEDDING_MODEL,
-                'large_content_threshold': CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-                'max_retries': CLOUDFLARE_MAX_RETRIES,
-                'base_delay': CLOUDFLARE_BASE_DELAY
-            }
-
         storage = StorageClass(
             sqlite_db_path=sqlite_path,
             embedding_model=EMBEDDING_MODEL_NAME,
-            cloudflare_config=cloudflare_config,
+            cloudflare_config=hybrid_cloudflare_config(),
             sync_interval=HYBRID_SYNC_INTERVAL,
             batch_size=HYBRID_BATCH_SIZE
         )
