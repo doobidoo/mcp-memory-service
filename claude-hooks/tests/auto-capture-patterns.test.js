@@ -102,6 +102,27 @@ for (const phrase of ['不要再问我了', '你来决定吧', '这个还没决�
     });
 }
 
+// Bare 定了 also ends ordinary words: 稳定了 (became stable), 规定了 (stipulated).
+for (const phrase of ['网络已经稳定了', '参数设定了', '文档里规定了格式', '你一定了解这个']) {
+    test(`a status update containing "${phrase}" is not a decision`, () => {
+        const result = detectPatterns(phrase + '。' + ZH_FILLER + ZH_FILLER);
+        assert.strictEqual(result.isValuable, false,
+            `expected no capture, got "${result.matchedPattern}"`);
+    });
+}
+
+test('a fix report ending in 稳定了 is captured as error, not decision', () => {
+    const result = detectPatterns('已修复，现在服务稳定了。' + ZH_FILLER + ZH_FILLER);
+    assert.strictEqual(result.matchedPattern, 'error');
+});
+
+for (const phrase of ['定了，备份每天凌晨跑', '就这么定了', '我们决定了']) {
+    test(`the stated decision "${phrase}" is still captured as decision`, () => {
+        const result = detectPatterns(phrase + '。' + ZH_FILLER + ZH_FILLER);
+        assert.strictEqual(result.matchedPattern, 'decision');
+    });
+}
+
 test('a stated Chinese decision with 决定 is still captured as decision', () => {
     const content = '我们决定采用多把钥匙隔离的路子，共享分区加各自的私有分区，旧的主钥匙先保留不动。' + ZH_FILLER + ZH_FILLER;
     const result = detectPatterns(content);

@@ -11,7 +11,7 @@
 
 export const PATTERNS = {
   decision: {
-    regex: /\b(decided|chose|will use|let's go with|i'll use|we'll use|settled on|going with|picked|selected|opting for|entschieden|gewählt|nehmen wir|verwenden wir|machen wir|nutzen wir|ausgewählt)|(?:就这么定了|定了|决定了|已经决定|已决定|决定采用|决定用|我们决定|就这么决定|采用|选用|选定|以后都|批准)/i,
+    regex: /\b(decided|chose|will use|let's go with|i'll use|we'll use|settled on|going with|picked|selected|opting for|entschieden|gewählt|nehmen wir|verwenden wir|machen wir|nutzen wir|ausgewählt)|(?:就这么定了|(?<![\u4e00-\u9fff])定了|决定了|已经决定|已决定|决定采用|决定用|我们决定|就这么决定|采用|选用|选定|以后都|批准)/i,
     memoryType: 'decision',
     priority: 1,
     confidence: 0.9,
