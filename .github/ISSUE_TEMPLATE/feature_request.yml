@@ -124,3 +124,12 @@ body:
           required: true
         - label: I'm willing to help test this feature once implemented
           required: false
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      description: Wait for assignment and confirmation before starting work.
+      options:
+        - label: I'd like to implement this feature and submit a pull request.
+          required: false

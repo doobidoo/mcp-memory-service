@@ -1475,13 +1475,18 @@ class DreamInspiredConsolidator:
             if result.action_taken == "deleted":
                 await self.storage.delete_memory(result.memory_hash)
             elif result.action_taken == "compressed" and result.compressed_version:
-                # Replace original with compressed version
-                await self.storage.delete_memory(result.memory_hash)
-                success, _ = await self.storage.store(result.compressed_version)
-                if not success:
-                    mem_hash = result.memory_hash
+                # Store first: the original may only go once its replacement is
+                # there. The two are similar, so skip the semantic check.
+                success, message = await self.storage.store(
+                    result.compressed_version, skip_semantic_dedup=True
+                )
+                if success:
+                    await self.storage.delete_memory(result.memory_hash)
+                else:
                     logger.warning(
-                        "Failed to store compressed version for %s", mem_hash
+                        "Keeping %s, its compressed version was not stored: %s",
+                        _sanitize_log_value(result.memory_hash),
+                        _sanitize_log_value(message),
                     )
             # 'archived' memories are handled by the forgetting engine
 
