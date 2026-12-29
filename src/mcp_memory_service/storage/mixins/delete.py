@@ -32,6 +32,8 @@ _UNTAGGED_PREDICATE = (
 class DeleteMixin:
     """Mixin providing memory deletion operations."""
 
+    conn: sqlite3.Connection  # opened by the storage class
+
     async def _rollback_quietly(self) -> None:
         """Drop an open delete transaction after a failure.
 
