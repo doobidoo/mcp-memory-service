@@ -1444,6 +1444,7 @@ class MemoryStorage(ABC):
         store: Optional[str] = "default",
         agent_id: Optional[str] = None,
         as_of: Optional[str] = None,
+        fallback_tags: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Unified memory search with flexible modes and filters.
@@ -1459,6 +1460,7 @@ class MemoryStorage(ABC):
             after: Return memories created after this ISO date (YYYY-MM-DD)
             before: Return memories created before this ISO date (YYYY-MM-DD)
             tags: Filter to memories with any of these tags
+            fallback_tags: Additional any-match tag group for tag-only fallback
             quality_boost: Quality weight for reranking 0.0-1.0 (0.0=pure semantic, 1.0=pure quality)
             limit: Maximum number of results to return (default: 10)
             include_debug: Include debug information in response (default: False)
@@ -1825,6 +1827,13 @@ class MemoryStorage(ABC):
                         f"agent:{agent_id}" in (result.memory.tags or [])):
                         filtered_results.append(result)
                 results = filtered_results
+
+            # A tag fallback intersects the caller's tag group with query tokens.
+            if not query and fallback_tags:
+                results = [
+                    result for result in results
+                    if _matches_tag_filter(result.memory.tags, fallback_tags, "any")
+                ]
 
             # Limit results
             results = results[:limit]

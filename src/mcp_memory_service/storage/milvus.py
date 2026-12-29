@@ -4378,6 +4378,14 @@ class MilvusMemoryStorage(MemoryStorage):
         if error:
             return _error(error)
 
+        if not request["query"] and request["fallback_tags"]:
+            fallback_filter, matched = self._tag_like_clauses(
+                request["fallback_tags"], joiner="or"
+            )
+            if not matched:
+                return _error("No valid fallback tags")
+            combined_filter = self._combine_filter(combined_filter, fallback_filter)
+
         # A tag filter is the explicit ask for search-hidden types (#2117).
         visible_filter = "" if request["tags"] else self._search_visible_filter()
         results, pre_filter_count, error = await self._dispatch_search(
@@ -4461,12 +4469,14 @@ class MilvusMemoryStorage(MemoryStorage):
         store: str = "default",
         agent_id: Optional[str] = None,
         as_of: Optional[str] = None,
+        fallback_tags: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Unified memory search with Milvus-native filtering.
 
         Pushes time and tag filters into Milvus filter expressions for
         server-side filtering instead of Python-side post-filtering.
         Supports all modes: semantic, exact, hybrid, ranked.
+        ``fallback_tags`` adds an any-match group to a tag-only fallback.
 
         ``agent_id`` is pushed into the Milvus filter before candidate
         selection, matching native list/count filtering. Collections created
@@ -4484,6 +4494,7 @@ class MilvusMemoryStorage(MemoryStorage):
             "limit": limit,
             "tags": tags,
             "tag_match": tag_match,
+            "fallback_tags": fallback_tags,
             "time_expr": time_expr,
             "after": after,
             "before": before,
