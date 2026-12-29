@@ -202,6 +202,7 @@ V10_WRITE_TOOLS = [
     ("memory_update", {"content_hash": "deadbeef" * 8, "updates": {"tags": ["x"]}}),
     ("memory_quality", {"action": "rate", "content_hash": "deadbeef" * 8, "rating": "1"}),
     ("memory_resolve", {"winner_hash": "a" * 64, "loser_hash": "b" * 64}),
+    ("memory_quality", {"action": "dismiss", "hash_a": "a" * 64, "hash_b": "b" * 64}),
     ("mistake_note_add", {
         "error_pattern": "p", "context_signature": "c",
         "incorrect_action": "i", "correct_action": "c",
@@ -346,3 +347,20 @@ def test_graph_extraction_checks_scope_before_persisting(
             assert entity_rows() > before
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/conflicts/resolve", {"winner_hash": "a" * 64, "loser_hash": "b" * 64}),
+        ("/api/conflicts/dismiss", {"hash_a": "a" * 64, "hash_b": "b" * 64}),
+    ],
+)
+@pytest.mark.parametrize(
+    ("client", "status"), [("read_only_client", 403), ("read_write_client", 400)]
+)
+def test_conflict_endpoints_need_write_scope(request, client, status, path, body):
+    """400 is the storage's answer for an unknown pair: the write token got through."""
+    response = request.getfixturevalue(client).post(path, json=body)
+    assert response.status_code == status, response.text

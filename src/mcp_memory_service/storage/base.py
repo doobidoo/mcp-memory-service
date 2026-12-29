@@ -77,6 +77,10 @@ class EmbeddingModelMismatchError(RuntimeError):
         self.remote_model = remote_model
 
 
+# What resolve_conflict(only_if_open=True) returns when the pair is no longer open.
+CONFLICT_CHANGED = "The conflict was dismissed or resolved since it was listed"
+
+
 class UntaggedCountChanged(RuntimeError):
     """Raised when the untagged set is no longer the size the caller confirmed.
 
@@ -294,9 +298,20 @@ class MemoryStorage(ABC):
         """Return unresolved conflict pairs. Default: empty (no conflict support)."""
         return []
 
-    async def resolve_conflict(self, winner_hash: str, loser_hash: str) -> Tuple[bool, str]:
-        """Resolve a conflict. Default: not supported."""
+    async def resolve_conflict(
+        self, winner_hash: str, loser_hash: str, only_if_open: bool = False
+    ) -> Tuple[bool, str]:
+        """Resolve a conflict. Default: not supported.
+
+        With only_if_open the pair must still be an open conflict; otherwise
+        nothing changes and the message is CONFLICT_CHANGED. For callers that act
+        on an earlier get_conflicts() result.
+        """
         return False, "Conflict resolution not supported by this backend"
+
+    async def dismiss_conflict(self, hash_a: str, hash_b: str) -> Tuple[bool, str]:
+        """Close a conflict that is not one. Default: not supported."""
+        return False, "Conflict dismissal not supported by this backend"
 
     async def reconcile_conflict_tags(self, dry_run: bool = True) -> Dict[str, Any]:
         """Clear conflict:unresolved from current memories with no current partner (#1840).
