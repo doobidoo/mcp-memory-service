@@ -32,7 +32,7 @@ to save raw turns. To get cache statistics, call `memory_health` with
 | `memory_store` | Omit `action` to store `content`, or use `session` with `turns`. |
 | `memory_session` | `bootstrap` with `agent_ids`, `commit` with `session_id`, `agent_id`, `task_summary` and `outcome`, or local `harvest`. |
 | `memory_graph` | Native graph actions, `explore` with a query, and ontology actions prefixed with `ontology_`, such as `ontology_get`. |
-| `memory_quality` | Native quality actions, `conflicts` and `resolve` with `winner_hash` and `loser_hash`. |
+| `memory_quality` | Native quality actions such as `dismiss` with `hash_a` and `hash_b` for a conflict that is not a contradiction, `conflicts`, and `resolve` with `winner_hash` and `loser_hash`. |
 | `memory_maintain` | Consolidation actions (`run`, `status`, `recommend`, `scheduler`, `pause`, `resume`, `merge`), `distill` or `cleanup`. Cleanup removes duplicates without a preview. |
 | `memory_health` | Omit `action` to check health, or use `stats`. |
 
@@ -270,7 +270,7 @@ Maintenance (`memory_quality` with `action="maintain"`):
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `MCP_MAINTAIN_STALE_DAYS` | `30` | Days since last access (or creation, if never accessed) after which a memory counts as stale, 1-3650. Not applied on the `cloudflare` backend. |
-| `MCP_MAINTAIN_AUTO_RESOLVE` | `false` | With `dry_run=false`, resolves conflicts at or above the similarity threshold without review, in favor of the newer memory, when both have the same type. |
+| `MCP_MAINTAIN_AUTO_RESOLVE` | `false` | With `dry_run=false`, resolves conflicts at or above the similarity threshold without review, in favor of the newer memory, when both have the same type. To keep both memories of a pair, dismiss it first (`memory_quality` with `action="dismiss"`). |
 | `MCP_MAINTAIN_AUTO_RESOLVE_THRESHOLD` | `0.95` | Similarity at or above which a conflict is eligible for automatic resolution. |
 | `MCP_MAINTAIN_AUTO_RESOLVE_AGE_DAYS` | `7` | Minimum age difference in days between the two memories for automatic resolution, 0-365. |
 | `MCP_MAINTAIN_SCAN_LIMIT` | `2000` | Maximum memories scanned for entity extraction and insight cards; `0` means all. |

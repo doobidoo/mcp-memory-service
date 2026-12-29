@@ -59,8 +59,9 @@ _DESCRIPTIONS = {
         "record_evidence writes the outcome of a remedy to an existing fixes edge."
     ),
     "memory_quality": (
-        "Rate or inspect by content_hash, analyze scores, list conflicts or "
-        "resolve with winner_hash and loser_hash. maintain checks for conflicts "
+        "Rate or inspect by content_hash, analyze scores, list conflicts, "
+        "resolve with winner_hash and loser_hash, or dismiss a false conflict "
+        "with hash_a and hash_b. maintain checks for conflicts "
         "and stale records. dry_run=false resolves eligible conflicts. Back up "
         "and pause writers before applying rebuild_entities."
     ),
