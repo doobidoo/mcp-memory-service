@@ -43,6 +43,7 @@
   "faq_2_answer": "Beim lokalen SQLite-Betrieb werden die Erinnerungen auf deinem System gespeichert und Embeddings lokal berechnet. Welche Daten dein AI-Client an seinen Modellanbieter sendet, hängt vom Client ab. Cloudflare-Speicher und Synchronisation sind optionale Konfigurationen.",
   "faq_3_question": "Funktioniert das nur mit Claude?",
   "faq_3_answer": "Nein. Neben MCP stellt der Service eine REST API und eine CLI bereit. Du kannst auch andere kompatible Clients und eigene Anwendungen anbinden.",
+  "secondbrain_link": "SecondBrain Pro auf iPhone und iPad einrichten (mit deutschen Prompts)",
   "faq_4_question": "Ist MCP Memory Service kostenlos?",
   "faq_4_answer": "Der Service ist Open Source unter der Apache-2.0-Lizenz. Du kannst ihn selbst betreiben. Kosten für deinen AI-Client, Hosting oder optionale externe Dienste fallen gegebenenfalls separat an.",
   "footer_text": "MCP Memory Service ist Open Source. Die weiterführende Dokumentation ist auf Englisch.",
