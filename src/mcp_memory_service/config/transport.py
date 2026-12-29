@@ -156,12 +156,14 @@ def reject_placeholder_api_key() -> None:
             "public. Generate a real key (openssl rand -hex 32) and set MCP_API_KEY to it."
         )
 
-# Request body size limits (mitigate disk/memory exhaustion and buffer-overflow
-# attempts). The global cap applies to every request except large-upload routes
-# (document ingestion); the auth cap is a tighter bound for /oauth/* endpoints.
+# Document uploads have a separate cap that includes multipart form overhead.
 HTTP_MAX_BODY_BYTES = safe_get_int_env(
     'MCP_HTTP_MAX_BODY_BYTES', 1024 * 1024, min_value=4096, max_value=1024 * 1024 * 1024
 )  # 1 MiB default
+DOCUMENT_UPLOAD_MAX_BODY_BYTES = safe_get_int_env(
+    "MCP_DOCUMENT_UPLOAD_MAX_BODY_BYTES", 64 * 1024 * 1024,
+    min_value=4096, max_value=1024 * 1024 * 1024,
+)
 OAUTH_MAX_BODY_BYTES = safe_get_int_env(
     'MCP_OAUTH_MAX_BODY_BYTES', 64 * 1024, min_value=1024, max_value=HTTP_MAX_BODY_BYTES
 )  # 64 KiB default

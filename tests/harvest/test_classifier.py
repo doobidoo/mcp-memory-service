@@ -305,6 +305,23 @@ class TestClassifierProviderChain:
         assert result.keep is True
         assert mock_call.call_count == 2
 
+    def test_incomplete_providers_env_does_not_fall_back_to_groq_bridge(
+        self, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("HARVEST_LLM_PROVIDERS", "ollama")
+        monkeypatch.setenv("HARVEST_LLM_OLLAMA_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.delenv("HARVEST_LLM_OLLAMA_MODEL", raising=False)
+        monkeypatch.setenv("GROQ_API_KEY", "gsk-should-not-use")
+
+        c = HarvestClassifier()
+        with caplog.at_level("WARNING"):
+            ok = c._ensure_initialized()
+
+        assert ok is False
+        assert c._providers == []
+        assert c._groq_bridge is None
+        assert "HARVEST_LLM_OLLAMA_MODEL" in caplog.text
+
 
 class TestHarvesterLLMIntegration:
     """Test harvester integration with LLM classifier."""
