@@ -49,6 +49,10 @@ LAN without patching anything: [Home Assistant setup](integration/home-assistant
 
 ### Mobile (REST API)
 
+[SecondBrain Pro](integrations/secondbrain-pro.md) supports capture and search
+on iPhone and iPad with your own server. The guide includes setup prompts for
+your AI agent.
+
 iPhone and iPad can save text and links from the share sheet with a four-action Apple
 Shortcut: [iOS Shortcut setup](integrations/ios-shortcut.md).
 
