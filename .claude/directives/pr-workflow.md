@@ -83,12 +83,22 @@ Before approving and merging any contributor PR, verify all of the following:
 > It had flagged a real bug (`_Path(env_override)` never calling `.expanduser()`), which
 > then needed a follow-up commit. "CI green plus small diff" is not sufficient.
 
-### Fork PRs get no CI on this instance
+### Fork PRs wait for a CI approval
 
-A PR from a fork does not run CI here, so "CI green" is unavailable for it and the review
-has to carry the whole load: read the full diff, and test the branch locally before
-merging. Regular collaborators push in-repo branches instead, precisely so their PRs get
-CI.
+GitHub Actions runs CI for a fork PR, but the runs of a first-time contributor stay at
+`action_required` until a maintainer approves them. #2424 (2026-12-26) had no CI result
+for three days because of this. Every new push needs the approval again. Check the runs of
+the head commit before you read missing checks as green.
+
+### 2026-12-29: organisation forks refuse maintainer pushes
+
+- GitHub reports `maintainer_can_modify: true` for a PR from a fork that an organisation
+  owns, but the push fails with 403 "Permission denied" (#2422, #2423, #2424).
+- Check first: `gh api repos/<owner>/<fork> --jq '.owner.type, .permissions.push'`.
+- Fix: push a branch with the unchanged original commits and the fixes to `origin`, open a
+  new PR and merge it with a merge commit, not a squash. GitHub then marks the original PR
+  as merged and the authorship stays.
+- Verified: #2503, #2504 and #2505 closed #2423, #2422 and #2424 this way.
 
 ## Community PR Review Policy (mandatory)
 
