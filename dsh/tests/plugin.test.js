@@ -218,6 +218,7 @@ test('a decision turn is captured with tags and type', async () => {
     assert.ok(body.tags.includes('mcp-memory-service'))
     assert.equal(body.metadata.project, 'mcp-memory-service')
     assert.equal(body.metadata.session, 'sess-1')
+    assert.equal(body.metadata.write_origin, 'harvest')
   })
 })
 

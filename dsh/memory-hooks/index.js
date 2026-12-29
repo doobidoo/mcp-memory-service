@@ -318,6 +318,7 @@ export function apply(ctx, rawConfig) {
         memory_type: detection.memoryType ?? 'note',
         metadata: {
           source: 'dsh',
+          write_origin: 'harvest',
           project,
           session: String(session.id),
           turn,

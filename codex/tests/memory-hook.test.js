@@ -673,3 +673,18 @@ test('CLI errors are advisory, emit no JSON fragments or secrets, and exit succe
     assert.match(stderr, /Memory hook unavailable/);
     assert.doesNotMatch(stderr, /test-only/);
 });
+
+test('auto-capture and session summary stamp write_origin=harvest (#2483)', async t => {
+    const f = await fixture(t);
+    await f.write([
+        message('user', 'Choose storage.'),
+        message('assistant', decision, 'final_answer'),
+    ]);
+    await runHook(f.event, { ...f.config, sessionSummary: true });
+
+    const writes = f.requests.filter(r => r.url === '/api/memories');
+    assert.ok(writes.length >= 2, 'expected both capture and session summary writes');
+    for (const write of writes) {
+        assert.equal(write.body.metadata.write_origin, 'harvest');
+    }
+});
