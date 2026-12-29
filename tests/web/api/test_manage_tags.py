@@ -202,3 +202,38 @@ def test_unknown_tag_is_no_success(client):
 
     assert body["success"] is False
     assert body["affected_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_rename_includes_pending_memories_and_matches_stats_count(client, storage):
+    pending_hash = generate_content_hash("second note about the budget")
+    storage.conn.execute(
+        "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
+        (pending_hash,),
+    )
+    storage.conn.commit()
+
+    response = client.put(
+        "/api/manage/tags/draft", params={"new_tag": "sketch", "confirm_count": 2}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["affected_count"] == 2
+    assert (await _tags(storage))["second"] == ["sketch", "final"]
+
+
+@pytest.mark.asyncio
+async def test_delete_removes_tag_from_pending_memories(client, storage):
+    pending_hash = generate_content_hash("first note about the garden")
+    storage.conn.execute(
+        "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
+        (pending_hash,),
+    )
+    storage.conn.commit()
+
+    response = client.delete("/api/manage/tags/garden")
+
+    assert response.status_code == 200
+    assert response.json()["success"] is True
+    assert response.json()["affected_count"] == 1
+    assert (await _tags(storage))["first"] == ["draft"]
