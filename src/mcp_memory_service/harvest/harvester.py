@@ -133,8 +133,7 @@ class SessionHarvester:
                 # endpoint (issue #178).
                 if not rewriter.is_configured:
                     logger.info(
-                        "Harvest rewriter disabled: neither HARVEST_LLM_PROVIDERS "
-                        "nor GROQ_API_KEY is configured"
+                        "Harvest rewriter disabled: no usable provider configured"
                     )
                     self._rewriter = None
                 else:

@@ -37,6 +37,7 @@ from pydantic import BaseModel
 from ..oauth.middleware import require_read_access, require_write_access, AuthenticationResult
 
 from ...config.documents import resolve_document_chunk_settings
+from ...config.transport import DOCUMENT_UPLOAD_MAX_BODY_BYTES
 from ...ingestion import get_loader_for_file, SUPPORTED_FORMATS
 from ...models.memory import Memory
 from ...models.ontology import coerce_memory_type
@@ -50,6 +51,7 @@ router = APIRouter()
 
 # Constants
 MAX_TAG_LENGTH = 100
+_UPLOAD_CHUNK_BYTES = 64 * 1024
 
 
 from ...compat import _sanitize_log_value
@@ -164,6 +166,29 @@ def _cleanup_temp_files(*paths: Optional[str]) -> None:
                 pass
 
 
+async def _save_upload(
+    file: UploadFile, upload_id: str, remaining: int
+) -> tuple[str, int]:
+    """Copy a file in bounded reads and discard an incomplete temporary file."""
+    suffix = Path(file.filename or "").suffix
+    temp_file = tempfile.NamedTemporaryFile(
+        delete=False, prefix=f"{upload_id}_", suffix=suffix
+    )
+    size = 0
+    try:
+        with temp_file:
+            while chunk := await file.read(min(_UPLOAD_CHUNK_BYTES, remaining + 1)):
+                if len(chunk) > remaining:
+                    raise HTTPException(status_code=413, detail="Upload too large")
+                temp_file.write(chunk)
+                size += len(chunk)
+                remaining -= len(chunk)
+        return temp_file.name, size
+    except (Exception, asyncio.CancelledError):
+        _cleanup_temp_files(temp_file.name)
+        raise
+
+
 @router.post("/upload", response_model=Dict[str, Any])
 async def upload_document(
     background_tasks: BackgroundTasks,
@@ -198,11 +223,6 @@ async def upload_document(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     temp_path = None
     try:
-        # Read file content
-        file_content = await file.read()
-        file_size = len(file_content)
-        logger.info("File content received: %d bytes", file_size)
-
         # Validate file type
         file_ext = Path(file.filename).suffix.lower().lstrip('.')
         if file_ext not in SUPPORTED_FORMATS:
@@ -218,19 +238,9 @@ async def upload_document(
         # Create upload session
         upload_id = str(uuid.uuid4())
 
-        # Create secure temporary file (avoids path traversal vulnerability)
-        # Extract safe file extension for suffix
-        file_ext = Path(file.filename).suffix if file.filename else ""
-        temp_file = tempfile.NamedTemporaryFile(
-            delete=False,
-            prefix=f"{upload_id}_",
-            suffix=file_ext
+        temp_path, file_size = await _save_upload(
+            file, upload_id, DOCUMENT_UPLOAD_MAX_BODY_BYTES
         )
-        temp_path = temp_file.name
-
-        # Save uploaded file temporarily
-        with temp_file:
-            temp_file.write(file_content)
 
         # Initialize upload session
         session = UploadStatus(
@@ -261,8 +271,6 @@ async def upload_document(
         }
 
     except HTTPException:
-        # File creation currently happens after validation, but guard against
-        # leaks if validation or file creation order changes in the future.
         _cleanup_temp_files(temp_path)
         raise
     except Exception:
@@ -311,6 +319,7 @@ async def batch_upload_documents(
         batch_id = str(uuid.uuid4())
 
         # Validate and save all files
+        total_file_size = 0
         for file in files:
             file_ext = Path(file.filename).suffix.lower().lstrip('.')
             if file_ext not in SUPPORTED_FORMATS:
@@ -320,21 +329,11 @@ async def batch_upload_documents(
                     detail=f"Unsupported file type for {file.filename}: {file_ext}. Supported: {supported}"
                 )
 
-            # Create secure temporary file (avoids path traversal vulnerability)
-            content = await file.read()
-            safe_ext = Path(file.filename).suffix.lower() if file.filename else ""
-            temp_file = tempfile.NamedTemporaryFile(
-                delete=False,
-                prefix=f"{batch_id}_",
-                suffix=safe_ext
+            temp_path, file_size = await _save_upload(
+                file, batch_id, DOCUMENT_UPLOAD_MAX_BODY_BYTES - total_file_size
             )
-            temp_path = temp_file.name
-            temp_paths.append((file.filename, temp_path, len(content)))
-            with temp_file:
-                temp_file.write(content)
-
-        # Calculate total file size for the batch
-        total_file_size = sum(file_size for _, _, file_size in temp_paths)
+            temp_paths.append((file.filename, temp_path, file_size))
+            total_file_size += file_size
 
         # Initialize batch session
         session = UploadStatus(
@@ -363,7 +362,7 @@ async def batch_upload_documents(
             "message": f"Batch of {len(files)} documents queued for processing"
         }
 
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError):
         _cleanup_temp_files(*(p for _, p, _ in temp_paths))
         raise
     except Exception:
