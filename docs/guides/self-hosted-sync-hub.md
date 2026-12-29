@@ -93,7 +93,8 @@ For clients that should not have full access, `MCP_API_KEYS` adds scoped keys:
 scopes and its bound name as client id, nothing implicit. A key must not contain `:` or
 `;` — both are separators in this format. A malformed entry is skipped with a warning;
 if `MCP_API_KEYS` is set but no entry parses, the server refuses to start rather than
-run unauthenticated.
+run unauthenticated. It also refuses to start when a scoped entry repeats the value of
+`MCP_API_KEY`.
 
 Do **not** set `MCP_ALLOW_ANONYMOUS_ACCESS=true` on a hub that is reachable from outside your
 network: anonymous callers get `read write`.

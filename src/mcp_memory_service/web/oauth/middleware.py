@@ -355,6 +355,26 @@ async def authenticate_bearer_token(token: str) -> AuthenticationResult:
     )
 
 
+def _api_key_configured() -> bool:
+    """True when the master key or at least one scoped key is configured."""
+    return bool(API_KEY or API_KEYS)
+
+
+def _match_api_key(api_key: str) -> Optional[tuple]:
+    """Return (client_id, scope) of the configured key that matches, or None.
+
+    Constant-time comparison against every configured key, with no early exit
+    on a match, so timing does not reveal which entry matched.
+    """
+    matched = None
+    for name, key, scope in API_KEYS:
+        if secrets.compare_digest(api_key.encode(), key.encode()):
+            matched = (name, scope)
+    if API_KEY and secrets.compare_digest(api_key.encode(), API_KEY.encode()):
+        matched = ("api_key_client", "read write admin")  # master key: full access
+    return matched
+
+
 def authenticate_api_key(api_key: str) -> AuthenticationResult:
     """
     Authenticate using legacy API key with enhanced validation.
@@ -391,7 +411,7 @@ def authenticate_api_key(api_key: str) -> AuthenticationResult:
         )
 
     # Check if any API key is configured
-    if not API_KEY and not API_KEYS:
+    if not _api_key_configured():
         logger.debug("API key authentication failed: no API key configured")
         return AuthenticationResult(
             authenticated=False,
@@ -399,15 +419,7 @@ def authenticate_api_key(api_key: str) -> AuthenticationResult:
             error="api_key_not_configured"
         )
 
-    # Validate API key using constant-time comparison to prevent timing
-    # attacks. Every configured key is compared, with no early exit on a
-    # match, so timing does not reveal which entry matched.
-    matched = None
-    if API_KEY and secrets.compare_digest(api_key.encode(), API_KEY.encode()):
-        matched = ("api_key_client", "read write admin")
-    for name, key, scope in API_KEYS:
-        if secrets.compare_digest(api_key.encode(), key.encode()):
-            matched = (name, scope)
+    matched = _match_api_key(api_key)
     if matched is not None:
         logger.debug("API key authentication successful")
         return AuthenticationResult(
@@ -452,7 +464,7 @@ async def get_current_user(
             logger.debug("OAuth Bearer token validation failed for enabled OAuth system")
 
         # Try API key authentication as fallback (works regardless of OAuth state)
-        if API_KEY or API_KEYS:
+        if _api_key_configured():
             # Some clients might send API key as Bearer token
             api_key_result = authenticate_api_key(credentials.credentials)
             if api_key_result.authenticated:
@@ -478,7 +490,7 @@ async def get_current_user(
 
     # Check for API key authentication without Bearer token
     # Try X-API-Key header first (recommended for security)
-    if API_KEY or API_KEYS:
+    if _api_key_configured():
         api_key_header = request.headers.get("X-API-Key")
         if api_key_header:
             api_key_result = authenticate_api_key(api_key_header)
@@ -561,9 +573,9 @@ async def get_current_user(
         )
 
     # No credentials provided and anonymous access not allowed
-    if API_KEY or API_KEYS or OAUTH_ENABLED:
+    if _api_key_configured() or OAUTH_ENABLED:
         logger.debug("No valid authentication provided")
-        if OAUTH_ENABLED and API_KEY:
+        if OAUTH_ENABLED and _api_key_configured():
             error_msg = "Authorization required. Provide valid OAuth Bearer token or API key (via X-API-Key header or api_key query parameter)."
         elif OAUTH_ENABLED:
             error_msg = "Authorization required. Provide valid OAuth Bearer token."

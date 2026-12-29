@@ -248,3 +248,49 @@ def test_oauth_consent_page_accepts_only_master_key(monkeypatch):
 
     master = http.post("/oauth/authorize", params=params, data={"api_key": "master-secret-key"})
     assert master.status_code == 200, master.text
+
+
+# --- Review findings on #2422 ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # The name was forgotten, so the secret sits in the name slot.
+        "tops3cret:read:shared",
+        "tops3cret:read:write",
+        "tops3cret:read:shared,write:shared",
+        # The secret in its proper slot, every other rejection path.
+        "reader:tops3cret",
+        ":tops3cret:read",
+        "reader:tops3cret:fly",
+        "reader:tops3cret:",
+        "reader:other:read;reader:tops3cret:read",
+        "reader:tops3cret:read;tops3cret:tops3cret:read",
+    ],
+)
+def test_rejected_entries_never_log_key_material(caplog, raw):
+    with caplog.at_level("WARNING"):
+        entries = parse_api_keys(raw)
+    assert len(entries) < len(raw.split(";"))
+    assert "MCP_API_KEYS" in caplog.text
+    assert "tops3cret" not in caplog.text
+
+
+def test_scope_verb_is_not_accepted_as_a_key():
+    # "secret:read:write" is an entry without a name, not a key called "read".
+    assert parse_api_keys("tops3cret:read:write") == ()
+
+
+def test_scoped_key_equal_to_master_key_refuses_startup(monkeypatch):
+    transport = _set_raw_api_keys(monkeypatch, "reader:master-secret-key:read")
+    monkeypatch.setattr(transport, "API_KEY", "master-secret-key")
+    with pytest.raises(RuntimeError, match="same key as MCP_API_KEY") as ei:
+        transport.reject_invalid_api_keys()
+    assert "master-secret-key" not in str(ei.value)
+
+
+def test_scoped_key_different_from_master_key_starts(monkeypatch):
+    transport = _set_raw_api_keys(monkeypatch, "reader:reader-secret:read")
+    monkeypatch.setattr(transport, "API_KEY", "master-secret-key")
+    transport.reject_invalid_api_keys()
