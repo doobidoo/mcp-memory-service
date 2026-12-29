@@ -236,8 +236,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - A single document upload or batch can now use up to 64 MiB per request,
   including multipart overhead. Set `MCP_DOCUMENT_UPLOAD_MAX_BODY_BYTES`
   to adjust this limit.
-- Consolidation selects source memories from the `default` store, where it
-  saves summaries and associations. Named stores are excluded from this step.
+- Consolidation now selects source memories for summaries and associations
+  only from the `default` store. Named stores are excluded from this step.
 
 ### Removed
 
