@@ -359,6 +359,10 @@ async function testMcpErrorTextIsNotAnEmptyStore() {
         await assert.rejects(() => mcp.queryMemories('q'), /Error \w+ memories/);
         await assert.rejects(() => mcp.queryMemoriesByTime('q'), /Error \w+ memories/);
     }
+    const refusal = JSON.stringify({ error: 'rate limit exceeded' });
+    mcp.callTool = async () => ({ isError: true, content: [{ type: 'text', text: refusal }] });
+    await assert.rejects(() => mcp.queryMemories('q'), /rate limit exceeded/);
+    await assert.rejects(() => mcp.queryMemoriesByTime('q'), /rate limit exceeded/);
     mcp.callTool = async () => ({ content: [{ type: 'text', text: 'No memories found' }] });
     assert.deepStrictEqual(await mcp.queryMemories('q'), []);
 }

@@ -255,7 +255,7 @@ class MCPClient extends EventEmitter {
             store: store
         });
 
-        return this.parseSearchResponse(result.content);
+        return this.parseSearchResponse(result);
     }
 
     /**
@@ -268,17 +268,18 @@ class MCPClient extends EventEmitter {
             store: store
         });
 
-        return this.parseSearchResponse(result.content);
+        return this.parseSearchResponse(result);
     }
 
     /**
-     * Parse a search response. The server reports a failed search as plain
-     * text, which would otherwise parse as "no memories".
+     * Parse a search response. The server reports a failed search with isError
+     * or as plain text, which would otherwise parse as "no memories".
      */
-    parseSearchResponse(content) {
+    parseSearchResponse({ content, isError }) {
         const text = Array.isArray(content) ? content.find(c => c.type === 'text')?.text : content?.text ?? content;
-        if (typeof text === 'string' && /^Error (searching|retrieving|recalling) memories\b/.test(text.trim())) {
-            throw new Error(text.trim().slice(0, 200));
+        const message = typeof text === 'string' ? text.trim() : '';
+        if (isError || /^Error (searching|retrieving|recalling) memories\b/.test(message)) {
+            throw new Error(message.slice(0, 200) || 'MCP search failed');
         }
         return this.parseToolResponse(content);
     }

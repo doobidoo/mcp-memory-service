@@ -783,3 +783,15 @@ test('merged search ranks by similarity_score, a single store keeps the server o
     const single = await runHook(start, { ...f.config, maxMemories: 1 });
     assert.match(single.hookSpecificOutput.additionalContext, /shared low/);
 });
+
+test('cached context is not reused after readStores changes', async t => {
+    const f = await fixture(t);
+    const start = { ...f.event, hook_event_name: 'SessionStart' };
+    const both = { ...f.config, writeStore: 'codex' };
+    await runHook(start, both);
+    f.searchStatusByStore.default = 503;
+    f.searchStatusByStore.codex = 503;
+    const cached = await runHook(start, both);
+    assert.match(cached.hookSpecificOutput.additionalContext, /Use transactions/);
+    await assert.rejects(runHook(start, { ...both, readStores: ['codex'] }), /HTTP 503/);
+});
