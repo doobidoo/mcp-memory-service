@@ -738,7 +738,15 @@ function inboxStateKey(config) {
   const endpoint = String(
     config.memoryService?.endpoint || DEFAULT_CONFIG.memoryService.endpoint,
   ).replace(/\/+$/, "")
-  return JSON.stringify({ endpoint, tags, agentId: inboxConfig.agentId || null })
+  // Another set of stores needs its own marker. Reading only 'default' keeps the
+  // original key, so existing markers stay valid.
+  const readStores = [...normalizeStores(config.memoryService).readStores].sort()
+  return JSON.stringify({
+    endpoint,
+    tags,
+    agentId: inboxConfig.agentId || null,
+    ...(readStores.join() === "default" ? {} : { readStores }),
+  })
 }
 
 async function readInboxState(stateFile) {

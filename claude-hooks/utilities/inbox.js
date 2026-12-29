@@ -26,7 +26,7 @@ const os = require('os');
 const http = require('http');
 const https = require('https');
 const { applySelfSignedCertsOption } = require('./tls-options');
-const { normalizeStores } = require('./memory-client');
+const { normalizeStores, readsOnlyDefaultStore } = require('./memory-client');
 
 const fsp = fs.promises;
 
@@ -134,18 +134,22 @@ function inboxApiKey(config = {}) {
 }
 
 /**
- * One state entry per (endpoint, tag set, agent id): the same agent talking to
- * two hubs, or two consumers on one hub, must not share a marker.
+ * One state entry per (endpoint, tag set, agent id, stores): the same agent
+ * talking to two hubs, two consumers on one hub, or a consumer that starts to
+ * read another store must not share a marker. Reading only 'default' keeps the
+ * original key, so existing markers stay valid.
  *
  * @param {object} config
  * @param {object} [inbox]
  * @returns {string}
  */
 function inboxStateKey(config = {}, inbox = inboxConfig(config)) {
+    const { readStores } = normalizeStores(config.memoryService);
     return JSON.stringify({
         endpoint: inboxEndpoint(config),
         tags: [...inbox.tags].sort(),
-        agentId: inbox.agentId
+        agentId: inbox.agentId,
+        ...(readsOnlyDefaultStore(readStores) ? {} : { readStores: [...readStores].sort() })
     });
 }
 

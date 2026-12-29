@@ -4,7 +4,7 @@ import http from 'node:http'
 
 import { _internal } from '../memory-plugin.js'
 
-const { normalizeStores, postHarvest, searchInboxMemories, searchMemories, storeMemoryHttp } = _internal
+const { inboxStateKey, normalizeStores, postHarvest, searchInboxMemories, searchMemories, storeMemoryHttp } = _internal
 
 function configFor(endpoint, memoryService = {}) {
   return {
@@ -197,4 +197,12 @@ test('harvest is refused when writeStore is not the default store', async () => 
     await postHarvest(configFor(endpoint), {})
     assert.equal(requests.length, 1)
   })
+})
+
+test('each set of readStores has its own inbox marker, the default set keeps its key', () => {
+  const original = inboxStateKey(configFor('http://localhost:8000'))
+  assert.ok(!original.includes('readStores'), 'existing markers stay valid')
+  const both = inboxStateKey(configFor('http://localhost:8000', { readStores: ['default', 'opencode'] }))
+  assert.notEqual(both, original)
+  assert.equal(inboxStateKey(configFor('http://localhost:8000', { readStores: ['opencode', 'default'] })), both)
 })

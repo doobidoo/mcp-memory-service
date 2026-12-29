@@ -477,3 +477,15 @@ test('the inbox reads every readStore, skips a refused one and fails when all re
     assert.strictEqual(one.memories.length, 1);
     await assert.rejects(run(async () => { throw refused; }), /403/);
 });
+
+test('each set of readStores has its own marker, the default set keeps its key', () => {
+    const keyFor = (memoryService) => {
+        const config = configWith({});
+        return inbox.inboxStateKey({ ...config, memoryService: { ...config.memoryService, ...memoryService } });
+    };
+    const original = keyFor({ writeStore: 'default', readStores: ['default'] });
+    assert.ok(!original.includes('readStores'), 'existing markers stay valid');
+    const both = keyFor({ writeStore: 'claude', readStores: ['default', 'claude'] });
+    assert.notStrictEqual(both, original);
+    assert.strictEqual(keyFor({ writeStore: 'claude', readStores: ['claude', 'default'] }), both);
+});
