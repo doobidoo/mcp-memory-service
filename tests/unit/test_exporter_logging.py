@@ -6,13 +6,11 @@ The exporter logs the output path it is given (the ``--output`` argument of
 A newline in that path must not reach the log as a line break.
 
 The hostile path is never written to disk: Windows rejects a newline in a file
-name, so the file operations are stubbed and only the logging is exercised.
+name, so the final replace operation is stubbed.
 """
 
 import logging
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -21,16 +19,6 @@ from mcp_memory_service.sync.exporter import MemoryExporter
 
 FORGED = "FORGED export verified"
 LOGGER = "mcp_memory_service.sync.exporter"
-
-
-class _NoDiskPath(type(Path())):
-    """A real Path whose directory and stat calls never touch the filesystem."""
-
-    def mkdir(self, *args, **kwargs):
-        return None
-
-    def stat(self, *args, **kwargs):
-        return SimpleNamespace(st_size=0)
 
 
 def _assert_clean(caplog, expected):
@@ -53,7 +41,7 @@ def exporter(monkeypatch: pytest.MonkeyPatch) -> MemoryExporter:
 
 @pytest.mark.asyncio
 async def test_export_logs_do_not_carry_newlines_from_the_output_path(exporter, monkeypatch, caplog, tmp_path):
-    output_file = _NoDiskPath(tmp_path, f"export\n{FORGED}.json")
+    output_file = tmp_path / f"export\n{FORGED}.json"
     replaced = Mock()
     monkeypatch.setattr(exporter_module.os, "replace", replaced)
 
@@ -61,8 +49,7 @@ async def test_export_logs_do_not_carry_newlines_from_the_output_path(exporter, 
         result = await exporter.export_to_json(output_file)
 
     assert result["exported_count"] == 0
-    replaced.assert_called_once()
-    assert replaced.call_args.args[1] == output_file
+    replaced.assert_called_once_with(ANY, output_file)
     _assert_clean(caplog, "Starting memory export to")
     _assert_clean(caplog, "Export completed: 0 memories written to")
     _assert_clean(caplog, "File size:")

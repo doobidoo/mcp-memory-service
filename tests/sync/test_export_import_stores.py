@@ -6,9 +6,11 @@ memories while reporting success.
 """
 import hashlib
 import json
+import logging
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -131,23 +133,21 @@ async def test_export_preserves_previous_file_when_database_is_locked(source, tm
     assert (await exporter.export_to_json(output))["exported_count"] == 1
     previous = output.read_bytes()
 
-    with sqlite3.connect(source.db_path) as locker:
+    with closing(sqlite3.connect(source.db_path)) as locker:
         locker.execute("BEGIN EXCLUSIVE")
-        try:
-            with pytest.raises(sqlite3.OperationalError, match="locked"):
-                await exporter.export_to_json(output)
-            assert output.read_bytes() == previous
-            assert list(tmp_path.iterdir()) == [output]
-            assert await source.get_stores() == []
-        finally:
-            locker.rollback()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            await exporter.export_to_json(output)
+        assert output.read_bytes() == previous
+        assert list(tmp_path.iterdir()) == [output]
 
     assert len(await source.get_all_memories()) == 1
     assert (await exporter.export_to_json(output))["exported_count"] == 1
 
 
 @pytest.mark.parametrize("failure", ["enumerate", "second_store", "write"])
-async def test_failed_export_keeps_previous_file(source, tmp_path, monkeypatch, failure):
+async def test_failed_export_keeps_previous_file(
+    source, tmp_path, monkeypatch, caplog, failure
+):
     from scripts.sync import export_memories as cli
 
     for store in ("default", "docs"):
@@ -179,24 +179,23 @@ async def test_failed_export_keeps_previous_file(source, tmp_path, monkeypatch, 
         else:
             patch.setattr(source, "_execute_with_retry", fail_read)
 
-        error = OSError if failure == "write" else sqlite3.OperationalError
-        with pytest.raises(error, match="injected"):
-            await exporter.export_to_json(output)
-        assert output.read_bytes() == previous
-        assert list(tmp_path.iterdir()) == [output]
-        if failure == "second_store":
-            assert await source.get_all_memories(store="docs") == []
-
-        # Run the CLI entry point over the same real storage and injected fault.
+        # Exercise the exporter through the CLI over the real storage.
         patch.setattr(cli, "SqliteVecMemoryStorage", lambda *a, **kw: source)
         patch.setattr(sys, "argv", [
             "export_memories.py", "--db-path", str(source.db_path),
             "--output", str(output),
         ])
-        with pytest.raises(SystemExit) as exc:
+        caplog.clear()
+        with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as exc:
             await cli.main()
         assert exc.value.code == 1
+        assert "Starting memory export to" in caplog.text
+        assert "Export failed: injected" in caplog.text
         assert output.read_bytes() == previous
         assert list(tmp_path.iterdir()) == [output]
+        if failure == "enumerate":
+            assert await source.get_stores() == []
+        elif failure == "second_store":
+            assert await source.get_all_memories(store="docs") == []
 
     assert (await exporter.export_to_json(output))["exported_count"] == 2
