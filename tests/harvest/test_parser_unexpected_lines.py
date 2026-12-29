@@ -71,3 +71,17 @@ def test_line_cut_inside_a_character(tmp_path):
     session.write_bytes(json.dumps(CLAUDE).encode() + b'\n{"type": "user", "x": "\xc3')
 
     assert len(TranscriptParser().parse_file(session)) == 1
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [b'{"type": "assistant", "mess', b'{"type": "user", "x": "\xc3', b"\xff\xfe"],
+)
+def test_malformed_line_between_good_ones(tmp_path, malformed):
+    session = tmp_path / "session.jsonl"
+    good = json.dumps(CLAUDE).encode()
+    session.write_bytes(b"\n".join([good, malformed, good]))
+
+    messages = TranscriptParser().parse_file(session)
+
+    assert [m.text for m in messages] == ["We chose SQLite."] * 2
