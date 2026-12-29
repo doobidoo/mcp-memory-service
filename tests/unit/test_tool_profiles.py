@@ -333,6 +333,18 @@ async def test_core_descriptions_state_outcomes_and_alternatives(monkeypatch):
     server = make_server(monkeypatch, "core")
     tools = {t.name: t.description for t in await server.list_tools()}
     for name, facts in {
+        "memory_store": ("action=session", "role", "memory_session action=commit"),
+        "memory_session": (
+            "MCP_BOOTSTRAP_ENABLED=true",
+            "action=commit", "task_summary", "memory_store action=session",
+        ),
+        "memory_quality": (
+            "action=maintain", "dry_run=true", "memory_maintain", "/api/backup/now",
+        ),
+        "memory_maintain": (
+            "MCP_CONSOLIDATION_ENABLED=true", "memory_quality action=maintain",
+        ),
+        "memory_graph": ("ontology_get", "ontology_add_type"),
         "memory_health": ("unhealthy", "action=stats", "memory_quality"),
         "memory_ingest": ("not both", "skipped", "memory_store"),
         "memory_list": ("newest first", "memory_search"),
