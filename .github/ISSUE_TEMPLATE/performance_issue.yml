@@ -173,3 +173,12 @@ body:
           required: true
         - label: I've described database size and environment specifications
           required: true
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      description: Wait for assignment and confirmation before starting work.
+      options:
+        - label: I'd like to implement this fix and submit a pull request.
+          required: false
