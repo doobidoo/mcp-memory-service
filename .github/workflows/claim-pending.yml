@@ -4,6 +4,8 @@
 # labelled as well.
 # scripts/ci/mark_claim_pending.py has the rules (claim phrases, guards).
 #
+# A checked Contribution box requests assignment at issue creation. Adding
+# auto-assign later replays waiting requests without another comment.
 # A standalone /claim also assigns and confirms issues labelled auto-assign, and a
 # claim in prose on such an issue gets one reply naming the command. Other claims
 # retain the manual label-only path. The script
@@ -18,6 +20,8 @@
 name: Claim Pending
 
 on:
+  issues:
+    types: [opened, labeled]
   issue_comment:
     types: [created]
 
@@ -29,9 +33,12 @@ permissions:
 
 jobs:
   label:
-    # Issue comments only. issue_comment also fires on pull request comments,
-    # and the script skips those too, but gating here saves a runner.
-    if: github.event.issue.pull_request == null && github.event.comment.user.type == 'User'
+    # Ignore PRs, bot comments and unrelated label changes.
+    if: >-
+      github.event.issue.pull_request == null &&
+      ((github.event_name == 'issue_comment' && github.event.comment.user.type == 'User') ||
+       (github.event_name == 'issues' && github.event.issue.user.type == 'User' &&
+        (github.event.action == 'opened' || github.event.label.name == 'auto-assign')))
     runs-on: ubuntu-latest
     name: Confirm an opted-in claim or mark it as pending
     timeout-minutes: 5
