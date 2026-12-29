@@ -18,9 +18,11 @@ from mcp_memory_service.models.applicability import (
     build_observation,
     new_namespace,
 )
+from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage import graph as graph_module
 from mcp_memory_service.storage.graph import GraphStorage
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
+from mcp_memory_service.utils.hashing import generate_content_hash
 
 REMEDY = "a" * 64
 ERROR = "b" * 64
@@ -375,7 +377,7 @@ async def test_get_incoming_sources_reads_one_direction_and_one_type(temp_db_pat
         (OTHER, ERROR, "causes"),  # another claim on the error
     )
     try:
-        # In hash order, and how many there are behind the page.
+        # No evidence recorded: in hash order, and how many there are behind the page.
         assert await graph.get_incoming_sources(ERROR, "fixes", limit=2) == (
             remedies[:2], 3,
         )
@@ -388,5 +390,65 @@ async def test_get_incoming_sources_reads_one_direction_and_one_type(temp_db_pat
         ) == (remedies[1:], 2)
         assert await graph.get_incoming_sources(ERROR, "causes") == ([OTHER], 1)
         assert await graph.get_incoming_sources(OTHER, "fixes") == ([ERROR], 1)
+    finally:
+        await close(graph, storage)
+
+
+async def store_remedies(storage, count):
+    """``count`` stored memories, in hash order, to put ``fixes`` edges on."""
+    hashes = []
+    for index in range(count):
+        content = f"Remedy number {index} for the locked database."
+        memory = Memory(
+            content=content, content_hash=generate_content_hash(content), tags=["t"]
+        )
+        ok, message = await storage.store(memory, skip_semantic_dedup=True)
+        assert ok, message
+        hashes.append(memory.content_hash)
+    return sorted(hashes)
+
+
+async def test_recorded_evidence_comes_before_the_cap(temp_db_path):
+    remedies = [str(digit) * 64 for digit in range(1, 6)]
+    graph, storage = await make_graph(
+        temp_db_path, *[(remedy, ERROR, "fixes") for remedy in remedies]
+    )
+    try:
+        await graph.record_evidence(remedies[4], ERROR, observation())
+        await graph.record_evidence(remedies[2], ERROR, observation())
+        # Metadata nothing can parse, or a namespace that holds no record,
+        # does not fail the read and does not count as evidence.
+        conn = await graph._get_connection()
+        conn.executemany(
+            "UPDATE memory_graph SET metadata = ? WHERE source_hash = ?",
+            [("{broken", remedies[1]), (json.dumps({NAMESPACE: None}), remedies[3])],
+        )
+        conn.commit()
+
+        assert await graph.get_incoming_sources(ERROR, "fixes", limit=3) == (
+            [remedies[2], remedies[4], remedies[0]], 5,
+        )
+    finally:
+        await close(graph, storage)
+
+
+async def test_superseded_sources_take_no_place_and_are_not_counted(temp_db_path):
+    graph, storage = await make_graph(temp_db_path)
+    try:
+        remedies = await store_remedies(storage, 5)
+        for remedy in remedies:
+            assert await graph.store_association(
+                remedy, ERROR, 0.8, ["semantic"], INFERRED, relationship_type="fixes"
+            )
+        # A record on a replaced remedy does not bring it back.
+        await graph.record_evidence(remedies[0], ERROR, observation())
+        assert await storage.mark_superseded_batch(
+            [(remedies[4], old) for old in remedies[:3]]
+        ) == 3
+
+        assert await graph.get_incoming_sources(ERROR, "fixes", limit=1) == (
+            [remedies[3]], 2,
+        )
+        assert await graph.get_incoming_sources(ERROR, "fixes") == (remedies[3:], 2)
     finally:
         await close(graph, storage)

@@ -7,7 +7,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from .registry import TOOL_REGISTRY, ToolDef
+from .registry import ORIGIN_NOTE, TOOL_REGISTRY, ToolDef
 
 _BY_NAME = {tool.name: tool for tool in TOOL_REGISTRY}
 _MINIMAL = {
@@ -82,7 +82,8 @@ _DESCRIPTIONS = {
     ),
     "memory_search": (
         "Find individual memories by query, time window or exact content_hash. "
-        "Use memory_list for pages. Supply content_hash without query."
+        "Use memory_list for pages. Supply content_hash without query.\n\n"
+        + ORIGIN_NOTE
     ),
     "memory_detail": (
         "Get ranked chunks for one entity_id from memory_graph action=explore. "

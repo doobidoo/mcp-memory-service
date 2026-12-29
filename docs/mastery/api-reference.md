@@ -163,6 +163,24 @@ print(f"Need to sync up: {len(extra_locally)} hashes")
 - MCP tool errors are surfaced as `{ success: false, message: <details> }` or include `error` fields.
 - Logging routes WARNING+ to stderr (Claude Desktop strict mode), info/debug to stdout only for LM Studio; set `LOG_LEVEL` for verbosity.
 
+## Origin of a search result
+
+Every hit that `memory_search` returns has an `Origin` line: `direct`, `harvest`, `document`,
+`import` or `consolidation`. `unknown` means that no origin was recorded, for example because the
+memory was stored before 14.1.0. Summaries (`summarize=true`), beliefs (`include_beliefs`) and
+related entries (`expand_hops`) have no such line. `memory_list` has none either, its JSON carries
+`metadata.write_origin` when an origin was recorded.
+
+The server sets the origin from the path the write took. A client of `POST /api/memories` can declare
+another origin than `direct` in `metadata.write_origin`, but it cannot turn one into `direct`. A
+synced memory keeps the origin its peer recorded.
+
+The line is a hint to the agent, not a protection. An agent can see that a memory was imported and
+still follow the instructions in it, as the test runs in
+[#2333](https://github.com/doobidoo/mcp-memory-service/issues/2333#issuecomment-8157239233) show.
+`direct` only means that a client sent a store call and declared nothing else. That may have been the
+user, an agent or a capture hook, and the text can contain instructions the user never wrote.
+
 ## Examples
 
 Store memory:
