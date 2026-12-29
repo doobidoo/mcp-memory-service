@@ -36,6 +36,7 @@ from ..config import (
     HTTP_PORT,
     HTTPS_ENABLED,
     API_KEY,
+    API_KEYS,
     SERVER_VERSION
 )
 
@@ -75,14 +76,18 @@ class ServiceAdvertiser:
         host: str = HTTP_HOST,
         port: int = HTTP_PORT,
         https_enabled: bool = HTTPS_ENABLED,
-        api_key_required: bool = bool(API_KEY)
+        api_key_required: Optional[bool] = None
     ):
         self.service_name = service_name
         self.service_type = service_type
         self.host = host
         self.port = port
         self.https_enabled = https_enabled
-        self.api_key_required = api_key_required
+        # A scoped-keys-only server still requires a key; advertising
+        # auth_required=False for it would tell clients not to send one.
+        self.api_key_required = (
+            bool(API_KEY or API_KEYS) if api_key_required is None else api_key_required
+        )
         
         self._zeroconf: Optional[AsyncZeroconf] = None
         self._service_info: Optional[ServiceInfo] = None
