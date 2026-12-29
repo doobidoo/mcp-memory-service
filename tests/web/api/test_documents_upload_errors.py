@@ -223,3 +223,62 @@ async def test_batch_upload_missing_filename_raises_400_and_cleans_up(monkeypatc
     bg_tasks.add_task.assert_not_called()
     assert len(created_temp_files) == 1
     assert not os.path.exists(created_temp_files[0])
+
+
+def _make_documents_test_client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(documents.router, prefix="/api/documents")
+    app.dependency_overrides[documents.require_write_access] = lambda: None
+    return TestClient(app)
+
+
+def _multipart_body(boundary: str, parts: list[tuple[str, str | None, bytes]]) -> bytes:
+    """Build a raw multipart/form-data payload; filename=None omits the filename parameter."""
+    chunks: list[bytes] = []
+    for field_name, filename, data in parts:
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        if filename is None:
+            disp = f'Content-Disposition: form-data; name="{field_name}"\r\n'
+        else:
+            disp = f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+        chunks.append(disp.encode("utf-8"))
+        chunks.append(b"Content-Type: text/plain\r\n\r\n")
+        chunks.append(data)
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks)
+
+
+@pytest.mark.parametrize("filename", [None, ""])
+def test_upload_document_http_missing_or_empty_filename_returns_4xx(filename):
+    """Request-level check: multipart upload omitting filename or passing '' returns 400/422, never 500."""
+    client = _make_documents_test_client()
+    boundary = "----testboundary"
+    body = _multipart_body(boundary, [("file", filename, b"sample text")])
+
+    response = client.post(
+        "/api/documents/upload",
+        content=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+
+    assert response.status_code in (400, 422)
+
+
+@pytest.mark.parametrize("filename", [None, ""])
+def test_batch_upload_http_missing_or_empty_filename_returns_4xx(filename):
+    """Request-level check: batch multipart upload omitting filename or passing '' returns 400/422, never 500."""
+    client = _make_documents_test_client()
+    boundary = "----testboundary"
+    body = _multipart_body(boundary, [("files", filename, b"sample text")])
+
+    response = client.post(
+        "/api/documents/batch-upload",
+        content=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+
+    assert response.status_code in (400, 422)

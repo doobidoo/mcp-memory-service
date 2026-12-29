@@ -164,6 +164,27 @@ def _cleanup_temp_files(*paths: Optional[str]) -> None:
                 pass
 
 
+def _validate_upload_filename(
+    filename: Optional[str], *, include_filename_in_error: bool = False
+) -> tuple[str, str]:
+    """Validate that an upload has a non-empty filename and supported extension."""
+    if not filename:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file must include a filename"
+        )
+    suffix = Path(filename).suffix
+    file_ext = suffix.lower().lstrip('.')
+    if file_ext not in SUPPORTED_FORMATS:
+        supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
+        if include_filename_in_error:
+            detail = f"Unsupported file type for {filename}: {file_ext}. Supported: {supported}"
+        else:
+            detail = f"Unsupported file type: .{file_ext}. Supported: {supported}"
+        raise HTTPException(status_code=400, detail=detail)
+    return filename, suffix
+
+
 @router.post("/upload", response_model=Dict[str, Any])
 async def upload_document(
     background_tasks: BackgroundTasks,
@@ -199,18 +220,7 @@ async def upload_document(
     temp_path = None
     try:
         # Validate filename and file type before reading content
-        if not file.filename:
-            raise HTTPException(
-                status_code=400,
-                detail="Uploaded file must include a filename"
-            )
-        file_ext = Path(file.filename).suffix.lower().lstrip('.')
-        if file_ext not in SUPPORTED_FORMATS:
-            supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported file type: .{file_ext}. Supported: {supported}"
-            )
+        filename, suffix = _validate_upload_filename(file.filename)
 
         # Read file content
         file_content = await file.read()
@@ -224,12 +234,10 @@ async def upload_document(
         upload_id = str(uuid.uuid4())
 
         # Create secure temporary file (avoids path traversal vulnerability)
-        # Extract safe file extension for suffix
-        file_ext = Path(file.filename).suffix if file.filename else ""
         temp_file = tempfile.NamedTemporaryFile(
             delete=False,
             prefix=f"{upload_id}_",
-            suffix=file_ext
+            suffix=suffix
         )
         temp_path = temp_file.name
 
@@ -241,7 +249,7 @@ async def upload_document(
         session = UploadStatus(
             upload_id=upload_id,
             status="queued",
-            filename=file.filename,
+            filename=filename,
             file_size=file_size,
             created_at=datetime.now()
         )
@@ -252,7 +260,7 @@ async def upload_document(
             process_single_file_upload,
             upload_id,
             temp_path,
-            file.filename,
+            filename,
             tag_list,
             chunk_size,
             chunk_overlap,
@@ -262,7 +270,7 @@ async def upload_document(
         return {
             "upload_id": upload_id,
             "status": "queued",
-            "message": f"Document {file.filename} queued for processing"
+            "message": f"Document {filename} queued for processing"
         }
 
     except HTTPException:
@@ -317,29 +325,19 @@ async def batch_upload_documents(
 
         # Validate and save all files
         for file in files:
-            if not file.filename:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Uploaded file must include a filename"
-                )
-            file_ext = Path(file.filename).suffix.lower().lstrip('.')
-            if file_ext not in SUPPORTED_FORMATS:
-                supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Unsupported file type for {file.filename}: {file_ext}. Supported: {supported}"
-                )
+            filename, suffix = _validate_upload_filename(
+                file.filename, include_filename_in_error=True
+            )
 
             # Create secure temporary file (avoids path traversal vulnerability)
             content = await file.read()
-            safe_ext = Path(file.filename).suffix.lower() if file.filename else ""
             temp_file = tempfile.NamedTemporaryFile(
                 delete=False,
                 prefix=f"{batch_id}_",
-                suffix=safe_ext
+                suffix=suffix.lower()
             )
             temp_path = temp_file.name
-            temp_paths.append((file.filename, temp_path, len(content)))
+            temp_paths.append((filename, temp_path, len(content)))
             with temp_file:
                 temp_file.write(content)
 
