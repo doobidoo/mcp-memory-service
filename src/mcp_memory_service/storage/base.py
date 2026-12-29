@@ -58,6 +58,20 @@ def _matches_tag_filter(
     return all(found) if tag_match == "all" else any(found)
 
 
+def _filter_fallback_tags(
+    results: list[MemoryQueryResult],
+    query: Optional[str],
+    fallback_tags: Optional[list[str]],
+) -> list[MemoryQueryResult]:
+    """Intersect a tag-only fallback's results with any query-derived tag."""
+    if not query and fallback_tags:
+        return [
+            result for result in results
+            if _matches_tag_filter(result.memory.tags, fallback_tags, "any")
+        ]
+    return results
+
+
 class StorageError(RuntimeError):
     """A read could not be carried out, as opposed to finding nothing.
 
@@ -1828,12 +1842,7 @@ class MemoryStorage(ABC):
                         filtered_results.append(result)
                 results = filtered_results
 
-            # A tag fallback intersects the caller's tag group with query tokens.
-            if not query and fallback_tags:
-                results = [
-                    result for result in results
-                    if _matches_tag_filter(result.memory.tags, fallback_tags, "any")
-                ]
+            results = _filter_fallback_tags(results, query, fallback_tags)
 
             # Limit results
             results = results[:limit]
