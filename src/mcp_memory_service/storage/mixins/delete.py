@@ -560,6 +560,31 @@ class DeleteMixin:
             logger.error("%s", _sanitize_log_value(error_msg))
             return 0, error_msg, []
 
+    async def count_memories_by_tag(self, tags: List[str]) -> int:
+        """Count live memories matching any of ``tags``, including ``embedding_pending`` rows.
+
+        Uses the same ``LIKE`` predicate and ``deleted_at IS NULL`` filter as
+        :meth:`delete_by_tag`, so bulk-delete ``confirm_count`` matches every
+        row that ``delete_by_tag`` will remove.
+        """
+        if not self.conn or not tags:
+            return 0
+
+        stripped_tags = [tag.strip() for tag in tags]
+        conditions = " OR ".join(
+            ["(',' || tags || ',') LIKE ? ESCAPE '\\'" for _ in stripped_tags]
+        )
+        params = [f"%,{_escape_like(tag)},%" for tag in stripped_tags]
+
+        def _count_by_tag() -> int:
+            row = self.conn.execute(
+                f"SELECT COUNT(*) FROM memories WHERE ({conditions}) AND deleted_at IS NULL",
+                params,
+            ).fetchone()
+            return int(row[0]) if row else 0
+
+        return await self._execute_with_retry(_count_by_tag)
+
     async def count_memories_before_date(self, before_date: date) -> int:
         """Count what ``delete_before_date`` without a tag would delete."""
         await self.initialize()

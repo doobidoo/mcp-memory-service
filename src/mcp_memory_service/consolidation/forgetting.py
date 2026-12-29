@@ -17,16 +17,16 @@
 import os
 import json
 import re
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Set
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
-import hashlib
 
 from .base import ConsolidationBase, ConsolidationConfig
 from .decay import RelevanceScore
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from ..utils.hashing import generate_content_hash
 
 @dataclass
 class ForgettingCandidate:
@@ -89,7 +89,8 @@ class ControlledForgettingEngine(ConsolidationBase):
         candidates = await self._identify_forgetting_candidates(
             memories, score_lookup, access_patterns, time_horizon
         )
-        
+        candidates = self._drop_incompressible(candidates)
+
         if not candidates:
             self.logger.info("No memories identified for forgetting")
             return []
@@ -136,6 +137,7 @@ class ControlledForgettingEngine(ConsolidationBase):
 
         candidates = []
         current_time = datetime.now(timezone.utc)
+        redundant = self._find_redundant_copies(memories, score_lookup)
 
         for memory in memories:
             # Skip protected memories
@@ -223,10 +225,9 @@ class ControlledForgettingEngine(ConsolidationBase):
                 forgetting_reasons.append("low_quality")
                 archive_priority = min(archive_priority, 2)
             
-            # Duplicate content check. Only the *redundant* copies are flagged: the
-            # best-ranked member of a near-duplicate group is never a candidate, so
-            # deduplication always leaves a survivor in storage.
-            if self._is_redundant_copy(memory, memories, score_lookup):
+            # Duplicate content check. Only copies that a memory which stays
+            # already covers are flagged.
+            if memory.content_hash in redundant:
                 forgetting_reasons.append("potential_duplicate")
                 can_be_deleted = True
                 archive_priority = 1
@@ -289,7 +290,7 @@ class ControlledForgettingEngine(ConsolidationBase):
         """Check if memory appears to be a duplicate of another memory.
 
         Note this is a *symmetric* relation, so it is true for both members of a pair.
-        Use :meth:`_is_redundant_copy` to decide what may be deleted.
+        Use :meth:`_find_redundant_copies` to decide what may be deleted.
         """
         return any(self._is_near_duplicate_of(memory, other) for other in all_memories
                    if other.content_hash != memory.content_hash)
@@ -336,31 +337,45 @@ class ControlledForgettingEngine(ConsolidationBase):
             memory.content_hash or "",                 # then a stable tiebreak
         )
 
-    def _is_redundant_copy(
-        self,
-        memory: Memory,
-        all_memories: List[Memory],
-        score_lookup: Dict[str, "RelevanceScore"],
-    ) -> bool:
-        """True only if a near-duplicate exists that OUTRANKS this memory.
+    def _covers(self, kept: Memory, other: Memory) -> bool:
+        """Whether ``other`` may go because ``kept`` is a near-duplicate that stays.
 
-        `_appears_to_be_duplicate` is symmetric, so flagging on it deleted *every*
-        member of a duplicate group instead of the extras. Ranking each candidate
-        against its own duplicates fixes that without needing to build groups first,
-        which matters because near-duplicate matching is not transitive: the
-        best-ranked member of any group is outranked by nobody, so it is never
-        flagged and always survives.
+        A longer text is not covered by a shorter one it happens to contain.
         """
-        mine = self._keep_rank(memory, score_lookup)
-        for other_memory in all_memories:
-            if other_memory.content_hash == memory.content_hash:
-                continue
-            if not self._is_near_duplicate_of(memory, other_memory):
-                continue
-            if self._keep_rank(other_memory, score_lookup) < mine:
-                return True
-        return False
-    
+        kept_text = kept.content.strip().lower()
+        other_text = other.content.strip().lower()
+        if kept_text != other_text and kept_text in other_text:
+            return False
+        return self._is_near_duplicate_of(kept, other)
+
+    def _find_redundant_copies(
+        self, memories: List[Memory], score_lookup: Dict[str, "RelevanceScore"]
+    ) -> Set[str]:
+        """Hashes of the memories that a memory which stays already covers.
+
+        Near-duplicate matching is not transitive: A can match B and B match C
+        while A and C have little in common. So each memory is compared only
+        with the ones already chosen to stay, never with one that goes itself.
+        Texts contained in a longer one come last, which lets the longer one
+        stay. Otherwise the best-ranked copy does.
+        """
+        texts = [m.content.strip().lower() for m in memories]
+
+        def order(index: int) -> tuple:
+            text = texts[index]
+            contained = any(len(t) > len(text) and text in t for t in texts)
+            return (contained, self._keep_rank(memories[index], score_lookup))
+
+        kept: List[Memory] = []
+        redundant = set()
+        for index in sorted(range(len(memories)), key=order):
+            memory = memories[index]
+            if any(self._covers(other, memory) for other in kept):
+                redundant.add(memory.content_hash)
+            else:
+                kept.append(memory)
+        return redundant
+
     @staticmethod
     def _choose_action(candidate: ForgettingCandidate) -> str:
         """The action a candidate gets: "deleted", "archived" or "compressed"."""
@@ -372,6 +387,17 @@ class ControlledForgettingEngine(ConsolidationBase):
             return "archived"
         # Compress low priority candidates
         return "compressed"
+
+    def _drop_incompressible(
+        self, candidates: List[ForgettingCandidate]
+    ) -> List[ForgettingCandidate]:
+        """Leave out memories that compressing would only store again as they are."""
+        return [
+            c for c in candidates
+            if self._choose_action(c) != "compressed"
+            or self._create_compressed_content(c.memory.content)
+            != c.memory.content.strip()
+        ]
 
     def _plan_forgetting_candidate(self, candidate: ForgettingCandidate) -> ForgettingResult:
         """The result a candidate would get, without writing anything (#2271)."""
@@ -473,12 +499,12 @@ class ControlledForgettingEngine(ConsolidationBase):
         compressed_content = self._create_compressed_content(original_content)
         
         # Create compressed memory
-        compressed_hash = hashlib.sha256(compressed_content.encode()).hexdigest()
+        compressed_hash = generate_content_hash(compressed_content)
         compressed_memory = Memory(
             content=compressed_content,
             content_hash=compressed_hash,
             tags=memory.tags + ['compressed'],
-            memory_type='pattern',  # Changed from 'compressed' to valid ontology type
+            memory_type=memory.memory_type,  # Also decides how long it is kept
             metadata={
                 **memory.metadata,
                 'original_hash': memory.content_hash,
@@ -552,7 +578,7 @@ class ControlledForgettingEngine(ConsolidationBase):
     def _create_compressed_content(self, original_content: str) -> str:
         """Create compressed version of content preserving key information."""
         # Simple compression strategy: extract key sentences and important terms
-        sentences = original_content.split('.')
+        sentences = [s for s in original_content.split('.') if s.strip()]
         
         # Keep first and last sentences if content is long enough
         if len(sentences) > 3:
