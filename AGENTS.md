@@ -58,8 +58,10 @@ or `internal`. Codeberg is an archive.
 
 ## Issue Claim Automation
 
-Issues labelled `auto-assign` accept a standalone `/claim` comment. Wait for the actual assignment and confirmation before working;
-the confirmation approves only the issue's prepared scope. Other issues retain
+Issues labelled `auto-assign` accept a standalone `/claim` comment or the
+reporter's checked Contribution box on the original form. Adding the label
+processes pending requests. Wait for assignment and confirmation before working.
+The confirmation approves only the issue's prepared scope. Other issues retain
 manual maintainer confirmation. See CONTRIBUTING.md for the full rules.
 
 <!-- gitnexus:start -->
