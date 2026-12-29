@@ -68,10 +68,8 @@ def _make_config():
         clustering_algorithm="simple",
         compression_enabled=True,
         max_summary_length=200,
-        preserve_originals=True,
         forgetting_enabled=True,
         relevance_threshold=0.1,
-        access_threshold_days=30,
         archive_location=tempfile.mkdtemp(),
     )
 
@@ -258,7 +256,7 @@ class TestIncrementalConsolidation:
 
         # Call the real handler — it uses INCREMENTAL_TIMEOUT_SECONDS=10
         # but we need a fast test, so patch the local constant via module reload
-        import mcp_memory_service.server.handlers.consolidation as mod
+        import mcp_memory_service.server.handlers.consolidation as mod  # inline import
         original_code = mod.handle_consolidate_memories
 
         # Direct test: simulate what the handler does on timeout

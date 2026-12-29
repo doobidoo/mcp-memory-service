@@ -13,6 +13,7 @@ as typed. The real delete used SQL ``LIKE``, the dry run a case-sensitive
 Python check, so the dry run reported 0 for memories the delete removed.
 """
 
+import sqlite3
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -23,8 +24,10 @@ import pytest_asyncio
 
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.server.handlers.memory import handle_memory_delete
+from mcp_memory_service.storage.base import _matches_tag_filter
 from mcp_memory_service.storage.cloudflare import CloudflareStorage
 from mcp_memory_service.storage.hybrid import HybridMemoryStorage
+from mcp_memory_service.storage.mixins import delete as delete_mixin
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
 from tests.storage._cloudflare_fakes import _FakeD1
@@ -206,3 +209,68 @@ async def test_memory_delete_tool_previews_what_it_deletes(sqlite):
 
     await handle_memory_delete(server, arguments)
     assert await _live(sqlite, names) == ["accent", "accent_only", "atlas_old", "japanese"]
+
+
+async def _store_one(storage, tags):
+    content = "One memory for the Cloudflare tag delete tests."
+    memory = Memory(content=content, content_hash=generate_content_hash(content), tags=tags)
+    ok, message = await storage.store(memory)
+    assert ok, message
+    return memory.content_hash
+
+
+async def _preview_then_delete(storage, tags):
+    preview = await storage.delete_memories(tags=tags, dry_run=True)
+    result = await storage.delete_memories(tags=tags)
+    return preview["deleted_hashes"], result["deleted_hashes"]
+
+
+@pytest.mark.asyncio
+async def test_cloudflare_delete_follows_a_tag_edit(cloudflare):
+    """An edit writes the tag tables only, so ``memories.tags`` keeps the old tag."""
+    content_hash = await _store_one(cloudflare, ["Temp"])
+    ok, message = await cloudflare.update_memory_metadata(content_hash, {"tags": ["Keep"]})
+    assert ok, message
+
+    assert await _preview_then_delete(cloudflare, ["temp"]) == ([], [])
+    assert await _preview_then_delete(cloudflare, ["keep"]) == ([content_hash], [content_hash])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored, asked", [
+    (" ProjectAtlas ", "projectatlas"),
+    ("\u212a", "\u212a"),  # KELVIN SIGN, which Python lowers to an ASCII "k"
+    ("\u212a", "k"),
+])
+async def test_cloudflare_delete_reads_tags_as_the_dry_run_does(cloudflare, stored, asked):
+    await _store_one(cloudflare, [stored])
+
+    preview, deleted = await _preview_then_delete(cloudflare, [asked])
+
+    assert deleted == preview
+
+
+@pytest.mark.asyncio
+async def test_sqlite_delete_locks_out_a_tag_edit_by_another_process(sqlite, monkeypatch):
+    """Nobody can take the tag off a memory between the read and the delete."""
+    content_hash = await _store_one(sqlite, ["Temp"])
+    other = sqlite3.connect(sqlite.db_path, timeout=0, check_same_thread=False)
+    edits = []
+
+    def match_during_an_edit(*args):
+        try:
+            with other:
+                other.execute("UPDATE memories SET tags = 'Keep'")
+            edits.append("saved")
+        except sqlite3.OperationalError as exc:
+            edits.append(str(exc))
+        return _matches_tag_filter(*args)
+
+    monkeypatch.setattr(delete_mixin, "_matches_tag_filter", match_during_an_edit)
+    try:
+        _, message, deleted = await sqlite.delete_by_tags(["temp"])
+    finally:
+        other.close()
+
+    assert edits == ["database is locked"], message
+    assert deleted == [content_hash]

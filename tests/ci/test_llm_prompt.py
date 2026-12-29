@@ -115,6 +115,7 @@ def test_quality_gate_preserves_model_failure(
         "MCP_QUALITY_LLM_URL": model_endpoint,
         "MCP_QUALITY_LLM_TIMEOUT": "2",
     }
+    _staged_repo(tmp_path)
     if configured_model is None:
         env.pop("MCP_QUALITY_LLM_MODEL", None)
         monkeypatch.setattr(_ModelHandler, "models", ("broken",))

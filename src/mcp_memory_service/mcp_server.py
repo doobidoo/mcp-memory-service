@@ -19,6 +19,7 @@ import json
 import logging
 import sys
 import time
+import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -425,7 +426,10 @@ def _check_rate_limit(ctx: Context, tool_name: str) -> None:
     try:
         decision = _tool_rate_limiter.check(_rate_limit_caller_identity(ctx), tool_name)
     except Exception:
-        logger.exception("MCP tool rate limiter failed; allowing request")
+        logger.error(
+            "MCP tool rate limiter failed; allowing request\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return
     if decision.allowed:
         return

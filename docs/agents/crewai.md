@@ -5,7 +5,7 @@ Use mcp-memory-service as the persistent shared memory backend for CrewAI agents
 ## Setup
 
 ```bash
-pip install mcp-memory-service crewai httpx
+pip install "mcp-memory-service[sqlite]" crewai httpx
 MCP_ALLOW_ANONYMOUS_ACCESS=true memory server --http
 ```
 
@@ -41,7 +41,7 @@ class MemorySearchTool(BaseTool):
 
     async def _arun(self, query: str, tags: list[str] = None, limit: int = 5) -> str:
         # /api/search ranks by query but cannot filter tags; /api/search/by-tag filters
-        # tags but ignores the query and caps nothing. With tags, take the complete
+        # tags but ignores the query (optional limit 1-100). With tags, take the complete
         # scope: ranking first and filtering afterwards only sees the top of the list
         # and silently drops a match that ranks below it.
         async with httpx.AsyncClient() as client:
@@ -174,13 +174,13 @@ async with httpx.AsyncClient() as client:
         f"{MEMORY_URL}/api/search/by-tag",
         json={"tags": ["crew:analysis-team"]},  # Cross-crew retrieval
     )
-    # No limit on by-tag — it returns the crew's entire history; cap it.
+    # by-tag without "limit" returns the crew's entire history; pass limit (1-100).
     findings = [h["memory"] for h in response.json()["results"]][:10]
 ```
 
 ## Post-Task Knowledge Base Inspection
 
-After a crew run, inspect the knowledge graph to see what was learned:
+After a crew run, list what was stored:
 
 ```python
 import httpx
@@ -190,19 +190,10 @@ async def inspect_crew_knowledge(crew_name: str):
         # List all memories from this crew run
         response = await client.get(
             f"{MEMORY_URL}/api/memories",
-            params={"tags": f"crew:{crew_name}", "page_size": 50},
+            params={"tag": f"crew:{crew_name}", "page_size": 50},
         )
         memories = response.json()["memories"]
         print(f"Crew {crew_name} stored {len(memories)} memories")
-
-        # Check relationships between memories (knowledge graph)
-        for mem in memories[:5]:
-            assoc_response = await client.get(
-                f"{MEMORY_URL}/api/graph/associations/{mem['content_hash']}",
-            )
-            associations = assoc_response.json().get("associations", [])
-            if associations:
-                print(f"  Memory '{mem['content'][:50]}...' has {len(associations)} connections")
 
 asyncio.run(inspect_crew_knowledge("docs-team"))
 ```

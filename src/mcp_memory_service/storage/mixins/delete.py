@@ -487,6 +487,10 @@ class DeleteMixin:
             )
 
             def _delete_by_tags():
+                # Take the write lock before the read, so that no other process can
+                # change the tags of a row between the comparison and the update.
+                if not getattr(self.conn, "in_transaction", False):
+                    self.conn.execute("BEGIN IMMEDIATE")
                 cursor = self.conn.execute(select_query, store_param)
                 rows = [
                     row for row in cursor.fetchall()
@@ -550,6 +554,20 @@ class DeleteMixin:
             error_msg = f"Failed to delete by tags: {str(e)}"
             logger.error("%s", _sanitize_log_value(error_msg))
             return 0, error_msg, []
+
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        await self.initialize()
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+
+        def _count_before_date():
+            return self.conn.execute(
+                "SELECT COUNT(*) FROM memories "
+                "WHERE created_at < ? AND deleted_at IS NULL",
+                (before_ts,),
+            ).fetchone()[0]
+
+        return await self._execute_with_retry(_count_before_date)
 
     async def count_untagged_memories(self) -> int:
         """Count live memories that carry no tags."""

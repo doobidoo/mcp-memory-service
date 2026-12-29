@@ -113,7 +113,7 @@ After migration, verify your memories are accessible:
 
 ```bash
 # Test the new backend
-python scripts/verify_environment.py
+python scripts/validation/verify_environment.py
 
 # Check database statistics
 python -c "
@@ -123,10 +123,10 @@ from src.mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 async def check_stats():
     storage = SqliteVecMemoryStorage('path/to/your/db')
     await storage.initialize()
-    stats = storage.get_stats()
+    stats = await storage.get_stats()
     print(f'Total memories: {stats[\"total_memories\"]}')
     print(f'Database size: {stats[\"database_size_mb\"]} MB')
-    storage.close()
+    await storage.close()
 
 asyncio.run(check_stats())
 "
@@ -163,18 +163,8 @@ across partitions.
 ### Migrating embeddings without losing the partition key
 
 `scripts/maintenance/migrate_embeddings.py` re-creates `memory_embeddings` when the
-embedding model changes. **Known limitation:** the script rebuilds the table from a
-fixed DDL that omits `store`. Run it on a database whose `memory_embeddings` carries
-the partition key and the column disappears: every store-scoped vector query then
-fails with `no such column: store`. Measured on a copy of a real database after such
-a migration: `semantic` and `ranked` return zero results, while `hybrid` (its FTS
-branch filters `memories`) and `exact` (it reads `memories`, not the vector table)
-keep working — which makes the breakage easy to miss. The script still reports
-success. Until the fix lands (tracked upstream), copy the database and verify the
-resulting DDL before trusting a migrated file.
-
-A database that predates the `store` column is unaffected: there is no partition key
-to lose.
+embedding model changes. It reads the existing DDL before dropping the table, so the
+`store` partition key is preserved.
 
 ## Performance Characteristics
 
@@ -196,7 +186,7 @@ to lose.
 ### Storage Characteristics
 
 - **Database File**: Single `.db` file (easy backup/restore)
-- **Concurrent Access**: SQLite-level locking (single writer, multiple readers) — enable WAL via `MCP_MEMORY_SQLITE_PRAGMAS=journal_mode=WAL,busy_timeout=15000`
+- **Concurrent Access**: SQLite-level locking (single writer, multiple readers) — WAL is on by default; raise the lock timeout via `MCP_MEMORY_SQLITE_PRAGMAS=busy_timeout=15000`
 
 ## Advanced Configuration
 
@@ -261,7 +251,7 @@ export MCP_MEMORY_SQLITE_PRAGMAS="synchronous=FULL,busy_timeout=60000,cache_size
       "args": ["--directory", "/path/to/mcp-memory-service", "run", "memory"],
       "env": {
         "MCP_MEMORY_STORAGE_BACKEND": "sqlite_vec",
-        "MCP_MEMORY_SQLITE_PRAGMAS": "journal_mode=WAL,busy_timeout=15000,cache_size=20000"
+        "MCP_MEMORY_SQLITE_PRAGMAS": "busy_timeout=15000,cache_size=20000"
       }
     }
   }
@@ -292,7 +282,7 @@ async def optimize():
     storage.conn.execute('VACUUM')
     print('Database vacuumed')
     
-    storage.close()
+    await storage.close()
 
 asyncio.run(optimize())
 "
@@ -369,15 +359,7 @@ export MCP_MEMORY_SQLITE_PRAGMAS="busy_timeout=15000,cache_size=20000"
 # If issues persist, try longer timeout:
 export MCP_MEMORY_SQLITE_PRAGMAS="busy_timeout=30000,cache_size=20000"
 
-# Check for stale lock files (rare)
-ls -la /path/to/your/database-wal
-ls -la /path/to/your/database-shm
-
-# If stale locks exist (no active processes), remove them
-rm /path/to/your/database-wal
-rm /path/to/your/database-shm
-
-# 4. Restart all MCP clients
+# Restart all MCP clients
 ```
 
 **Prevention Tips:**
@@ -429,13 +411,13 @@ async def health_check():
     storage = SqliteVecMemoryStorage('path/to/db')
     await storage.initialize()
     
-    stats = storage.get_stats()
+    stats = await storage.get_stats()
     print(f"Backend: {stats['backend']}")
     print(f"Total memories: {stats['total_memories']}")
     print(f"Database size: {stats['database_size_mb']} MB")
     print(f"Embedding model: {stats['embedding_model']}")
     
-    storage.close()
+    await storage.close()
 
 asyncio.run(health_check())
 ```
@@ -471,28 +453,22 @@ For production with multi-device sync, use the **Hybrid** backend instead (local
 1. **Same machine, several MCP clients**
    ```bash
    export MCP_MEMORY_STORAGE_BACKEND=sqlite_vec
-   export MCP_MEMORY_SQLITE_PRAGMAS="journal_mode=WAL,busy_timeout=15000,cache_size=20000"
+   export MCP_MEMORY_SQLITE_PRAGMAS="busy_timeout=15000,cache_size=20000"
    ```
-   Every client opens the same file; WAL lets them coexist, `busy_timeout` keeps a waiting
+   Every client opens the same file; WAL (the default) lets them coexist, `busy_timeout` keeps a waiting
    writer from failing with "database is locked".
 
 2. **Shared server**
    ```bash
    memory launch                          # one HTTP server owns the database
-   curl -k https://localhost:8000/api/health
+   curl http://localhost:8000/api/health
    ```
    Point remote clients at the REST API or the MCP-over-HTTP transport instead of the file.
    See [integration/multi-client.md](integration/multi-client.md).
 
 ### Performance Tips
 
-1. **Regular Optimization**
-   ```bash
-   # Run monthly
-   python scripts/optimize_sqlite_vec.py
-   ```
-
-2. **Batch Operations**
+1. **Batch Operations**
    ```python
    # Store memories in batches for better performance
    for batch in chunk_memories(all_memories, 100):
@@ -500,7 +476,7 @@ For production with multi-device sync, use the **Hybrid** backend instead (local
            await storage.store(memory)
    ```
 
-3. **Index Maintenance**
+2. **Index Maintenance**
    ```sql
    -- Rebuild indexes periodically
    REINDEX;
@@ -509,7 +485,7 @@ For production with multi-device sync, use the **Hybrid** backend instead (local
 
 ## API Reference
 
-The sqlite-vec backend implements the standard `BaseStorage` interface shared by all backends:
+The sqlite-vec backend implements the standard `MemoryStorage` interface shared by all backends:
 
 ```python
 # All standard operations work identically
@@ -527,9 +503,8 @@ See the main API documentation for complete method signatures.
 To contribute to sqlite-vec backend development:
 
 1. Run tests: `pytest tests/test_sqlite_vec_storage.py`
-2. Check performance: `python tests/performance/test_sqlite_vec_perf.py`
-3. Add features following the `MemoryStorage` interface
-4. Update this documentation
+2. Add features following the `MemoryStorage` interface
+3. Update this documentation
 
 ## Support
 

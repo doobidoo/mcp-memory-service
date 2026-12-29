@@ -5,10 +5,10 @@
 The QA workflow uses three complementary layers for comprehensive code quality assurance:
 
 ### Layer 1: Pre-commit (Fast - <5s)
-- Groq/Gemini LLM complexity checks
+- Radon cyclomatic complexity checks
 - Security scanning (SQL injection, XSS, command injection)
 - Dev environment validation
-- **Blocking**: Complexity >8, any security issues
+- **Blocking**: Complexity budget violations, any security issues
 
 ### Layer 2: PR Quality Gate (Moderate - 10-60s)
 - Standard checks: complexity, security, test coverage, breaking changes
@@ -79,14 +79,14 @@ bash scripts/quality/weekly_quality_review.sh
 
 | Tool | Speed | Scope | Use Case | Blocking |
 |------|-------|-------|----------|----------|
-| **Groq/Gemini (pre-commit)** | <5s | Changed files | Every commit | Yes (complexity >8) |
+| **Radon (pre-commit)** | <5s | Changed files | Every commit | Yes (budget) |
 | **quality_gate.sh** | 10-30s | PR files | PR creation | Yes (security) |
 | **pyscn (PR)** | 30-60s | Full codebase | PR + periodic | Yes (health <50) |
 | **code-quality-guard** | Manual | Targeted | Refactoring | No (advisory) |
 
 ## Integration Points
 
-- **Pre-commit**: Fast LLM checks (Groq primary, Gemini fallback)
+- **Pre-commit**: Radon and optional security checks (Groq primary, Gemini fallback)
 - **PR Quality Gate**: `--with-pyscn` flag for comprehensive analysis
 - **Periodic**: Weekly pyscn analysis with trend tracking
 
@@ -118,15 +118,13 @@ ln -s ../../scripts/hooks/pre-commit .git/hooks/pre-commit
 **LLM Priority:**
 1. **Groq API** (Primary) - Fast (200-300ms), simple API key auth
 2. **Gemini CLI** (Fallback) - Slower (2-3s), OAuth browser flow
-3. **Skip checks** - If neither available, commit proceeds
+3. **Skip model checks** - Radon still runs
 
 See `.claude/agents/code-quality-guard.md` (local developer config, untracked since 00995fe7) for detailed workflows.
 
 ## PR gate complexity scope
 
-The PR gate's complexity check is scoped to the diff: a finding counts only when it
-names a function the change actually touched (`scripts/pr/lib/touched_functions.py`).
-An untouched function above the budget in the same file is the file's pre-existing
-state and does not block — it used to, which made the gate unpassable for anyone
-working in `storage/hybrid.py` or `storage/base.py`. Everything the gate does report
-blocks; there is no "warning" tier below it.
+The pre-commit hook, PR gate and CI use `scripts/pr/lib/check_complexity.py`.
+Keep Radon cyclomatic complexity at 8 or below per Python function or method.
+An inherited score above 8 may stay the same or decrease.
+Everything the gate reports blocks; there is no "warning" tier below it.

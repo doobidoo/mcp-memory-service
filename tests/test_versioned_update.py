@@ -200,6 +200,85 @@ async def test_inplace_update_strips_versioned_only_fields():
     assert received["priority"] == "urgent"
 
 
+async def _stored_memory(tmp_path, content):
+    """Real sqlite-vec storage holding one memory, plus a server that returns it."""
+    from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
+
+    storage = SqliteVecMemoryStorage(str(tmp_path / "test.db"))
+    await storage.initialize()
+    server = MagicMock()
+    server._ensure_storage_initialized = AsyncMock(return_value=storage)
+
+    memory = Memory(content=content, content_hash=generate_content_hash(content), tags=["old"])
+    ok, msg = await storage.store(memory, skip_semantic_dedup=True)
+    assert ok, f"Failed to store original: {msg}"
+    return server, storage, await storage.get_by_hash(memory.content_hash)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [{}, {"reason": "changed my mind"}])
+async def test_content_without_versioned_is_an_error_not_a_success(tmp_path, extra):
+    """Sending only new content without versioned=true must not report success.
+
+    The content is dropped on this path, so "Successfully updated" told the
+    caller that a correction was saved while search kept returning the old text.
+    """
+    from mcp_memory_service.server.handlers.memory import handle_update_memory_metadata
+
+    server, storage, before = await _stored_memory(tmp_path, "The deploy window is 03:00 UTC.")
+    result = await handle_update_memory_metadata(server, {
+        "content_hash": before.content_hash,
+        "updates": {"content": "The deploy window is 04:00 UTC.", **extra},
+    })
+
+    assert result[0].text.startswith("Error:")
+    assert "versioned=true" in result[0].text
+    after = await storage.get_by_hash(before.content_hash)
+    assert after.content == before.content
+    assert after.updated_at == before.updated_at
+
+    await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_inplace_update_says_when_content_was_not_applied(tmp_path):
+    """The other fields are still updated, and the reply says the content was not."""
+    from mcp_memory_service.server.handlers.memory import handle_update_memory_metadata
+
+    server, storage, before = await _stored_memory(tmp_path, "The runbook lives in the ops wiki.")
+    result = await handle_update_memory_metadata(server, {
+        "content_hash": before.content_hash,
+        "updates": {"content": "The runbook lives in the team wiki.", "tags": ["new"]},
+    })
+
+    assert "Successfully" in result[0].text
+    assert "content was not changed" in result[0].text
+    assert "versioned=true" in result[0].text
+    after = await storage.get_by_hash(before.content_hash)
+    assert after.tags == ["new"]
+    assert after.content == before.content
+
+    await storage.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [None, ""])
+async def test_inplace_update_with_empty_content_reports_plain_success(tmp_path, empty):
+    """Clients that fill every declared field with an empty value get no warning."""
+    from mcp_memory_service.server.handlers.memory import handle_update_memory_metadata
+
+    server, storage, before = await _stored_memory(tmp_path, "Backups are kept for 30 days.")
+    result = await handle_update_memory_metadata(server, {
+        "content_hash": before.content_hash,
+        "updates": {"content": empty, "tags": ["new"]},
+    })
+
+    assert "Successfully" in result[0].text
+    assert "content was not changed" not in result[0].text
+
+    await storage.close()
+
+
 @pytest.mark.asyncio
 async def test_versioned_update_metadata_overrides_inherited(tmp_path):
     """updates["metadata"] wins over the inherited values on the versioned path.

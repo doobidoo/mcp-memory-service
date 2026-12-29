@@ -31,7 +31,7 @@ from typing import Optional
 import time
 import logging
 
-from ..compat import _sanitize_log_value
+from ..compat import TRUE_VALUES, _sanitize_log_value
 
 # Load environment variables from .env file if it exists
 # Search multiple locations to handle both development and installed scenarios
@@ -217,7 +217,7 @@ def safe_get_bool_env(env_var: str, default: bool) -> bool:
 
     env_value_lower = env_value.lower().strip()
 
-    if env_value_lower in ('true', '1', 'yes', 'on', 'enabled'):
+    if env_value_lower in TRUE_VALUES:
         return True
     elif env_value_lower in ('false', '0', 'no', 'off', 'disabled'):
         return False

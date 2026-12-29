@@ -67,13 +67,7 @@ The first call to `initialize()` creates the collection with an AUTOINDEX on the
 
 ## Environment Variables
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `MCP_MEMORY_STORAGE_BACKEND` | `sqlite_vec` | Set to `milvus` to use this backend. |
-| `MCP_MILVUS_URI` | `<project_base>/milvus.db` | Milvus endpoint. Local file path for Lite, `http(s)://` URL for server/Cloud. |
-| `MCP_MILVUS_TOKEN` | — | Auth token (required for Zilliz Cloud, optional for self-hosted with auth enabled, ignored by Lite). |
-| `MCP_MILVUS_COLLECTION_NAME` | `mcp_memory` | Name of the Milvus collection that holds the memories. |
-| `MCP_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Sentence-transformers model used for local embedding. |
+The settings and their defaults are in the [configuration guide](mastery/configuration-guide.md#milvus). `MCP_MILVUS_TOKEN` is required for Zilliz Cloud, optional for a self-hosted server with authentication, and ignored by Milvus Lite.
 
 > **Why `MCP_MILVUS_*` instead of `MILVUS_*`?**
 > `pymilvus`'s ORM reads the `MILVUS_URI` environment variable at import time and requires an `http(s)://` URL — a Milvus Lite file path in that variable would fail with `ConnectionConfigException` before any application code runs. Using the `MCP_MILVUS_*` prefix avoids the clash.

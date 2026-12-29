@@ -61,8 +61,21 @@ async def test_oauth_stats_error_log_does_not_carry_newlines(caplog, monkeypatch
     _assert_clean(caplog, "Failed to get OAuth stats: storage gone")
 
 
+@pytest.fixture
+def no_update_backup(monkeypatch):
+    """The update backs up the database first. Without this the tests only pass
+    when an earlier test in the same process has created the database file."""
+
+    async def skip():
+        return None, "no backup in this test"
+
+    monkeypatch.setattr(server_api, "_backup_before_update", skip)
+
+
 @pytest.mark.asyncio
-async def test_update_abort_log_does_not_carry_newlines(caplog, monkeypatch):
+async def test_update_abort_log_does_not_carry_newlines(
+    caplog, monkeypatch, no_update_backup
+):
     monkeypatch.setattr(
         server_api, "_run_git_command", lambda *_a, **_k: (f"fatal: no remote\n{FORGED}", False)
     )
@@ -79,7 +92,9 @@ async def test_update_abort_log_does_not_carry_newlines(caplog, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_update_pip_abort_log_does_not_carry_newlines(caplog, monkeypatch):
+async def test_update_pip_abort_log_does_not_carry_newlines(
+    caplog, monkeypatch, no_update_backup
+):
     monkeypatch.setattr(server_api, "_run_git_command", lambda *_a, **_k: ("Already up to date.", True))
     monkeypatch.setattr(
         server_api, "_run_pip_command", lambda *_a, **_k: ("ERROR: no match\n" + FORGED, False)
