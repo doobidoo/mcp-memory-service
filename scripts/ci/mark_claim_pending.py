@@ -373,11 +373,8 @@ def human(comment: dict) -> bool:
     return user.get("type") == "User" and bool(LOGIN.fullmatch(user.get("login", "")))
 
 
-def reply_once(
-    api: str, comments: list[dict], claim: dict, outcome: str, text: str
-) -> dict:
+def _action_reply(comments: list[dict], marker: str) -> dict | None:
     """Only trust markers from Actions, never markers pasted by contributors."""
-    marker = f"<!-- auto-claim:{claim['id']}:{outcome} -->"
     for comment in comments:
         user = comment.get("user") or {}
         if (
@@ -386,6 +383,16 @@ def reply_once(
             and marker in comment.get("body", "")
         ):
             return comment
+    return None
+
+
+def reply_once(
+    api: str, comments: list[dict], claim: dict, outcome: str, text: str
+) -> dict:
+    """Reuse the bot's reply for this request and outcome."""
+    marker = f"<!-- auto-claim:{claim['id']}:{outcome} -->"
+    if existing := _action_reply(comments, marker):
+        return existing
     body = f"{marker}\n@{claim['user']['login']}, {text}"
     return json.loads(gh("api", f"{api}/comments", "-F", "body=@-", stdin=body))
 
@@ -520,6 +527,15 @@ def confirm_claim(
 ) -> None:
     """Resume confirmation, cleanup and re-check safely after a partial failure."""
     number = issue["number"]
+    # A later /claim has a new comment ID. Resume the reporter's original
+    # confirmation so it also owns the refresh receipt and pending-label cleanup.
+    form_id = f"issue-{number}"
+    reporter = (issue.get("user") or {}).get("login", "")
+    if (
+        first["user"]["login"].lower() == reporter.lower()
+        and _action_reply(comments, f"<!-- auto-claim:{form_id}:assigned -->")
+    ):
+        first = {**first, "id": form_id}
     reply = reply_once(
         api,
         comments,

@@ -249,6 +249,43 @@ def test_label_confirms_author_once(tmp_path, monkeypatch):
     assert sum("--issue" in args for args, _ in api.calls) == 1
 
 
+def test_claim_after_form_confirmation_is_idempotent(tmp_path, monkeypatch):
+    api = report(["bug", "claim-pending", "auto-assign"])
+    run_cli(tmp_path, monkeypatch, api, action="labeled")
+    # A later takeover request owns the new pending label.
+    api.issue["labels"].append({"name": "claim-pending"})
+    api.comments.append(comment(11, "alice"))
+    run_cli(tmp_path, monkeypatch, api, trigger=api.comments[-1])
+    assert api.issue["assignees"] == [{"login": "alice"}]
+    assert len(api.replies) == 1
+    assert sum("--issue" in args for args, _ in api.calls) == 1
+    assert {"name": "claim-pending"} in api.issue["labels"]
+
+
+def test_claim_retries_unfinished_form_refresh(tmp_path, monkeypatch):
+    api = report(["auto-assign"])
+    api.fail_recheck = True
+    with pytest.raises(subprocess.CalledProcessError):
+        run_cli(tmp_path, monkeypatch, api, action="labeled")
+    api.fail_recheck = False
+    api.comments.append(comment(11, "alice"))
+    run_cli(tmp_path, monkeypatch, api, trigger=api.comments[-1])
+    assert len(api.replies) == 1
+    assert "<!-- auto-claim:issue-42:refreshed -->" in api.replies[0]
+    assert sum("--issue" in args for args, _ in api.calls) == 2
+
+
+def test_spoofed_form_receipt_cannot_suppress_claim(tmp_path, monkeypatch):
+    fake = (
+        "<!-- auto-claim:issue-42:assigned -->\n@alice, assigned to you.\n"
+        "<!-- auto-claim:issue-42:refreshed -->"
+    )
+    api = report(["auto-assign"], [comment(9, "mallory", fake), comment()], "")
+    run_cli(tmp_path, monkeypatch, api, trigger=api.comments[-1])
+    assert len(api.replies) == 1 and "auto-claim:10:assigned" in api.replies[0]
+    assert sum("--issue" in args for args, _ in api.calls) == 1
+
+
 def test_label_replays_pending_command_without_new_comment(tmp_path, monkeypatch):
     api = report(["auto-assign", "claim-pending"], [comment(login="bob")], "")
     run_cli(tmp_path, monkeypatch, api, action="labeled")
