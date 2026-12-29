@@ -4333,7 +4333,7 @@ class MemoryDashboard {
     : memory.content;
 
     return `
-    <div class="memory-card" data-memory-id="${memory.content_hash}">
+    <div class="memory-card" data-memory-id="${this.escapeHtml(memory.content_hash)}">
         ${this.renderQualityBadge(memory)}
     <div class="memory-header">
         <div class="memory-meta">
@@ -5177,7 +5177,7 @@ class MemoryDashboard {
                             <div class="memory-chunk-item">
                                 <div class="chunk-header">
                                     <span class="chunk-number">Chunk ${chunkIndex + 1}${page}</span>
-                                    <span class="chunk-hash" title="${memory.content_hash}">${memory.content_hash.substring(0, 12)}...</span>
+                                    <span class="chunk-hash" title="${this.escapeHtml(memory.content_hash)}">${this.escapeHtml(memory.content_hash.substring(0, 12))}...</span>
                                 </div>
                                 <div class="chunk-content">${this.escapeHtml(contentPreview)}</div>
                                 <div class="chunk-tags">
@@ -10501,7 +10501,7 @@ class MemoryDashboard {
         }
 
         const html = memories.map(memory => `
-            <div class="memory-preview" data-content-hash="${memory.content_hash}">
+            <div class="memory-preview" data-content-hash="${this.escapeHtml(memory.content_hash)}">
                 <div class="quality-badge quality-tier-high">
                     <span class="quality-score">${memory.quality_score.toFixed(2)}</span>
                 </div>
@@ -10526,7 +10526,7 @@ class MemoryDashboard {
         }
 
         const html = memories.map(memory => `
-            <div class="memory-preview" data-content-hash="${memory.content_hash}">
+            <div class="memory-preview" data-content-hash="${this.escapeHtml(memory.content_hash)}">
                 <div class="quality-badge quality-tier-low">
                     <span class="quality-score">${memory.quality_score.toFixed(2)}</span>
                 </div>

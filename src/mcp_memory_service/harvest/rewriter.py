@@ -111,6 +111,32 @@ class LLMProvider:
     api_key: str = ""
 
 
+def has_explicit_provider_chain() -> bool:
+    """True when ``HARVEST_LLM_PROVIDERS`` is configured with a non-empty value."""
+    return bool(os.environ.get("HARVEST_LLM_PROVIDERS", ""))
+
+
+def _named_provider(name: str) -> Optional[LLMProvider]:
+    """Load one named endpoint and report missing settings without their values."""
+    prefix = f"HARVEST_LLM_{name.upper()}_"
+    base_url = os.environ.get(f"{prefix}BASE_URL", "").strip()
+    model = os.environ.get(f"{prefix}MODEL", "").strip()
+    if not base_url or not model:
+        missing = [
+            _sanitize_log_value(prefix + key)
+            for key, value in (("BASE_URL", base_url), ("MODEL", model))
+            if not value
+        ]
+        logger.warning(
+            "Skipping incomplete Harvest provider, missing %s", ", ".join(missing)
+        )
+        return None
+    return LLMProvider(
+        name=name, base_url=base_url, model=model,
+        api_key=os.environ.get(f"{prefix}API_KEY", ""),
+    )
+
+
 def load_llm_providers() -> list:
     """Load provider chain from env vars.
 
@@ -132,14 +158,13 @@ def load_llm_providers() -> list:
         return []
 
     providers = []
-    for name in providers_str.split(","):
-        name = name.strip()
-        prefix = f"HARVEST_LLM_{name.upper()}_"
-        base_url = os.environ.get(f"{prefix}BASE_URL", "")
-        model = os.environ.get(f"{prefix}MODEL", "")
-        api_key = os.environ.get(f"{prefix}API_KEY", "")
-        if base_url and model:
-            providers.append(LLMProvider(name=name, base_url=base_url, model=model, api_key=api_key))
+    for raw_name in providers_str.split(","):
+        name = raw_name.strip()
+        if not name:
+            continue
+        entry = _named_provider(name)
+        if entry is not None:
+            providers.append(entry)
     return providers
 
 
@@ -282,6 +307,7 @@ class HarvestRewriter:
         # entry (synthesized by load_llm_providers when HARVEST_LLM_PROVIDERS
         # is unset) never reaches _call_llm's provider loop — mirrors
         # classifier.py's _ensure_initialized (#194).
+        self._explicit_provider_chain = has_explicit_provider_chain()
         self._providers = [p for p in load_llm_providers() if is_usable_provider(p)]
         # Legacy single-provider compat
         self._provider = os.environ.get("HARVEST_LLM_PROVIDER", "groq")
@@ -298,7 +324,9 @@ class HarvestRewriter:
         ``GROQ_API_KEY``. Callers used to check the Groq key alone, which
         disabled rewriting for every OpenAI-compatible endpoint (issue #178).
         """
-        return any(is_usable_provider(p) for p in self._providers) or bool(self._api_key)
+        return any(is_usable_provider(p) for p in self._providers) or (
+            not self._explicit_provider_chain and bool(self._api_key)
+        )
 
     def _build_locale_instruction(self) -> str:
         """Build locale instruction from the active locales (MCP_LOCALE / HARVEST_LOCALE)."""
@@ -506,6 +534,8 @@ class HarvestRewriter:
                     )
                     continue
             raise RuntimeError("All LLM providers exhausted")
+        if self._explicit_provider_chain:
+            raise RuntimeError("HARVEST_LLM_PROVIDERS has no usable provider")
         # Legacy single-provider
         if self._provider == "groq":
             result = await self._call_groq(prompt, timeout)

@@ -230,6 +230,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   Those languages put no spaces between words, so often no concept matched and the cluster
   was skipped with a debug message. When no memory is selected as an excerpt, the one closest
   to the cluster centroid is used now. This applies to clusters in every language.
+- Harvest now warns about missing provider settings. If you configure a provider
+  list, Harvest uses only those providers, even when a legacy Groq key is set
+  (#2475, thanks to @turfin-logic for #2477).
+- A single document upload or batch can now use up to 64 MiB per request,
+  including multipart overhead. Set `MCP_DOCUMENT_UPLOAD_MAX_BODY_BYTES`
+  to adjust this limit.
+- Consolidation selects source memories from the `default` store, where it
+  saves summaries and associations. Named stores are excluded from this step.
 
 ### Removed
 

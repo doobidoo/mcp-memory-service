@@ -281,7 +281,11 @@ def _scope_denied_redirect(redirect_uri: str, state: Optional[str]) -> RedirectR
         "error": "invalid_scope",
         "error_description": "Requested scope exceeds the scope this client is registered for",
     }
-    return RedirectResponse(url=_callback_url(redirect_uri, error_params, state))
+    # The same callback handles a submitted consent form. Always follow it by GET.
+    return RedirectResponse(
+        url=_callback_url(redirect_uri, error_params, state),
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
 
 
 async def validate_redirect_uri(client_id: str, redirect_uri: Optional[str]) -> str:
@@ -581,7 +585,7 @@ async def _grant_authorization_code(
     state: Optional[str],
     code_challenge: Optional[str],
     code_challenge_method: Optional[str],
-) -> HTMLResponse:
+) -> HTMLResponse | RedirectResponse:
     """Store an authorization code and send the browser to the client's callback.
 
     ``redirect_uri`` is the validated one, so a failure here can be reported
@@ -611,7 +615,10 @@ async def _grant_authorization_code(
             "error": "server_error",
             "error_description": "Internal server error",
         }
-        return RedirectResponse(url=_callback_url(redirect_uri, error_params, state))
+        return RedirectResponse(
+            url=_callback_url(redirect_uri, error_params, state),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
 
 
 @router.post("/authorize", dependencies=[Depends(auth_rate_limit)])
