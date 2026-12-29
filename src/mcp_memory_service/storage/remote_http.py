@@ -138,6 +138,24 @@ def _store_params(store: Optional[str]) -> Dict[str, Any]:
     return {"params": {"store": store}}
 
 
+def _store_payload(
+    memory: Memory, store: Optional[str], recreate: Optional[bool]
+) -> Dict[str, Any]:
+    """Pass a named store in the create body, keeping legacy default writes intact."""
+    payload = {
+        "content": memory.content,
+        "content_hash": memory.content_hash,
+        "tags": memory.tags,
+        "memory_type": memory.memory_type,
+        "metadata": memory.metadata or {},
+    }
+    if _is_named_store(store):
+        payload["store"] = store
+    if recreate is True:
+        payload["restore_deleted"] = True
+    return payload
+
+
 def _httpx_verify(verify: bool | str | ssl.SSLContext) -> bool | ssl.SSLContext:
     """Turn a CA bundle path into an SSLContext; httpx 0.28 deprecates ``verify=<str>``."""
     if isinstance(verify, str):
@@ -448,16 +466,10 @@ class RemoteHTTPStorage(MemoryStorage):
         ``restore_deleted``); a 409 from the server comes back as a ``RecreateRefused``
         message carrying the delete's event_id and HLC, like the local backend's.
         """
+        if self._refuses_store(store, "store"):
+            return False, _UNSCOPED_PEER_MESSAGE
         try:
-            payload = {
-                "content": memory.content,
-                "content_hash": memory.content_hash,
-                "tags": memory.tags,
-                "memory_type": memory.memory_type,
-                "metadata": memory.metadata or {}
-            }
-            if recreate is True:
-                payload["restore_deleted"] = True
+            payload = _store_payload(memory, store, recreate)
             # TODO Bug #5: POST /api/memories endpoint (MemoryCreateRequest) does not accept 
             # created_at/updated_at fields. Server always assigns current timestamp.
             # This means pulled memories lose their original timestamps on re-store.
