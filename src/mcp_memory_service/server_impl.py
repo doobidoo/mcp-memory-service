@@ -2065,13 +2065,75 @@ class MemoryServer:
         from .server.handlers import documents as document_handlers
         return await document_handlers.handle_memory_ingest(self, arguments)
 
+    @staticmethod
+    def _tracker_prefix(store: str) -> str:
+        # Content hashes are unique across stores. Identical session lists need
+        # distinct tracker content, retaining the original format for default.
+        if store == "default":
+            return "harvested_sessions:"
+        return f"harvested_sessions[{store}]:"
+
+    async def _harvest_tracker(self, store: str) -> tuple[set[str], Optional[str]]:
+        """Read one store's session IDs and the hash needed to replace its tracker."""
+        tracker = await self.memory_service.list_memories(
+            page=1, page_size=1, tags=["harvest-tracker"], store=store,
+        )
+        prefix = self._tracker_prefix(store)
+        for mem in tracker.get("memories", []):
+            content = mem.get("content", "")
+            if content.startswith(prefix):
+                ids = content.removeprefix(prefix).split(",")
+                return set(filter(None, ids)), mem.get("content_hash")
+        return set(), None
+
+    async def _track_harvest(self, store: str, new_ids: set[str]) -> None:
+        """Merge completed sessions with the latest tracker, including explicit IDs."""
+        async with self._harvest_lock:
+            try:
+                previous, old_hash = await self._harvest_tracker(store)
+                if new_ids <= previous:
+                    return
+                ids = previous | new_ids
+                if old_hash:
+                    await self.memory_service.storage.delete(old_hash, store=store)
+                await self.memory_service.store_memory(
+                    content=self._tracker_prefix(store) + ",".join(sorted(ids)),
+                    store=store,
+                    tags=["harvest-tracker"],
+                    memory_type="observation",
+                    metadata={"count": len(ids)},
+                    origin=HARVEST,
+                    skip_semantic_dedup=True,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to update harvest tracker: %s", _sanitize_log_value(exc)
+                )
+
     async def handle_memory_harvest(self, arguments: dict) -> List[types.TextContent]:
         """Handle memory_harvest tool calls — extract learnings from session transcripts."""
         import os  # inline import: only needed on this branch
         from pathlib import Path as _Path
         from .harvest.harvester import SessionHarvester
-        from .harvest.models import HarvestConfig, MAX_CANDIDATE_PREVIEW_LENGTH
+        from .harvest.models import (
+            MAX_CANDIDATE_PREVIEW_LENGTH,
+            HarvestConfig,
+            valid_harvest_store,
+        )
         from .harvest.parser import claude_project_dir_name
+
+        store = arguments.get("store", "default")
+        if not valid_harvest_store(store):
+            return [types.TextContent(
+                type="text",
+                text=json.dumps({"error": "Expected a single writable store"}),
+            )]
+        # The legacy commit bridge writes observations and counters globally.
+        if store != "default" and arguments.get("auto_commit"):
+            return [types.TextContent(
+                type="text",
+                text=json.dumps({"error": "auto_commit requires the default store"}),
+            )]
 
         # Resolve project directory
         project_path = arguments.get("project_path")
@@ -2101,6 +2163,7 @@ class MemoryServer:
             )]
 
         config = HarvestConfig(
+            store=store,
             sessions=arguments.get("sessions", 1),
             session_ids=arguments.get("session_ids"),
             types=arguments.get("types", ["decision", "bug", "convention", "learning", "context"]),
@@ -2116,22 +2179,15 @@ class MemoryServer:
             await self._ensure_storage_initialized()
             memory_service = self.memory_service
 
-        # T1 Fix: Filter out already-harvested sessions to prevent cross-run duplicates
         already_harvested = set()
         if not config.dry_run and not config.session_ids:
             async with self._harvest_lock:
                 try:
-                    tracker = await self.memory_service.list_memories(
-                        page=1, page_size=1, tags=["harvest-tracker"],
+                    already_harvested, _ = await self._harvest_tracker(store)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to read harvest tracker: %s", _sanitize_log_value(exc)
                     )
-                    for mem in tracker.get("memories", []):
-                        content = mem.get("content", "")
-                        if content.startswith("harvested_sessions:"):
-                            ids_str = content.split(":", 1)[1]
-                            already_harvested = {s for s in ids_str.split(",") if s}
-                            break
-                except Exception:
-                    pass  # First run or tracker not found — proceed normally
 
         harvester = SessionHarvester(
             project_dir=project_path,
@@ -2164,28 +2220,9 @@ class MemoryServer:
 
             results = await harvester.harvest_and_store(config)
 
-            # Track newly harvested sessions
-            if results:
-                new_ids = {r.session_id for r in results if r.session_id}
-                if new_ids:
-                    all_harvested = already_harvested | new_ids
-                    tracker_content = f"harvested_sessions:{','.join(sorted(all_harvested))}"
-                    # Upsert tracker (delete old + store new)
-                    try:
-                        old_tracker = await self.memory_service.list_memories(
-                            page=1, page_size=1, tags=["harvest-tracker"],
-                        )
-                        for mem in old_tracker.get("memories", []):
-                            await self.memory_service.storage.delete(mem["content_hash"])
-                        await self.memory_service.store_memory(
-                            content=tracker_content,
-                            tags=["harvest-tracker"],
-                            memory_type="observation",
-                            metadata={"count": len(all_harvested)},
-                            origin=HARVEST,
-                        )
-                    except Exception as e:
-                        logger.warning("Failed to update harvest tracker: %s", _sanitize_log_value(e))
+            new_ids = {r.session_id for r in results if r.session_id}
+            if new_ids:
+                await self._track_harvest(store, new_ids)
 
         output = {
             "dry_run": config.dry_run,

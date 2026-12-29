@@ -190,12 +190,33 @@ test('merged searches rank before applying the limit, with and without tags', as
   }
 })
 
-test('harvest is refused when writeStore is not the default store', async () => {
-  await withServer((req, res) => res.end(JSON.stringify({ results: [] })), async (endpoint, requests) => {
-    await assert.rejects(postHarvest(configFor(endpoint, { writeStore: 'opencode' }), {}), /harvest.*default/i)
+test('private harvest needs explicit store support, default keeps the legacy path', async () => {
+  let support = 'true'
+  await withServer((req, res) => {
+    res.end(JSON.stringify(req.method === 'GET' ? { store: support } : { results: [] }))
+  }, async (endpoint, requests) => {
+    await assert.rejects(postHarvest(configFor(endpoint, { writeStore: 'all' }), {}))
     assert.equal(requests.length, 0)
+    const config = configFor(endpoint, { writeStore: 'opencode' })
+    await assert.rejects(postHarvest(config, {}), /harvest.*store/i)
+    assert.deepEqual(requests.map(r => r.url), ['/api/harvest/capabilities'])
+    support = true
+    await postHarvest(config, { dry_run: false })
+    assert.deepEqual(requests[2], {
+      url: '/api/harvest/scoped', body: { dry_run: false, store: 'opencode' },
+    })
     await postHarvest(configFor(endpoint), {})
-    assert.equal(requests.length, 1)
+    assert.deepEqual(requests.slice(3), [{ url: '/api/harvest', body: {} }])
+  })
+})
+
+test('an old server never receives a private harvest POST', async () => {
+  await withServer((req, res) => {
+    res.writeHead(404)
+    res.end()
+  }, async (endpoint, requests) => {
+    await assert.rejects(postHarvest(configFor(endpoint, { writeStore: 'opencode' }), {}))
+    assert.deepEqual(requests.map(r => r.url), ['/api/harvest/capabilities'])
   })
 })
 
