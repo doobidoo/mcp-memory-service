@@ -1126,6 +1126,7 @@ class BackgroundSyncService:
                 async with asyncio.timeout(delay):
                     await self._wake.wait()
             except TimeoutError:
+                # The polling interval elapsed without an early wake-up.
                 pass
             self._wake.clear()
 
