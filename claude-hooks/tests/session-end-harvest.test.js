@@ -334,21 +334,48 @@ async function main() {
         }
     }));
 
-    results.push(await runTest('private_write_store_skips_harvest', async () => {
-        // /api/harvest has no store parameter and always writes to 'default' (#2396).
-        const { server, url, requests } = await startMockServer((_req, res) => {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ dry_run: false, results: [] }));
+    results.push(await runTest('private_harvest_shares_one_timeout', async () => {
+        // Each response fits the timeout on its own. Together they exceed it.
+        const { server, url, requests } = await startMockServer((req, res) => {
+            const reply = req.method === 'GET' ? { store: true } : { results: [] };
+            setTimeout(() => res.end(JSON.stringify(reply)), 300);
         });
         try {
-            for (const [writeStore, expected] of [['claude', 0], ['all', 0], ['default', 1], [undefined, 2]]) {
-                const hook = withConfig(freshHook(), {
-                    memoryService: { writeStore },
-                    sessionHarvest: { enabled: true, endpoint: url },
-                });
-                await hook(buildContext());
-                assert.strictEqual(requests.length, expected, `writeStore=${writeStore}`);
-            }
+            const { postHarvest } = freshHook()._internal;
+            const result = await postHarvest(url, null, { store: 'claude' }, 450);
+            assert.deepStrictEqual(requests.map(r => r.method), ['GET', 'POST']);
+            assert.strictEqual(result.ok, false);
+            assert.match(result.error, /timeout after 450ms/);
+        } finally {
+            await stopServer(server);
+        }
+    }));
+
+    results.push(await runTest('harvest_requires_explicit_store_support', async () => {
+        let supported = false;
+        const { server, url, requests } = await startMockServer((req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(req.method === 'GET' ? { store: supported } : { results: [] }));
+        });
+        try {
+            const run = (writeStore) => withConfig(freshHook(), {
+                memoryService: { writeStore },
+                sessionHarvest: { enabled: true, endpoint: url, apiKey: 'test-key' },
+            })(buildContext());
+            await run('all');
+            assert.strictEqual(requests.length, 0);
+            await run('claude');
+            assert.deepStrictEqual(requests.map(r => r.url), ['/api/harvest/capabilities']);
+            assert.strictEqual(requests[0].method, 'GET');
+            assert.strictEqual(requests[0].headers.authorization, 'Bearer test-key');
+            supported = true;
+            await run('claude');
+            assert.strictEqual(requests[2].url, '/api/harvest/scoped');
+            assert.strictEqual(requests[2].body.store, 'claude');
+            assert.strictEqual(requests[2].body.dry_run, true);
+            await run('default');
+            await run(undefined);
+            assert.deepStrictEqual(requests.slice(3).map(r => r.url), ['/api/harvest', '/api/harvest']);
         } finally {
             await stopServer(server);
         }

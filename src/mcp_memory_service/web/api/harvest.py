@@ -28,11 +28,16 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ...compat import _sanitize_log_value
 from ...harvest.harvester import SessionHarvester
-from ...harvest.models import HARVEST_TYPES, HarvestConfig, MAX_CANDIDATE_PREVIEW_LENGTH
+from ...harvest.models import (
+    HARVEST_TYPES,
+    MAX_CANDIDATE_PREVIEW_LENGTH,
+    HarvestConfig,
+    valid_harvest_store,
+)
 from ...harvest.parser import claude_project_dir_name
 from ..oauth.middleware import AuthenticationResult, require_write_access
 
@@ -43,6 +48,7 @@ router = APIRouter(prefix="/api/harvest", tags=["harvest"])
 
 class HarvestRequest(BaseModel):
     """Request model for session harvest."""
+    store: str = Field(default="default", description="Destination store")
     sessions: int = Field(default=1, ge=1, description="Number of recent sessions to harvest")
     session_ids: Optional[List[str]] = Field(default=None, description="Specific session IDs to harvest")
     use_llm: bool = Field(default=False, description="Enable LLM-based classification (Phase 2)")
@@ -53,6 +59,19 @@ class HarvestRequest(BaseModel):
         description="Candidate memory types to include",
     )
     project_path: Optional[str] = Field(default=None, description="Override project directory")
+
+    @field_validator("store")
+    @classmethod
+    def _writable_store(cls, value: str) -> str:
+        if not valid_harvest_store(value):
+            raise ValueError("Expected a single writable store")
+        return value
+
+
+class ScopedHarvestRequest(HarvestRequest):
+    """Require an explicit destination on the hooks' private write path."""
+
+    store: str = Field(...)
 
 
 class HarvestCandidateModel(BaseModel):
@@ -129,6 +148,23 @@ def _resolve_project_path(override: Optional[str]) -> Path:
     return _as_claude_names_it(claude_projects, candidate, relative)
 
 
+@router.get("/capabilities")
+async def harvest_capabilities(
+    user: AuthenticationResult = Depends(require_write_access),
+) -> Dict[str, bool]:
+    """Advertise store support without opening a transcript."""
+    return {"store": True}
+
+
+@router.post("/scoped", response_model=HarvestResponse)
+async def scoped_harvest(
+    request: ScopedHarvestRequest,
+    user: AuthenticationResult = Depends(require_write_access),
+) -> Dict[str, Any]:
+    """Use a distinct URL so an older server behind a proxy cannot ignore store."""
+    return await harvest_sessions(request, user)
+
+
 @router.post("", response_model=HarvestResponse)
 async def harvest_sessions(
     request: HarvestRequest,
@@ -161,6 +197,7 @@ async def harvest_sessions(
 
     config = HarvestConfig(
         sessions=request.sessions,
+        store=request.store,
         session_ids=request.session_ids,
         types=request.types,
         min_confidence=request.min_confidence,

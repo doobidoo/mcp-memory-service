@@ -493,6 +493,7 @@ function buildSessionMetadata(projectContext, analysis, sessionId) {
         ...(sessionId ? { session_id: sessionId } : {}),
         generated_by: 'claude-code-session-end-hook',
         generated_at: new Date().toISOString(),
+        write_origin: 'harvest',
     };
 }
 

@@ -1314,7 +1314,7 @@ def _append_unique_fallback_memories(
 
 
 async def _collect_cascading_fallback_memories(
-    storage, arguments: dict, query: str, memories: list[dict], limit: int,
+    storage, filters: dict, query: str, memories: list[dict], limit: int,
     store=None,
 ) -> list[dict]:
     """Combine exact and tag fallback results while preserving their labels.
@@ -1323,18 +1323,13 @@ async def _collect_cascading_fallback_memories(
     so the fallbacks never return another store's memories (#1876).
     """
     seen_hashes = {memory.get("content_hash") for memory in memories}
-    include_superseded = arguments.get("include_superseded", False)
-    as_of = arguments.get("as_of")
-    exact_memories = await _search_exact_fallback(
-        storage, query, limit, include_superseded, as_of, store=store
-    )
+    filters = {**filters, "store": store}
+    exact_memories = await _search_exact_fallback(storage, query, limit, filters)
     _append_unique_fallback_memories(
         memories, exact_memories, seen_hashes, "exact_fallback"
     )
     if len(memories) < limit:
-        tag_memories = await _search_tag_fallback(
-            storage, query, limit, include_superseded, as_of, store=store
-        )
+        tag_memories = await _search_tag_fallback(storage, query, limit, filters)
         _append_unique_fallback_memories(
             memories, tag_memories, seen_hashes, "tag_fallback"
         )
@@ -1346,17 +1341,14 @@ async def _collect_cascading_fallback_memories(
 
 
 async def _search_exact_fallback(
-    storage, query: str, limit: int, include_superseded: bool, as_of=None,
-    store=None,
+    storage, query: str, limit: int, filters: dict,
 ) -> list[dict]:
     """Return exact-search candidates, treating a backend error as no matches."""
     result = await storage.search_memories(
         query=query,
         mode="exact",
         limit=limit,
-        include_superseded=include_superseded,
-        as_of=as_of,
-        store=store,
+        **filters,
     )
     if "error" in result:
         return []
@@ -1364,8 +1356,7 @@ async def _search_exact_fallback(
 
 
 async def _search_tag_fallback(
-    storage, query: str, limit: int, include_superseded: bool, as_of=None,
-    store=None,
+    storage, query: str, limit: int, filters: dict,
 ) -> list[dict]:
     """Return tag-search candidates for tokens extracted from the query."""
     query_tokens = [
@@ -1375,14 +1366,15 @@ async def _search_tag_fallback(
     ]
     if not query_tokens:
         return []
+    if filters.get("tags"):
+        filters = {**filters, "fallback_tags": query_tokens}
+    else:
+        filters = {**filters, "tags": query_tokens, "tag_match": "any"}
     result = await storage.search_memories(
         query=None,
         mode="semantic",
-        tags=query_tokens,
         limit=limit,
-        include_superseded=include_superseded,
-        as_of=as_of,
-        store=store,
+        **filters,
     )
     if "error" in result:
         return []
@@ -1441,7 +1433,16 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
             return {"error": message}, None
         return await _retrieve_by_hash(storage, content_hash.strip(), store)
 
-    agent_id = arguments.get("agent_id") or None
+    filters = {
+        "time_expr": arguments.get("time_expr"),
+        "after": arguments.get("after"),
+        "before": arguments.get("before"),
+        "tags": tags,
+        "tag_match": arguments.get("tag_match", "any"),
+        "include_superseded": arguments.get("include_superseded", False),
+        "agent_id": arguments.get("agent_id") or None,
+        "as_of": arguments.get("as_of"),
+    }
 
     # Rerank stage (issue #1602): with `rerank=true` on an enabled setup the
     # candidate pool inflates to MCP_RERANK_CANDIDATES (default 40) so the
@@ -1453,19 +1454,12 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
     result = await storage.search_memories(
         query=query,
         mode=arguments.get("mode", "semantic"),
-        time_expr=arguments.get("time_expr"),
-        after=arguments.get("after"),
-        before=arguments.get("before"),
-        tags=tags,
-        tag_match=arguments.get("tag_match", "any"),
         quality_boost=arguments.get("quality_boost", 0.0),
         limit=limit,
         include_debug=arguments.get("include_debug", False),
-        include_superseded=arguments.get("include_superseded", False),
         ranking_weights=arguments.get("ranking_weights"),
         store=store,
-        agent_id=agent_id,
-        as_of=arguments.get("as_of"),
+        **filters,
     )
     if "error" in result:
         return result, None
@@ -1474,7 +1468,7 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
     fallback_used = None
     if _should_use_cascading_fallback(arguments, query, memories):
         memories = await _collect_cascading_fallback_memories(
-            storage, arguments, query, memories, limit, store=store
+            storage, filters, query, memories, limit, store=store
         )
         result["memories"] = memories
         result["total"] = len(memories)
