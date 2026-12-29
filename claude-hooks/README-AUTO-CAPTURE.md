@@ -9,7 +9,7 @@ Smart Auto-Capture extends the MCP Memory Service hooks by automatically detecti
 ## Features
 
 - **Pattern Detection**: Automatically identifies 6 memory types (Decision, Error, Learning, Implementation, Important, Code)
-- **Bilingual Support**: English and German pattern matching
+- **Multilingual Support**: English, German and Simplified Chinese pattern matching
 - **User Overrides**: `#remember` and `#skip` markers for explicit control
 - **Cross-Platform**: Node.js (primary) and PowerShell (Windows) implementations
 - **Non-Blocking**: 5-second timeout, graceful failures
@@ -49,10 +49,16 @@ Configuration is stored in `~/.claude/hooks/config.json`:
 | Option | Default | Description |
 |--------|---------|-------------|
 | `enabled` | `true` | Enable/disable auto-capture |
-| `minLength` | `300` | Minimum content length to consider |
+| `minLength` | `300` | Minimum content length to consider (CJK characters count double, see below) |
 | `maxLength` | `4000` | Maximum content length (truncated if exceeded) |
 | `patterns` | all | Which patterns to detect |
 | `debugMode` | `false` | Enable verbose logging |
+
+`minLength` is measured in effective characters: CJK characters count
+double, because a Chinese report carries roughly twice the information per
+character. The default floor of 300 therefore admits about 150 characters of
+pure Chinese text, while English and German text is measured exactly as
+before. The Chinese trigger words cover Simplified Chinese only.
 
 ## Pattern Detection
 
@@ -213,7 +219,7 @@ PostToolUse (Edit/Write/Bash)
 
 ### Pattern not matching
 
-1. Content may be too short (< 300 chars default)
+1. Content may be too short (< 300 effective chars by default; CJK characters count double)
 2. No matching keywords found
 3. User override `#skip` in message
 
