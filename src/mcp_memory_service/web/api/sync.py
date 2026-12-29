@@ -563,7 +563,7 @@ async def resume_sync(
         return SyncPauseResponse(
             success=result.get('success', True),
             message=result.get('message', 'Sync resumed'),
-            is_paused=False,
+            is_paused=result.get("is_paused", False),
             timestamp=datetime.now(timezone.utc).isoformat()
         )
 

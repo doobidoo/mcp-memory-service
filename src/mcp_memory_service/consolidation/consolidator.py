@@ -224,15 +224,15 @@ class SyncPauseContext:
     async def __aenter__(self):
         if self.is_hybrid:
             self.logger.info("Pausing hybrid backend sync during consolidation")
-            await self.storage.pause_sync()
-            self.sync_paused = True
+            result = await self.storage.pause_sync(owner=self)
+            self.sync_paused = result["success"]
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self.sync_paused:
             try:
                 self.logger.info("Resuming hybrid backend sync after consolidation")
-                await self.storage.resume_sync()
+                await self.storage.resume_sync(owner=self)
             except Exception as e:
                 self.logger.error(
                     "Failed to resume sync: %s\n%s",
