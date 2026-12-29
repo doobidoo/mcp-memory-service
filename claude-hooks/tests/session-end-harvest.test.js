@@ -334,6 +334,23 @@ async function main() {
         }
     }));
 
+    results.push(await runTest('private_harvest_shares_one_timeout', async () => {
+        // Each response fits the timeout on its own. Together they exceed it.
+        const { server, url, requests } = await startMockServer((req, res) => {
+            const reply = req.method === 'GET' ? { store: true } : { results: [] };
+            setTimeout(() => res.end(JSON.stringify(reply)), 300);
+        });
+        try {
+            const { postHarvest } = freshHook()._internal;
+            const result = await postHarvest(url, null, { store: 'claude' }, 450);
+            assert.deepStrictEqual(requests.map(r => r.method), ['GET', 'POST']);
+            assert.strictEqual(result.ok, false);
+            assert.match(result.error, /timeout after 450ms/);
+        } finally {
+            await stopServer(server);
+        }
+    }));
+
     results.push(await runTest('harvest_requires_explicit_store_support', async () => {
         let supported = false;
         const { server, url, requests } = await startMockServer((req, res) => {

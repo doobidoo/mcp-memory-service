@@ -82,18 +82,31 @@ async function writeFirstRunFlag() {
 }
 
 async function postHarvest(endpoint, apiKey, payload, timeoutMs, options = {}) {
-    if (payload.store && payload.store !== 'default') {
-        const support = await harvestRequest(endpoint, apiKey, '/api/harvest/capabilities', null, timeoutMs, options);
-        if (!support.ok || support.body?.store !== true) {
-            return { ok: false, error: support.error || `server did not confirm harvest store support (HTTP ${support.status})` };
+    // A socket inactivity timeout restarts on every chunk and on the second request.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const request = async (pathname, body) => {
+        const result = await harvestRequest(endpoint, apiKey, pathname, body, controller.signal, options);
+        return controller.signal.aborted ? { ok: false, error: `timeout after ${timeoutMs}ms` } : result;
+    };
+    try {
+        const scoped = payload.store && payload.store !== 'default';
+        if (scoped) {
+            const support = await request('/api/harvest/capabilities', null);
+            if (!support.ok || support.body?.store !== true) {
+                return {
+                    ok: false,
+                    error: support.error || `server did not confirm harvest store support (HTTP ${support.status})`
+                };
+            }
         }
-        return harvestRequest(endpoint, apiKey, '/api/harvest/scoped', payload, timeoutMs, options);
+        return await request(scoped ? '/api/harvest/scoped' : '/api/harvest', payload);
+    } finally {
+        clearTimeout(timer);
     }
-    return harvestRequest(endpoint, apiKey, '/api/harvest', payload, timeoutMs, options);
 }
 
-// Use the same credentials, TLS policy and timeout for the probe and the write.
-function harvestRequest(endpoint, apiKey, pathname, payload, timeoutMs, options) {
+function harvestRequest(endpoint, apiKey, pathname, payload, signal, options) {
     return new Promise((resolve) => {
         let url;
         try {
@@ -120,7 +133,7 @@ function harvestRequest(endpoint, apiKey, pathname, payload, timeoutMs, options)
             path: url.pathname,
             method: body === null ? 'GET' : 'POST',
             headers,
-            timeout: timeoutMs
+            signal
         };
         if (isHttps && options.allowSelfSignedCerts === true) {
             requestOptions.rejectUnauthorized = false;
@@ -144,10 +157,6 @@ function harvestRequest(endpoint, apiKey, pathname, payload, timeoutMs, options)
 
         req.on('error', (err) => {
             resolve({ ok: false, error: err.message });
-        });
-        req.on('timeout', () => {
-            req.destroy();
-            resolve({ ok: false, error: `timeout after ${timeoutMs}ms` });
         });
 
         if (body !== null) req.write(body);

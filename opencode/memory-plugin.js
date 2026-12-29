@@ -357,14 +357,14 @@ function buildHeaders(config, extraHeaders = {}) {
 }
 
 async function requestJson(config, pathname, init = {}) {
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), config.memoryService.timeoutMs)
+  const controller = init.signal ? null : new AbortController()
+  const timeout = controller && setTimeout(() => controller.abort(), config.memoryService.timeoutMs)
 
   try {
     const response = await httpsFetch(buildUrl(config.memoryService.endpoint, pathname), {
       ...init,
       headers: buildHeaders(config, init.headers || {}),
-      signal: controller.signal,
+      signal: init.signal ?? controller.signal,
       allowSelfSignedCerts: config.memoryService.allowSelfSignedCerts === true,
     })
 
@@ -657,11 +657,14 @@ async function postHarvest(config, body) {
   const { writeStore } = normalizeStores(config.memoryService)
   if (writeStore === null) throw new Error("Invalid harvest writeStore")
   const scoped = writeStore !== "default"
+  // Charge the capability probe and private write to the same timeout.
+  const signal = scoped ? AbortSignal.timeout(config.memoryService.timeoutMs) : undefined
   if (scoped) {
-    const support = await requestJson(config, "/api/harvest/capabilities")
+    const support = await requestJson(config, "/api/harvest/capabilities", { signal })
     if (support?.store !== true) throw new Error("Server did not confirm harvest store support")
   }
   return requestJson(config, scoped ? "/api/harvest/scoped" : "/api/harvest", {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(scoped ? { ...body, store: writeStore } : body),

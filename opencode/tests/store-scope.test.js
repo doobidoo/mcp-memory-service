@@ -210,6 +210,18 @@ test('private harvest needs explicit store support, default keeps the legacy pat
   })
 })
 
+test('private harvest shares one timeout across the probe and POST', async () => {
+  await withServer((req, res) => {
+    const reply = req.method === 'GET' ? { store: true } : { results: [] }
+    setTimeout(() => res.end(JSON.stringify(reply)), 300)
+  }, async (endpoint, requests) => {
+    const config = configFor(endpoint, { writeStore: 'opencode' })
+    config.memoryService.timeoutMs = 450
+    await assert.rejects(postHarvest(config, {}), { name: 'AbortError' })
+    assert.deepEqual(requests.map(r => r.url), ['/api/harvest/capabilities', '/api/harvest/scoped'])
+  })
+})
+
 test('an old server never receives a private harvest POST', async () => {
   await withServer((req, res) => {
     res.writeHead(404)
