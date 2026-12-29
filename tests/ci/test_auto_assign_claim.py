@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT = Path(__file__).parents[2] / "scripts/ci/mark_claim_pending.py"
 spec = importlib.util.spec_from_file_location("auto_claim", SCRIPT)
@@ -79,7 +80,8 @@ class GitHub:
                     "data": {
                         "repository": {
                             "issue": {
-                                "closedByPullRequestsReferences": {"nodes": nodes}
+                                "lastEditedAt": self.issue.get("lastEditedAt"),
+                                "closedByPullRequestsReferences": {"nodes": nodes},
                             }
                         }
                     }
@@ -137,7 +139,9 @@ class GitHub:
         return ""
 
     def add_label(self, args, stdin):
-        self.issue["labels"].append({"name": "claim-pending"})
+        for arg in args:
+            if arg.startswith("labels[]="):
+                self.issue["labels"].append({"name": arg.split("=", 1)[1]})
         return ""
 
     def read_issue(self, args, stdin):
@@ -164,9 +168,12 @@ class GitHub:
         ]
 
 
-def run_cli(tmp_path, monkeypatch, api, trigger=None, dry=False):
-    trigger = trigger or api.comments[0]
-    event = {"action": "created", "issue": copy.deepcopy(api.issue), "comment": trigger}
+def run_cli(tmp_path, monkeypatch, api, trigger=None, dry=False, action="created"):
+    event = {"action": action, "issue": copy.deepcopy(api.issue)}
+    if action == "created":
+        event["comment"] = trigger or api.comments[0]
+    elif action == "labeled":
+        event["label"] = {"name": "auto-assign"}
     path = tmp_path / "event.json"
     path.write_text(json.dumps(event))
     monkeypatch.setattr(mark, "gh", api.gh)
@@ -185,6 +192,163 @@ def run_cli(tmp_path, monkeypatch, api, trigger=None, dry=False):
         argv.append("--dry-run")
     monkeypatch.setattr("sys.argv", argv)
     return mark.main()
+
+
+OFFER = (
+    "### Contribution\n\n"
+    "- [x] I'd like to implement this fix and submit a pull request."
+)
+
+
+def report(labels=(), comments=None, offer=OFFER):
+    api = GitHub(comments or [], labels=labels)
+    api.issue.update(
+        title="[Bug]: A broken import",
+        body=f"### Bug Description\n\nSomething broke.\n\n{offer}",
+        user={"type": "User", "login": "alice"},
+    )
+    return api
+
+
+@pytest.mark.parametrize(
+    "template, expected",
+    [
+        ("bug_report", {"bug"}),
+        ("feature_request", {"enhancement", "triage"}),
+        ("performance_issue", {"performance", "triage"}),
+    ],
+)
+def test_form_classification_and_opt_in(tmp_path, monkeypatch, template, expected):
+    path = SCRIPT.parents[2] / ".github" / "ISSUE_TEMPLATE" / f"{template}.yml"
+    form = yaml.safe_load(path.read_text())
+    assert set(form["labels"]) == expected
+    field = form["body"][-1]["attributes"]
+    option = field["options"][0]
+    assert not option.get("required")
+    heading = form["body"][1]["attributes"]["label"]
+    for checked in (" ", "x"):
+        api = report()
+        api.issue["title"] = form["title"] + "Example"
+        api.issue["body"] = (
+            f"### {heading}\n\nExample\n\n### {field['label']}\r\n\r\n"
+            f"- [{checked}] {option['label']}"
+        )
+        run_cli(tmp_path, monkeypatch, api, action="opened")
+        labels = expected | ({"claim-pending"} if checked == "x" else set())
+        assert {label["name"] for label in api.issue["labels"]} == labels
+        assert not api.issue["assignees"] and not api.replies
+
+
+def test_label_confirms_author_once(tmp_path, monkeypatch):
+    api = report(["bug", "claim-pending", "auto-assign"])
+    for _ in range(2):
+        run_cli(tmp_path, monkeypatch, api, action="labeled")
+    assert api.issue["assignees"] == [{"login": "alice"}]
+    assert {"name": "claim-pending"} not in api.issue["labels"]
+    assert len(api.replies) == 1 and "@alice, assigned" in api.replies[0]
+    assert sum("--issue" in args for args, _ in api.calls) == 1
+
+
+def test_label_replays_pending_command_without_new_comment(tmp_path, monkeypatch):
+    api = report(["auto-assign", "claim-pending"], [comment(login="bob")], "")
+    run_cli(tmp_path, monkeypatch, api, action="labeled")
+    assert api.issue["assignees"] == [{"login": "bob"}]
+
+
+@pytest.mark.parametrize("case", ["edited", "withdrawn", "conflict", "pr", "released"])
+def test_form_claim_needs_review(tmp_path, monkeypatch, case):
+    api = report(["auto-assign"])
+    if case == "edited":
+        api.issue["lastEditedAt"] = "2026-11-02T15:00:00Z"
+    elif case == "withdrawn":
+        api.comments.append(comment(body="I can't work on this."))
+    elif case == "conflict":
+        api.comments.append(comment(login="bob"))
+    elif case == "pr":
+        api.open_pr = True
+    else:
+        api.timeline.append({"event": "unassigned"})
+    run_cli(tmp_path, monkeypatch, api, action="labeled")
+    assert not api.issue["assignees"]
+    assert {"name": "claim-pending"} in api.issue["labels"]
+
+
+@pytest.mark.parametrize("offer", ["> " + OFFER, "```\n" + OFFER + "\n```", "/claim"])
+def test_body_examples_do_not_claim(tmp_path, monkeypatch, offer):
+    api = report(["auto-assign"], offer=offer)
+    run_cli(tmp_path, monkeypatch, api, action="opened")
+    assert not api.issue["assignees"] and not api.replies
+    assert {"name": "claim-pending"} not in api.issue["labels"]
+
+
+def test_later_comment_cannot_bypass_pending_form_claim(tmp_path, monkeypatch):
+    api = report(["auto-assign"], [comment(login="bob")])
+    run_cli(tmp_path, monkeypatch, api)
+    assert not api.issue["assignees"]
+    assert {"name": "claim-pending"} in api.issue["labels"]
+
+
+def test_conflicting_commands_stay_manual_after_approval(tmp_path, monkeypatch):
+    api = report(["auto-assign"], [comment(), comment(11, "bob")], "")
+    run_cli(tmp_path, monkeypatch, api, action="labeled")
+    api.comments.append(comment(12, "carol", "Any progress?"))
+    run_cli(tmp_path, monkeypatch, api, trigger=api.comments[-1])
+    assert not api.issue["assignees"]
+    assert len(api.replies) == 2
+
+
+@pytest.mark.parametrize("change", ["disabled", "unchecked", "closed", "locked"])
+def test_approval_rechecks_form_and_label(tmp_path, monkeypatch, change):
+    api = report(["auto-assign", "claim-pending"])
+
+    def update(reads):
+        if reads == 2:
+            if change == "disabled":
+                api.issue["labels"] = [{"name": "claim-pending"}]
+            elif change == "unchecked":
+                api.issue["body"] = api.issue["body"].replace("[x]", "[ ]")
+            elif change == "closed":
+                api.issue["state"] = "closed"
+            else:
+                api.issue["locked"] = True
+
+    api.before_read = update
+    run_cli(tmp_path, monkeypatch, api, action="labeled")
+    assert not api.issue["assignees"]
+    assert not any("assigned to you" in reply for reply in api.replies)
+
+
+def test_label_replay_preserves_existing_assignment(tmp_path, monkeypatch):
+    api = report(["auto-assign"])
+    api.issue["assignees"] = [{"login": "bob"}]
+    run_cli(tmp_path, monkeypatch, api, action="labeled")
+    assert api.issue["assignees"] == [{"login": "bob"}]
+    assert not api.replies
+
+
+def test_label_replay_does_not_promote_prose(tmp_path, monkeypatch):
+    api = report(["auto-assign"], [comment(body="I'd like to take this.")], "")
+    run_cli(tmp_path, monkeypatch, api, action="labeled")
+    assert not api.issue["assignees"]
+    assert len(api.replies) == 1 and "/claim" in api.replies[0]
+
+
+def test_factory_ready_alone_does_not_assign_in_actions(tmp_path, monkeypatch):
+    api = report(["factory-ready"], offer="")
+    api.issue["user"]["login"] = "owner"
+    run_cli(tmp_path, monkeypatch, api, action="opened")
+    assert not api.issue["assignees"] and not api.replies
+    assert {"name": "claim-pending"} not in api.issue["labels"]
+
+
+def test_workflow_receives_issues_and_comments_in_one_queue():
+    workflow = SCRIPT.parents[2] / ".github/workflows/claim-pending.yml"
+    config = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
+    assert config["on"]["issues"]["types"] == ["opened", "labeled"]
+    assert config["on"]["issue_comment"]["types"] == ["created"]
+    job = config["jobs"]["label"]
+    assert "github.event.label.name == 'auto-assign'" in job["if"]
+    assert "github.event.issue.number" in job["concurrency"]["group"]
 
 
 def test_claim_assigns_confirms_and_cleans_pending(tmp_path, monkeypatch):

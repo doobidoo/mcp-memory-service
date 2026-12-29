@@ -138,7 +138,9 @@ not duplicating someone else's effort:
   Issues that already
   have someone working on them, per a comment or an open PR, are taken.
 - If there is no issue yet for a non-trivial change, open one first so the approach
-  can be agreed before you invest time in it.
+  can be agreed before you invest time in it. To request the work yourself, check
+  **Contribution** when you submit the form. Wait for assignment and confirmation
+  before starting. Offering to test a feature is separate from offering to build it.
 - If you stop working on an issue you claimed, say so on the issue so someone else can
   pick it up.
 
@@ -164,9 +166,8 @@ when the PR is reviewed. The same situation gets the same answer, whoever is inv
 A warning is given in writing on the PR, links to this section, and comes on the
 second unclaimed PR at the earliest; the first one only gets the pointer. A block
 therefore comes on the fourth unclaimed PR at the earliest, after a pointer, a warning
-and a close that names this table. GitHub lets
-a maintainer assign only people who have commented on the issue, so "the PR author is
-assigned" can wait for a comment from you on the issue.
+and a close that names this table. If GitHub cannot assign you, a maintainer
+may ask you to comment on the issue first.
 
 A claim is a commitment to start, not a reservation. If you need more time, say so
 on the issue; an update resets the clock.
@@ -180,8 +181,15 @@ assignment to yourself. Wait for the assignment and the confirmation comment
 before starting. That automatic confirmation counts as maintainer approval for
 the scope described in the issue; it does not approve a broader change or a merge.
 
-The earliest eligible claim wins. Existing assignees are preserved, and later
-claimants receive a reply that the issue is taken. Your `/claim` can confirm your
+Checking **Contribution** on a new report puts your request in `claim-pending`.
+When a maintainer adds `auto-assign`, the workflow checks requests already on
+the issue, including earlier `/claim` comments. You do not need to repeat your
+request. Competing requests awaiting approval and claims from edited issue
+forms need manual review. To volunteer after submitting a report, add a comment.
+
+On prepared issues, the earliest eligible claim wins unless competing requests
+are pending. Existing assignments stand. Later `/claim` commands receive a reply
+that the issue is taken. Your `/claim` can confirm your
 own earlier prose claim if no other contributor claimed it in between. An earlier
 prose claim by someone else, an edited claim, a withdrawal, an earlier removed
 assignment or an open PR requires manual confirmation instead. Do not edit an old
@@ -194,10 +202,11 @@ command; the prose alone does not assign you. For all other issues, wait for a
 maintainer to assign you. If you stop working on an issue,
 leave a comment; a maintainer will handle reassignment.
 
-Maintainers: add `auto-assign` only after the issue has a settled scope and
-acceptance criteria. Remove it to disable automatic claims. In Discord, link
-the GitHub issue and tell contributors to comment `/claim` there; claims stay
-on GitHub. Do not enable automatic claims on tasks that still need a design
+Maintainers should add `auto-assign` only after settling the scope and acceptance
+criteria. Adding the label can immediately assign a waiting contributor, post
+confirmation and clear `claim-pending`. Remove it to disable automatic claims.
+In Discord, link the GitHub issue and tell contributors to comment `/claim`
+there. Do not enable automatic claims on tasks that still need a design
 discussion. Automated-agent disclosure requirements below still apply.
 
 CI checks the maintainer's confirmation. The author must be a current assignee of

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Label pending claims and optionally assign /claim on pre-approved issues.
+"""Label pending claims and confirm explicit requests on pre-approved issues.
 
 CONTRIBUTING.md ("Before You Start: Claim the Issue") asks a contributor to
 comment on an issue and wait for a maintainer to confirm before writing code.
 Confirmation is manual except for issues carrying `auto-assign`: with
---auto-assign, a standalone /claim can confirm that prepared scope. The label is
+--auto-assign, a standalone /claim or the issue form's Contribution checkbox
+can confirm that prepared scope. The label is
 the maintainer's approval of the scope, on a bug as much as on a good first
 issue. Earlier claims, edits, withdrawals and existing PRs require manual review.
 A claim written in prose on such an issue gets one reply naming the command.
 
-This runs on `issue_comment: created` (.github/workflows/claim-pending.yml) and
-adds the `claim-pending` label when a comment reads as a claim, so an unassigned
+This runs on new issues, auto-assign labels and new issue comments. It adds
+the `claim-pending` label when the reporter or a commenter asks to work, so a
 claim is visible at once instead of only in the digest. Without --auto-assign it
 only labels. The automatic path confirms once, removes claim-pending itself and
 invokes the claim check explicitly, because GITHUB_TOKEN emits no assigned run.
@@ -280,6 +281,16 @@ def _issue_still_eligible(
 # path: on #1998 a contributor waited three hours for a go-ahead and someone else
 # opened a pull request in that window.
 AUTO_LABELS = {"auto-assign"}
+FORM_LABELS = {
+    "### Bug Description": ("bug",),
+    "### Problem or Use Case": ("enhancement", "triage"),
+    "### Performance Issue Description": ("performance", "triage"),
+}
+OFFER = re.compile(
+    r"^### Contribution\n+[-*] \[[xX]\] I'd like to implement this "
+    r"(?:fix|feature) and submit a pull request\.\s*\Z",
+    re.MULTILINE,
+)
 LOGIN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}")
 WITHDRAWAL = re.compile(
     r"\b(?:withdraw\w*|stepping (?:back|away)|no longer|stop(?:ping)? working|"
@@ -343,13 +354,18 @@ def api_pages(path: str) -> list[dict]:
     return [item for page in pages for item in page]
 
 
-def auto_eligible(issue: dict) -> bool:
+def _open_issue(issue: dict) -> bool:
     return (
         issue.get("state") == "open"
         and not issue.get("locked")
         and "pull_request" not in issue
-        and AUTO_LABELS <= {label["name"] for label in issue.get("labels", [])}
     )
+
+
+def auto_eligible(issue: dict) -> bool:
+    """Require live approval on an open, unlocked issue."""
+    labels = {label["name"] for label in issue.get("labels", [])}
+    return _open_issue(issue) and AUTO_LABELS <= labels
 
 
 def human(comment: dict) -> bool:
@@ -472,11 +488,13 @@ def manual_claims(
         )
 
 
-def assign_if_free(api: str, login: str) -> dict:
+def assign_if_free(api: str, login: str, original: dict) -> dict | None:
     """Re-read immediately before adding an assignee; verify GitHub accepted it."""
     issue = json.loads(gh("api", api))
     if not auto_eligible(issue) or issue.get("assignees"):
         return issue
+    if issue.get("body") != original.get("body"):
+        return None  # the offer or approved scope changed during review
     issue = json.loads(gh("api", f"{api}/assignees", "-f", f"assignees[]={login}"))
     if [a["login"].lower() for a in issue.get("assignees", [])] != [login.lower()]:
         raise RuntimeError(
@@ -641,7 +659,10 @@ def prepare_assignment(
     if ambiguous or existing_work(repo, issue["number"], api):
         manual_claims(api, issue, comments, commands)
         return None
-    return assign_if_free(api, claims[0]["user"]["login"])
+    assigned = assign_if_free(api, claims[0]["user"]["login"], issue)
+    if assigned is None:
+        manual_claims(api, issue, comments, commands)
+    return assigned
 
 
 def notify_taken(
@@ -706,33 +727,124 @@ def read_claim_history(api: str) -> tuple[list[dict], list[dict], list[dict]]:
     return comments, claims, commands
 
 
-def handle_auto_claim(event: dict, repo: str) -> bool:
-    """Reconcile history under per-issue serialization; False uses label-only.
-
-    Actions can replace pending runs. Select the oldest claim from the complete
-    history, never from the triggering event. Contributor content is data only.
-    """
-    if not automatic_event(event):
+def _has_offer(issue: dict) -> bool:
+    """Only the checked, final form section requests work on behalf of the author."""
+    body = issue.get("body") or ""
+    if not human(issue) or "### Contribution" not in body:
         return False
-    number = event["issue"]["number"]
-    if not isinstance(number, int) or number <= 0:
-        raise ValueError("invalid issue number")
-    api = f"repos/{repo}/issues/{number}"
-    issue = json.loads(gh("api", api))
-    if issue.get("state") != "open" or issue.get("locked"):
+    return bool(OFFER.search(prose(body)))
+
+
+def _label_report(api: str, issue: dict) -> None:
+    """Restore missing form labels and flag the author's request for review."""
+    # The form title is editable. The first question identifies the template.
+    heading = (issue.get("body") or "").strip().partition("\n")[0].strip()
+    labels = set(FORM_LABELS.get(heading, ()))
+    if _has_offer(issue) and not issue.get("assignees"):
+        labels.add(LABEL)
+    labels.difference_update(item["name"] for item in issue["labels"])
+    if labels:
+        fields = [arg for name in sorted(labels) for arg in ("-f", f"labels[]={name}")]
+        gh("api", f"{api}/labels", *fields)
+
+
+def _edited(repo: str, number: int) -> bool:
+    """REST updated_at includes labels and comments. Check actual edits instead."""
+    owner, name = repo.split("/")
+    query = """
+    query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) { lastEditedAt }
+      }
+    }
+    """
+    result = gh(
+        "api", "graphql",
+        "-f", f"query={query}",
+        "-f", f"owner={owner}",
+        "-f", f"name={name}",
+        "-F", f"number={number}",
+    )
+    issue = json.loads(result)["data"]["repository"]["issue"]
+    return issue["lastEditedAt"] is not None
+
+
+def _report_event(event: dict) -> bool:
+    """Ignore unrelated labels, bot reports and already assigned issues."""
+    issue = event.get("issue", {})
+    if "pull_request" in issue or not human(issue) or issue.get("assignees"):
+        return False
+    action = event.get("action")
+    return action == "opened" or (
+        action == "labeled" and event.get("label", {}).get("name") in AUTO_LABELS
+    )
+
+
+def _needs_review(
+    repo: str, issue: dict, claims: list[dict], issue_event: bool, offer: bool
+) -> bool:
+    """Defer edited forms and preserve competing claims across later comments."""
+    if issue.get("assignees"):
+        return False
+    if offer and _edited(repo, issue["number"]):
         return True
+    pending = any(label["name"] == LABEL for label in issue["labels"])
+    authors = {claim["user"]["login"].lower() for claim in claims}
+    return len(authors) > 1 and any((issue_event, offer, pending))
+
+
+def _process_requests(event: dict, repo: str, api: str, issue: dict) -> bool:
+    """Combine an opening offer with the complete comment history."""
+    number = issue["number"]
+    issue_event = "comment" not in event
     comments, claims, commands = read_claim_history(api)
+    offer = not event["issue"].get("assignees") and _has_offer(issue)
+    if offer:
+        # Issue creation precedes every comment. Namespace the receipt so an
+        # unrelated comment with the same numeric ID cannot suppress it.
+        request = {"id": f"issue-{number}", "user": issue["user"], "body": "/claim"}
+        claims.insert(0, request)
+        commands.insert(0, request)
     if not commands:
         hint_command(api, repo, issue, comments, claims)
         event["issue"] = (
             issue  # label-only fallback uses live state, not the event snapshot
         )
-        return False
-    if not auto_eligible(issue):
+        return issue_event
+    if _needs_review(repo, issue, claims, issue_event, offer):
+        manual_claims(api, issue, comments, commands)
+    elif not auto_eligible(issue):
         defer_waiting_claims(api, issue, comments, commands)
-        return True
-    reconcile_claims(api, repo, issue, comments, claims, commands)
+    else:
+        reconcile_claims(api, repo, issue, comments, claims, commands)
     return True
+
+
+def _process_report(event: dict, repo: str, api: str, issue: dict) -> None:
+    """Classify a new report or process waiting requests after approval."""
+    if event["action"] == "opened":
+        _label_report(api, issue)
+        issue = json.loads(gh("api", api))
+    if auto_eligible(issue):
+        _process_requests(event, repo, api, issue)
+
+
+def handle_auto_claim(event: dict, repo: str) -> bool:
+    """Process events under per-issue serialization. False uses label-only."""
+    report = "comment" not in event
+    if not (_report_event(event) if report else automatic_event(event)):
+        return report
+    number = event["issue"]["number"]
+    if not isinstance(number, int) or number <= 0:
+        raise ValueError("invalid issue number")
+    api = f"repos/{repo}/issues/{number}"
+    issue = json.loads(gh("api", api))
+    if not _open_issue(issue):
+        return True
+    if report:
+        _process_report(event, repo, api, issue)
+        return True
+    return _process_requests(event, repo, api, issue)
 
 
 def main() -> int:
@@ -740,7 +852,7 @@ def main() -> int:
     parser.add_argument(
         "--event",
         default=os.environ.get("GITHUB_EVENT_PATH"),
-        help="path to the issue_comment event payload JSON",
+        help="path to the issues or issue_comment event payload JSON",
     )
     parser.add_argument(
         "--repo",
@@ -752,7 +864,7 @@ def main() -> int:
     parser.add_argument(
         "--auto-assign",
         action="store_true",
-        help="assign explicit /claim comments on issues labelled auto-assign",
+        help="confirm explicit requests on issues labelled auto-assign",
     )
     args = parser.parse_args()
 
