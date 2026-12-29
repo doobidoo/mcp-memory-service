@@ -149,6 +149,26 @@ async def test_dry_run_changes_nothing_and_names_what_a_run_then_touches(server)
 
 
 @pytest.mark.asyncio
+async def test_memory_that_compression_would_not_change_is_skipped(server):
+    memory = _memory(
+        "The team agreed to keep API versions for two major releases after "
+        "deprecation, documented in the architecture decision record.", 400,
+        ["architecture"], {"computed_quality": 0.9}, "decision",
+    )
+    assert (await server.storage.store(memory, skip_semantic_dedup=True))[0]
+
+    plan = json.loads((await _run(server, dry_run=True))[0].text)
+    named = {m["content_hash"] for m in plan["phases"]["forgetting"]["memories"]}
+    assert memory.content_hash not in named
+
+    await _run(server)
+    kept = await server.storage.get_by_hash(memory.content_hash)
+    assert kept.content == memory.content
+    assert kept.tags == ["architecture"]
+    assert memory.content_hash not in _hashes_in_forgetting_log(server.archive)
+
+
+@pytest.mark.asyncio
 async def test_dry_run_caps_the_listed_hashes_and_keeps_the_total(server, monkeypatch):
     full = json.loads((await _run(server, dry_run=True))[0].text)
     total = full["phases"]["forgetting"]["total"]
