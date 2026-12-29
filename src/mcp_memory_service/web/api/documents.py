@@ -211,7 +211,7 @@ async def _save_upload(
 @router.post("/upload", response_model=Dict[str, Any])
 async def upload_document(
     background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
+    file: Optional[Any] = File(None),
     tags: str = Form(""),
     chunk_size: Annotated[Optional[int], Form()] = None,
     chunk_overlap: Annotated[Optional[int], Form()] = None,
@@ -234,6 +234,11 @@ async def upload_document(
     Uses FastAPI BackgroundTasks for proper async processing.
     """
     logger.info("Document upload endpoint called")
+    if file is None or not hasattr(file, "filename"):
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file must include a filename",
+        )
     try:
         chunk_size, chunk_overlap = resolve_document_chunk_settings(
             chunk_size, chunk_overlap
@@ -242,21 +247,7 @@ async def upload_document(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     temp_path = None
     try:
-        # Validate filename and file type before reading content
-        filename, suffix = _validate_upload_filename(file.filename)
-
-        # Read file content
-        file_content = await file.read()
-        file_size = len(file_content)
-        logger.info("File content received: %d bytes", file_size)
-        # Validate file type
-        file_ext = Path(file.filename).suffix.lower().lstrip('.')
-        if file_ext not in SUPPORTED_FORMATS:
-            supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported file type: .{file_ext}. Supported: {supported}"
-            )
+        filename, _ = _validate_upload_filename(file.filename)
 
         # Parse and validate tags
         tag_list = parse_and_validate_tags(tags)
@@ -264,11 +255,6 @@ async def upload_document(
         # Create upload session
         upload_id = str(uuid.uuid4())
 
-        # Create secure temporary file (avoids path traversal vulnerability)
-        temp_file = tempfile.NamedTemporaryFile(
-            delete=False,
-            prefix=f"{upload_id}_",
-            suffix=suffix
         temp_path, file_size = await _save_upload(
             file, upload_id, DOCUMENT_UPLOAD_MAX_BODY_BYTES
         )
@@ -312,7 +298,7 @@ async def upload_document(
 @router.post("/batch-upload", response_model=Dict[str, Any])
 async def batch_upload_documents(
     background_tasks: BackgroundTasks,
-    files: List[UploadFile] = File(...),
+    files: Optional[List[Any]] = File(None),
     tags: str = Form(""),
     chunk_size: Annotated[Optional[int], Form()] = None,
     chunk_overlap: Annotated[Optional[int], Form()] = None,
@@ -352,24 +338,14 @@ async def batch_upload_documents(
         # Validate and save all files
         total_file_size = 0
         for file in files:
-            filename, suffix = _validate_upload_filename(
+            if not hasattr(file, "filename"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Uploaded file must include a filename",
+                )
+            filename, _ = _validate_upload_filename(
                 file.filename, include_filename_in_error=True
             )
-
-            # Create secure temporary file (avoids path traversal vulnerability)
-            content = await file.read()
-            temp_file = tempfile.NamedTemporaryFile(
-                delete=False,
-                prefix=f"{batch_id}_",
-                suffix=suffix.lower()
-            )
-            temp_path = temp_file.name
-            temp_paths.append((filename, temp_path, len(content)))
-            with temp_file:
-                temp_file.write(content)
-
-        # Calculate total file size for the batch
-        total_file_size = sum(file_size for _, _, file_size in temp_paths)
             temp_path, file_size = await _save_upload(
                 file, batch_id, DOCUMENT_UPLOAD_MAX_BODY_BYTES - total_file_size
             )

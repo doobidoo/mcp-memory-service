@@ -254,7 +254,7 @@ def _multipart_body(boundary: str, parts: list[tuple[str, str | None, bytes]]) -
 
 @pytest.mark.parametrize("filename", [None, ""])
 def test_upload_document_http_missing_or_empty_filename_returns_4xx(filename):
-    """Request-level check: multipart upload omitting filename or passing '' returns 400/422, never 500."""
+    """Request-level check: multipart upload omitting filename or passing '' returns 400."""
     client = _make_documents_test_client()
     boundary = "----testboundary"
     body = _multipart_body(boundary, [("file", filename, b"sample text")])
@@ -265,12 +265,12 @@ def test_upload_document_http_missing_or_empty_filename_returns_4xx(filename):
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
 
-    assert response.status_code in (400, 422)
+    assert response.status_code == 400
 
 
 @pytest.mark.parametrize("filename", [None, ""])
 def test_batch_upload_http_missing_or_empty_filename_returns_4xx(filename):
-    """Request-level check: batch multipart upload omitting filename or passing '' returns 400/422, never 500."""
+    """Request-level check: batch multipart upload omitting filename or passing '' returns 400."""
     client = _make_documents_test_client()
     boundary = "----testboundary"
     body = _multipart_body(boundary, [("files", filename, b"sample text")])
@@ -281,4 +281,4 @@ def test_batch_upload_http_missing_or_empty_filename_returns_4xx(filename):
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
 
-    assert response.status_code in (400, 422)
+    assert response.status_code == 400
