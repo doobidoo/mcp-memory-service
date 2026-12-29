@@ -37,7 +37,8 @@ OLD_MEMORIES = [
      ["temporary"], {}, "observation"),
     ("ok", 450, ["misc"], {}, "observation"),
     ("The team agreed to keep API versions for two major releases after "
-     "deprecation, documented in the architecture decision record.", 400,
+     "deprecation. The architecture decision record documents it. Clients get a "
+     "warning header first. The gateway team removes the old version.", 400,
      ["architecture"], {"computed_quality": 0.9}, "decision"),
     ("A memory nobody should forget, kept by its protection tag.", 800,
      ["critical"], {}, "observation"),
@@ -145,6 +146,26 @@ async def test_dry_run_changes_nothing_and_names_what_a_run_then_touches(server)
     for content_hash, action in named.items():
         assert (content_hash in gone) == (action in {"deleted", "compressed"}), (
             content_hash, action)
+
+
+@pytest.mark.asyncio
+async def test_memory_that_compression_would_not_change_is_skipped(server):
+    memory = _memory(
+        "The team agreed to keep API versions for two major releases after "
+        "deprecation, documented in the architecture decision record.", 400,
+        ["architecture"], {"computed_quality": 0.9}, "decision",
+    )
+    assert (await server.storage.store(memory, skip_semantic_dedup=True))[0]
+
+    plan = json.loads((await _run(server, dry_run=True))[0].text)
+    named = {m["content_hash"] for m in plan["phases"]["forgetting"]["memories"]}
+    assert memory.content_hash not in named
+
+    await _run(server)
+    kept = await server.storage.get_by_hash(memory.content_hash)
+    assert kept.content == memory.content
+    assert kept.tags == ["architecture"]
+    assert memory.content_hash not in _hashes_in_forgetting_log(server.archive)
 
 
 @pytest.mark.asyncio
