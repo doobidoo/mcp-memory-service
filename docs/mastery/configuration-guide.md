@@ -209,6 +209,7 @@ degrading into a silent fallback.
 - `MCP_CORS_ORIGINS`: Comma-separated origins (default `http://localhost:8000,http://127.0.0.1:8000`).
 - `MCP_SSE_HEARTBEAT`: SSE heartbeat interval seconds (default 30).
 - `MCP_API_KEY`: Optional API key for HTTP.
+- `MCP_API_KEYS`: Optional scoped keys, `name:key:scope1,scope2;name2:key2:scope`. See [One key, full access](../guides/self-hosted-sync-hub.md#one-key-full-access).
 
 > **Binding to `0.0.0.0` exposes the API to your network.** The default is localhost
 > only. Do this in trusted environments only, with authentication and firewall rules in

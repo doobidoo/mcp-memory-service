@@ -204,7 +204,7 @@ test('utilities/mcp-client.js queryMemories calls memory_search and parses real 
 
     const memories = await mcp.queryMemories('sqlite', 4);
     assert.strictEqual(captured.toolName, 'memory_search');
-    assert.deepStrictEqual(captured.args, { query: 'sqlite', limit: 4 });
+    assert.deepStrictEqual(captured.args, { query: 'sqlite', limit: 4, store: 'default' });
     assert.strictEqual(memories.length, 2);
     assert.strictEqual(memories[0].content, "Architecture decision: it's SQLite-vec first");
     assert.strictEqual(memories[0].content_hash, 'hash-tags-apostrophe');

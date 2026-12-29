@@ -58,7 +58,7 @@ in packaged form.
 | Client | Guide | Layers covered |
 |---|---|---|
 | iOS Shortcut | [`integrations/ios-shortcut.md`](../docs/integrations/ios-shortcut.md) | 1 |
-| Home Assistant | [`integration/home-assistant.md`](../docs/integration/home-assistant.md) | 1 |
+| Home Assistant | [`integrations/home-assistant.md`](../docs/integrations/home-assistant.md) | 1 |
 | LangGraph | [`agents/langgraph.md`](../docs/agents/langgraph.md) | 1 + 🟡 5 |
 | CrewAI | [`agents/crewai.md`](../docs/agents/crewai.md) | 1 + 🟡 5 |
 | AutoGen | [`agents/autogen.md`](../docs/agents/autogen.md) | 1 + 🟡 5 |

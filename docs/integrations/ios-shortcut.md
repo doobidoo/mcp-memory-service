@@ -1,5 +1,8 @@
 # iOS Shortcut: save to memory from the share sheet
 
+For capture and search in the app, see [SecondBrain Pro](secondbrain-pro.md)
+and its setup prompts for your AI agent.
+
 A four-action Apple Shortcut that sends selected text, a URL, or a typed note from an
 iPhone or iPad to `POST /api/memories`. No app, no extra service: the shortcut talks to
 the HTTP API directly.

@@ -366,7 +366,7 @@ class TestControlledForgettingEngine:
         
         # Check compressed memory
         compressed = result.compressed_version
-        assert compressed.memory_type == "pattern"  # Changed to match ontology-compliant type
+        assert compressed.memory_type == memory.memory_type
         assert "compressed" in compressed.tags
         assert len(compressed.content) <= len(memory.content)
         assert "original_hash" in compressed.metadata

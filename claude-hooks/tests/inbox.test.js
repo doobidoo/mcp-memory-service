@@ -454,3 +454,38 @@ test('the prompt hook ignores #skip in the submitted prompt', async () => {
         server.close();
     }
 });
+
+test('the inbox reads every readStore, skips a refused one and fails when all refuse', async () => {
+    const config = configWith({});
+    config.memoryService = { ...config.memoryService, writeStore: 'claude', readStores: null };
+    const refused = Object.assign(new Error('HTTP 403'), { status: 403 });
+    const run = (request) => inbox.searchInboxMemories({
+        config, inbox: { tags: ['msg:cluster'], maxItems: 5, agentId: null },
+        since: new Date(T0.getTime() - 3600_000), now: T0, request
+    });
+    const stores = [];
+    const both = await run(async (_config, payload) => {
+        stores.push(payload.store);
+        return { results: [row('shared', '2026-10-14T09:59:00.000Z')] };
+    });
+    assert.deepStrictEqual(stores, ['default', 'claude']);
+    assert.strictEqual(both.memories.length, 1, 'the same row from two stores is delivered once');
+    const one = await run(async (_config, payload) => {
+        if (payload.store === 'default') throw refused;
+        return { results: [row('private', '2026-10-14T09:59:00.000Z')] };
+    });
+    assert.strictEqual(one.memories.length, 1);
+    await assert.rejects(run(async () => { throw refused; }), /403/);
+});
+
+test('each set of readStores has its own marker, the default set keeps its key', () => {
+    const keyFor = (memoryService) => {
+        const config = configWith({});
+        return inbox.inboxStateKey({ ...config, memoryService: { ...config.memoryService, ...memoryService } });
+    };
+    const original = keyFor({ writeStore: 'default', readStores: ['default'] });
+    assert.ok(!original.includes('readStores'), 'existing markers stay valid');
+    const both = keyFor({ writeStore: 'claude', readStores: ['default', 'claude'] });
+    assert.notStrictEqual(both, original);
+    assert.strictEqual(keyFor({ writeStore: 'claude', readStores: ['claude', 'default'] }), both);
+});

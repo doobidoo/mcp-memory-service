@@ -11,6 +11,7 @@ const fs = require('fs');
 const fsp = require('fs').promises;
 const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
+const { normalizeStores } = require('../utilities/memory-client');
 const os = require('os');
 const http = require('http');
 const https = require('https');
@@ -178,6 +179,13 @@ async function sessionEndHarvest(context) {
 
         if (!cfg.enabled) {
             // Opt-in: do nothing unless user turned it on.
+            return;
+        }
+
+        // /api/harvest has no store parameter and always writes to 'default'.
+        // Whoever set a private writeStore must not get memories there (#2396).
+        if (normalizeStores(config.memoryService).writeStore !== 'default') {
+            console.warn("[Memory Hook] Harvest: skipped, it can only write to the 'default' store and writeStore is set to another one");
             return;
         }
 
