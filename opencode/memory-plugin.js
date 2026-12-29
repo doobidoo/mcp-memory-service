@@ -680,6 +680,7 @@ async function searchMemories(config, query, tags, limit) {
   const memories = []
   const seen = new Set()
   const { readStores } = normalizeStores(config.memoryService)
+  const refusals = []
   for (const store of readStores) {
     let result
     try {
@@ -693,8 +694,9 @@ async function searchMemories(config, query, tags, limit) {
     } catch (error) {
       // A store the key cannot read (403) must not hide the others; any
       // other failure surfaces instead of looking like an empty store.
-      if (error?.status === 403) continue
-      throw error
+      if (error?.status !== 403) throw error
+      refusals.push(error)
+      continue
     }
     const rows = Array.isArray(result)
       ? result
@@ -711,6 +713,8 @@ async function searchMemories(config, query, tags, limit) {
       memories.push(row)
     }
   }
+
+  if (refusals.length === readStores.length) throw refusals[0]
 
   let normalized = memories.map(normalizeMemory).filter(Boolean)
 
@@ -896,7 +900,9 @@ async function searchInboxMemories(config, since, now, request = requestJson, is
   )
   const rows = []
   const seenRows = new Set()
-  for (const store of normalizeStores(config.memoryService).readStores) {
+  const { readStores } = normalizeStores(config.memoryService)
+  const refusals = []
+  for (const store of readStores) {
     let result
     try {
       result = await request(config, "/api/search/by-tag", {
@@ -910,8 +916,9 @@ async function searchInboxMemories(config, since, now, request = requestJson, is
         }),
       })
     } catch (error) {
-      if (error?.status === 403) continue
-      throw error
+      if (error?.status !== 403) throw error
+      refusals.push(error)
+      continue
     }
     const storeRows = Array.isArray(result)
       ? result
@@ -928,6 +935,8 @@ async function searchInboxMemories(config, since, now, request = requestJson, is
       rows.push(row)
     }
   }
+  // The caller advances its marker on success, so a total refusal must fail.
+  if (refusals.length === readStores.length) throw refusals[0]
   const ownAgentTag = config.inbox.agentId
     ? `agent:${config.inbox.agentId}`.toLowerCase()
     : null

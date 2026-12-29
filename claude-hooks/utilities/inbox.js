@@ -26,6 +26,7 @@ const os = require('os');
 const http = require('http');
 const https = require('https');
 const { applySelfSignedCertsOption } = require('./tls-options');
+const { normalizeStores } = require('./memory-client');
 
 const fsp = fs.promises;
 
@@ -489,7 +490,9 @@ function requestByTag(config, payload) {
             response.on('data', (chunk) => { data += chunk; });
             response.on('end', () => {
                 if (response.statusCode < 200 || response.statusCode >= 300) {
-                    reject(new Error(`Inbox search failed: HTTP ${response.statusCode}`));
+                    const error = new Error(`Inbox search failed: HTTP ${response.statusCode}`);
+                    error.status = response.statusCode;
+                    reject(error);
                     return;
                 }
                 try {
@@ -508,6 +511,31 @@ function requestByTag(config, payload) {
 }
 
 /**
+ * Collect the rows of every configured readStore (#2396). A store the key
+ * cannot read is skipped. When every store refuses, that is an error: the
+ * marker must not advance past messages nobody has looked at.
+ */
+async function searchReadStores(config, searchStore) {
+    const { readStores } = normalizeStores(config.memoryService);
+    const rows = [];
+    const refusals = [];
+    for (const store of readStores) {
+        try {
+            const result = await searchStore(store);
+            const found = Array.isArray(result) ? result : result?.results ?? result?.memories;
+            if (Array.isArray(found)) rows.push(...found);
+        } catch (error) {
+            if (error.status !== 403) throw error;
+            refusals.push(error);
+        }
+    }
+    if (refusals.length === readStores.length) throw refusals[0];
+    const hashOf = (row) => (row?.memory || row)?.content_hash;
+    return rows.filter((row, index) => !hashOf(row)
+        || rows.findIndex((other) => hashOf(other) === hashOf(row)) === index);
+}
+
+/**
  * Query the configured tags and return the rows that are new to this consumer.
  *
  * @param {object} options
@@ -520,19 +548,12 @@ function requestByTag(config, payload) {
  * @returns {Promise<{memories: object[], nextMarker: string|null}>}
  */
 async function searchInboxMemories({ config, inbox, since, now, request = requestByTag, isSeen = () => false }) {
-    const result = await request(config, {
+    const rows = await searchReadStores(config, (store) => request(config, {
         tags: inbox.tags,
         match_all: false,
-        time_filter: `last ${lookbackDays(since, now)} days`
-    });
-
-    const rows = Array.isArray(result)
-        ? result
-        : Array.isArray(result && result.results)
-            ? result.results
-            : Array.isArray(result && result.memories)
-                ? result.memories
-                : [];
+        time_filter: `last ${lookbackDays(since, now)} days`,
+        store
+    }));
 
     const ownAgentTag = inbox.agentId ? `agent:${inbox.agentId}`.toLowerCase() : null;
 

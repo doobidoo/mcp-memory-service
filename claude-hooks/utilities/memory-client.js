@@ -90,24 +90,28 @@ class MemoryClient {
     }
 
     /**
-     * Run fetchOne(store) for every readStore, merge, dedupe and rank.
-     * A store the key cannot read (403) is skipped so it cannot hide the
-     * others; any other failure (network, 5xx) propagates instead of
-     * looking like an empty store. Ranks by similarity, then recency, because
+     * Run fetchOne(store) for every readStore in parallel, merge, dedupe and
+     * rank. A store the key cannot read (403) is skipped so it cannot hide the
+     * others; any other failure (network, 5xx) and a refusal from every store
+     * propagate instead of looking like an empty store. Ranks by similarity, then recency, because
      * time searches carry no score. A single store keeps the server's order,
      * which may already be reranked.
      */
     async _mergeStores(fetchOne, limit) {
         const merged = [];
         const seen = new Set();
-        for (const store of this.readStores) {
-            let items;
+        const refusals = [];
+        const perStore = await Promise.all(this.readStores.map(async (store) => {
             try {
-                items = await fetchOne(store);
+                return await fetchOne(store);
             } catch (error) {
-                if (isStoreForbidden(error)) continue;
-                throw error;
+                if (!isStoreForbidden(error)) throw error;
+                refusals.push(error);
+                return [];
             }
+        }));
+        if (refusals.length === this.readStores.length) throw refusals[0];
+        for (const items of perStore) {
             for (const item of (Array.isArray(items) ? items : [])) {
                 const memory = item?.memory || item;
                 const key = memory?.content_hash ?? memory?.content;
@@ -245,7 +249,13 @@ class MemoryClient {
         }
 
         // Try with configured protocol first
-        const result = await this._attemptHealthCheck(endpointUrl, healthPath);
+        let result = await this._attemptHealthCheck(endpointUrl, healthPath);
+
+        // The detailed check needs the global read scope. A store-scoped key
+        // gets 403 there although it can use its stores (#2396).
+        if (result.error === 'HTTP 403' && healthPath !== '/api/health') {
+            result = await this._attemptHealthCheck(endpointUrl, '/api/health');
+        }
 
         // If HTTPS failed, try HTTP fallback on same host:port
         if (!result.success && endpointUrl.protocol === 'https:') {

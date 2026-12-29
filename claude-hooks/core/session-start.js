@@ -483,6 +483,19 @@ async function queryMemoryService(memoryClient, query, config) {
 }
 
 /**
+ * Tag search that reports a failure and returns nothing, so that one failed
+ * query does not discard the memories already found or skip the inbox.
+ */
+async function queryMemoriesByTags(memoryClient, tags, timeFilter, limit) {
+    try {
+        return await memoryClient.queryMemoriesByTagsAndTime(tags, timeFilter, limit, false);
+    } catch (error) {
+        console.warn('[Memory Hook] Tag search failed:', error.message);
+        return [];
+    }
+}
+
+/**
  * Calculate content similarity between two normalized strings
  * Uses word overlap similarity with 80% threshold for deduplication
  */
@@ -1028,7 +1041,7 @@ async function executeSessionStart(context) {
 
                 // Use new tag-time filtering method for efficient recency prioritization
                 const importantMemories = memoryClient ?
-                    await memoryClient.queryMemoriesByTagsAndTime(importantTags, timeFilter, remainingForTags, false) :
+                    await queryMemoriesByTags(memoryClient, importantTags, timeFilter, remainingForTags) :
                     [];
 
                 // Filter to require project affinity: memory must have the project
@@ -1101,7 +1114,8 @@ async function executeSessionStart(context) {
         if (memoryClient) {
             // Use tag-based search instead of semantic search for reliable cluster detection
             // All consolidated clusters have the 'cluster' tag
-            const clusterMemories = await memoryClient.queryMemoriesByTagsAndTime(
+            const clusterMemories = await queryMemoriesByTags(
+                memoryClient,
                 ['cluster'],           // Tag-based filter (all clusters have this tag)
                 'last-month',         // Time window: sufficient for regularly created clusters
                 3                     // Limit: load 2-3 most recent clusters
@@ -1454,7 +1468,7 @@ module.exports = {
     // Exported for tests: this is the only place that decides whether session
     // start bypasses checkIntervalMinutes.
     deliverInbox,
-    _internal: { queryMemoryService },
+    _internal: { queryMemoryService, queryMemoriesByTags },
     config: {
         async: true,
         timeout: 15000, // Increased timeout for git analysis

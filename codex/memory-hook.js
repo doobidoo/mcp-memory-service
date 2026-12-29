@@ -234,6 +234,7 @@ async function retrieve(config, project, state, deadline) {
     try {
         const memories = [];
         const seen = new Set();
+        let refused = 0;
         for (const store of config.readStores) {
             let result;
             try {
@@ -243,8 +244,8 @@ async function retrieve(config, project, state, deadline) {
                 }, deadline);
             } catch (error) {
                 // A store the key cannot read (403) must not hide the others.
-                if (config.readStores.length > 1 && /HTTP 403/.test(error.message)) continue;
-                throw error;
+                if (!/HTTP 403/.test(error.message) || ++refused === config.readStores.length) throw error;
+                continue;
             }
             for (const item of (Array.isArray(result) ? result : result?.results || result?.memories || [])) {
                 const key = (item.memory || item)?.content_hash || (item.memory || item)?.content;

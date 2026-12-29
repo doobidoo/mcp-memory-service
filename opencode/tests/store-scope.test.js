@@ -127,6 +127,25 @@ test('inbox search skips a store only on 403, other errors surface', async () =>
   await assert.rejects(searchInboxMemories(config, since, new Date(), broken), /500/)
 })
 
+test('a refusal from every store is an error, so the inbox marker does not advance', async () => {
+  const refuse = async () => {
+    const error = new Error('403 Forbidden')
+    error.status = 403
+    throw error
+  }
+  const since = new Date(Date.now() - 60_000)
+  for (const memoryService of [{}, { writeStore: 'opencode' }]) {
+    const config = {
+      memoryService: normalizeStores(memoryService),
+      inbox: { tags: ['inbox'], maxItems: 5, agentId: null },
+    }
+    await assert.rejects(searchInboxMemories(config, since, new Date(), refuse), /403/)
+  }
+  await withServer((req, res) => { res.statusCode = 403; res.end('{}') }, async (endpoint) => {
+    await assert.rejects(searchMemories(configFor(endpoint, { writeStore: 'opencode' }), 'q', [], 2), /403/)
+  })
+})
+
 test('capture writes to writeStore and search reads every readStore', async () => {
   await withServer((req, res) => {
     if (req.url === '/api/search') {

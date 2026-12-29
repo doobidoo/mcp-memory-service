@@ -223,6 +223,7 @@ async function searchMemories(config, query, outerSignal) {
   const limit = Math.max(1, Number(config.limit) || DEFAULT_CONFIG.limit)
   const memories = []
   const seen = new Set()
+  let refused = 0
   for (const store of config.readStores) {
     const response = await fetch(new URL('/api/search', config.endpoint), {
       method: 'POST',
@@ -236,7 +237,7 @@ async function searchMemories(config, query, outerSignal) {
     })
     // A store the key cannot read (403) must not hide the others; any other
     // failure surfaces instead of looking like an empty store.
-    if (response.status === 403) continue
+    if (response.status === 403 && ++refused < config.readStores.length) continue
     if (!response.ok) throw new Error(`Memory search failed: HTTP ${response.status}`)
     for (const memory of normalizeMemories(await response.json())) {
       const key = memory?.content_hash ?? memory?.content

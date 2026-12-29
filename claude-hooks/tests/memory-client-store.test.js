@@ -251,7 +251,7 @@ async function testHttpStoreAndSearchUseConfiguredStores() {
         const writes = bodies.filter((b) => b.url === '/api/memories');
         assert.strictEqual(writes[0].body.store, 'claude');
         const searches = bodies.filter((b) => b.url === '/api/search');
-        assert.deepStrictEqual(searches.map((b) => b.body.store), ['default', 'claude']);
+        assert.deepStrictEqual(searches.map((b) => b.body.store).sort(), ['claude', 'default']);
         // Same hit from both stores is deduplicated.
         assert.strictEqual(memories.length, 1);
     } finally {
@@ -346,7 +346,7 @@ async function testHookCallersPassConfiguredStores() {
         for (const [name, call] of Object.entries(calls)) {
             requests.length = 0;
             const found = await call();
-            assert.deepStrictEqual(requests.map((r) => r.body.store), ['default', 'claude'], name);
+            assert.deepStrictEqual(requests.map((r) => r.body.store).sort(), ['claude', 'default'], name);
             assert.deepStrictEqual(found.map((m) => m.content_hash), ['private'], name);
         }
     });
@@ -363,11 +363,58 @@ async function testMcpErrorTextIsNotAnEmptyStore() {
     assert.deepStrictEqual(await mcp.queryMemories('q'), []);
 }
 
+/** Server that answers each path with a fixed status, 200 rows otherwise. */
+async function withStatusServer(statusFor, fn) {
+    const { server, endpoint } = await startMockServer((req, res) => {
+        let data = '';
+        req.on('data', (chunk) => (data += chunk));
+        req.on('end', () => {
+            const status = statusFor(req.url, data ? JSON.parse(data) : {}) || 200;
+            res.writeHead(status, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(status === 200 ? { status: 'healthy', results: [] } : { detail: 'nope' }));
+        });
+    });
+    try { await fn(endpoint); } finally { await stopServer(server); }
+}
+
+async function testStoreScopedKeyConnectsDespiteDetailedHealthCheck() {
+    // /api/health/detailed needs the global read scope, /api/health needs none.
+    await withStatusServer((url) => (url === '/api/health/detailed' ? 403 : 200), async (endpoint) => {
+        const client = new MemoryClient({
+            protocol: 'http', http: { endpoint, apiKey: 'k', useDetailedHealthCheck: true },
+        });
+        assert.strictEqual(await client.connectHTTP(), true);
+    });
+    await withStatusServer(() => 500, async (endpoint) => {
+        const client = new MemoryClient({ protocol: 'http', http: { endpoint, apiKey: 'k', useDetailedHealthCheck: true } });
+        await assert.rejects(() => client.connectHTTP(), /HTTP 500/);
+    });
+}
+
+async function testEveryStoreRefusedIsAnError() {
+    await withStatusServer(() => 403, async (endpoint) => {
+        const client = new MemoryClient({ protocol: 'http', http: { endpoint }, writeStore: 'claude' });
+        client.activeProtocol = 'http';
+        await assert.rejects(() => client.queryMemories('q', 5), /HTTP 403/);
+    });
+}
+
+async function testFailedTagSearchDoesNotAbortSessionStart() {
+    const { queryMemoriesByTags } = require('../core/session-start')._internal;
+    await withStatusServer(() => 500, async (endpoint) => {
+        const client = new MemoryClient({ protocol: 'http', http: { endpoint } });
+        client.activeProtocol = 'http';
+        assert.deepStrictEqual(await queryMemoriesByTags(client, ['cluster'], 'last-month', 3), []);
+    });
+}
+
 async function run() {
     const results = [];
     for (const test of [testShippedConfigReadsPrivateWriteStoreBack, testSingleStoreKeepsServerOrder,
         testMergeWithoutScoresKeepsNewestFromEveryStore, testSummaryLookupUsesWriteStoreOnly,
-        testHookCallersPassConfiguredStores, testMcpErrorTextIsNotAnEmptyStore]) {
+        testHookCallersPassConfiguredStores, testMcpErrorTextIsNotAnEmptyStore,
+        testStoreScopedKeyConnectsDespiteDetailedHealthCheck, testEveryStoreRefusedIsAnError,
+        testFailedTagSearchDoesNotAbortSessionStart]) {
         results.push(await runTest(test.name, test));
     }
     results.push(await runTest('testHttpStoreSuccess', testHttpStoreSuccess));
