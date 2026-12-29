@@ -397,8 +397,8 @@ def create_app() -> FastAPI:
     )
 
     # Request body-size cap (disk/memory exhaustion + buffer-overflow guard).
-    # Global cap for all routes, tighter cap for /oauth/*, document ingestion
-    # exempt. Added last so it runs first (outermost) on the inbound path.
+    # Global cap with separate limits for OAuth and document uploads.
+    # Added last so it runs first (outermost) on the inbound path.
     from .body_limit import BodySizeLimitMiddleware
     app.add_middleware(BodySizeLimitMiddleware)
 

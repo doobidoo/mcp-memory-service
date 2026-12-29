@@ -6,6 +6,7 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 
 - **New Users**: Start with the [Setup Guide](setup-guide.md) and [check your first run](first-time-setup.md)
 - **Multi-Client Setup**: See [Multi-Client Integration](integrations/multi-client.md)
+- **iPhone and iPad** · [Connect SecondBrain Pro to your server](integrations/secondbrain-pro.md) (requires Premium) · [App Store](https://apps.apple.com/app/secondbrain-pro/id6757423935) · [Setup prompts in English and German](https://secondbrain-pro.netlify.app/memory-service#prompts)
 - **Docker Users**: Check out [Docker Deployment](deployment/docker.md)
 - **Settings**: Every environment variable is in the [Configuration Guide](mastery/configuration-guide.md)
 - **Troubleshooting**: Visit [General Troubleshooting](troubleshooting/general.md)

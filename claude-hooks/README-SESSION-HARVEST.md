@@ -129,8 +129,9 @@ you want zero cost.
 ## Project path
 
 The hook derives `project_path` from `process.cwd()` by replacing path
-separators with `-`, mirroring the Python side
-(`str(Path.cwd()).replace(os.sep, "-")`). For example,
+separators with `-`. Claude Code also replaces every other character that is not
+a letter or a digit, and the endpoint does the same when the name it was sent does
+not exist. For example,
 `/Users/hkr/Repositories/mcp-memory-service` becomes
 `-Users-hkr-Repositories-mcp-memory-service`, which must match a
 directory under `~/.claude/projects/`. The endpoint rejects absolute paths

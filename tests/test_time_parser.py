@@ -1456,3 +1456,90 @@ class TestWeekendExpressions:
         cleaned, result = extract_time_expression("notes from last weekend")
         assert cleaned == "notes from"
         assert self._days(result) == (date(2026, 12, 19), date(2026, 12, 20))
+
+
+class TestLastWeekdayAndThisMorning:
+    """The documented "last Tuesday", "last Tuesday morning" and "this morning"."""
+
+    @pytest.fixture(autouse=True)
+    def _wednesday(self, monkeypatch):
+        _freeze_clock(monkeypatch, date(2026, 12, 23))
+
+    @staticmethod
+    def _window(result):
+        return tuple(
+            datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") for ts in result
+        )
+
+    @pytest.mark.parametrize(
+        "query, day",
+        [
+            ("last Thursday", "2026-12-17"),
+            ("last Friday", "2026-12-18"),
+            ("last Saturday", "2026-12-19"),
+            ("last Sunday", "2026-12-20"),
+            ("last Monday", "2026-12-21"),
+            ("last Tuesday", "2026-12-22"),
+            ("last Wednesday", "2026-12-16"),  # today is a Wednesday
+        ],
+    )
+    def test_last_weekday_is_the_most_recent_one_before_today(self, query, day):
+        expected = (f"{day} 00:00", f"{day} 23:59")
+        assert self._window(parse_time_expression(query)) == expected
+        cleaned, window = extract_time_expression(f"notes {query} about docker")
+        assert cleaned == "notes about docker"
+        assert self._window(window) == expected
+
+    @pytest.mark.parametrize(
+        "query, expected",
+        [
+            ("this morning", ("2026-12-23 05:00", "2026-12-23 11:59")),
+            ("This afternoon", ("2026-12-23 13:00", "2026-12-23 17:59")),
+            ("this evening", ("2026-12-23 18:00", "2026-12-23 21:59")),
+            ("last Tuesday morning", ("2026-12-22 05:00", "2026-12-22 11:59")),
+            (
+                "from last Monday to this morning",
+                ("2026-12-21 00:00", "2026-12-23 11:59"),
+            ),
+            (
+                "between last Friday and last Monday",
+                ("2026-12-18 00:00", "2026-12-21 23:59"),
+            ),
+        ],
+    )
+    def test_dayparts_and_ranges(self, query, expected):
+        assert self._window(parse_time_expression(query)) == expected
+        cleaned, window = extract_time_expression(f"notes {query}")
+        assert cleaned == "notes"
+        assert self._window(window) == expected
+
+    @pytest.mark.parametrize(
+        "query, other_time",
+        [
+            ("last Monday, March 2, 2026", "2026-03-02"),
+            ("last Friday december 5 2025", "2025-12-05"),
+            ("last Friday in early march", "march"),
+            ("last Friday of march", "march"),
+            ("last Friday in the summer", "summer"),
+            ("last week and this morning", "last week"),
+        ],
+    )
+    def test_another_time_in_the_query_wins(self, query, other_time):
+        expected = parse_time_expression(other_time)
+        assert expected[0] is not None
+        assert parse_time_expression(query) == expected
+        assert extract_time_expression(query)[1] == expected
+
+    @pytest.mark.parametrize(
+        "query",
+        ["from last Monday to last Friday", "between last Monday and last Friday"],
+    )
+    def test_a_range_that_runs_backwards_is_not_cut_to_one_day(self, query):
+        assert parse_time_expression(query) == (None, None)
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query", ["Tuesday deploys", "last mondays", "last friday of the month"]
+    )
+    def test_other_text_stays_search_text(self, query):
+        assert extract_time_expression(query) == (query, (None, None))

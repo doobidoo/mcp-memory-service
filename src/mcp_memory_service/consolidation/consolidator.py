@@ -98,9 +98,14 @@ class StorageProtocol(Protocol):
         offset: int = 0,
         memory_type: Optional[str] = None,
         tags: Optional[List[str]] = None,
+        store: Optional[str] = "default",
     ) -> List[Memory]: pass
     async def get_memories_by_time_range(
-        self, start_time: float, end_time: float, include_embeddings: bool = False
+        self,
+        start_time: float,
+        end_time: float,
+        include_embeddings: bool = False,
+        store: Optional[str] = None,
     ) -> List[Memory]:
         pass
 
@@ -219,15 +224,15 @@ class SyncPauseContext:
     async def __aenter__(self):
         if self.is_hybrid:
             self.logger.info("Pausing hybrid backend sync during consolidation")
-            await self.storage.pause_sync()
-            self.sync_paused = True
+            result = await self.storage.pause_sync(owner=self)
+            self.sync_paused = result["success"]
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self.sync_paused:
             try:
                 self.logger.info("Resuming hybrid backend sync after consolidation")
-                await self.storage.resume_sync()
+                await self.storage.resume_sync(owner=self)
             except Exception as e:
                 self.logger.error(
                     "Failed to resume sync: %s\n%s",
@@ -843,9 +848,11 @@ class DreamInspiredConsolidator:
     async def _get_memories_in_range(
         self, start_time: float, end_time: float
     ) -> List[Memory]:
-        """Memories created in the range, with embeddings, without run logs (#2097)."""
+        """Select source memories in the same partition as the derived memories."""
+        # The writer creates summaries and associations in the default store.
+        # Memory objects from a global scan do not retain partition information.
         memories = await self.storage.get_memories_by_time_range(
-            start_time, end_time, include_embeddings=True,
+            start_time, end_time, include_embeddings=True, store="default",
         )
         return [m for m in memories if m.memory_type != RUN_LOG_TYPE]
 
@@ -1169,7 +1176,9 @@ class DreamInspiredConsolidator:
         """Get existing memory associations to avoid duplicates."""
         try:
             # Look for existing association memories by tag instead of scanning all
-            all_memories = await self.storage.search_by_tag(["association"])
+            all_memories = await self.storage.get_all_memories(
+                tags=["association"], store="default"
+            )
             associations = set()
 
             for memory in all_memories:
@@ -1291,7 +1300,7 @@ class DreamInspiredConsolidator:
         protected = set()
         for start in range(0, len(hashes), 500):
             edges = await self.storage.partial_references(
-                set(hashes[start:start + 500]), store=None
+                set(hashes[start:start + 500]), store="default"
             )
             protected.update(
                 frozenset((edge["source_hash"], edge["target_hash"])) for edge in edges

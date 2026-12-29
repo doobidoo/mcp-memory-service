@@ -16,7 +16,8 @@
 REST API endpoints for memory conflict detection and resolution.
 
 Provides endpoints to list unresolved conflicts between semantically similar
-but textually divergent memories, and to resolve them by picking a winner.
+but textually divergent memories, to resolve them by picking a winner, and to
+dismiss the ones that are not contradictions.
 """
 
 import logging
@@ -60,8 +61,14 @@ class ResolveRequest(BaseModel):
     loser_hash: str = Field(..., description="Content hash of the memory to supersede (loser)")
 
 
+class DismissRequest(BaseModel):
+    """Request to dismiss a conflict without choosing a winner."""
+    hash_a: str = Field(..., description="Content hash of one memory of the pair")
+    hash_b: str = Field(..., description="Content hash of the other memory")
+
+
 class ResolveResponse(BaseModel):
-    """Response after resolving a conflict."""
+    """Response after resolving or dismissing a conflict."""
     success: bool
     message: str
 
@@ -119,3 +126,29 @@ async def resolve_conflict(
             _sanitize_log_value(traceback.format_exc()),
         )
         raise HTTPException(status_code=500, detail="Failed to resolve conflict")
+
+
+@router.post("/conflicts/dismiss", response_model=ResolveResponse, tags=["conflicts"])
+async def dismiss_conflict(
+    request: DismissRequest,
+    storage: MemoryStorage = Depends(get_storage),
+    user: AuthenticationResult = Depends(require_write_access),
+):
+    """
+    Dismiss a conflict that is not a contradiction.
+
+    Both memories stay current; content and confidence do not change. The pair is
+    no longer listed, and each memory loses its conflict:unresolved tag unless it
+    still contradicts another current memory.
+    """
+    try:
+        ok, msg = await storage.dismiss_conflict(request.hash_a, request.hash_b)
+    except Exception:
+        logger.error(
+            "Failed to dismiss conflict\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
+        raise HTTPException(status_code=500, detail="Failed to dismiss conflict")
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return ResolveResponse(success=ok, message=msg)

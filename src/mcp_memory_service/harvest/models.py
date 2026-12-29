@@ -62,6 +62,17 @@ class HarvestConfig:
     # P4: Harvest evolution — evolve existing memories instead of duplicating
     similarity_threshold: float = 0.85  # Cosine similarity to trigger evolution
     min_confidence_to_evolve: float = 0.3  # Skip evolution for very stale memories
+    store: str = "default"
+
+
+def valid_harvest_store(store: object) -> bool:
+    """Accept one writable store, using the same limits as the agent hooks."""
+    return (
+        isinstance(store, str)
+        and store.strip() not in ("", "all")
+        and len(store) <= 128
+        and not any(ord(char) < 32 or ord(char) == 127 for char in store)
+    )
 
 
 def harvest_config_from_env(**overrides) -> HarvestConfig:
