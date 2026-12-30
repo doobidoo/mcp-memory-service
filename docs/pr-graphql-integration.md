@@ -420,7 +420,7 @@ get_unresolved_threads_for_file 212 "scripts/pr/auto_review.sh"
 
 ### Gemini PR Automator Agent
 
-The gemini-pr-automator agent (`.claude/agents/gemini-pr-automator.md`) now includes GraphQL thread management:
+The gemini-pr-automator agent now includes GraphQL thread management:
 
 **Phase 1: Initial PR Creation**
 ```bash
@@ -815,8 +815,6 @@ fi
 
 ## Related Documentation
 
-- **Gemini PR Automator:** `.claude/agents/gemini-pr-automator.md`
-- **Code Quality Guard:** `.claude/agents/code-quality-guard.md`
 - **Auto-Review Script:** `scripts/pr/auto_review.sh`
 - **Watch Mode Script:** `scripts/pr/watch_reviews.sh`
 - **GitHub GraphQL API:** https://docs.github.com/en/graphql

@@ -6,6 +6,7 @@ Install with `pip install "mcp-memory-service[sqlite]"` on Python 3.11 or newer.
 
 ## Site
 
+- [Overview in Markdown](https://mcpmemory.services/index.md): installation, demo and client options
 - [Home](https://mcpmemory.services/): what the service is, how clients connect, comparison, questions
 - [Live demo](https://mcpmemory.services/demo/): semantic search running in the browser with sqlite-vec and an ONNX model
 - [Architecture diagram](https://mcpmemory.services/architecture/): the three ways into the service, with source references
@@ -13,10 +14,12 @@ Install with `pip install "mcp-memory-service[sqlite]"` on Python 3.11 or newer.
 
 ## Documentation
 
-- [README](https://github.com/doobidoo/mcp-memory-service/blob/main/README.md): overview, installation, supported clients
-- [Setup guide](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/setup-guide.md): installation and client configuration
-- [Integrations](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations.md): supported clients and frameworks
-- [Benchmarks](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/BENCHMARKS.md): LongMemEval results, conditions and the commands to reproduce them
+- [README](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/README.md): overview, installation, supported clients
+- [Setup guide](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/docs/setup-guide.md): installation and client configuration
+- [Integrations](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/docs/integrations.md): supported clients and frameworks
+- [SecondBrain Pro for iPhone and iPad](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/docs/integrations/secondbrain-pro.md): the app uses the server’s trusted HTTPS base URL for REST. Omit `/api` and `/mcp` in the app. Remote MCP clients use `/mcp`. Have the user enter the API key on the device and keep it out of chat.
+- [SecondBrain Pro setup prompts in English and German](https://secondbrain-pro.netlify.app/memory-service#prompts): help an agent check an existing server, install a new one, connect an AI client to the same store or troubleshoot with a test note.
+- [Benchmarks](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/docs/BENCHMARKS.md): LongMemEval results, conditions and the commands to reproduce them
 - [Wiki](https://github.com/doobidoo/mcp-memory-service/wiki): guides and troubleshooting
 
 ## Optional

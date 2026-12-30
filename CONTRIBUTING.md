@@ -138,7 +138,9 @@ not duplicating someone else's effort:
   Issues that already
   have someone working on them, per a comment or an open PR, are taken.
 - If there is no issue yet for a non-trivial change, open one first so the approach
-  can be agreed before you invest time in it.
+  can be agreed before you invest time in it. To request the work yourself, check
+  **Contribution** when you submit the form. Wait for assignment and confirmation
+  before starting. Offering to test a feature is separate from offering to build it.
 - If you stop working on an issue you claimed, say so on the issue so someone else can
   pick it up.
 
@@ -164,9 +166,8 @@ when the PR is reviewed. The same situation gets the same answer, whoever is inv
 A warning is given in writing on the PR, links to this section, and comes on the
 second unclaimed PR at the earliest; the first one only gets the pointer. A block
 therefore comes on the fourth unclaimed PR at the earliest, after a pointer, a warning
-and a close that names this table. GitHub lets
-a maintainer assign only people who have commented on the issue, so "the PR author is
-assigned" can wait for a comment from you on the issue.
+and a close that names this table. If GitHub cannot assign you, a maintainer
+may ask you to comment on the issue first.
 
 A claim is a commitment to start, not a reservation. If you need more time, say so
 on the issue; an update resets the clock.
@@ -180,8 +181,15 @@ assignment to yourself. Wait for the assignment and the confirmation comment
 before starting. That automatic confirmation counts as maintainer approval for
 the scope described in the issue; it does not approve a broader change or a merge.
 
-The earliest eligible claim wins. Existing assignees are preserved, and later
-claimants receive a reply that the issue is taken. Your `/claim` can confirm your
+Checking **Contribution** on a new report puts your request in `claim-pending`.
+When a maintainer adds `auto-assign`, the workflow checks requests already on
+the issue, including earlier `/claim` comments. You do not need to repeat your
+request. Competing requests awaiting approval and claims from edited issue
+forms need manual review. To volunteer after submitting a report, add a comment.
+
+On prepared issues, the earliest eligible claim wins unless competing requests
+are pending. Existing assignments stand. Later `/claim` commands receive a reply
+that the issue is taken. Your `/claim` can confirm your
 own earlier prose claim if no other contributor claimed it in between. An earlier
 prose claim by someone else, an edited claim, a withdrawal, an earlier removed
 assignment or an open PR requires manual confirmation instead. Do not edit an old
@@ -194,10 +202,11 @@ command; the prose alone does not assign you. For all other issues, wait for a
 maintainer to assign you. If you stop working on an issue,
 leave a comment; a maintainer will handle reassignment.
 
-Maintainers: add `auto-assign` only after the issue has a settled scope and
-acceptance criteria. Remove it to disable automatic claims. In Discord, link
-the GitHub issue and tell contributors to comment `/claim` there; claims stay
-on GitHub. Do not enable automatic claims on tasks that still need a design
+Maintainers should add `auto-assign` only after settling the scope and acceptance
+criteria. Adding the label can immediately assign a waiting contributor, post
+confirmation and clear `claim-pending`. Remove it to disable automatic claims.
+In Discord, link the GitHub issue and tell contributors to comment `/claim`
+there. Do not enable automatic claims on tasks that still need a design
 discussion. Automated-agent disclosure requirements below still apply.
 
 CI checks the maintainer's confirmation. The author must be a current assignee of
@@ -319,9 +328,27 @@ Open a PR from your fork to the main repository with:
 - Follow PEP 8 with these modifications:
   - Line length: 88 characters (Black formatter default)
   - Use double quotes for strings
-- Use type hints for all function signatures
+- Use type hints for all function signatures (test functions, fixtures and test helpers are exempt)
 - Write descriptive variable and function names
 - Add docstrings to all public functions/classes (Google style)
+
+#### Cyclomatic complexity
+
+Keep each new Python function or method at **8 or below** as measured by
+Radon. If a function already exceeds 8, you can change it as long as its
+score does not increase. For example, 10 to 9 passes and 10 to 11 fails.
+An unchanged function never blocks a change elsewhere in its file.
+
+With the development dependencies installed, check staged changes or inspect
+individual scores with:
+
+```bash
+.venv/bin/python scripts/pr/lib/check_complexity.py --staged
+.venv/bin/python -m radon cc -s path/to/file.py
+```
+
+The pre-commit hook and PR gate check the index against HEAD. CI checks the
+whole PR against its base. All three use the same script without a model.
 
 ### Design Principles: The Zen of Python
 
@@ -336,9 +363,8 @@ reviewers cite it. Several rules in this project are one of its lines applied:
   [Error Handling](#error-handling).
 - **Explicit is better than implicit.** Type hints on every function signature,
   and specific exception types.
-- **Simple is better than complex. Flat is better than nested.** The complexity
-  budget is 8 per function, and `scripts/pr/pre_pr_check.sh` blocks on the
-  functions a change touches.
+- **Simple is better than complex. Flat is better than nested.** See the
+  [cyclomatic complexity budget](#cyclomatic-complexity).
 - **In the face of ambiguity, refuse the temptation to guess.** Download and
   inspect a real sample before writing a parser for external data.
 
@@ -460,16 +486,36 @@ When adding features or making significant changes:
 3. Update CHANGELOG.md following Keep a Changelog format
 4. Update AGENTS.md or CLAUDE.md if development workflow changes
 
-**Advanced Workflow Automation**:
-- See [Context Provider Workflow Automation](https://github.com/doobidoo/mcp-memory-service/wiki/Context-Provider-Workflow-Automation) for automating development workflows with intelligent patterns
-
 ### API Documentation
 
 - Document new MCP tools in `docs/api/tools.md`
 - Include parameter descriptions and examples
 - Note any breaking changes
 
+### Vendor and Provider Entries
+
+This applies when you add a commercial service to the docs (an embeddings
+provider, a hosting platform, a router) and you work for or with that service.
+
+- Say so in the PR description.
+- Test the setup live against the service and paste what you ran and what it
+  returned. Tracing the variables through the code is not a test.
+- Keep the entry to the example block and, where the page has one, the table
+  row, plus the technical notes a user needs to get it working. No signup,
+  pricing or referral links.
+- List MCP Memory Service with a link to this repository in your own docs or
+  integrations page, and link that page in the PR. An entry here is a listing
+  for your service, so it goes both ways.
+
+If you document a service you simply use, with no connection to the vendor,
+there is nothing to disclose and no listing to arrange. The live test and the
+short form still apply.
+
 ## Submitting Changes
+
+The [PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md) is a checklist for preparing a PR,
+checking CI and responding to reviews. You can follow it manually or ask your
+coding agent to read it directly. No installation is required.
 
 ### Pull Request Guidelines
 
@@ -499,7 +545,8 @@ When adding features or making significant changes:
    ```
 
 3. **PR Checklist**:
-   - [ ] Tests pass locally (`bash scripts/pr/pre_pr_check.sh`)
+   - [ ] Report the focused tests you ran. Maintainers also run `bash scripts/pr/pre_pr_check.sh` before committing. The full local gate is optional for outside contributors.
+   - [ ] [Radon complexity](#cyclomatic-complexity) stays at 8 or below per function, or does not increase if already above 8.
    - [ ] Code follows style guidelines
    - [ ] Documentation updated
    - [ ] Changelog fragment added under `changelog.d/` if `src/` changed
@@ -517,11 +564,12 @@ When adding features or making significant changes:
   show green checks and still be blocked.
 - **All review threads must be resolved before a PR can be merged.** The branch
   protection on `main` enforces this. For each thread, Greptile's or a maintainer's,
-  either push a fix or reply explaining why no change is needed, then resolve it.
-  Do not resolve a thread silently without a fix or a reply. Replies to false
-  positives also help Greptile learn the repository's conventions.
+  **reply in the thread before resolving it**. If you pushed a fix, link the
+  commit and describe how you verified it. If you disagree, explain why with
+  evidence from the code or tests. Check that your reply is visible and leave
+  unsettled discussions open.
 - If you work with a coding agent, Greptile's
-  [greploop skill](https://github.com/greptileai/skills/blob/main/greploop/SKILL.md)
+  [greploop skill](https://github.com/greptileai/skills/blob/main/skills/greploop/SKILL.md)
   automates the review-fix-resolve cycle. Two deviations apply here: reply to every
   thread before resolving it, false positives included (the skill resolves those
   silently), and stop once all threads are resolved and the checks are green. A 5/5
@@ -574,8 +622,8 @@ the advisory. See [SECURITY.md](SECURITY.md) for what to include.
 
 We welcome contributions from AI coding assistants and autonomous agents. However, transparency is required.
 
-For the project's own position — authorship, copyright, and the safeguards every
-change passes before it reaches `main` — see [AUTHORSHIP.md](AUTHORSHIP.md).
+For the project's own position — authorship, copyright, and how changes are reviewed
+and checked — see [AUTHORSHIP.md](AUTHORSHIP.md).
 
 ### Disclosure requirement
 
@@ -663,7 +711,6 @@ For feature requests, describe:
 If you're an AI coding assistant, also check:
 - [AGENTS.md](AGENTS.md) - Generic AI agent instructions
 - [CLAUDE.md](CLAUDE.md) - Claude-specific guidelines
-- [Context Provider Workflow Automation](https://github.com/doobidoo/mcp-memory-service/wiki/Context-Provider-Workflow-Automation) - Automate development workflows with intelligent patterns
 
 ## Recognition
 

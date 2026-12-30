@@ -11,14 +11,15 @@ import argparse
 import subprocess
 from pathlib import Path
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent))
+# service_utils lives in scripts/service/
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "service"))
 
 try:
-    from scripts.service_utils import (
+    from service_utils import (
         get_project_root, get_service_paths, get_service_environment,
         generate_api_key, save_service_config, load_service_config,
-        check_dependencies, get_service_command, print_service_info
+        check_dependencies, get_service_command, print_service_info,
+        open_private
     )
 except ImportError as e:
     print(f"Error importing service utilities: {e}")
@@ -192,15 +193,12 @@ def install_service(user_level=True):
     print(f"\n📝 Creating {service_type} plist...")
     plist_dict = create_plist(api_key, user_level)
     
-    # Write plist file
-    with open(plist_file, 'wb') as f:
+    # Write plist file (it holds the API key, so owner-only rights)
+    with open_private(plist_file, 'wb') as f:
         plistlib.dump(plist_dict, f)
     
     # Set proper permissions
-    if user_level:
-        os.chmod(plist_file, 0o644)
-    else:
-        os.chmod(plist_file, 0o644)
+    if not user_level:
         os.chown(plist_file, 0, 0)  # root:wheel
     
     print(f"✅ Created plist at: {plist_file}")

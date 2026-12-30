@@ -15,7 +15,7 @@ from mcp_memory_service.consolidation.base import ConsolidationConfig
 from mcp_memory_service.consolidation.decay import ExponentialDecayCalculator
 from mcp_memory_service.models import ontology
 from mcp_memory_service.models.memory import Memory
-from mcp_memory_service.storage.ontology_overlay import upsert_retention
+from mcp_memory_service.storage.ontology_overlay import upsert_memory_type, upsert_retention
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 
 
@@ -46,6 +46,25 @@ async def _retention_period(memory_type):
     calc = ExponentialDecayCalculator(ConsolidationConfig())
     score = await calc._calculate_memory_relevance(memory, now, {}, {})
     return score.metadata["retention_period"]
+
+
+async def test_redirected_child_keeps_former_base_retention(storage):
+    other = sqlite3.connect(storage.db_path)
+    try:
+        upsert_memory_type(other, "task", None)
+        upsert_memory_type(other, "todo", "task")
+        upsert_retention(other, "task", 400)
+        upsert_retention(other, "planning", 90)
+    finally:
+        other.close()
+
+    assert ontology.get_parent_type("todo") == "planning"
+    assert await _retention_period("todo") == 400
+    await storage.set_retention("todo", 60)
+    assert await _retention_period("todo") == 60
+    await storage.clear_retention("todo")
+    await storage.clear_retention("task")
+    assert await _retention_period("todo") == 90
 
 
 async def test_overlay_base_type_and_its_subtypes_use_the_stored_period(storage):

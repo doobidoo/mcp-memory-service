@@ -37,7 +37,7 @@ try:
     from .. import __version__
 except (ImportError, AttributeError):
     __version__ = "0.0.0.dev0"
-from ..config.transport import reject_placeholder_api_key
+from ..config.transport import reject_invalid_api_keys, reject_placeholder_api_key
 from ..config import (
     HTTP_PORT,
     HTTP_HOST,
@@ -397,8 +397,8 @@ def create_app() -> FastAPI:
     )
 
     # Request body-size cap (disk/memory exhaustion + buffer-overflow guard).
-    # Global cap for all routes, tighter cap for /oauth/*, document ingestion
-    # exempt. Added last so it runs first (outermost) on the inbound path.
+    # Global cap with separate limits for OAuth and document uploads.
+    # Added last so it runs first (outermost) on the inbound path.
     from .body_limit import BodySizeLimitMiddleware
     app.add_middleware(BodySizeLimitMiddleware)
 
@@ -428,7 +428,7 @@ def create_app() -> FastAPI:
     except Exception as e:
         logger.error("✗ Failed to include documents router: %s", _sanitize_log_value(e))
         import traceback  # inline import: only reached on this router-import failure
-        logger.error(traceback.format_exc())
+        logger.error("%s", _sanitize_log_value(traceback.format_exc()))
 
     # Include consolidation router
     app.include_router(consolidation_router, tags=["consolidation"])
@@ -572,8 +572,10 @@ def create_app() -> FastAPI:
 
 
 # Create the app instance
-# Refuse to build the HTTP app around a key that is printed in the docs.
+# Refuse to build the HTTP app around a key that is printed in the docs,
+# or around an MCP_API_KEYS value in which nothing parsed.
 reject_placeholder_api_key()
+reject_invalid_api_keys()
 
 app = create_app()
 

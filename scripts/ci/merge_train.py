@@ -43,10 +43,10 @@ MARKER = "<!-- merge-train -->"
 QUERY = """
 query($owner: String!, $name: String!, $cursor: String) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: 50, after: $cursor) {
+    pullRequests(states: OPEN, baseRefName: "main", first: 50, after: $cursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number id isDraft mergeStateStatus headRefOid
+        number id isDraft mergeStateStatus headRefOid isCrossRepository maintainerCanModify
         labels(first: 20) { nodes { name } }
         autoMergeRequest { enabledAt }
         commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
@@ -64,7 +64,7 @@ query($owner: String!, $name: String!, $cursor: String) {
 
 
 def gh(*args: str) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, timeout=30).stdout
 
 
 def check_states(pr: dict) -> dict[str, set[str]]:
@@ -139,44 +139,112 @@ def run(prs: list[dict], required: set[str], act) -> list[tuple[int, str, str]]:
     steps = []
     for pr in queue(prs):
         action, reason = decide(pr, required)
-        if action == "update" and not act("update", pr, reason):
-            action, reason = "drop", REFUSED
-        if action == "drop":
-            act("drop", pr, reason)
+        try:
+            if action == "update" and not act("update", pr, reason):
+                action, reason = "drop", REFUSED
+            if action == "drop":
+                act("drop", pr, reason)
+        except QueueChanged:
+            steps.append((pr["number"], "wait", "queue changed, refresh next run"))
+            break
         steps.append((pr["number"], action, reason))
         if action in ("wait", "update"):
             break
     return steps
 
 
-def drop(repo: str, pr: dict, reason: str) -> None:
-    try:  # already off if someone disabled it since the query; the comment still matters
+class QueueError(RuntimeError):
+    """An ambiguous operation that must not advance the queue."""
+
+
+def current(repo: str, pr: dict) -> dict | None:
+    """Read the same open PR on main at the expected head."""
+    owner, name = repo.split("/")
+    for fresh in fetch_all_pages(owner, name):
+        if fresh["id"] == pr["id"] and fresh["headRefOid"] == pr["headRefOid"]:
+            return fresh
+    return None
+
+
+def same_request(fresh: dict | None, pr: dict) -> bool:
+    """A new request for the same commit is a new maintainer decision."""
+    return bool(fresh and fresh["autoMergeRequest"] == pr["autoMergeRequest"]
+                and fresh["autoMergeRequest"] and not fresh["isDraft"]
+                and not any(label["name"] in CLAIM_LABELS
+                            for label in fresh["labels"]["nodes"]))
+
+
+def _refused(fresh: dict) -> bool:
+    return (fresh["mergeStateStatus"] == "BEHIND" and fresh.get("isCrossRepository")
+            and fresh.get("maintainerCanModify") is False)
+
+
+def _still_blocked(fresh: dict, reason: str, required: set[str]) -> bool:
+    if reason == REFUSED:
+        return _refused(fresh)
+    return decide(fresh, required) == ("drop", reason)
+
+
+def drop(repo: str, pr: dict, reason: str, required: set[str] | None = None) -> None:
+    """Disable only if a fresh snapshot still confirms the original reason."""
+    fresh = current(repo, pr)
+    if not same_request(fresh, pr):
+        raise QueueChanged
+    if not _still_blocked(fresh, reason, required or set()):
+        raise QueueChanged
+    try:
         gh("api", "graphql", "-f", "query=mutation($id: ID!) { disablePullRequestAutoMerge("
            "input: {pullRequestId: $id}) { clientMutationId } }", "-f", f"id={pr['id']}")
-    except subprocess.CalledProcessError as exc:
-        print(f"#{pr['number']}: disabling auto-merge failed: {exc.stderr.strip()}")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise QueueError(f"#{pr['number']}: disable failed, no notice sent") from exc
+    after = current(repo, pr)
+    if not after or after["autoMergeRequest"] is not None:
+        raise QueueError(f"#{pr['number']}: disable unconfirmed, no notice sent")
     body = (f"{MARKER}\nAuto-merge is off for now: {reason}. Once that is fixed, a "
             "maintainer turns auto-merge back on and the PR rejoins the queue.")
     gh("pr", "comment", str(pr["number"]), "-R", repo, "--body", body)
 
 
+def _rate_limited(error: str) -> bool:
+    return "HTTP 403" in error or "HTTP 429" in error
+
+
+def _check_update(repo: str, pr: dict, error: str) -> bool:
+    fresh = current(repo, pr)
+    if not same_request(fresh, pr) or fresh["mergeStateStatus"] != "BEHIND":
+        # The request changed or the update may already be in flight.
+        raise QueueChanged
+    return "HTTP 422" in error and _refused(fresh)
+
+
 def update(repo: str, pr: dict) -> bool:
-    try:
-        gh("api", "-X", "PUT", f"repos/{repo}/pulls/{pr['number']}/update-branch",
-           "-f", f"expected_head_sha={pr['headRefOid']}")
-        return True
-    except subprocess.CalledProcessError as exc:
-        print(f"#{pr['number']}: update-branch refused: {exc.stderr.strip()}")
-        return False
+    """Return False only for confirmed refusal on a non-editable fork."""
+    for attempt in range(2):
+        try:
+            gh("api", "-X", "PUT", f"repos/{repo}/pulls/{pr['number']}/update-branch",
+               "-f", f"expected_head_sha={pr['headRefOid']}")
+            return True
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            error = str(exc.stderr or "")
+            if _check_update(repo, pr, error):
+                return False
+            if attempt or _rate_limited(error):
+                break
+            time.sleep(2)
+    raise QueueError(f"#{pr['number']}: update unconfirmed, keeping auto-merge")
 
 
-def actor(repo: str, dry_run: bool):
+class QueueChanged(Exception):
+    """A concurrent change invalidated this queue snapshot."""
+
+
+def actor(repo: str, dry_run: bool, required: set[str] | None = None):
     def act(action: str, pr: dict, reason: str) -> bool:
         if dry_run:
             return True
         if action == "update":
             return update(repo, pr)
-        drop(repo, pr, reason)
+        drop(repo, pr, reason, required)
         return True
     return act
 
@@ -218,7 +286,7 @@ def main() -> int:
     rules = json.loads(gh("api", f"repos/{args.repo}/rules/branches/main"))
     required = {c["context"] for r in rules if r["type"] == "required_status_checks"
                 for c in r["parameters"]["required_status_checks"]}
-    steps = run(prs, required, actor(args.repo, args.dry_run))
+    steps = run(prs, required, actor(args.repo, args.dry_run, required))
     for number, action, reason in steps:
         print(f"#{number}: {action} ({reason})")
     if not steps:
@@ -227,4 +295,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (QueueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        print(str(exc) if isinstance(exc, QueueError) else "Queue API error", file=sys.stderr)
+        sys.exit(1)

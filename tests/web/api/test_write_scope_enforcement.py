@@ -184,6 +184,16 @@ def test_read_tools_allowed_with_read_only_scope(read_only_client):
 V10_WRITE_TOOLS = [
     ("memory_bootstrap_profile", {"agent_ids": ["scope-test"]}),
     ("memory_graph", {"action": "extract_entities", "hash": "deadbeef" * 8}),
+    ("memory_graph", {
+        "action": "record_evidence",
+        "remedy_hash": "deadbeef" * 8,
+        "error_hash": "cafebabe" * 8,
+        "observation_id": "run-7-attempt-1",
+        "outcome": "success",
+        "conditions": {"sqlite.extended_code": 5},
+        "evidence_ref": "logs/run-7.txt",
+        "observed_at": "2026-12-21T02:00:00Z",
+    }),
     ("memory_store", {"content": "should not be stored", "metadata": {"tags": ["poc"]}}),
     ("memory_observe", {"content": "should not be observed", "dry_run": True}),
     ("memory_store_session", {"turns": [{"role": "user", "content": "x"}]}),
@@ -192,6 +202,7 @@ V10_WRITE_TOOLS = [
     ("memory_update", {"content_hash": "deadbeef" * 8, "updates": {"tags": ["x"]}}),
     ("memory_quality", {"action": "rate", "content_hash": "deadbeef" * 8, "rating": "1"}),
     ("memory_resolve", {"winner_hash": "a" * 64, "loser_hash": "b" * 64}),
+    ("memory_quality", {"action": "dismiss", "hash_a": "a" * 64, "hash_b": "b" * 64}),
     ("mistake_note_add", {
         "error_pattern": "p", "context_signature": "c",
         "incorrect_action": "i", "correct_action": "c",
@@ -336,3 +347,20 @@ def test_graph_extraction_checks_scope_before_persisting(
             assert entity_rows() > before
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/conflicts/resolve", {"winner_hash": "a" * 64, "loser_hash": "b" * 64}),
+        ("/api/conflicts/dismiss", {"hash_a": "a" * 64, "hash_b": "b" * 64}),
+    ],
+)
+@pytest.mark.parametrize(
+    ("client", "status"), [("read_only_client", 403), ("read_write_client", 400)]
+)
+def test_conflict_endpoints_need_write_scope(request, client, status, path, body):
+    """400 is the storage's answer for an unknown pair: the write token got through."""
+    response = request.getfixturevalue(client).post(path, json=body)
+    assert response.status_code == status, response.text

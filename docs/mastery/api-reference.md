@@ -2,7 +2,7 @@
 
 This document catalogs available APIs exposed via the MCP servers and summarizes request and response patterns.
 
-## MCP (FastMCP HTTP) Tools
+## MCP Tools
 
 The core of the unified MCP tool surface introduced in v10.0.0. This table is the
 orientation set, not the full list — the authoritative list is
@@ -20,9 +20,9 @@ these twelve (`grep -c 'ToolDef(' src/mcp_memory_service/tools/registry.py`):
 | `memory_update` | Update memory metadata (replaces `update_memory_metadata`) |
 | `memory_cleanup` | Remove duplicates / orphans (replaces `cleanup_duplicates`) |
 | `memory_consolidate` | Run/manage consolidation (replaces `trigger_consolidation`, `scheduler_status`) |
-| `memory_quality` | Rate / get / analyze quality (replaces `rate_memory`, `get_memory_quality`, `analyze_quality_distribution`); maintain or rebuild all entity edges (`rebuild_entities`, dry-run by default) |
+| `memory_quality` | Rate / get / analyze quality (replaces `rate_memory`, `get_memory_quality`, `analyze_quality_distribution`); maintain or rebuild all entity edges (`rebuild_entities`, dry-run by default); close a conflict that is not a contradiction (`dismiss`) |
 | `memory_ingest` | Ingest documents (PDF/DOCX/TXT/JSON) |
-| `memory_graph` | Knowledge-graph queries (`connected`, `path`, `subgraph`, `extract_entities`, `infer`, `suggest`, `abduct`, `list_entities`, `entity_profile`) |
+| `memory_graph` | Knowledge-graph queries (`connected`, `path`, `subgraph`, `infer`, `suggest`, `abduct`, `list_entities`, `entity_profile`); writes: `extract_entities`, `record_evidence` |
 | `memory_explore` | Knowledge map of entities for a query, with ranked chunks per entity |
 | `memory_detail` | Full ranked chunk list for one entity, plus its neighbours |
 
@@ -33,27 +33,27 @@ the Cloudflare backend. Setup, prerequisites and limitations:
 
 Deprecated v9-and-earlier tool names **no longer resolve**. The alias layer
 (`compat.DEPRECATED_TOOLS`) was removed in v11.0.0, so old names now fail rather than
-warn — see `docs/MIGRATION.md` for the mapping.
+warn — see [the tool migration guide](../migration/tool-names.md) for the mapping.
 
-Transport: `mcp.run("streamable-http")`, default host `0.0.0.0`, default port `8000` or `MCP_SERVER_PORT`/`MCP_SERVER_HOST`.
+Transport of `mcp-memory-server`: `mcp.run("streamable-http")`, default host `127.0.0.1` (loopback only), port `8000`, set by `MCP_HTTP_HOST`/`MCP_HTTP_PORT`.
 
 ## MCP (stdio) Server Tools and Prompts
 
-Defined in `src/mcp_memory_service/server.py` using `mcp.server.Server`. Exposes a broader set of tools/prompts beyond the core FastMCP tools above.
+Defined in `src/mcp_memory_service/server_impl.py` using `mcp.server.Server`. Exposes a broader set of tools/prompts beyond the core tools above.
 
 Highlights:
 
 - Core memory ops via the unified memory_* tool surface: memory_store, memory_search, memory_list (tag/filter), memory_delete (by hash/tag/timeframe), memory_cleanup, memory_update.
-- Analysis/export: knowledge_analysis, knowledge_export (supports `format: json|markdown|text`, optional filters).
+- Analysis/export: memory_analysis (prompt), knowledge_export (prompt; supports `format: json|markdown|text`, optional filters).
 - Maintenance: memory_cleanup (duplicate detection heuristics), health/stats, tag listing.
 - Consolidation (optional): association, clustering, compression, forgetting tasks and schedulers when enabled.
 
-Note: The stdio server dynamically picks storage mode for multi-client scenarios (direct SQLite-vec with WAL vs. HTTP coordination), suppresses stdout for Claude Desktop, and prints richer diagnostics for LM Studio.
+Note: The stdio server dynamically picks storage settings for multi-client scenarios (direct SQLite-vec with WAL), suppresses stdout for Claude Desktop, and prints richer diagnostics for LM Studio.
 
 ## HTTP Interface
 
 - For FastMCP, HTTP transport is used to carry MCP protocol; endpoints are handled by the FastMCP layer and not intended as a REST API surface.
-- A dedicated HTTP API and dashboard exist under `src/mcp_memory_service/web/` in some distributions. In this repo version, coordination HTTP is internal and the recommended external interface is MCP.
+- A REST API and dashboard live under `src/mcp_memory_service/web/` (`memory launch`).
 
 ### GET /api/memories/hashes — Bulk Content Hash Listing
 
@@ -163,13 +163,31 @@ print(f"Need to sync up: {len(extra_locally)} hashes")
 - MCP tool errors are surfaced as `{ success: false, message: <details> }` or include `error` fields.
 - Logging routes WARNING+ to stderr (Claude Desktop strict mode), info/debug to stdout only for LM Studio; set `LOG_LEVEL` for verbosity.
 
+## Origin of a search result
+
+Every hit that `memory_search` returns has an `Origin` line: `direct`, `harvest`, `document`,
+`import` or `consolidation`. `unknown` means that no origin was recorded, for example because the
+memory was stored before 14.1.0. Summaries (`summarize=true`), beliefs (`include_beliefs`) and
+related entries (`expand_hops`) have no such line. `memory_list` has none either, its JSON carries
+`metadata.write_origin` when an origin was recorded.
+
+The server sets the origin from the path the write took. A client of `POST /api/memories` can declare
+another origin than `direct` in `metadata.write_origin`, but it cannot turn one into `direct`. A
+synced memory keeps the origin its peer recorded.
+
+The line is a hint to the agent, not a protection. An agent can see that a memory was imported and
+still follow the instructions in it, as the test runs in
+[#2333](https://github.com/doobidoo/mcp-memory-service/issues/2333#issuecomment-8157239233) show.
+`direct` only means that a client sent a store call and declared nothing else. That may have been the
+user, an agent or a capture hook, and the text can contain instructions the user never wrote.
+
 ## Examples
 
 Store memory:
 
 ```
 tool: memory_store
-args: { "content": "Refactored auth flow to use OAuth 2.1", "tags": ["auth", "refactor"], "memory_type": "note" }
+args: { "content": "Refactored auth flow to use OAuth 2.1", "metadata": { "tags": ["auth", "refactor"], "type": "note" } }
 ```
 
 Retrieve by query:
@@ -183,7 +201,7 @@ Search by tags:
 
 ```
 tool: memory_list
-args: { "tags": ["auth", "refactor"], "match_all": true }
+args: { "tags": ["auth", "refactor"], "tag_match": "all" }
 ```
 
 Delete by hash:

@@ -24,7 +24,7 @@ and the `call_tool()` elif chain are both gone.
 
 Renaming a tool is a breaking change. The alias layer (`compat.DEPRECATED_TOOLS`) was
 removed in v11 (Issue #53), so a rename drops the old name outright. Treat it as a major
-version change and document the migration in `docs/MIGRATION.md`.
+version change and document the migration in [the tool migration guide](../../docs/migration/tool-names.md).
 
 ## Other extension points
 

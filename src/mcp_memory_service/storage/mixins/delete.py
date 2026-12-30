@@ -1,13 +1,15 @@
 """DeleteMixin: delete, soft-delete, purge, cleanup operations."""
 
+import json
 import sqlite3
 import logging
 import math
 import time
 from datetime import datetime, date
+from functools import partial
 from typing import List, Tuple, Optional
 
-from ..base import UntaggedCountChanged
+from ..base import UntaggedCountChanged, _matches_tag_filter
 from ..source_retraction import retract_sources_for_deleted_hashes
 
 
@@ -30,6 +32,8 @@ _UNTAGGED_PREDICATE = (
 
 class DeleteMixin:
     """Mixin providing memory deletion operations."""
+
+    conn: sqlite3.Connection  # opened by the storage class
 
     async def _rollback_quietly(self) -> None:
         """Drop an open delete transaction after a failure.
@@ -389,6 +393,40 @@ class DeleteMixin:
             logger.error("Failed to purge deleted memories: %s", _sanitize_log_value(e))
             return 0
 
+    async def prune_orphaned_graph_edges(self) -> int:
+        """Delete graph edges whose memory is deleted or missing (#632).
+
+        The target of a has_entity edge is an entity name, not a content hash,
+        so only its source is checked. Errors propagate to the caller.
+        """
+        if not self.conn:
+            return 0
+
+        def _prune():
+            cursor = self.conn.execute("""
+                DELETE FROM memory_graph
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM memories m
+                    WHERE m.content_hash = memory_graph.source_hash
+                    AND m.deleted_at IS NULL
+                )
+                OR (
+                    memory_graph.relationship_type != 'has_entity'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM memories m
+                        WHERE m.content_hash = memory_graph.target_hash
+                        AND m.deleted_at IS NULL
+                    )
+                )
+            """)
+            self.conn.commit()
+            return cursor.rowcount
+
+        # Same lock StoreMixin holds across its INSERT/commit sequence, so neither the
+        # commit nor a rollback here can land between a store()'s insert and its commit.
+        async with self._savepoint_lock:
+            return await self._execute_with_retry(partial(self._guard_delete, _prune))
+
     async def delete_by_tag(self, tag: str) -> Tuple[int, str]:
         """Soft-delete memories by tag (exact match only)."""
         try:
@@ -423,12 +461,22 @@ class DeleteMixin:
                         (ch, ch)
                     )
 
+                deleted_at = time.time()
                 cursor = self.conn.execute(
                     "UPDATE memories SET deleted_at = ? WHERE (',' || tags || ',') LIKE ? ESCAPE '\\' AND deleted_at IS NULL",
-                    (time.time(), exact_match_pattern)
+                    (deleted_at, exact_match_pattern)
                 )
                 if cursor.rowcount > 0:
                     retract_sources_for_deleted_hashes(self.conn, content_hashes, sync=self)
+
+                    # One event per hash, between UPDATE and commit (ADR-0008),
+                    # so a delta-sync peer sees these deletes like any other.
+                    if hasattr(self, '_append_sync_event'):
+                        for ch in content_hashes:
+                            self._append_sync_event(
+                                self.conn, 'delete', ch,
+                                {'content_hash': ch, 'deleted_at': deleted_at},
+                            )
                 self.conn.commit()
                 return cursor.rowcount
 
@@ -449,8 +497,33 @@ class DeleteMixin:
             logger.error("%s", _sanitize_log_value(error_msg))
             return 0, error_msg
 
+    def _lock_and_read_tagged_rows(self, tags: List[str], store: Optional[str]) -> List[tuple]:
+        """Return (id, content_hash, tags) of live memories with ANY of the tags.
+
+        Takes the write lock before the read, so that no other process can change
+        the tags of a row between this comparison and the caller's update.
+        """
+        if not getattr(self.conn, "in_transaction", False):
+            self.conn.execute("BEGIN IMMEDIATE")
+        query = "SELECT id, content_hash, tags FROM memories WHERE tags != '' AND deleted_at IS NULL"
+        params = []
+        if store is not None:
+            query += " AND store = ?"
+            params.append(store)
+        return [
+            row for row in self.conn.execute(query, params).fetchall()
+            if _matches_tag_filter(
+                [tag.strip() for tag in row[2].split(",") if tag.strip()], tags, "any"
+            )
+        ]
+
     async def delete_by_tags(self, tags: List[str], store: Optional[str] = None) -> Tuple[int, str, List[str]]:
-        """Soft-delete memories matching ANY of the given tags. Scoped to store partition when given (#1465)."""
+        """Soft-delete memories matching ANY of the given tags, ignoring letter case.
+
+        Scoped to store partition when given (#1465). The tags are compared in
+        Python: ``LIKE`` ignores case for ASCII letters only, so it would skip
+        memories that the dry run of ``delete_memories()`` lists (#2399).
+        """
         try:
             if not self.conn:
                 return 0, "Database not initialized", []
@@ -458,22 +531,13 @@ class DeleteMixin:
             if not tags:
                 return 0, "No tags provided", []
 
-            stripped_tags = [tag.strip() for tag in tags]
-            conditions = " OR ".join(["(',' || tags || ',') LIKE ? ESCAPE '\\'" for _ in stripped_tags])
-            params = [f"%,{_escape_like(tag)},%" for tag in stripped_tags]
-
-            store_clause = ""
-            store_param = []
-            if store is not None:
-                store_clause = " AND store = ?"
-                store_param = [store]
-
-            select_query = f'SELECT id, content_hash FROM memories WHERE ({conditions}){store_clause} AND deleted_at IS NULL'
-            update_query = f'UPDATE memories SET deleted_at = ? WHERE ({conditions}){store_clause} AND deleted_at IS NULL'
+            update_query = (
+                'UPDATE memories SET deleted_at = ? '
+                'WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL'
+            )
 
             def _delete_by_tags():
-                cursor = self.conn.execute(select_query, params + store_param)
-                rows = cursor.fetchall()
+                rows = self._lock_and_read_tagged_rows(tags, store)
                 memory_ids = [row[0] for row in rows]
                 hashes = [row[1] for row in rows]
 
@@ -498,9 +562,19 @@ class DeleteMixin:
                         (ch, ch)
                     )
 
-                cursor = self.conn.execute(update_query, [time.time()] + params + store_param)
+                deleted_at = time.time()
+                cursor = self.conn.execute(update_query, (deleted_at, json.dumps(memory_ids)))
                 if cursor.rowcount > 0:
                     retract_sources_for_deleted_hashes(self.conn, hashes, sync=self)
+
+                    # One event per hash, between UPDATE and commit (ADR-0008),
+                    # so a delta-sync peer sees these deletes like any other.
+                    if hasattr(self, '_append_sync_event'):
+                        for ch in hashes:
+                            self._append_sync_event(
+                                self.conn, 'delete', ch,
+                                {'content_hash': ch, 'deleted_at': deleted_at},
+                            )
                 self.conn.commit()
                 return cursor.rowcount, hashes
 
@@ -520,6 +594,45 @@ class DeleteMixin:
             error_msg = f"Failed to delete by tags: {str(e)}"
             logger.error("%s", _sanitize_log_value(error_msg))
             return 0, error_msg, []
+
+    async def count_memories_by_tag(self, tags: List[str]) -> int:
+        """Count live memories matching any of ``tags``, including ``embedding_pending`` rows.
+
+        Uses the same ``LIKE`` predicate and ``deleted_at IS NULL`` filter as
+        :meth:`delete_by_tag`, so bulk-delete ``confirm_count`` matches every
+        row that ``delete_by_tag`` will remove.
+        """
+        if not self.conn or not tags:
+            return 0
+
+        stripped_tags = [tag.strip() for tag in tags]
+        conditions = " OR ".join(
+            ["(',' || tags || ',') LIKE ? ESCAPE '\\'" for _ in stripped_tags]
+        )
+        params = [f"%,{_escape_like(tag)},%" for tag in stripped_tags]
+
+        def _count_by_tag() -> int:
+            row = self.conn.execute(
+                f"SELECT COUNT(*) FROM memories WHERE ({conditions}) AND deleted_at IS NULL",
+                params,
+            ).fetchone()
+            return int(row[0]) if row else 0
+
+        return await self._execute_with_retry(_count_by_tag)
+
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        await self.initialize()
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+
+        def _count_before_date():
+            return self.conn.execute(
+                "SELECT COUNT(*) FROM memories "
+                "WHERE created_at < ? AND deleted_at IS NULL",
+                (before_ts,),
+            ).fetchone()[0]
+
+        return await self._execute_with_retry(_count_before_date)
 
     async def count_untagged_memories(self) -> int:
         """Count live memories that carry no tags."""

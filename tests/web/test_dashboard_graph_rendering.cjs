@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function dashboard() {
-    const controls = [{ checked: false }, { checked: false }];
+    const control = () => ({ checked: false, dataset: {}, classList: { toggle() {} } });
+    const controls = [control(), control()];
     const context = vm.createContext({
         console,
         document: {
@@ -687,4 +688,197 @@ test('relationship filter pills render all 6 types and keep normal and fullscree
         assert.equal(findBtn(bar, 'related').querySelector('.graph-edge-count').textContent, '4');
         assert.equal(findBtn(bar, 'all').querySelector('.graph-edge-count').textContent, '5');
     }
+});
+
+function typedGraph() {
+    return {
+        nodes: [
+            { id: 'a', type: 'note' }, { id: 'b', type: 'decision' },
+            { id: 'c', type: 'note' }, { id: 'd' },
+        ],
+        edges: [
+            { source: 'a', target: 'b', relationship_type: 'fixes' },
+            { source: 'a', target: 'c', relationship_type: 'fixes' },
+            { source: 'c', target: 'd', relationship_type: 'causes' },
+        ],
+    };
+}
+
+function fadingGraph() {
+    const setup = dashboard();
+    const { app, context } = setup;
+    const rendered = renderer(context);
+    app._addGraphCosmos = () => {};
+    app.t = (_key, fallback) => fallback;
+    app.toasts = [];
+    app.showToast = message => app.toasts.push(message);
+    app.currentGraphData = typedGraph();
+    app.render3DGraph({ style: {}, addEventListener() {} }, app.currentGraphData, 800, 600, false);
+    app.graph3d_main = rendered.graph;
+    rendered.updates.length = 0;
+    const { values } = rendered;
+    const drawn = () => values.graphData.nodes.filter(n => values.nodeVisibility(n)).map(n => n.id).join('');
+    return { ...setup, ...rendered, drawn };
+}
+
+test('a type pill hides nodes and their edges without a new 3D layout', () => {
+    const { app, values, updates, drawn } = fadingGraph();
+    values.graphData.nodes.forEach((n, i) => { n.x = i * 10; });
+    const before = values.graphData;
+
+    app.toggleGraphTypeFilter('decision');
+    assert.equal(drawn(), 'acd');
+    assert(!updates.includes('graphData'), 'new graph data would restart the simulation');
+    assert.equal(values.graphData, before);
+    assert.equal(values.graphData.nodes.map(n => n.x).join(), '0,10,20,30');
+    const [toHidden, visible] = values.graphData.links;
+    assert.equal(alpha(values.linkColor(toHidden)), 0);
+    assert.equal(values.linkWidth(toHidden), 0);
+    assert(alpha(values.linkColor(visible)) > 0);
+
+    app.toggleGraphTypeFilter('decision');
+    assert.equal(drawn(), 'abcd');
+    assert(alpha(values.linkColor(toHidden)) > 0);
+});
+
+test('nodes without a type are hidden by the untyped pill', () => {
+    const { app, drawn } = fadingGraph();
+    app.toggleGraphTypeFilter('untyped');
+    assert.equal(drawn(), 'abc');
+});
+
+test('the degree slider fades in place and still ignores hidden types', () => {
+    const { app, updates, drawn } = fadingGraph();
+    app.handleGraphDegreeChange({ target: { value: '2' } });
+    assert.equal(drawn(), 'ac');
+    app.toggleGraphTypeFilter('decision'); // "a" has one visible neighbour left
+    assert.equal(drawn(), 'c');
+    assert(!updates.includes('graphData'));
+});
+
+test('a graph rendered later starts with the hidden types hidden', () => {
+    const { app, context } = dashboard();
+    const { values } = renderer(context);
+    app._addGraphCosmos = () => {};
+    app.currentGraphData = typedGraph();
+    app.hiddenGraphTypes = new Set(['note']);
+    app._syncGraphVisibility();
+    app.render3DGraph({ style: {}, addEventListener() {} }, app.currentGraphData, 800, 600, false);
+    assert.equal(values.graphData.nodes.length, 4);
+    assert.equal(values.graphData.nodes.filter(n => values.nodeVisibility(n)).map(n => n.id).join(''), 'bd');
+});
+
+test('the type of the focused memory cannot be hidden, other types can', () => {
+    const { app, values, drawn } = fadingGraph();
+    app.setGraphFocus(values.graphData.nodes[0], false);
+    app.toggleGraphTypeFilter('note');
+    assert.equal(drawn(), 'abcd');
+    assert.equal(app.toasts.length, 1);
+
+    app.toggleGraphTypeFilter('decision');
+    assert.equal(drawn(), 'acd');
+    assert.equal(app._graphFocusedNode.id, 'a');
+    assert.equal([...app._graphFocusNeighbors].sort().join(''), 'ac');
+});
+
+test('the degree slider drops a focus whose memory it hides', () => {
+    const { app, values } = fadingGraph();
+    app.setGraphFocus(values.graphData.nodes[3], false);
+    app.handleGraphDegreeChange({ target: { value: '2' } });
+    assert.equal(app._graphFocusedNode, null);
+});
+
+test('hidden memories are not offered by the node search', () => {
+    const { app } = fadingGraph();
+    app.toggleGraphTypeFilter('decision');
+    assert.equal(app._graphSearchNodes(false).map(n => n.id).join(''), 'acd');
+});
+
+test('the rings start on a visible memory', () => {
+    const { app } = fadingGraph();
+    app.toggleGraphTypeFilter('note');
+    const { nodes, edges } = app._graphLayoutData(app.currentGraphData);
+    const layout = app._calculateConcentricRingLayout(nodes, edges, null, 800, 600);
+    assert.equal(layout.centerId, 'b');
+    assert.equal(layout.positions.size, 4);
+});
+
+test('the 2D views hide nodes and labels in place', () => {
+    const { app, context } = dashboard();
+    const displays = {};
+    const selection = {
+        empty: () => false,
+        select: () => selection,
+        transition: () => selection,
+        duration: () => selection,
+        style: () => selection,
+        selectAll(selector) {
+            return {
+                ...selection,
+                style(property, value) {
+                    if (property === 'display') {
+                        displays[selector] = app.currentGraphData.nodes.map(n => value(n));
+                    }
+                    return this;
+                },
+            };
+        },
+    };
+    context.d3 = { select: () => selection };
+    context.document.getElementById = id => (id === 'graphVisualizationContainer' ? {} : null);
+    app._renderCurrentGraphViews = () => { throw new Error('the layout must not run again'); };
+    app.currentGraphData = typedGraph();
+    app.toggleGraphTypeFilter('decision');
+    assert.deepEqual(displays['.graph-node, .graph-label'], [null, 'none', null, null]);
+});
+
+test('hidden memory types survive a reload and unusable storage', () => {
+    const { app, context } = dashboard();
+    const key = 'memoryDashboardGraphHiddenTypes';
+    const store = new Map();
+    context.localStorage = {
+        getItem: name => (store.has(name) ? store.get(name) : null),
+        setItem: (name, value) => store.set(name, value),
+    };
+    app.currentGraphData = typedGraph();
+    app.toggleGraphTypeFilter('decision');
+    assert.equal(app._loadStoredList(key).join(), 'decision');
+    app.toggleGraphTypeFilter('decision');
+    assert.equal(app._loadStoredList(key).length, 0);
+
+    for (const broken of ['{not-json', '{"a":1}', 'null', '[1, null]']) {
+        store.set(key, broken);
+        assert.equal(app._loadStoredList(key).length, 0);
+    }
+    context.localStorage = {
+        getItem() { throw new Error('storage is disabled'); },
+        setItem() { throw new Error('storage is disabled'); },
+    };
+    assert.equal(app._loadStoredList(key).length, 0);
+    assert.doesNotThrow(() => app.toggleGraphTypeFilter('decision'));
+});
+
+test('a click that is still pending cannot focus or center a memory hidden meanwhile', () => {
+    const { app, values } = fadingGraph();
+    const node = values.graphData.nodes[1];
+    app.toggleGraphTypeFilter('decision');
+    app.setGraphFocus(node, false);
+    assert(!app._graphFocusedNode);
+    app.graphRingCenterId = 'a';
+    app.recenterConcentricRingGraph(node.id);
+    assert.equal(app.graphRingCenterId, 'a');
+});
+
+test('filters finish a running ring move before they fade the links', () => {
+    const { app } = dashboard();
+    const steps = [];
+    app.currentGraphData = typedGraph();
+    app.ringGraph_main = { ringMove: {} };
+    app._settleConcentricRingMove = view => { if (view) steps.push('settle'); };
+    app._apply2DEdgeFilterState = () => { steps.push('fade'); };
+    app.toggleGraphTypeFilter('decision');
+    assert.deepEqual(steps, ['settle', 'fade', 'fade']);
+    steps.length = 0;
+    app.toggleGraphEdgeFilter('fixes');
+    assert.deepEqual(steps, ['settle', 'fade', 'fade']);
 });

@@ -314,7 +314,7 @@ async def test_requested_beliefs_preserved_in_valid_json(search_server, llm_post
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cap", [2500, 5000])
+@pytest.mark.parametrize("cap", [2600, 5000])
 @pytest.mark.parametrize("failure", ["provider-error", "summary-budget"])
 async def test_large_beliefs_do_not_crowd_out_raw_fallback(
     search_server, llm_post, cap, failure
@@ -348,7 +348,7 @@ async def test_large_beliefs_do_not_crowd_out_raw_fallback(
     assert "Optional section omitted" in response
     assert "large-belief-hash" not in response
     shown = [memory for memory in rows if memory.content_hash in response]
-    assert len(shown) == (1 if cap == 2500 else 2)
+    assert len(shown) == (1 if cap == 2600 else 2)
     for memory in rows:
         assert (memory.content_hash in response) == (
             memory.content_hash in without_beliefs

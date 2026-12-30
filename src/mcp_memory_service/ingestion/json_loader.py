@@ -162,6 +162,8 @@ class JSONLoader(DocumentLoader):
             try:
                 with open(file_path, 'r', encoding='utf-8') as file:
                     content = file.read()
+                # Drop the UTF-8 encoding signature before parsing.
+                content = content.removeprefix("\ufeff")
                 data = json.loads(content)
                 return data, 'utf-8'
             except UnicodeDecodeError:
@@ -173,7 +175,8 @@ class JSONLoader(DocumentLoader):
                             content = file.read()
                         data = json.loads(content)
                         return data, encoding
-                    except UnicodeDecodeError:
+                    except UnicodeError:
+                        # Before 3.13 a missing UTF-16 BOM is a plain UnicodeError.
                         continue
                     except json.JSONDecodeError:
                         continue
@@ -181,6 +184,7 @@ class JSONLoader(DocumentLoader):
                 # Last resort with error replacement
                 with open(file_path, 'r', encoding='utf-8', errors='replace') as file:
                     content = file.read()
+                content = content.removeprefix("\ufeff")
                 data = json.loads(content)
                 return data, 'utf-8'
 
@@ -219,6 +223,8 @@ class JSONLoader(DocumentLoader):
         lines = []
 
         if isinstance(data, dict):
+            if not data:
+                lines.append(f"{prefix}: {{}}\n")
             for key, value in data.items():
                 new_prefix = self._build_prefix(prefix, key, flatten_strategy)
                 flattened_value = self._flatten_json(
@@ -229,6 +235,8 @@ class JSONLoader(DocumentLoader):
         elif isinstance(data, list):
             if array_handling == 'summarize':
                 lines.append(f"{prefix}: [array with {len(data)} items]\n")
+            elif not data:
+                lines.append(f"{prefix}: []\n")
             elif array_handling == 'flatten':
                 # Flatten all array items with indexed keys
                 for i, item in enumerate(data):
@@ -241,23 +249,25 @@ class JSONLoader(DocumentLoader):
             else:  # 'expand' - default
                 # Expand arrays as separate entries
                 for i, item in enumerate(data):
-                    if isinstance(item, (dict, list)):
-                        new_prefix = f"{prefix}[{i}]"
-                        flattened_item = self._flatten_json(
-                            item, new_prefix, flatten_strategy, max_depth,
-                            current_depth + 1, include_types, array_handling
-                        )
-                        lines.append(flattened_item)
-                    else:
-                        # Simple values in arrays
-                        type_info = f" ({type(item).__name__})" if include_types else ""
-                        lines.append(f"{prefix}[{i}]: {item}{type_info}\n")
+                    new_prefix = f"{prefix}[{i}]"
+                    flattened_item = self._flatten_json(
+                        item, new_prefix, flatten_strategy, max_depth,
+                        current_depth + 1, include_types, array_handling
+                    )
+                    lines.append(flattened_item)
         else:
             # Primitive values
             type_info = f" ({type(data).__name__})" if include_types else ""
-            lines.append(f"{prefix}: {data}{type_info}\n")
+            lines.append(f"{prefix}: {self._format_scalar(data)}{type_info}\n")
 
         return "".join(lines)
+
+    @staticmethod
+    def _format_scalar(value: Any) -> str:
+        """Render a JSON scalar with JSON spelling (true/false/null)."""
+        if value is None or isinstance(value, bool):
+            return json.dumps(value)
+        return str(value)
 
     def _build_prefix(self, current_prefix: str, key: str, strategy: str) -> str:
         """

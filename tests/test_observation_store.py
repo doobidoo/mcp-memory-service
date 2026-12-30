@@ -35,8 +35,8 @@ class TestObservationSubtypes:
         assert validate_memory_type(subtype) is True
 
     def test_observation_subtypes_count(self):
-        """Observation should have 14 subtypes (10 original + 4 new)."""
-        assert len(TAXONOMY["observation"]) == 14
+        """Observation should have 16 subtypes."""
+        assert len(TAXONOMY["observation"]) == 16
 
     def test_existing_subtypes_preserved(self):
         """Original observation subtypes should still be present."""

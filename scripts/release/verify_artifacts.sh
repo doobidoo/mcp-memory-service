@@ -25,6 +25,7 @@
 # Usage:
 #   scripts/release/verify_artifacts.sh 11.11.0
 #   scripts/release/verify_artifacts.sh 11.11.0 --timeout 60   # fail fast
+#   scripts/release/verify_artifacts.sh 11.11.0 --historical  # exact versions only
 #
 # Exit codes:
 #   0 - every artifact verified
@@ -35,11 +36,12 @@ set -euo pipefail
 
 DOCKER_REPO="${MCS_DOCKER_REPO:-doobidoo/mcp-memory-service}"
 PYPI_PROJECTS=("mcp-memory-service" "mcp-memory-service-lite")
+HISTORICAL=false
 TIMEOUT=600
 INTERVAL=15
 
 usage() {
-  echo "usage: $0 <X.Y.Z> [--timeout SECONDS]" >&2
+  echo "usage: $0 <X.Y.Z> [--timeout SECONDS] [--historical]" >&2
   exit 2
 }
 
@@ -52,6 +54,7 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 while [ $# -gt 0 ]; do
   case "$1" in
+    --historical) HISTORICAL=true; shift ;;
     --timeout) TIMEOUT="${2:-}"; [ -n "$TIMEOUT" ] || usage; shift 2 ;;
     *) usage ;;
   esac
@@ -71,14 +74,18 @@ json_field() {
     | python3 -c "
 import json,sys
 try:
-    print(json.load(sys.stdin).get('$field',''))
+    value = json.load(sys.stdin).get('$field')
+    if isinstance(value, str) and value.isprintable():
+        print(value)
 except Exception:
     pass
 " 2>/dev/null
 }
 
 pypi_version() {
-  curl -sf --max-time 20 "https://pypi.org/pypi/$1/json" 2>/dev/null \
+  local project="$1"
+  if [ "$HISTORICAL" = true ]; then project="$project/$VERSION"; fi
+  curl -sf --max-time 20 "https://pypi.org/pypi/$project/json" 2>/dev/null \
     | python3 -c "
 import json,sys
 try:
@@ -102,12 +109,16 @@ CHECKS=(
   "pypi:mcp-memory-service-lite"
   "docker:$VERSION"
   "docker:$VERSION-slim"
-  "docker:$MINOR"
-  "docker:$MINOR-slim"
-  "digest:$MINOR:$VERSION"
-  "digest:$MINOR-slim:$VERSION-slim"
-  "digest:latest:$VERSION"
 )
+if [ "$HISTORICAL" = false ]; then
+  CHECKS+=(
+    "docker:$MINOR"
+    "docker:$MINOR-slim"
+    "digest:$MINOR:$VERSION"
+    "digest:$MINOR-slim:$VERSION-slim"
+    "digest:latest:$VERSION"
+  )
+fi
 
 probe() {
   local check="$1" kind="${1%%:*}" rest="${1#*:}"
@@ -127,7 +138,8 @@ probe() {
       local tag="${rest%%:*}" ref="${rest#*:}" a b
       a="$(docker_digest "$tag")"; b="$(docker_digest "$ref")"
       echo "${a:-<absent>} vs ${b:-<absent>}"
-      [ -n "$a" ] && [ "$a" = "$b" ]
+      local digest_re='^sha256:[0-9a-f]{64}$'
+      [[ "$a" =~ $digest_re && "$b" =~ $digest_re && "$a" == "$b" ]]
       ;;
     *) echo "<unknown check>"; return 1 ;;
   esac
@@ -195,4 +207,4 @@ if [ "$pending" -gt 0 ]; then
 fi
 
 echo
-echo "v$VERSION verified on PyPI (main + lite) and Docker Hub (4 tags + latest)."
+echo "v$VERSION verified on PyPI (main + lite) and Docker Hub (historical=$HISTORICAL)."

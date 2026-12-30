@@ -191,15 +191,14 @@ class TestGraphVisualizationData:
 
         result = await storage.get_graph_visualization_data()
 
-        # Nodes are memory rows that are edge sources, matching SQLite's
-        # INNER JOIN on source_hash. b/c are targets only, so their candidate
-        # rows keep 'a' connection-eligible but are not rendered as nodes.
-        assert {n["id"] for n in result["nodes"]} == {"a"}
+        # Either end of an edge makes a memory a node, matching SQLite: b and c
+        # are targets only and are rendered next to 'a'.
+        assert {n["id"] for n in result["nodes"]} == {"a", "b", "c"}
         node_a = next(n for n in result["nodes"] if n["id"] == "a")
         assert node_a["connections"] == 2
         assert node_a["type"] == "note"
-        assert result["meta"]["total_nodes"] == 1
-        assert result["meta"]["total_edges"] == 0
+        assert result["meta"]["total_nodes"] == 3
+        assert result["meta"]["total_edges"] == 2
 
     @pytest.mark.asyncio
     async def test_min_connections_filters_nodes(self):
@@ -235,12 +234,15 @@ class TestGraphVisualizationData:
     async def test_edges_to_unrendered_nodes_dropped(self):
         """No dangling edges: both endpoints must be in the node set."""
         storage = _make_storage()
-        storage._drain_all_graph_edges = AsyncMock(return_value=[_edge("a", "b")])
+        storage._drain_all_graph_edges = AsyncMock(return_value=[
+            _edge("a", "b"), _edge("a", "c"),
+        ])
         storage._fetch_memories_by_hashes = AsyncMock(
-            return_value=[_memory("a"), _memory("b")]
+            side_effect=lambda hashes, store=None: [_memory(h) for h in hashes]
         )
 
-        result = await storage.get_graph_visualization_data()
+        # limit=1 keeps only 'a'; b and c are live but outside the node set.
+        result = await storage.get_graph_visualization_data(limit=1)
 
         assert [n["id"] for n in result["nodes"]] == ["a"]
         assert result["edges"] == []

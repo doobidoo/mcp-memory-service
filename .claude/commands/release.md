@@ -20,6 +20,8 @@ Spawn the `github-release-manager` agent to handle the entire release lifecycle:
 7. **Release Creation**: Publish the release object from the tag, with notes and contributor recognition — last, after step 6 is green. A release with notes looks finished, which is what hid v11.8.1 for a day. Re-fetch the published release afterwards and quote the live notes back as evidence.
 8. **Post-Release**: Check that the plugin mirror run went green (`gh run list --workflow plugin-mirror.yml --limit 1`): publishing the release object in step 7 starts it. `bash scripts/release/sync_plugin_repo.sh X.Y.Z --push` by hand is only the fallback. Fast-forward the GitLab mirror (prove the ancestor check first, never tags), clean up branches, close resolved issues.
 
+9. **Roadmap review**: Compare the published notes with the [Wiki roadmap](https://github.com/doobidoo/mcp-memory-service/wiki/13-Development-Roadmap). Include the proposed changes or "no change" in the release handoff. Flag tentative dates that need a decision and any checks still open. Follow the [release checklist](../../docs/development/release-checklist.md) before publishing a roadmap update.
+
 ## Rules
 
 - **NEVER manually edit version files** — the agent synchronizes all files atomically

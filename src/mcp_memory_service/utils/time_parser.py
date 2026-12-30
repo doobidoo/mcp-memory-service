@@ -64,8 +64,14 @@ PATTERNS = {
     "relative_months": re.compile(r'(\d{1,4})\s+months?\s+ago'),
     "relative_years": re.compile(r'(\d{1,4})\s+years?\s+ago'),
     "last_n_periods": re.compile(r'last\s+(\d{1,4})\s+(days?|weeks?|months?|years?)'),
-    "last_period": re.compile(r'last\s+(day|week|month|year|summer|spring|winter|fall|autumn)'),
-    "this_period": re.compile(r'this\s+(day|week|month|year|summer|spring|winter|fall|autumn)'),
+    # "weekend" is tried before "week", and the trailing \b keeps "week" from
+    # matching the start of "weekend", "weekday" or "weekly".
+    "last_period": re.compile(
+        r'last\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b'
+    ),
+    "this_period": re.compile(
+        r'this\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b'
+    ),
     "month_name": re.compile(r'(january|february|march|april|may|june|july|august|september|october|november|december)'),
     # Use \S[^&]*? instead of .+? to prevent backtracking on whitespace-only strings
     # "date_range": re.compile(r'between\s+(\S[^&]{0,50}?)\s+and\s+(\S[^&]{0,50}?)(?=\s|$)'),
@@ -140,6 +146,59 @@ PATTERNS["from_to"] = re.compile(
     # "march 2024." fall back to "march" and dropped "2024-03-31." entirely.
     rf"(?=[\s.,;:!?]|$)"
 )
+
+
+_WEEKDAYS = (
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
+)
+_DAY_PHRASE = re.compile(
+    # "last friday of the month" is not the most recent Friday
+    rf"\blast\s+({'|'.join(_WEEKDAYS)})\b(?!\s+of\b)"
+    r"|\bthis\s+(?=(?:morning|afternoon|evening)\b)",
+    re.IGNORECASE,
+)
+
+
+def _resolve_day_phrases(query: str) -> str:
+    """Rewrite "last tuesday" as "N days ago" and "this morning" as "today morning".
+
+    The patterns for those forms already handle dayparts and range ends. "last"
+    is the most recent such weekday before today: a week ago when today is one.
+    Days that run backwards ("from last monday to last friday" on a Wednesday)
+    leave the query as it is, because only one end would be used.
+    """
+    found: list[int] = []
+
+    def relative_day(match: re.Match[str]) -> str:
+        if match.group(1) is None:
+            found.append(0)
+            return "today "
+        weekday = _WEEKDAYS.index(match.group(1).lower())
+        found.append((date.today().weekday() - weekday - 1) % 7 + 1)
+        return f"{found[-1]} days ago"
+
+    resolved = _DAY_PHRASE.sub(relative_day, query)
+    return resolved if found == sorted(found, reverse=True) else query
+
+
+def _parse_day_phrases(
+    query: str, base_year: Optional[int]
+) -> Tuple[Optional[float], Optional[float]]:
+    """Parse "last tuesday" and "this morning" when nothing else was a time."""
+    resolved = _resolve_day_phrases(query)
+    if resolved == query:
+        return None, None
+    return parse_time_expression(resolved, base_year)
+
+
+def _extract_day_phrases(
+    query: str, cleaned: str, window: Tuple[Optional[float], Optional[float]]
+) -> Tuple[str, Tuple[Optional[float], Optional[float]]]:
+    """Extract "last tuesday" and "this morning" when nothing else was a time."""
+    resolved = _resolve_day_phrases(query)
+    if window != (None, None) or resolved == query:
+        return cleaned, window
+    return extract_time_expression(resolved)
 
 
 def _explicit_date_in(query: str) -> Optional[Tuple[str, Optional[str], str]]:
@@ -301,6 +360,22 @@ def _parse_range_side(expr: str) -> Tuple[Optional[float], Optional[float]]:
     return parse_time_expression(expr)
 
 
+def _has_explicit_year(expr: str) -> bool:
+    """True when ``expr`` names a calendar year (not a relative expression)."""
+    text = expr.strip().lower()
+    if (
+        _MONTH_YEAR.search(text) is not None
+        or PATTERNS["full_date"].search(text) is not None
+        or PATTERNS["half_year"].search(text) is not None
+    ):
+        return True
+    specific = PATTERNS["specific_date"].search(text)
+    if specific is not None and specific.group(3) is not None:
+        return True
+    quarter = PATTERNS["quarter"].search(text)
+    return quarter is not None and quarter.group(2) is not None
+
+
 def _reanchor_bare_month_start(
     start_expr: str, start_ts: float, end_ts: float
 ) -> float:
@@ -322,6 +397,34 @@ def _reanchor_bare_month_start(
         if reanchored_ts <= end_ts:
             return reanchored_ts
     return start_ts
+
+
+def _reanchor_bare_month_end(
+    start_expr: str,
+    end_expr: str,
+    start_ts: Optional[float],
+    end_ts: Optional[float],
+) -> Optional[float]:
+    """Move a bare end month forward from the start's year when shorter.
+
+    A bare month resolves to its most recent occurrence, which stretches a
+    range whose start carries an explicit year ("between january 2025 and
+    march" ending in March 2026). Try the start's year first, then the next
+    year for a cross-year window ("from november 2024 to february"). Only
+    accept a candidate that stays non-inverted and no later than the original
+    end, so no future window is created (#1347).
+    """
+    if start_ts is None or end_ts is None:
+        return end_ts
+    bare_month = _BARE_MONTH.fullmatch(end_expr.strip().lower())
+    if bare_month is None or not _has_explicit_year(start_expr):
+        return end_ts
+    start_year = datetime.fromtimestamp(start_ts).year
+    for year in (start_year, start_year + 1):
+        _, reanchored_end = get_month_range(bare_month.group(1), year)
+        if start_ts <= reanchored_end <= end_ts:
+            return reanchored_end
+    return end_ts
 
 
 def _calculate_season_date_range(
@@ -398,6 +501,9 @@ def parse_time_expression(
                 start_ts, end_ts = _anchor_yearless_range(
                     start_expr, end_expr, start_ts, end_ts
                 )
+                end_ts = _reanchor_bare_month_end(
+                    start_expr, end_expr, start_ts, end_ts
+                )
                 # A cross-year month window ("between november and january")
                 # starts the year before its end, like the yearless M/D case;
                 # left inverted it matches nothing. Only a bare month name moves:
@@ -417,6 +523,9 @@ def parse_time_expression(
             _, end_ts = _parse_range_side(end_expr)
             if start_ts is not None and end_ts is not None:
                 start_ts, end_ts = _anchor_yearless_range(
+                    start_expr, end_expr, start_ts, end_ts
+                )
+                end_ts = _reanchor_bare_month_end(
                     start_expr, end_expr, start_ts, end_ts
                 )
                 # A bare start month takes the end's year when the user gave a
@@ -649,8 +758,8 @@ def parse_time_expression(
             start_dt = end_dt - timedelta(days=7)
             return start_dt.timestamp(), end_dt.timestamp()
             
-        # If no time expression is found, return None for both timestamps
-        return None, None
+        # No other time expression: "last tuesday", "this morning", or nothing
+        return _parse_day_phrases(query, base_year)
         
     except Exception as e:
         logger.error("Error parsing time expression: %s", _sanitize_log_value(e))
@@ -704,6 +813,11 @@ def get_last_period_range(period: str) -> Tuple[float, float]:
         last_sunday = last_monday + timedelta(days=6)
         start_dt = datetime.combine(last_monday, time.min)
         end_dt = datetime.combine(last_sunday, time.max)
+    elif period == "weekend":
+        # Last weekend = Saturday and Sunday of the previous calendar week
+        last_saturday = today - timedelta(days=today.weekday() + 2)
+        start_dt = datetime.combine(last_saturday, time.min)
+        end_dt = datetime.combine(last_saturday + timedelta(days=1), time.max)
     elif period == "month":
         # Last month = previous calendar month
         first_of_this_month = date(today.year, today.month, 1)
@@ -806,6 +920,11 @@ def get_this_period_range(period: str) -> Tuple[float, float]:
         sunday = monday + timedelta(days=6)
         start_dt = datetime.combine(monday, time.min)
         end_dt = datetime.combine(sunday, time.max)
+    elif period == "weekend":
+        # This weekend = Saturday and Sunday of the current calendar week
+        saturday = today + timedelta(days=5 - today.weekday())
+        start_dt = datetime.combine(saturday, time.min)
+        end_dt = datetime.combine(saturday + timedelta(days=1), time.max)
     elif period == "month":
         # This month = current calendar month
         first_of_month = date(today.year, today.month, 1)
@@ -975,6 +1094,33 @@ def get_named_period_range(period_name: str) -> Tuple[Optional[float], Optional[
     # If no match found
     return None, None
 
+# A bare month or season name is only a date when something around it says so.
+_MONTH_OR_SEASON_NAMES = frozenset(
+    "january february march april may june july august september october "
+    "november december spring summer winter fall autumn".split()
+)
+# Words that, right before a month or season name, make it a time reference:
+# "in spring", "last march", "since january", "early march", "past spring".
+# An article may follow the word ("in the spring"); "mid" also takes a hyphen
+# ("mid-march"). "next" is left out on purpose: a bare month or season means
+# the most recent one, so "next march" would select last March.
+_TIME_CONTEXT_LEAD = re.compile(
+    r"\b(?:(?:in|during|since|until|till|before|after|by|from|last|this"
+    r"|of|early|late|past)\s+|mid(?:\s+|-))(?:the\s+)?$",
+    re.IGNORECASE,
+)
+_TIME_CONTEXT_LOOKBACK = 32  # characters searched before a match for a context word
+# What may follow a month or season name that has a context word: the end of the
+# query, punctuation that is not glued to the next word ("spring.io" and
+# "spring-boot" are names), or a whole word that carries the request on: "and",
+# "or", "about", "for", "with", "on", "we", "I" ("notes in march about docker",
+# "in march we chose sqlite"). Anything else makes it a name: "in Spring Boot".
+_TIME_CONTEXT_TRAIL = re.compile(
+    r"\s*(?:$|[^\w\s]+(?:\s|$)|(?:and|or|about|for|with|on|we|i)\b)",
+    re.IGNORECASE,
+)
+
+
 # Helper function to detect time expressions in a general query
 def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Optional[float]]]:
     """
@@ -987,6 +1133,16 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         Tuple of (cleaned_query, (start_timestamp, end_timestamp))
         The cleaned_query has time expressions removed
     """
+    # The extractor's quarter pattern below only recognizes "quarter of YYYY".
+    # Normalize "quarter YYYY" so the explicit year is consumed, while leaving
+    # a following full date such as "2020-05-01" to the date matcher.
+    query = re.sub(
+        r"\b((?:first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter)\s+"
+        r"(?=\d{4}\b(?![-/]\d))",
+        r"\1 of ",
+        query,
+        flags=re.IGNORECASE,
+    )
     # Check for time expressions. A daypart has to travel with the day:
     # parse_time_expression("yesterday morning") is 05:00-11:59, but matching
     # only "yesterday" left the whole day and the word "morning" as search text.
@@ -1003,8 +1159,8 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         # "last 2 weeks": unmatched, a word such as "recent" or "summer"
         # elsewhere in the query set the window instead.
         r"\blast\s+\d{1,4}\s+(?:days?|weeks?|months?|years?)\b",
-        r'\blast\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
-        r'\bthis\s+(day|week|month|year|summer|spring|winter|fall|autumn)\b',
+        r'\blast\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b',
+        r'\bthis\s+(day|weekend|week|month|year|summer|spring|winter|fall|autumn)\b',
         # The span comes first, so "1 to 10 november 2025" is not cut
         # down to the end day and "1 to" is not left as search text.
         (
@@ -1029,28 +1185,58 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     # Find all matches
     matches = list(combined_regex.finditer(query))
     if not matches:
-        return query, (None, None)
+        return _extract_day_phrases(query, query, (None, None))
     
-    # Extract the time expressions
+    # Extract the time expressions. A bare month or season name ("spring",
+    # "march") is a date only with a time word right before it ("in spring",
+    # "last march") or when it is the whole query. Anywhere else it is search
+    # text: "Spring Boot config", "what may happen". With a time word, what
+    # follows has to fit too: "in Spring Boot" is a name, "in spring" is a date.
     time_expressions = []
+    # Character spans of the accepted expressions, in order and not
+    # overlapping. Only these leave the search text: removing the expression's
+    # text would also cut other copies of it ("in spring" ends "plugin spring").
+    spans = []
+    previous_end = 0
     for match in matches:
-        span = match.span()
-        expression = query[span[0]:span[1]]
+        start, end = match.span()
+        expression = query[start:end]
+        if expression.lower() in _MONTH_OR_SEASON_NAMES:
+            lead = _TIME_CONTEXT_LEAD.search(
+                query, max(previous_end, start - _TIME_CONTEXT_LOOKBACK), start
+            )
+            if lead is not None and _TIME_CONTEXT_TRAIL.match(query, end):
+                # The context word is part of the expression, so it leaves
+                # the search text with the date.
+                start = lead.start()
+                expression = query[start:end]
+            elif re.search(r"\w", query[:start] + query[end:]):
+                previous_end = end
+                continue
         time_expressions.append(expression)
+        spans.append((start, end))
+        previous_end = end
+
+    if not time_expressions:
+        return _extract_day_phrases(query, query, (None, None))
     
     # Parse time expressions to get timestamps
     full_time_expression = ' '.join(time_expressions)
     start_ts, end_ts = parse_time_expression(full_time_expression)
     
-    # Remove time expressions from the query
-    cleaned_query = query
-    for expr in time_expressions:
-        cleaned_query = cleaned_query.replace(expr, '')
+    # Remove only the accepted spans from the query, by position.
+    remaining = []
+    position = 0
+    for span_start, span_end in spans:
+        remaining.append(query[position:span_start])
+        position = span_end
+    remaining.append(query[position:])
+    cleaned_query = ''.join(remaining)
     
     # Clean up multiple spaces
     cleaned_query = re.sub(r'\s+', ' ', cleaned_query).strip()
     
-    return cleaned_query, (start_ts, end_ts)
+    return _extract_day_phrases(query, cleaned_query, (start_ts, end_ts))
 
 def parse_boundary(value: str) -> float:
     """Epoch for an ``after=``/``before=`` filter string.

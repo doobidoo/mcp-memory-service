@@ -3,6 +3,10 @@
 How to stop `memory_search` from flooding an agent's context, and how to use the
 two-phase `memory_explore` / `memory_detail` pair.
 
+In [core](../migration/v14-tool-profiles.md), call `memory_graph` with
+`{"action":"explore","query":"blue gateway"}` for the first phase.
+Use the returned `entity_id` with `memory_detail` as shown below.
+
 Three independent levers:
 
 1. **Bounding a search response** — works on every backend, no setup. Start here.
@@ -174,6 +178,47 @@ have nothing to work with, and the fix is one of:
 
 Graph storage exists for the `sqlite_vec`, `hybrid` and `milvus` backends. Cloudflare has
 none, so these tools are unavailable there.
+
+### Telling a candidate remedy from one that worked under your conditions
+
+A `fixes` edge says that one memory remedies another. It does not say under which
+conditions that held. `memory_graph` with `record_evidence` stores an outcome against an
+edge that is already there, and `memory_explore` with `context` marks the remedies it
+returns and lists the ones it left out:
+
+```json
+{"action": "record_evidence", "remedy_hash": "<remedy hash>", "error_hash": "<error hash>",
+ "observation_id": "run-7-attempt-1", "outcome": "failure",
+ "conditions": {"sqlite.extended_code": 517, "sqlite.transaction_phase": "stale_read_snapshot"},
+ "evidence_ref": "logs/run-7.txt", "observed_at": "2026-12-21T02:00:00Z"}
+```
+
+```json
+{"query": "database is locked",
+ "context": {"error_hash": "<error hash>",
+             "facts": {"sqlite.extended_code": 517, "sqlite.transaction_phase": "stale_read_snapshot"}}}
+```
+
+Each returned chunk that is a remedy of that error gains `applicability`: `matches` when a
+success was recorded under exactly your conditions, `mismatches` when everything recorded
+under them failed, `unknown` otherwise. Within an entity, matching chunks come first and
+mismatching ones last.
+
+A remedy that no entity returned, because retrieval ranked it low or `chunks_per_entity`
+cut it, is listed in the report under `context.joined`, marked the same way: matching ones
+first, at most `chunks_per_entity` of them, the rest counted under `held_back`. An
+entity's own list is not added to. A joined remedy has to be one the search could have
+returned: in the same store, not superseded, not still waiting for its embedding, and
+carrying one of `tags` when you gave any. At most 50 `fixes` edges into the error are
+read, in hash order; the rest is counted under `unexamined`, since nothing says whether
+they hold a remedy you could see. With no facts the report says `context missing`
+and nothing is ordered. Fact names and values come from a fixed vocabulary, listed in the
+tool description.
+
+`record_evidence` needs write scope and the `sqlite_vec` or `hybrid` backend. On `milvus`
+it is refused, applicability reads as `unknown`, and no remedy is joined. Typed edges are
+off by default (`MCP_TYPED_EDGES_ENABLED`), so a default store has no `fixes` edges to
+attach evidence to.
 
 ### The scan limit will surprise you on a large store
 

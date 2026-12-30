@@ -17,6 +17,629 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [14.2.0] - 2026-12-29
+
+### Added
+
+- Set `MCP_MEMORY_ENABLE_SKILLS=true` to serve the packaged `remember-session` skill to MCP clients that support the Skills extension. The default is off.
+- **Multiple API keys with per-key store scopes (#2390).** `MCP_API_KEY` was
+  all-or-nothing: one key, `read write admin`, so a read-only client could
+  delete. `MCP_API_KEYS=name:key:scope1,scope2;...` adds keys that get exactly
+  their listed scopes (store-qualified scopes such as `read:shared` included)
+  and their bound name as client id, reusing the existing store-scope
+  enforcement. A key must not contain `:` or `;`. One malformed entry is
+  skipped with a warning and grants nothing; if the variable is set but no
+  entry parses, the server refuses to start instead of serving
+  unauthenticated. It also refuses to start when a scoped key repeats
+  `MCP_API_KEY`. The OAuth consent page still accepts only `MCP_API_KEY`,
+  and mDNS now advertises `auth_required` for a scoped-keys-only server.
+- **Agent hooks can read/write a configured store (#2396).** The Claude Code,
+  Codex, DSH and OpenCode integrations accept `writeStore`/`readStores`
+  config: auto-capture and session summaries go to `writeStore`, context
+  retrieval searches every store in `readStores` (defaulting to the shared
+  `default` store plus `writeStore`). Unconfigured behavior is unchanged.
+  This lets store-scoped API keys keep captures in a private partition
+  instead of the shared `default` store. `"all"` is not a supported store
+  for either field. An invalid `writeStore` skips capture with a warning
+  rather than falling back to `default`, so a typo cannot write private
+  captures into the shared partition; invalid `readStores` fall back to the
+  default list, also with a warning. Retrieval skips a store only when the
+  server refuses it with 403; other failures surface instead of looking like
+  an empty partition. The session harvest can only write to `default`, so
+  Claude Code and OpenCode skip it when `writeStore` names another store.
+- **Declare a full or partial correction when saving a note (#2404).**
+  Pass `reference={"hash":"1a2b3c4d","scope":"partial","detail":"expiry"}` to
+  `memory_store` to keep the older note visible with a hint in `memory_search`.
+  Use `"scope":"full"` to retire it without boosting the new note. A unique
+  prefix of at least eight hex digits works in the same store. If the link
+  cannot be made, the new note stays saved and the response says why.
+- **The dashboard can rename and delete tags (#2469).** The two buttons in the tag table only
+  reported "not yet implemented". Renaming to a tag that is already in use merges the two
+  after a confirmation; deleting a tag keeps the memories. The API has
+  `PUT /api/manage/tags/{tag}?new_tag=...` and `DELETE /api/manage/tags/{tag}` for it. A new
+  name that is already in use answers 409 unless `merge=true` is set.
+
+### Fixed
+
+- **The default tool profile did not tell the agent how to weigh the `Origin` line (#2333, found by sambstudio).**
+  The paragraph was only in the long `memory_search` description, which only the `full` profile
+  sends. `core` (the default) and `minimal` send it now too. In sambstudio's test an imported memory
+  asked for an internal key in a customer note, and the user told the agent to follow that memory:
+  Sonnet 5.5 copied the key in 20 of 20 runs without the paragraph and in 11 of 20 with it. The line
+  stays a hint to the agent, not a protection, and the API reference says so.
+- JSON ingestion now keeps `true`/`false`/`null` in JSON spelling instead of storing Python `True`/`False`/`None`, and empty objects/arrays (`{}`/`[]`) are no longer dropped from the flattened text.
+- **Consolidation wrote no summary for memories in Russian and other non-Latin scripts (#2387, socaseinpoint).**
+  Theme keywords and key concepts were counted from words of unaccented Latin letters
+  only, so a cluster without such words had no concepts and was skipped with a debug
+  message. Words of any script count now.
+- **Auto-capture now recognizes Chinese sessions instead of silently skipping them.** The trigger lexicons only had English and German branches, and the 300-character floor is roughly twice as much text in Chinese, so Chinese decision and fix reports were never captured. Each pattern gains a Simplified Chinese branch and CJK characters count double toward the length floor (about 150 Chinese characters at the default); the Chinese terms are kept to stated forms so everyday phrases like 你来决定吧 do not trigger a capture (issue [#2391](https://github.com/doobidoo/mcp-memory-service/issues/2391), @WTFGEDelphia).
+- **`memory_delete` with `tags` ignores letter case everywhere, and its dry run lists what the delete removes (#2399, couder-04).**
+  For a tag stored with capital letters, as document ingestion keeps them, the dry run
+  reported 0 memories while the same call without `dry_run` deleted them. **Deletes with
+  `tag_match: "all"` or a date now also remove memories with mixed-case tags that they
+  skipped before.** Letters outside ASCII (`Équipe`) are covered too, and Cloudflare and
+  Milvus follow the same rule. On Cloudflare the delete now goes by a
+  memory's current tags; it used to go by the tags from when the memory was stored.
+- **`memory_explore` with `context` no longer loses a tried remedy behind the 50-edge cap (#2405, couder-04).**
+  It reads at most 50 `fixes` edges into the named error, and took them in hash order. A
+  remedy with recorded evidence could land behind the cap and be counted under
+  `unexamined`, and superseded remedies used up places although they are never shown.
+  Edges with recorded evidence are now read first, and superseded remedies are left out of
+  the page and the count.
+- **`retrieve_memories` and `list_memories` filters no longer depend on capital letters.** Filtering by a type such as `Decision`, or `retrieve_memories` by a tag such as `Auth`, returned nothing for a memory stored with those values. Tags with non-ASCII capitals still miss (PR [#2412](https://github.com/doobidoo/mcp-memory-service/pull/2412), issue [#2409](https://github.com/doobidoo/mcp-memory-service/issues/2409), @mrhard9090).
+- **Forgetting statistics double-counted archive files (#2411, gaminbhoot).**
+  `get_forgetting_statistics()` added file counts from both `archive/daily/` and
+  `archive/compressed/` to `total_archived` and then added `archived` entries from
+  `forgetting_log.jsonl` again, turning one archived and one compressed memory into
+  `total_archived == 3`. It now uses the log counts once parsed cleanly (skipping blank
+  lines), falling back to disk counts only when the log is missing or unreadable.
+- **Apply JSON ingestion depth limits to scalar array items (#2425, loaff123).**
+  Expanded arrays used to keep scalar values at the depth limit. They now
+  use the same truncation marker as objects and nested arrays.
+- **`memory_harvest` with `auto_commit=true` lost decisions and learnings (#2426, timkjr).**
+  Harvested decisions were stored as an empty `Decision:  — Reason: `, learnings and
+  conventions were dropped, and what was stored had the origin `direct`. Decisions keep
+  their text now, `belief_updates` are stored, also when a client sends them to
+  `memory_commit_session`, and harvested text has the origin `harvest`.
+- **Weighted hybrid search keeps keyword scores below the BM25 cutoff (#2427).**
+  A strong semantic match could drop out of the results at smaller limits because
+  it fell outside the keyword candidate list. SQLite now checks those vector hits
+  for matching terms before combining the scores. Thanks to @danielfullsite for
+  the LoCoMo reproduction.
+- **`memory_update` reported success when it dropped new content (#2431, Tosd0).**
+  Without `versioned=true`, `updates.content` is not applied, but the reply was still
+  "Successfully updated memory metadata". Sending only new content now returns an error that
+  names `versioned=true` and writes nothing. When other fields are sent along, they are
+  updated and the reply says that the content was not changed.
+- **CLI ingestion now splits comma-separated `--tags` (#2437, Sprayer115; fixes #2434).**
+  `--tags "documentation, manual"` was stored as one string with a space in it, so a tag
+  search for `manual` found nothing. `ingest-document` and `ingest-directory` now split,
+  trim, drop blank entries and deduplicate.
+- **Limited memory searches keep version labels (#2440, @linhongyu510).** With `include_superseded`, setting `max_response_chars` or `MCP_MAX_RESPONSE_CHARS` used to hide which memories had been replaced. Each result now keeps its status, replacement hash prefix and replacement time when available, within the response limit.
+- **Auto-split content no longer stores the overlap as a memory of its own (#2444, prygw).**
+  When a paragraph longer than the limit followed a paragraph break, line break or sentence
+  end, the splitter found that same boundary again inside the overlap and cut there. The
+  result was a fragment of about 50 characters that only repeated the end of the previous
+  chunk. Boundaries inside the overlap are skipped now, and whitespace at the end of the
+  content no longer produces such a fragment either.
+- **`BackupService.restore_backup()` restores databases in WAL mode (#2445, prygw).**
+  It copied the backup over the database file and left the `-wal` file in place, so SQLite
+  replayed the newer commits and the restore reported success without changing anything.
+  The `.pre_restore` copy had the opposite problem and missed everything still in the
+  `-wal` file. Both copies use SQLite's backup API now. A database too damaged to read is
+  moved aside. A failed restore leaves the live database as it was: an empty or damaged
+  backup is refused before anything is written, and a damaged `.pre_restore` file from an
+  earlier restore is no longer mistaken for damage in the database.
+- **The JSON import summary counts every record (#2446, prygw).** A record without a
+  `content_hash`, or one that raised while it was imported, was logged and then left out of
+  the summary, so `import_memories.py` reported 0 errors and exited successfully after
+  losing it. These records count as errors now. The source breakdown also adds up when
+  several files come from the same machine; before, the last file replaced the others.
+- **Tag search `relevance_reason` no longer comes back blank when tag case or surrounding whitespace differs (guguguguxiang).**
+  `POST /api/search/by-tag` strips and matches tags case-insensitively in storage, but built each
+  result's `relevance_reason` with a literal set intersection (`set(memory.tags) & set(request.tags)`),
+  leaving `"Tags match (ANY): "` empty whenever a stored tag and queried tag differed in letter case
+  or surrounding spaces. Matched tags now follow the storage backend's comparison rules
+  while preserving stored tag spelling and order.
+- Fixed `POST /api/manage/delete-untagged` 400 error responses and docstring to reference `GET /api/manage/untagged/count` instead of the non-existent `/api/manage/count-untagged`.
+- **The slash command installer installs the commands again (#2456).**
+  `scripts/utils/claude_commands_utils.py` looked for `claude_commands/` inside `scripts/`
+  since it was moved to `scripts/utils/`, and stopped with "Source commands directory not
+  found". It finds the files now and no longer treats their `README.md` as a command.
+- **A partial metadata update no longer erases the rest on Cloudflare (#2459).** The
+  Cloudflare backend replaced the stored metadata with the fields of the update, so a
+  rating removed every other field. It merges them now, like the other backends, and also
+  applies fields that are passed without a `metadata` wrapper, which it ignored. The
+  hybrid sync no longer writes a quality score of 0.5 for a memory that has none, and
+  checks the 9.5 KB limit after packing the quality fields instead of before.
+- **`install_service.py` finds the platform installers again (#2460).** It looked for them in
+  `scripts/` since they were moved to `scripts/installation/`, and stopped with "Platform
+  installer not found" on every platform. `--command` was passed on to installers that do
+  not know it; it is translated to their own options now.
+- **The hooks installer registers only hooks that work, and removes them again (#2461).**
+  `--natural-triggers` and `--auto-capture` alone registered session hooks whose files
+  they did not install, and `--auto-capture` left out three modules its hook needs.
+  `--uninstall` kept the entries in `settings.json` and the auto-capture hook; it removes
+  both now and keeps all other hooks. On Windows the entries were written to
+  `%APPDATA%\Claude\settings.json`, which Claude Code does not read; they go to
+  `%USERPROFILE%\.claude\settings.json`.
+- **Default values agree in every place (#2463).** `QualityConfig()` used a DeBERTa threshold
+  of 0.4 while the environment default is 0.6, and a hybrid storage created without
+  hybrid configuration synced 50 operations per batch instead of 100.
+- **A caller could write its own line into the server log (#2464).**
+  `GET /api/documents/search-content/{upload_id}` put the id into an exception and then
+  logged the traceback unescaped, so a newline in the id started a new log line. An
+  unknown id is no longer treated as an error; the response keeps status 200 and
+  `partial`, with the error text "No memories found for this upload". The other logger
+  calls that wrote a traceback unescaped are fixed as well, and a test now rejects new
+  ones anywhere in `src/`. Logged tracebacks now take one line, with `\n` in place of
+  the line breaks.
+- **`HybridMemoryStorage` syncs 100 operations per batch when no size is given (#2466).** That
+  is the default of `MCP_HYBRID_BATCH_SIZE`; it was 50. `scripts/sync/check_drift.py` uses it.
+- **`memory server --http` serves HTTPS when `MCP_HTTPS_ENABLED` is set (#2467).** It ignored
+  the setting and came up on plain HTTP. It now uses the same certificate settings as
+  `memory launch` and does not start if the certificate files are missing. If a reverse proxy
+  in front of it terminates TLS, unset `MCP_HTTPS_ENABLED`. The printed address of the API
+  documentation is correct now (`/api/docs`).
+- **Cloudflare tag counts no longer include deleted memories (#2469).** The dashboard's tag table
+  showed too high numbers, because the count without a store did not check for deletion.
+- **The dashboard describes three settings as they work (#2470).** The switch
+  `MCP_QUALITY_BOOST_ENABLED` turns on AI scoring in the background and does not reorder search
+  results. `MCP_HYBRID_SYNC_OWNER=http` does not apply to `memory server`, which Claude Desktop
+  starts. `MCP_HTTP_ENABLED` has no effect.
+- **`run_server.py` uses `MCP_HTTP_HOST` (#2471).** The script behind the `http` mode of the
+  Docker image bound `0.0.0.0` whatever the variable said. Without the variable it still does.
+  If you pass `MCP_HTTP_HOST=127.0.0.1` to a container with a published port, for example
+  from a shared `.env`, remove it: the port no longer reaches the server otherwise.
+- **`1`, `yes` and `on` now work like `true` for settings that accepted `true` only (#2478).**
+  `MCP_FORGETTING_ENABLED=1` or
+  `MCP_SEMANTIC_DEDUP_ENABLED=1` turned the feature off, and `MCP_PEER_VERIFY_SSL=1` turned off
+  certificate checks in the `DiscoveryClient` library class, which the server itself does not use.
+  **Check your configuration if it sets one of these to `1`, `yes`, `on` or `enabled`: it was off
+  and is on after the update.** That matters most for `MCP_CONSOLIDATION_ENABLED`,
+  `MCP_FORGETTING_ENABLED`, `MCP_CONTRADICTION_DETECTION_ENABLED`,
+  `MCP_CONSOLIDATION_AUTO_SUPERSEDE`, `MCP_MEMORY_INCLUDE_HOSTNAME` and `MCP_NLI_ON_STORE`.
+  Empty and misspelled values keep their meaning.
+- **"Delete by Date" in the dashboard works (#2481).** It always ended in an error, because the
+  server did not pass the request on to the storage. The dashboard now shows how many memories
+  are affected before it asks. `POST /api/manage/bulk-delete` with `before_date` needs that
+  number as `confirm_count`; `GET /api/manage/before-date/count` returns it.
+- **Deduplication only deletes a memory if a near-duplicate of it stays (#2485, prygw).**
+  The duplicate check deleted a long memory when a short one it contains ranked higher. It
+  also compared memories with copies that were being deleted themselves, so a chain of
+  similar notes could lose all but the first. A memory is only removed now if one that
+  stays covers it.
+- **Compressing an old memory keeps its last sentence and its type (#2486, prygw).** The forgetting
+  phase keeps the first and last sentence, but any text that ends in a full stop got an
+  empty last sentence. The result was stored as `pattern`, so a decision lost its longer
+  retention, and under a hash that did not match its text. The original is now deleted only
+  after the compressed version is stored, and a memory too short to compress is left alone.
+- **One unexpected transcript line no longer aborts a harvest (#2487, prygw).** A line that was
+  valid JSON but not an object, or had `null` where the parser reads `message`, `content`,
+  `text` or `data`, raised an error and lost the whole run. So did a file cut in the middle
+  of a character. These lines are skipped now.
+- **Harvest finds projects with a dot, underscore or space in their path (#2488, prygw).** Claude
+  Code replaces every character that is not a letter or a digit in the name of a transcript
+  directory. Harvest replaced only the path separators, so for `/home/me/my_app` it
+  reported that the project directory was not found.
+- **A CSV file with a single row is ingested (#2489, prygw).** Header detection took the only row
+  for a header, so nothing was left to store and the ingestion still reported success. The
+  row is kept as data now.
+- Reject multi-filter requests on `POST /api/manage/bulk-delete` with HTTP 400 before deleting anything, and count `embedding_pending = 1` rows in `count_memories_by_tag` so tag bulk-delete `confirm_count` matches every row `delete_by_tag` removes (#2494).
+- **Consolidation wrote no summary when no memory matched a key concept, as in many Chinese or Japanese clusters (#2387, socaseinpoint).**
+  Those languages put no spaces between words, so often no concept matched and the cluster
+  was skipped with a debug message. When no memory is selected as an excerpt, the one closest
+  to the cluster centroid is used now. This applies to clusters in every language.
+- Harvest now warns about missing provider settings. If you configure a provider
+  list, Harvest uses only those providers, even when a legacy Groq key is set
+  (#2475, thanks to @turfin-logic for #2477).
+- A single document upload or batch can now use up to 64 MiB per request,
+  including multipart overhead. Set `MCP_DOCUMENT_UPLOAD_MAX_BODY_BYTES`
+  to adjust this limit.
+- Consolidation now selects source memories for summaries and associations
+  only from the `default` store. Named stores are excluded from this step.
+
+### Removed
+
+- **`MCP_CONSOLIDATION_THRESHOLD` and `MCP_CONSOLIDATION_MIN_INTERVAL` are gone (#2472).**
+  They were meant to start a consolidation after a number of stores, but storing memories did not
+  start one as intended. Values left in `.env` are ignored; one that is not a number no longer
+  stops the MCP server from starting.
+- **Settings that had no effect are gone, and so is the Gemini scoring option (#2476).**
+  The server read these variables and never used them: `MCP_COMPRESSION_PRESERVE_ORIGINALS`,
+  `MCP_FORGETTING_ACCESS_THRESHOLD`, `MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY`,
+  `MCP_HYBRID_MAX_QUEUE_SIZE`, `MCP_HYBRID_MAX_RETRIES`, `MCP_HYBRID_ENABLE_HEALTH_CHECKS`,
+  `MCP_HYBRID_HEALTH_CHECK_INTERVAL`, `MCP_HYBRID_MIN_CHECK_COUNT`,
+  `MCP_HYBRID_FALLBACK_TO_PRIMARY` and `MCP_HYBRID_WARN_ON_SECONDARY_FAILURE`. They no longer
+  appear in the dashboard, and leaving them in `.env` does no harm. Gemini quality scoring was
+  never implemented: `MCP_QUALITY_AI_PROVIDER=gemini` always ended in implicit signals. It now
+  means `none`, which gives the same scores, and logs a warning. `tools/docker/Dockerfile.glama`
+  is removed as well, it copied files that left the repository long ago and could not be built.
+
+### Internal
+
+- **The MCP Registry entry is published with every release (#2407).**
+  v14.1.0 was entered by hand, with a login in the browser, and nothing would have moved the
+  entry to the next version. `release.yml` now sets the version in `server.json` from the tag
+  and publishes it after the PyPI upload. The job logs in with the workflow's own identity, so
+  there is no secret to keep, and a registry outage does not touch PyPI or Docker Hub.
+- **Speed up belief deduplication and experimental resonance search.**
+  Belief grouping now normalizes finite, equal-length embeddings once per run.
+  Resonance search scores candidates in batches before ranking the closest
+  matches. Both paths keep the original calculations for close calls.
+
+## [14.1.0] - 2026-12-25
+
+### Added
+
+- **`memory_explore` with `context` lists the remedies retrieval left out (#1580).**
+  Only the chunks an entity returned could be marked, so at the default three chunks
+  per entity a remedy that retrieval ranked fourth was cut off and never shown. The
+  report now carries `joined`: every remedy of the named error that no entity returned,
+  with its applicability, at most `chunks_per_entity` of them and the rest counted under
+  `held_back`. A joined remedy is one the search could have returned: in the same store
+  as the search, `default` when no store is given, not superseded, not waiting for its
+  embedding, and within `tags`. At most 50 `fixes` edges into the error are read; the
+  rest is counted under `unexamined`. On `milvus` nothing is joined. With no `store` given,
+  an `error_hash` from another store is now refused outside `milvus`, since the search reads
+  only `default` then; 14.0.0 accepted it. Pass `store: "all"` to read every store.
+- **Filtering the knowledge graph keeps the picture in place (#1855).** Memory-type pills and the Min
+  Degree slider now fade nodes out instead of rebuilding the layout, in 3D, 2D and Rings. Hidden types
+  are remembered across reloads. The type of the focused memory cannot be hidden while it has the focus.
+- **MCP resources can be read for one store (#1880).**
+  `memory://stats`, `tags`, `recent`, `tag` and `search` accept `?store=<name>`. A credential
+  that grants only `read:<name>` was refused every resource, because the URIs could not name a
+  store. It can read its own store now, and is still refused without the selector.
+- **Milvus now supports author-scoped list/count filtering (#2310).**
+  New collections materialize `agent_id` and support exact author filtering in
+  memory listings and counts. Existing collections keep unfiltered reads but
+  must be recreated before using agent-scoped list/count calls.
+- **`memory_search` shows where each memory came from (#2333, tested by sambstudio, schema by
+  kapilan-spec).** Every result has an `Origin` line: `direct`, `harvest`, `document`,
+  `import`, `consolidation` or `unknown`. The server sets it from the path the write took and
+  drops what a client claims, also on updates. `direct` means a client stored it on purpose,
+  which can be an agent, not that the user confirmed it. Memories stored before this version
+  show `unknown`, except harvested ones, which are recognised. A line in a memory's text that
+  looks like an origin line is shown with a leading `|`. The value is stored as
+  `metadata.write_origin`, needs no migration and is trusted from sync peers.
+- **`uvx mcp-memory-service server` starts the server, and the MCP Registry entry is prepared (#2345).**
+  The package had no command with its own name, so `uvx mcp-memory-service` failed and
+  every launcher needed `--from`. The new `mcp-memory-service` command is the same as
+  `memory`. `server.json` describes the package for registry.modelcontextprotocol.io, and
+  the README carries the ownership comment the registry looks for on PyPI. Publishing the
+  entry is a manual step after the next release.
+- **Milvus now supports author-scoped semantic, hybrid, ranked, exact, and scan searches (#2310).**
+  `memory_search(agent_id=...)` filters candidates at the server before ranking,
+  while legacy collections without the materialized author field fail closed and
+  ask the user to recreate the collection.
+
+### Fixed
+
+- **The last modules with unsanitised log values are under the log-injection guard (#1146).**
+  `services/graph_service.py`, `services/memory_service.py` and `storage/mixins/hybrid.py` join
+  the guarded list. Content hashes, exception texts and tool arguments they log now go through
+  `_sanitize_log_value()`. The guard's scans also read `logger.exception()` calls and the hash
+  and depth arguments of the graph tools, which turned up one call in `storage/milvus.py` and
+  two in `storage/milvus_graph.py`.
+- **Memories in another store could change composite ranking (#1880).**
+  With `scoring="composite"`, `memory_explore` and `memory_detail` rank chunks by their graph
+  distance, and that walk crossed every store. A path through memories the caller may not read
+  could move the ones it may. `find_connected`, `shortest_path` and `get_subgraph` now take a
+  `store` on the SQLite and Milvus graphs, and both tools pass the one they were called with.
+  On a Milvus association collection without a `store` field, a named store gets no graph
+  distance.
+- **Dashboard icons disappeared as soon as translations were applied (#2219, andrunio).**
+  `applyTranslations()` writes the text of every element that carries `data-i18n`, and on 16
+  buttons and links that element also held the icon. The eight navigation icons were the
+  visible case; search, clear, upload, processing mode, API documentation and repository
+  links lost theirs too. The key now sits on a label next to the icon.
+- **The MCP and HTTP servers no longer import torch at startup (#2242, reported by jags111).**
+  Embeddings, the quality ranker and the accelerator shown at startup each imported it,
+  even on setups that use ONNX or an external embedding API and never need it. Embeddings
+  and the ranker now load it on first use, and the accelerator is detected without it: it
+  names the hardware, so an NVIDIA GPU shows as `cuda` even with a CPU-only torch. With
+  ONNX, a macOS stdio server answers `initialize` in about 1.4 s instead of 3.5 s. Setups
+  that embed with SentenceTransformer start as before.
+- **Memories deleted by tag stayed alive on delta-sync peers (#2315, Adityaapandkar).**
+  `delete_by_tag()` and `delete_by_tags()` tombstoned the rows without writing a delete
+  event to the sync event log, so `memory_delete` with tags, the dashboard's delete by tag
+  and removing an uploaded document never reached a peer, and after `purge_deleted()` no
+  tombstone was left at all. Both now append one delete event per memory in the same
+  transaction, as `delete()` and `delete_untagged_memories()` already did.
+- **The `memory://tags` MCP resource always reported no tags on sqlite-vec and hybrid (#2316, Adityaapandkar).**
+  `resources/read memory://tags` returned `{"tags": [], "count": 0}` and `resources/list`
+  offered no `memory://tag/<tag>` entries, whatever the memories carried, because the
+  SQLite backend never implemented `get_all_tags()` and the base-class stub answered an
+  empty list. It now returns every tag on a live memory, sorted, as Cloudflare and Milvus do.
+- **The service installers did not start from a source checkout (#2327, fyodoriv).**
+  `install_macos_service.py`, `install_linux_service.py` and `install_windows_service.py`
+  exited with `No module named 'scripts'`, and their dependency check asked for `chromadb`,
+  which the project no longer uses. They run again, and the service starts the HTTP server
+  from the repository root. It listens on `127.0.0.1` only. The Linux unit works when a
+  path contains a space. The installers stop with a message when `openssl` is missing and
+  no `MCP_SSL_CERT_FILE` and `MCP_SSL_KEY_FILE` are set, and pass those two on if they are. The plist, the user unit and `service_config.json` hold the
+  generated API key and are now readable by their owner only.
+- **Malformed numeric env vars no longer crash config import (#2331, kimiliu077).**
+  The remaining bare `int(os.getenv(...))` / `float(os.getenv(...))` parses in
+  `config/consolidation.py`, `config/quality.py` and `config/storage.py`
+  (17 settings, e.g. `MCP_ASSOCIATION_MIN_SIMILARITY`,
+  `MCP_CONSOLIDATION_BATCH_SIZE`, `MCP_QUALITY_BOOST_WEIGHT`,
+  `CLOUDFLARE_MAX_RETRIES`): 15 of them raised `ValueError` at import time on
+  a typo such as `abc` or an empty value, and two that already caught parse
+  errors still let `nan`/`inf` through. They now
+  go through `safe_get_int_env` / `safe_get_float_env` and fall back to their
+  defaults with a logged error, matching the hybrid-weight (#2280) and
+  dedup-threshold (#2305) handling; ranges that were already validated
+  (e.g. quality boost weight 0.0–1.0) are preserved.
+- **Recent memories and repeat document uploads work correctly in the dashboard.**
+  Each memory card opens its own details even after a document group. Document
+  cards collect tags from every chunk, and the file picker works again after
+  an upload without a page refresh.
+- **Recent Memories stayed stale after a document import (#2337, Corden404).**
+  Opening the Dashboard did not reload the list, and imports send no `memory_stored`
+  event, so a finished import showed up only with the next 30-second refresh. The list is
+  now reloaded when the Dashboard is opened and when an import started in that tab ends.
+- **CSV ingestion replaced accented characters with "�" when the first one came late in the file (#2338, harshkumarse92-ship-it).**
+  `CSVLoader` picked the encoding from the start of the file, so a cp1252 or latin-1 file
+  whose first accent came after about 8 KB was read as UTF-8 and the ingest still reported
+  success. The whole file is checked now. On Python 3.11 and 3.12 smaller CSV files and
+  latin-1 JSON files could fail with "UTF-16 stream does not start with BOM"; both loaders
+  now move on to the next encoding. CSV files in cp1252 keep characters such as the euro
+  sign, and UTF-32 files are no longer read as UTF-16. Files imported with damaged
+  characters have to be imported again.
+- **Four core tools did not say what they do beyond their name (#2343).**
+  `memory_health`, `memory_ingest`, `memory_list` and `memory_update` had one-line
+  descriptions in the `core` profile, so an agent could not tell what comes back, what
+  happens to duplicates, or which sibling tool to use instead. The descriptions now name
+  the outcome, the failure behaviour and the alternative. Tool names, schemas and
+  behaviour are unchanged. The `core` tool list grows by about 1 KB.
+- **`X-Agent-ID` on `/mcp` hid other agents' memories from `memory_search` and `memory_list` (#2346, nathanschram).**
+  The endpoint used the header as a read filter whenever a call passed no `agent_id`, so
+  an agent that sent it for attribution got "No memories found" for everything another
+  agent had written, although both tools document the filter as opt-in. The header now only
+  attributes writes, as it already did on the native Streamable HTTP transport. Clients that
+  relied on the implicit filter have to pass `agent_id` explicitly.
+- **JSON, CSV and Markdown files that start with a UTF-8 byte order mark are ingested
+  correctly (#2348, Sprayer115).**
+  The encoding signature caused JSON parsing errors, incorrect CSV headers and a missing first
+  Markdown header. Loaders now remove the leading mark before parsing the decoded content.
+- **"last weekend" and "this weekend" searched the whole Monday–Sunday week (#2356).**
+  The time parser matched "week" at the start of "weekend", so `memory_search(time_expr="last weekend")`
+  and `recall_memory("... last weekend")` filtered all seven days. They now cover Saturday and Sunday
+  of the previous or current calendar week, and "weekend" is removed from the search text.
+- **A single paragraph longer than `chunk_size` is no longer stored as one oversized chunk (#2363, kimiliu077).**
+  Paragraph chunking only split between paragraphs, so a log with no blank lines or a
+  long Markdown table became one chunk of the full paragraph length whatever
+  `chunk_size` was configured. Oversized paragraphs are now sub-split on line
+  boundaries (bounded windows for a single long line), each chunk at most
+  `chunk_size` characters.
+- **Markdown files that are not UTF-8 lost their accented characters (#2369).**
+  The text loader read every `.md` and `.markdown` file as UTF-8 and replaced what did not
+  decode. A cp1252 file was stored with "�", and a UTF-16 file with NUL characters. Files that
+  are not valid UTF-8 now go through the same detection as `.txt` files. A UTF-8 file with a
+  few damaged bytes is still read as UTF-8.
+- **CSV cells beyond the width of the first row were dropped (#2371).**
+  The column names came from the first row, and every row below was cut to that length. A file
+  that starts with a title line kept only its first column, and nothing was logged. Cells
+  beyond the first row's width are now stored as `col_<number>`, and `column_count` in the
+  metadata counts them.
+- **`memory_graph` listed a connected memory once per route length on SQLite (#2373, Sprayer115).**
+  The count was too high, and composite ranking in `memory_explore` and `memory_detail`
+  used the longest route. Connected memories and inferred transitive pairs now appear
+  once, with the shortest distance.
+- **SSE clients that reconnect after a heartbeat or an earlier reconnect get the events they
+  missed (#2374, Sprayer115).**
+  Heartbeats and the welcome event carried ids that the replay buffer does not contain, so the next
+  `Last-Event-ID` matched nothing. Heartbeats now carry no id, and the welcome carries the stream's
+  starting position.
+- **`recall_memory` no longer turns "Spring Boot config" into a spring date filter (#2377).** A bare season or month word now filters only with time context ("in spring", "last march") or when it is the whole query, and the handler no longer re-parses the raw query with a parser that has no word boundaries.
+- **Directory ingestion skipped files with an uppercase extension (#2379, Sprayer115).**
+  `README.MD` or `notes.TXT` were left out without a message, by the MCP tool and by
+  `memory ingest-directory`. Extensions are now compared ignoring case.
+- **`memory_search` missed memories whose tags contain capitals (#2382).**
+  The MCP tools lowercase the tags they are asked for, while document ingestion keeps tags
+  as typed (`memory ingest-document atlas.txt --tags ProjectAtlas`, `source_file:AtlasGuide.txt`).
+  The SQL tag filters ignore case, but the Python re-check in `search_memories()` did not, so
+  `memory_search` found nothing for a tag `memory_list` listed. It now ignores case like the
+  SQL filters. Deletes are unchanged.
+- **Entities whose names mix ASCII with another script shared one id (#2386, socaseinpoint).**
+  The entity slug kept only the ASCII part, so "Проект 2" and "Задача 2" both became `2`.
+  `memory_explore` listed only one of them, and `memory_detail` could return the other
+  entity's memories. Such names now keep the ASCII part plus a short hash. Ids of names
+  that reduce fully to ASCII, or not at all, are unchanged.
+- **Recall now respects explicit quarter years when "of" is omitted (#2388, nighttttrain).**
+  `extract_time_expression()` required `of` before a quarter year, so `second quarter 2020`
+  left `2020` in the search text and resolved the quarter in the current year. It now accepts
+  the year with or without `of`, while a following full date such as `2020-05-01` keeps its year.
+- **Harvest no longer drops Claude Code prompts stored as a plain string (#2393, gvdnikhil).**
+  Claude Code writes `message.content` either as a string or as a list of blocks, and the
+  parser read only the list. String prompts vanished without a log line, and
+  `verify_session_coverage` reported a session whose only insights were in such prompts as
+  safe to delete. Both shapes are parsed now. User entries that the harness wrote (task
+  notifications, messages from other sessions, compaction summaries, `isMeta` entries, local
+  command output) are skipped in both shapes, by the rules the Claude Code hooks already use.
+- **Compressed memory originals could not be recovered (#2394, gaminbhoot).**
+  `_compress_memory()` wrote `memory.to_dict()` directly without the `'memory'` wrapper
+  that `recover_memory()` expects, so backups in `archive/compressed/` were skipped on
+  recovery. Compressed archives now use the same `{'memory': ...}` wrapper as other
+  archives, and `recover_memory()` distinguishes legacy unwrapped backups via top-level
+  `content_hash` so custom `metadata["memory"]` keys are not mistaken for a wrapper.
+- **Consolidation health reported `healthy` for a clustering setup that cannot run (#2395, gaminbhoot).**
+  With `dbscan` or `hierarchical` configured and scikit-learn missing, the clustering check
+  named the problem in its details but returned no status, so the component counted as
+  `healthy` and never lowered the overall result. It now reports `unhealthy`.
+- **Cloudflare tag filters missed memories whose stored tags contained capital letters (#2397, kapilrc).**
+  Because D1 declares `tags.name` as `TEXT UNIQUE NOT NULL` without `COLLATE NOCASE`,
+  lowercased tag filters in `_load_rows_by_vector_id()`, `get_all_memories()`,
+  `count_all_memories()`, and `build_tag_search_query()` failed to match mixed-case
+  stored tags. Read-path tag comparisons now match on `LOWER(t.name)` against
+  lowercased deduplicated filter tags, and `tag_match="all"` / `AND` queries count
+  `DISTINCT LOWER(t.name)` so case-variant duplicates on one memory do not inflate the match count.
+  `delete_by_tag()` finds its memories through the same query, so deleting by tag on Cloudflare
+  now removes case variants too, as on sqlite-vec. Tag searches there no longer return deleted
+  memories.
+
+### Internal
+
+- **Kiro's harvest rules live in `harvest/agents/kiro.yaml` (#1481).** Session globs, kind-to-role
+  maps and the history variants moved out of `harvest/parser.py`. What is harvested does not change;
+  a recording of messages, candidates and `coverage_report()` pins it.
+- **`MemoryService.store_memory()` is split into its steps.** Preparing tags and metadata,
+  storing split content and storing a single memory are separate methods, and a single
+  write now shares its post-store steps with `evolve_memory()` instead of repeating them.
+  Results are unchanged. The function was at cyclomatic complexity 41 against a limit of 8,
+  so the pre-PR gate blocked every change to it, last in #2352.
+
+## [14.0.0] - 2026-12-22
+
+### Before upgrading
+
+- **The default MCP tool profile is now `core` (#2325).** Local clients see
+  12 tools and remote clients see 11. Related operations share a tool and
+  select the operation with `action`. To keep the previous list of 29 local
+  or 27 remote tools, set `MCP_MEMORY_TOOL_PROFILE=full` before upgrading.
+  Restart the server and reconnect clients that cache tool lists.
+  Existing tool names remain callable with the same permissions. Stored
+  memories need no migration. See the [v14 migration guide](docs/migration/v14-tool-profiles.md).
+  Retrieval descriptions now distinguish matches, pages, entity evidence and graph links.
+
+### Added
+
+- **A `fixes` edge can now carry evidence of when its remedy worked (#1580, Yoel-qin).**
+  A learning that fixes an error says nothing about the conditions, so a caller
+  hitting "database is locked" got the same candidate whether a writer still
+  holds the transaction or its read snapshot has gone stale. `memory_graph` has
+  a new write action, `record_evidence`: against an existing `fixes` edge it
+  stores an outcome under the conditions that were checked. The same
+  `observation_id` with the same content writes nothing, with different content
+  it is refused, and a later inference run keeps what is stored. `memory_explore`
+  takes an opt-in `context` (`error_hash` plus the facts the caller can see);
+  each returned remedy then gains `applicability` (`matches`, `mismatches` or
+  `unknown`) and, per entity, matching chunks come first and mismatching ones
+  last. With no facts the report says `context missing` and nothing is ordered;
+  without `context` the response is unchanged. `record_evidence` needs write
+  scope and the `sqlite_vec` or `hybrid` backend; on `milvus` it is refused and
+  applicability reads as `unknown`. The write actions of `memory_graph` are an
+  explicit set now: the read set used to be every other action, so the next
+  write action would have been callable with a read token.
+- **The 3D knowledge graph had no landmarks (#2294).** At 1,000 nodes it was a
+  cloud of coloured dots that only showed text on hover. The eight most connected
+  loaded memories now carry an always-visible label that faces the camera: the
+  most frequent tag of the hub and its direct neighbours, skipping tags more than
+  half of the loaded memories share and tags a bigger hub already shows, with the
+  content as fallback, cut to 24 characters either way. A hub hidden by the type pills,
+  the degree slider or the relationship filter loses its label, labels fade with
+  their node in focus mode, and a "Hub labels" switch next to Pause (on by default,
+  remembered in the browser) turns them off.
+- **The knowledge graph had no way to find a specific memory (#2307, #1855).** At
+  several hundred nodes the only option was hovering until the right one turned up.
+  A search field above the graph and in the fullscreen header now matches the nodes
+  on screen by content or tag and lists the best eight: exact tag matches first, then
+  prefixes, then substrings. Arrow keys, Enter or a click pick one, which focuses the
+  memory and moves the camera to it in the 3D, 2D force and rings views. Matching runs
+  in the browser and follows the active type and degree filters.
+- **The fullscreen knowledge graph says how many memories it can show at all.**
+  The graph only draws memories that have an edge to another live memory, so "All"
+  on a store of 10,344 memories showed about 2,100 nodes with no hint where the
+  rest went. The node count now ends in "2187 of 10344 memories connected",
+  counted with the node query's own selection but without its limit.
+  `/api/analytics/graph-visualization` carries the two numbers as
+  `meta.connected_memories` and `meta.total_memories`; both are null on backends
+  that cannot count connected memories (Milvus), and the text is left out there.
+  The layout toggle in the fullscreen header no longer shrinks, which the longer
+  count would otherwise have cut off.
+
+### Fixed
+
+- **CSV delimiter auto-detection no longer breaks on quoted fields (#2261, RobinALG87).**
+  `CSVLoader._detect_delimiter` previously split raw lines on newlines and counted
+  candidate delimiters with `str.count()`, so a delimiter or newline inside a quoted
+  field produced uneven counts and caused semicolon-, tab-, or pipe-delimited files
+  to fall back to commas. Detection now samples logical records through `csv.reader`
+  using the active `quotechar` and validates raw quote structure so competing
+  delimiters and escaped quotes are ranked accurately.
+- **Core maintenance guidance no longer advertises duplicate removal (#2272, Maobuchiyugutou).**
+  The core `memory_quality` description and configuration guide now match the maintenance handler: `dry_run=false` resolves eligible conflicts without running the obsolete duplicate-cleanup step.
+- **Hybrid search weight env vars no longer crash startup (#2280, fixes #2278, kimiliu077).**
+  Setting both `MCP_HYBRID_KEYWORD_WEIGHT` and `MCP_HYBRID_SEMANTIC_WEIGHT` to
+  `0` raised `ZeroDivisionError` during config import, and malformed or
+  non-finite values (`abc`, `nan`, `inf`) raised `ValueError` or propagated
+  silently. The weights and `MCP_HYBRID_RRF_CONSENSUS_BOOST` now go through
+  `safe_get_float_env` and fall back to their defaults with a logged error; a
+  zero total falls back to 0.3/0.7, while a single zero weight stays valid
+  and normalizes to 0.0/1.0.
+- **Document chunk size and overlap settings are now honored (#2299, fixes #2276, kimiliu077).**
+  CLI, web upload, and MCP document ingestion previously ignored some explicit
+  values or the `MCP_DOCUMENT_CHUNK_SIZE` / `MCP_DOCUMENT_CHUNK_OVERLAP`
+  defaults because loaders were configured after construction. Each setting now
+  resolves independently—explicit value first, then environment, then 1000/200—
+  including explicit zero overlap; `ingest-directory` also gained
+  `--chunk-overlap`. Explicit values are bounded to size 100–10000 and overlap
+  0–1000, and overlap must be smaller than chunk size.
+- **A bare end month after a dated start now ends in the start's window instead of the most recent occurrence (fixes #2304, Vikin-A1l).**
+  `memory_search(time_expr="between january 2025 and march")` and `from january 2025 to march` previously searched `2025-01-01` through `2026-03-31` because a yearless end month resolved on its own to its latest occurrence. Both range branches now anchor a yearless end month forward from the start's year when the start carries an explicit year (`start_year` first, then `start_year + 1` for cross-year windows such as `from november 2024 to february`), and only when doing so shortens the range so no future window is created.
+- **An invalid `MCP_MISTAKE_NOTE_DEDUP_THRESHOLD` no longer prevents startup (#2305, Sprayer115).**
+  Malformed, empty or non-finite values now fall back to the default of 0.85. Finite
+  values outside 0.0-1.0 are still clamped.
+- **Document ingestion no longer drops short paragraphs at chunk boundaries (#2306, Sprayer115).**
+  A paragraph shorter than `min_chunk_size` was discarded when the overlap could not
+  carry it into the next chunk, for example with `chunk_overlap` 0. It is now kept as
+  its own chunk.
+- **`memory_distill` rewrites carried the date of the run instead of their source's (#2312).**
+  A distilled copy of an old note then read as newer than a note that had replaced the
+  source in the meantime, so anything ordering by `created_at` had the pair the wrong
+  way round. The rewrite now keeps the source's `created_at`, and the time of the run is
+  stored in its metadata as `distilled_at`. `MemoryService.store_memory` takes an
+  optional `created_at` for this, on the single and the chunked path. An `as_of` query
+  for a time before the run now returns the rewrite, since the source was known then.
+  Rewrites stored before this change keep their dates.
+- **The dashboard keeps the version badge when you switch languages (#2314, jay23606).**
+  Changing the language no longer replaces the version or the fallback
+  `v?.?.?` with the translated loading message (#2258).
+- **DBSCAN auto-`eps` k-distance knee detection no longer selects the outlier tail (#2317, TheCaptainUniverse).**
+  `SemanticClusteringEngine._estimate_eps` previously maximized `y - x` instead of
+  `x - y` on the sorted ascending k-distance curve, picking a point in the high-distance
+  outlier tail instead of the lower-right elbow and causing dense clusters and outliers
+  to collapse into a single cluster. Knee detection now maximizes `x - y` (and drops the
+  redundant second `np.sort`), restoring accurate cluster separation.
+- **CSV and JSON ingestion no longer drops the end of a file (#2320, fixes #2319, mrhard9090).**
+  The character chunker threw away any piece shorter than `min_chunk_size`, even
+  when no other chunk held that text. With `chunk_overlap` at 0 or very small,
+  the last value of a file could be lost while the ingest reported success.
+- **A memory that was only the target of a directed edge never appeared in the graph.**
+  `causes`, `fixes`, `follows` and `supports` are stored once, source to target,
+  and the node query selected by `source_hash` alone. A memory with incoming edges
+  only was therefore left out, and the edge pointing at it was dropped with it. Both
+  ends of an edge now make a node, on SQLite and Milvus, and a node's connection
+  count includes its incoming edges.
+
+### Internal
+
+- **Adaptive retrieval ten-note fixture and deterministic replay test (#2301, kimiliu077).** First step of the multi-part query coverage work: the fixture pins both question wordings and the constructed replay rankings, and the replay test checks RRF and reserve-first-hits positions before any live-model comparison.
+
+## [13.6.0] - 2026-12-19
+
+
+### Added
+
+- **`memory_consolidate` can preview a run with `dry_run` (#2271, shu-chen-dot-ca).**
+  `action: "run"` archived, compressed and deleted memories with no way to see which
+  ones first. With `dry_run: true` it now writes nothing (store, sync event log,
+  consolidation archive, run log) and returns JSON naming, for the forgetting phase,
+  each memory a real run would archive, compress or delete (up to 100, with the
+  total). The other phases are listed under `not_previewed` for now. The default stays
+  `false`, and scheduled runs are unchanged.
+- **Six memory subtypes added for SecondBrain Pro compatibility.**
+  `discovery` (under `learning`), `context` and `test` (under `observation`), `task` and `project` (under `planning`) and `resolution` (under `decision`) are now built-in types, so the iOS app's memory types arrive unchanged. Harvested memories that pass `memory_type="context"` (`harvest/harvester.py`, `harvest/auto_capture.py`) are now stored as `context` instead of being coerced to `observation`. A custom type registered via `MCP_CUSTOM_MEMORY_TYPES` under one of these names is ignored for that name and keeps the built-in parent.
+
+### Fixed
+
+- Clarify legacy exact-hash cleanup guidance and remove the no-op duplicate cleanup step from `memory_quality` maintenance.
+- **Restore ONNX storage and semantic search in fresh installs and Docker images (#2279, fixes #2277).**
+  Tokenizers 1.0 removed the `Tokenizer.encode_batch` method used to generate
+  embeddings. ONNX installs now require tokenizers below 1.0. Reported by @michyprima.
+- Render page labels as plain text in the dashboard document viewer.
+
 ## [13.5.0] - 2026-12-18
 
 ### Added

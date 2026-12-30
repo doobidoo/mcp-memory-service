@@ -32,8 +32,14 @@ import httpx
 from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
-from .base import MemoryStorage
-from .shared import _access_metadata_merge_sql, _search_visible_predicate
+from ..quality.metadata_codec import PACKED_FIELDS
+from .base import _ASCII_LOWER_TABLE, MemoryStorage, _matches_tag_filter
+from .preconditions import UNSUPPORTED_MESSAGE
+from .shared import (
+    _access_metadata_merge_sql,
+    _safe_json_loads,
+    _search_visible_predicate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +172,11 @@ def normalize_operation(operation: Optional[str]) -> str:
     return normalized
 
 
+def _normalize_tags_ascii_lower(tags: List[str]) -> List[str]:
+    """Lowercase ASCII letters (matching SQLite/D1 LOWER()) and deduplicate."""
+    return list(dict.fromkeys(tag.translate(_ASCII_LOWER_TABLE) for tag in tags))
+
+
 def build_tag_search_query(tags: List[str], operation: str,
                           time_start: Optional[float] = None,
                           time_end: Optional[float] = None) -> Tuple[str, List[Any]]:
@@ -180,14 +191,15 @@ def build_tag_search_query(tags: List[str], operation: str,
     Returns:
         Tuple of (sql_query, parameters_list)
     """
-    placeholders = ",".join(["?"] * len(tags))
-    params: List[Any] = list(tags)
+    normalized_tags = _normalize_tags_ascii_lower(tags)
+    placeholders = ",".join(["?"] * len(normalized_tags))
+    params: List[Any] = list(normalized_tags)
 
     sql = (
         "SELECT m.* FROM memories m "
         "JOIN memory_tags mt ON m.id = mt.memory_id "
         "JOIN tags t ON mt.tag_id = t.id "
-        f"WHERE t.name IN ({placeholders})"
+        f"WHERE LOWER(t.name) IN ({placeholders}) AND m.deleted_at IS NULL"
     )
 
     if time_start is not None:
@@ -201,8 +213,8 @@ def build_tag_search_query(tags: List[str], operation: str,
     sql += " GROUP BY m.id"
 
     if operation == "AND":
-        sql += " HAVING COUNT(DISTINCT t.name) = ?"
-        params.append(len(tags))
+        sql += " HAVING COUNT(DISTINCT LOWER(t.name)) = ?"
+        params.append(len(normalized_tags))
 
     sql += " ORDER BY m.created_at DESC"
 
@@ -218,6 +230,86 @@ def _store_clause(store: Optional[str], column: str = "store") -> Tuple[str, Lis
     if store is None or store == "all":
         return "", []
     return f" AND {column} = ?", [store]
+
+
+# Update keys with a D1 column of their own. Any other top-level key is a metadata
+# field, as on the sqlite-vec backend.
+_COLUMN_UPDATE_KEYS = frozenset(
+    {
+        "content", "content_hash", "tags", "memory_type", "metadata", "embedding",
+        "created_at", "created_at_iso", "updated_at", "updated_at_iso",
+    }
+)
+
+# False for a row whose metadata text SQLite's JSON functions reject
+_METADATA_MERGED_SQL = "(metadata_json IS NULL OR json_valid(metadata_json))"
+
+# Read numbers from the source JSON. SQLite rounds large integers and precise
+# fractions when they pass through a REAL and json_quote().
+_JSON_EACH_TEXT = (
+    "CASE WHEN type IN ('object', 'array') THEN value "
+    "WHEN type IN ('integer', 'real') THEN json -> fullkey "
+    "WHEN type IN ('true', 'false', 'null') THEN type ELSE json_quote(value) END"
+)
+
+
+def _incoming_metadata(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Collect the metadata fields of an update, wrapped or at the top level."""
+    wrapped = updates.get("metadata") or {}
+    if not isinstance(wrapped, dict):
+        raise ValueError("Metadata must be provided as a dictionary")
+    flat = {k: v for k, v in updates.items() if k not in _COLUMN_UPDATE_KEYS}
+    return {**wrapped, **flat}
+
+
+def _finite_json(text: str) -> str:
+    """Rewrite JSON text without NaN and Infinity, which SQLite rejects, as null.
+
+    ``json.dumps`` writes them and ``json.loads`` reads them back. Text that is not
+    JSON at all becomes ``{}``, as on read.
+    """
+    metadata = _safe_json_loads(text, "metadata_json")
+    return json.dumps(
+        json.loads(json.dumps(metadata), parse_constant=lambda _: None)
+    )
+
+
+def _metadata_merge_sql(incoming: Dict[str, Any]) -> Tuple[str, List[str]]:
+    """SQL expression that merges fields into ``metadata_json``.
+
+    One statement, so a field another writer commits is kept and the update costs
+    one request. A packed ``_q`` value also replaces the fields it stands for.
+    Text that SQLite cannot parse stays as it is; ``_METADATA_MERGED_SQL`` reports it.
+
+    Returns:
+        ``(expression, params)``; ``params`` binds its placeholders in order.
+    """
+    replaced = [*incoming, *(PACKED_FIELDS if "_q" in incoming else ())]
+    sql = (
+        f"CASE WHEN {_METADATA_MERGED_SQL} OR metadata_json = '' THEN "
+        "(SELECT json_group_object(key, json(text)) FROM ("
+        f"SELECT key, {_JSON_EACH_TEXT} AS text FROM json_each("
+        "CASE WHEN json_valid(metadata_json) THEN "
+        "CASE WHEN json_type(metadata_json) = 'object' THEN metadata_json "
+        "ELSE '{}' END ELSE '{}' END) "
+        "WHERE key NOT IN (SELECT value FROM json_each(?)) "
+        f"UNION ALL SELECT key, {_JSON_EACH_TEXT} FROM json_each(?))) "
+        "ELSE metadata_json END"
+    )
+    return sql, [json.dumps(replaced), _finite_json(json.dumps(incoming))]
+
+
+def _metadata_assignment(
+    updates: Dict[str, Any], replace: bool
+) -> Tuple[List[str], List[Any]]:
+    """SET clause for an update's metadata, as lists; empty without metadata."""
+    incoming = _incoming_metadata(updates)
+    if replace:
+        return ["metadata_json = ?"], [_finite_json(json.dumps(incoming))]
+    if not incoming:
+        return [], []
+    merge_sql, params = _metadata_merge_sql(incoming)
+    return [f"metadata_json = {merge_sql}"], [*params]
 
 
 def _escape_like(value: str) -> str:
@@ -1405,11 +1497,12 @@ class CloudflareStorage(MemoryStorage):
         params.extend([json.dumps(ids), *store_params])
         tag_match_sql = "1"
         if tags:
+            normalized_tags = _normalize_tags_ascii_lower(tags)
             tag_match_sql = (
                 "EXISTS (SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id "
-                "WHERE mt.memory_id = page.id AND t.name IN (SELECT value FROM json_each(?)))"
+                "WHERE mt.memory_id = page.id AND LOWER(t.name) IN (SELECT value FROM json_each(?)))"
             )
-            params.append(json.dumps(list(tags)))
+            params.append(json.dumps(normalized_tags))
         sql = (
             f"WITH page AS (SELECT m.*, CASE WHEN {hidden_sql} THEN 1 ELSE 0 END AS search_hidden, "
             f"CASE WHEN {type_match_sql} THEN 1 ELSE 0 END AS type_match "
@@ -1781,7 +1874,7 @@ class CloudflareStorage(MemoryStorage):
             logger.warning("Failed to delete R2 content %s: %s", _sanitize_log_value(r2_key), _sanitize_log_value(e))
     
     async def delete_by_tag(self, tag: str) -> Tuple[int, str]:
-        """Delete memories by tag."""
+        """Delete memories by tag, ignoring letter case like the count and the reads."""
         try:
             # Find memories with the tag
             memories = await self.search_by_tag([tag])
@@ -1799,11 +1892,31 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Failed to delete by tag %s: %s", _sanitize_log_value(tag), _sanitize_log_value(e))
             return 0, f"Deletion failed: {str(e)}"
 
+    async def _d1_rows(self, sql: str, params: List[Any]) -> List[Dict[str, Any]]:
+        """Run one D1 query and return its rows; raise if D1 reports a failure."""
+        response = await self._retry_request(
+            "POST", f"{self.d1_url}/query", json={"sql": sql, "params": params}
+        )
+        result = response.json()
+        if not result.get("success"):
+            raise ValueError(f"D1 query failed: {result.get('errors')}")
+        return (result.get("result") or [{}])[0].get("results") or []
+
+    async def _matching_tag_names(self, tags: List[str]) -> List[str]:
+        """Return the stored tag names that match ANY of the given tags.
+
+        Python compares them (#2399), as the dry run of ``delete_memories()`` does:
+        D1 folds the case of ASCII letters only. The tag tables hold the current
+        tags; an edit does not reach the ``memories.tags`` column.
+        """
+        rows = await self._d1_rows("SELECT name FROM tags", [])
+        return [row["name"] for row in rows if _matches_tag_filter([row["name"]], tags, "any")]
+
     async def delete_by_tags(self, tags: List[str], store: Optional[str] = None) -> Tuple[int, str, List[str]]:
         """
         Delete memories matching ANY of the given tags (optimized for Issue #374).
 
-        Uses D1 SQL query with OR conditions for efficient bulk deletion.
+        Letter case is ignored.
 
         Returns:
             Tuple of (count, message, deleted_hashes)
@@ -1812,34 +1925,20 @@ class CloudflareStorage(MemoryStorage):
             if not tags:
                 return 0, "No tags provided", []
 
-            # Build OR condition for tag matching
-            # Pattern matches: tag at start, middle, end, or exact match
-            conditions = []
-            params = []
-            for tag in tags:
-                stripped_tag = tag.strip()
-                conditions.append(_TAG_MATCH_SQL)
-                params.extend(_tag_match_params(stripped_tag))
-
-            where_clause = " OR ".join(conditions)
+            names = await self._matching_tag_names(tags)
             store_sql, store_params = _store_clause(store)
-            params.extend(store_params)
-
-            # Find matching memories
             sql = f'''
                 SELECT content_hash FROM memories
-                WHERE ({where_clause})
+                WHERE id IN (
+                    SELECT mt.memory_id FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE t.name IN (SELECT value FROM json_each(?))
+                )
                 AND deleted_at IS NULL{store_sql}
             '''
-
-            payload = {"sql": sql, "params": params}
-            response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
-            result = response.json()
-
-            if not result.get("success") or not result.get("result", [{}])[0].get("results"):
+            rows = await self._d1_rows(sql, [json.dumps(names), *store_params]) if names else []
+            hashes = [row["content_hash"] for row in rows]
+            if not hashes:
                 return 0, f"No memories found matching tags: {tags}", []
-
-            hashes = [row["content_hash"] for row in result["result"][0]["results"]]
 
             # Delete each matching memory
             deleted_count = 0
@@ -1904,6 +2003,20 @@ class CloudflareStorage(MemoryStorage):
         except Exception as e:
             logger.error("Error deleting by timeframe in Cloudflare: %s", _sanitize_log_value(str(e)))
             return 0, f"Error: {str(e)}"
+
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+        payload = {
+            "sql": "SELECT COUNT(*) AS count FROM memories "
+                   "WHERE created_at < ? AND deleted_at IS NULL",
+            "params": [before_ts],
+        }
+        url = f"{self.d1_url}/query"
+        result = (await self._retry_request("POST", url, json=payload)).json()
+        if not result.get("success"):
+            raise RuntimeError("D1 could not count the memories before the date")
+        return result["result"][0]["results"][0]["count"]
 
     async def delete_before_date(self, before_date: date, tag: Optional[str] = None) -> Tuple[int, str]:
         """Delete memories created before a specific date."""
@@ -2019,29 +2132,29 @@ class CloudflareStorage(MemoryStorage):
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        replace_metadata: bool = False,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """Update memory metadata without recreating the entry.
+
+        Metadata fields are merged into the stored ones, as on sqlite-vec.
+        ``replace_metadata`` stores them instead: the sync forwarder sends the
+        complete memory, and a deleted copy's fields must not survive in it.
 
         ``store`` confines the UPDATE to that store; a memory in another store
         is reported as not found and left unchanged (#1878).
         """
+        if if_metadata is not None:
+            # Never apply a conditional update unconditionally (#2269).
+            return False, UNSUPPORTED_MESSAGE
         try:
             # Build update SQL
-            update_fields = []
-            params = []
-            
-            if "metadata" in updates:
-                update_fields.append("metadata_json = ?")
-                params.append(json.dumps(updates["metadata"]))
+            update_fields, params = _metadata_assignment(updates, replace_metadata)
             
             if "memory_type" in updates:
                 update_fields.append("memory_type = ?")
                 params.append(updates["memory_type"])
             
-            if "tags" in updates:
-                # Handle tags separately - they require relational updates
-                pass
-
             # Handle timestamp updates based on preserve_timestamps flag
             now = time.time()
             now_iso = datetime.now(timezone.utc).isoformat()  # match float UTC epoch
@@ -2065,12 +2178,8 @@ class CloudflareStorage(MemoryStorage):
                     update_fields.append("created_at_iso = ?")
                     params.append(updates["created_at_iso"])
                 # Use updated_at from updates or current time
-                if "updated_at" in updates:
-                    update_fields.append("updated_at = ?")
-                    params.append(updates["updated_at"])
-                else:
-                    update_fields.append("updated_at = ?")
-                    params.append(now)
+                update_fields.append("updated_at = ?")
+                params.append(updates.get("updated_at", now))
                 if "updated_at_iso" in updates:
                     update_fields.append("updated_at_iso = ?")
                     params.append(updates["updated_at_iso"])
@@ -2102,7 +2211,8 @@ class CloudflareStorage(MemoryStorage):
             store_sql, store_params = _store_clause(store)
             sql = (
                 f"UPDATE memories SET {', '.join(update_fields)} "
-                f"WHERE content_hash = ? AND deleted_at IS NULL{store_sql} RETURNING id"
+                f"WHERE content_hash = ? AND deleted_at IS NULL{store_sql} "
+                f"RETURNING id, {_METADATA_MERGED_SQL} AS metadata_merged"
             )
             params.append(content_hash)
             params.extend(store_params)
@@ -2121,6 +2231,11 @@ class CloudflareStorage(MemoryStorage):
             rows = update_result.get("results", [])
             if not rows:
                 return False, "Memory not found"
+            if not rows[0].get("metadata_merged", True):
+                await self._repair_d1_metadata(content_hash)
+                return await self.update_memory_metadata(
+                    content_hash, updates, preserve_timestamps, store, replace_metadata
+                )
             
             # Handle tag updates if provided
             if "tags" in updates and rows[0]["tags_changed"]:
@@ -2133,6 +2248,26 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Failed to update memory metadata %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(e))
             return False, f"Update failed: {str(e)}"
     
+    async def _repair_d1_metadata(self, content_hash: str) -> None:
+        """Rewrite metadata text that SQLite cannot parse, so that it can be merged."""
+        url = f"{self.d1_url}/query"
+        sql = (
+            "SELECT metadata_json FROM memories "
+            "WHERE content_hash = ? AND deleted_at IS NULL"
+        )
+        payload = {"sql": sql, "params": [content_hash]}
+        response = await self._retry_request("POST", url, json=payload)
+        rows = response.json()["result"][0]["results"]
+        if not rows:
+            return  # deleted meanwhile; the repeated update reports it
+        stored = rows[0]["metadata_json"]
+        sql = (
+            "UPDATE memories SET metadata_json = ? "
+            "WHERE content_hash = ? AND metadata_json IS ? AND deleted_at IS NULL"
+        )
+        payload = {"sql": sql, "params": [_finite_json(stored), content_hash, stored]}
+        await self._retry_request("POST", url, json=payload)
+
     async def _update_memory_tags(self, content_hash: str, new_tags: List[str]) -> None:
         """Update tags for a memory."""
         # Get memory ID
@@ -2334,7 +2469,7 @@ class CloudflareStorage(MemoryStorage):
             return []
 
     async def get_all_tags_with_counts(self, store: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Get all tags with their usage counts.
+        """Get all tags with the number of live memories that use them.
 
         When ``store`` is named, only that store's live memories are counted
         and tags without one are left out (#1915).
@@ -2353,9 +2488,11 @@ class CloudflareStorage(MemoryStorage):
                 """
             else:
                 sql = """
-                    SELECT t.name as tag, COUNT(mt.memory_id) as count
+                    SELECT t.name as tag, COUNT(m.id) as count
                     FROM tags t
                     LEFT JOIN memory_tags mt ON t.id = mt.tag_id
+                    LEFT JOIN memories m
+                        ON m.id = mt.memory_id AND m.deleted_at IS NULL
                     GROUP BY t.id
                     ORDER BY count DESC, t.name ASC
                 """
@@ -2679,6 +2816,10 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Recall failed: %s", _sanitize_log_value(e))
             return []
 
+    def listing_tag_key(self, tag: str) -> str:
+        """Use the same ASCII case handling as the D1 equality filter."""
+        return tag.translate(_ASCII_LOWER_TABLE)
+
     async def get_all_memories(
         self,
         limit: int = None,
@@ -2738,14 +2879,15 @@ class CloudflareStorage(MemoryStorage):
 
             tag_count = 0
             if tags:
-                tag_count = len(tags)
+                normalized_tags = _normalize_tags_ascii_lower(tags)
+                tag_count = len(normalized_tags)
                 placeholders = ",".join(["?"] * tag_count)
                 joins += " " + """
                     INNER JOIN memory_tags mt ON m.id = mt.memory_id
                     INNER JOIN tags t ON mt.tag_id = t.id
                 """.strip().replace("\n", " ")
-                where_conditions.append(f"t.name IN ({placeholders})")
-                params.extend(tags)
+                where_conditions.append(f"LOWER(t.name) IN ({placeholders})")
+                params.extend(normalized_tags)
 
             if joins:
                 sql += joins
@@ -2757,7 +2899,7 @@ class CloudflareStorage(MemoryStorage):
 
             if tags:
                 if tag_match == "all":
-                    sql += " GROUP BY m.id HAVING COUNT(DISTINCT t.name) = ?"
+                    sql += " GROUP BY m.id HAVING COUNT(DISTINCT LOWER(t.name)) = ?"
                     query_params.append(tag_count)
                 else:
                     sql += " GROUP BY m.id"
@@ -3103,14 +3245,15 @@ class CloudflareStorage(MemoryStorage):
 
             tag_count = 0
             if tags:
-                tag_count = len(tags)
+                normalized_tags = _normalize_tags_ascii_lower(tags)
+                tag_count = len(normalized_tags)
                 placeholders = ','.join(['?'] * tag_count)
                 joins += " " + """
                     INNER JOIN memory_tags mt ON m.id = mt.memory_id
                     INNER JOIN tags t ON mt.tag_id = t.id
                 """.strip().replace("\n", " ")
-                conditions.append(f't.name IN ({placeholders})')
-                params.extend(tags)
+                conditions.append(f'LOWER(t.name) IN ({placeholders})')
+                params.extend(normalized_tags)
 
             sql = base_sql + joins
             if conditions:
@@ -3118,7 +3261,7 @@ class CloudflareStorage(MemoryStorage):
 
             if tags:
                 if tag_match == "all":
-                    sql += ' GROUP BY m.id HAVING COUNT(DISTINCT t.name) = ?'
+                    sql += ' GROUP BY m.id HAVING COUNT(DISTINCT LOWER(t.name)) = ?'
                 else:
                     sql += ' GROUP BY m.id'
 

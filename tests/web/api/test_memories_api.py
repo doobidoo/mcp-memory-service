@@ -525,6 +525,22 @@ def test_semantic_time_search_does_not_leak_out_of_window(test_app):
 
 
 @pytest.mark.integration
+def test_time_search_reads_last_weekday(test_app):
+    """`/memory-recall` documents "last Tuesday"; the route answered 400."""
+    stored = test_app.post("/api/memories", json={"content": "Weekday probe"})
+    assert stored.status_code == 200, stored.text
+
+    for query, expected in (
+        ("last Tuesday", []),  # before today, so without the row just written
+        ("from last Tuesday to today", ["Weekday probe"]),
+    ):
+        response = test_app.post("/api/search/by-time", json={"query": query})
+        assert response.status_code == 200, response.text
+        contents = [r["memory"]["content"] for r in response.json()["results"]]
+        assert contents == expected
+
+
+@pytest.mark.integration
 def test_by_time_search_selects_candidates_with_the_window(test_app, initialized_storage, monkeypatch):
     """The time window must reach storage *during* candidate selection (#1106).
 
@@ -1236,7 +1252,7 @@ def test_update_memory_split_does_not_modify_unrelated_matching_chunk(
     untouched = test_app.get(f"/api/memories/{independent_hash}")
     assert untouched.status_code == 200
     assert untouched.json()["tags"] == ["independent"]
-    assert untouched.json()["metadata"] == {"source": "keep"}
+    assert untouched.json()["metadata"] == {"source": "keep", "write_origin": "direct"}
 
 
 @pytest.mark.integration

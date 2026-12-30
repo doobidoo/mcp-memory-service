@@ -57,6 +57,7 @@ dependencies = [
     "pypdf2>=3.0.0",
     "chardet>=5.0.0",
     "click>=8.0.0",
+    "PyYAML>=6.0",
     "httpx>=0.24.0",
     "authlib>=1.2.0",
     "python-jose[cryptography]>=3.3.0",

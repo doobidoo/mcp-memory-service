@@ -23,12 +23,15 @@ See issue #1119.
 
 The modules listed in ``GUARDED_MODULES`` have been cleaned: values that come
 from outside are sanitised, and internal scalars use ``%``-style lazy formatting,
-which carries no interpolation for an attacker to reach. Two scans run over each
+which carries no interpolation for an attacker to reach. These scans run over each
 of them:
 
 - the line scan the shell gate performs, so a regression here is exactly what
   would fail somebody else's PR;
-- an AST scan, which also sees the multi-line calls the line-based gate misses.
+- an AST scan, which also sees the multi-line calls the line-based gate misses;
+- a scan of the `%`-style arguments for names that hold outside data.
+
+One more scan covers all of ``src/``: no logger call may write a traceback unescaped.
 
 Add a module to the list once it is clean. Do not remove one to make this pass.
 """
@@ -71,7 +74,6 @@ GUARDED_MODULES = [
     "mcp_memory_service/api/operations.py",
     "mcp_memory_service/api/sync_wrapper.py",
     "mcp_memory_service/storage/mixins/store.py",
-    "mcp_memory_service/utils/db_utils.py",
     "mcp_memory_service/utils/health_check.py",
     "mcp_memory_service/utils/debug.py",
     "mcp_memory_service/utils/content_splitter.py",
@@ -141,10 +143,17 @@ GUARDED_MODULES = [
     "mcp_memory_service/web/api/configuration.py",
     "mcp_memory_service/web/api/documents.py",
     "mcp_memory_service/storage/sync/orchestrator.py",
+    "mcp_memory_service/services/graph_service.py",
+    "mcp_memory_service/services/memory_service.py",
+    "mcp_memory_service/storage/mixins/hybrid.py",
 ]
 
 # The levels check 6.5 looks at, verbatim.
 GUARDED_LEVELS = ("info", "warning", "error", "debug", "critical")
+
+# What the two structural scans look at. `logger.exception` logs at error level
+# under its own method name, which check 6.5 does not match.
+SCANNED_METHODS = GUARDED_LEVELS + ("exception",)
 
 SANITIZER = "_sanitize_log_value"
 
@@ -219,7 +228,7 @@ EXTERNAL_NAMES = frozenset({
     # the error of an embedding delete, and the message built from a transaction error.
     "vec_err",
     "error_msg",
-    # The errors utils/db_utils.py logs while it validates, reads and repairs a backend.
+    # Errors a storage backend raises while it starts, embeds or reports its stats.
     "init_error",
     "embed_error",
     "stats_error",
@@ -268,6 +277,13 @@ EXTERNAL_NAMES = frozenset({
     # load, logged when the file does not exist. No other guarded module logs
     # the name, so listing it decides for nobody else.
     "resolved_path",
+    # The hashes and the depth a caller hands the graph tools
+    # (services/graph_service.py, storage/milvus_graph.py), and the hash of the
+    # near-duplicate services/memory_service.py files a contradiction against.
+    "hash1",
+    "hash2",
+    "max_depth",
+    "contradicted_hash",
 })
 
 # Names that are outside data in one module only, checked on top of
@@ -334,7 +350,7 @@ def _is_guarded_logger_call(node: ast.AST) -> bool:
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
-        and node.func.attr in GUARDED_LEVELS
+        and node.func.attr in SCANNED_METHODS
     ):
         return False
     target = node.func.value
@@ -405,6 +421,44 @@ def _ast_findings(source: str) -> list[str]:
     ]
 
 
+def _is_raw_format_exc(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and ast.unparse(node.func).endswith("format_exc")
+
+
+def _contains_raw_traceback(node: ast.AST) -> bool:
+    """True if a traceback.format_exc() inside `node` is outside the sanitizer."""
+    if _is_sanitised(node):
+        return False
+    if _is_raw_format_exc(node):
+        return True
+    return any(_contains_raw_traceback(child) for child in ast.iter_child_nodes(node))
+
+
+def _asks_for_traceback(call: ast.Call) -> bool:
+    """True if logging itself appends the traceback, which it does unescaped."""
+    if call.func.attr == "exception":
+        return True
+    return any(
+        keyword.arg == "exc_info"
+        and not (isinstance(keyword.value, ast.Constant) and not keyword.value.value)
+        for keyword in call.keywords
+    )
+
+
+def _traceback_findings(source: str) -> list[str]:
+    """Logger calls that write a traceback without escaping it.
+
+    A traceback ends with the exception's message, and that message often quotes
+    what the caller sent. A newline in it starts a log line of the caller's choice.
+    """
+    return [
+        f"{node.lineno}: logger.{node.func.attr}(...)"
+        for node in ast.walk(ast.parse(source))
+        if _is_guarded_logger_call(node)
+        and (_asks_for_traceback(node) or _contains_raw_traceback(node))
+    ]
+
+
 def _read(module: str) -> str:
     path = SRC_ROOT / module
     assert path.is_file(), f"guarded module missing: {path}"
@@ -445,6 +499,45 @@ def test_no_unsanitised_outside_data_in_lazy_log_calls(module):
 
 
 @pytest.mark.unit
+def test_no_raw_traceback_reaches_the_log():
+    """Covers all of src/, not only GUARDED_MODULES: no call is left to exempt."""
+    findings = [
+        f"{path.relative_to(SRC_ROOT)}:{finding}"
+        for path in sorted(SRC_ROOT.rglob("*.py"))
+        for finding in _traceback_findings(path.read_text(encoding="utf-8"))
+    ]
+    assert not findings, (
+        f"{len(findings)} logger calls write a traceback unescaped. Instead of "
+        "logger.exception() or exc_info=True, pass "
+        "_sanitize_log_value(traceback.format_exc()) as an argument\n  "
+        + "\n  ".join(findings[:15])
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("call", [
+    'logger.exception("failed")',
+    'logger.error("failed", exc_info=True)',
+    'self.logger.error("failed", exc_info=error)',
+    'logger.error(traceback.format_exc())',
+    'logger.error("%s\\n%s", _sanitize_log_value(e), traceback.format_exc())',
+    'logger.error("%s", "prefix " + traceback.format_exc())',
+])
+def test_traceback_scan_flags_unescaped_tracebacks(call):
+    assert _traceback_findings(call)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("call", [
+    'logger.error("%s", _sanitize_log_value(traceback.format_exc()))',
+    'logger.error("failed", exc_info=False)',
+    'logger.error("failed")',
+])
+def test_traceback_scan_accepts_escaped_or_absent_tracebacks(call):
+    assert not _traceback_findings(call)
+
+
+@pytest.mark.unit
 def test_lazy_scan_catches_what_the_other_two_cannot():
     """The gap Greptile found on this PR: no f-string, so no f-string finding."""
     sample = 'logger.error("failed: %s", e)\n'
@@ -472,6 +565,22 @@ def test_lazy_scan_flags_caller_controlled_max_hops():
     wrapped = 'logger.debug("within %s hops", _sanitize_log_value(max_hops))\n'
     assert _lazy_findings(bare)
     assert not _lazy_findings(wrapped)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["hash1", "hash2", "max_depth", "contradicted_hash"])
+def test_lazy_scan_flags_graph_tool_arguments(name):
+    """Every module call is wrapped, so only these samples notice a dropped entry."""
+    assert _lazy_findings(f'logger.info("path: %s", {name})\n')
+    assert not _lazy_findings(f'logger.info("path: %s", _sanitize_log_value({name}))\n')
+
+
+@pytest.mark.unit
+def test_structural_scans_read_logger_exception():
+    """It is error level under another method name, so both scans must match it."""
+    assert _ast_findings('logger.exception(' 'f"store failed: {e}")\n')
+    assert _lazy_findings('logger.exception("store failed: %s", e)\n')
+    assert not _lazy_findings('logger.exception("store failed: %s", _sanitize_log_value(e))\n')
 
 
 @pytest.mark.unit
@@ -663,8 +772,8 @@ def test_lazy_scan_flags_update_command_output():
 
 
 @pytest.mark.unit
-def test_lazy_scan_flags_db_utils_backend_errors():
-    """What utils/db_utils.py logs when a backend call fails."""
+def test_lazy_scan_flags_backend_errors():
+    """Names for errors a storage backend raises."""
     for name in ("init_error", "embed_error", "stats_error"):
         assert _lazy_findings(f'logger.warning("failed: %s", {name})\n')
         assert not _lazy_findings(f'logger.warning("failed: %s", _sanitize_log_value({name}))\n')
@@ -689,8 +798,8 @@ def test_lazy_scan_flags_milvus_graph_backend_errors():
     """
     assert _lazy_findings('logger.error("Failed to store association: %s", exc)\n')
     assert not _lazy_findings('logger.error("Failed to store association: %s", _sanitize_log_value(exc))\n')
-    assert _lazy_findings('logger.debug("Found path of length %d: %s → %s", len(path), hash1, hash2)\n')
-    assert not _lazy_findings('logger.debug("Found path of length %d: %s → %s", len(hops), hash1, hash2)\n')
+    assert _lazy_findings('logger.debug("Found path of length %d: %s → %s", len(path), _sanitize_log_value(hash1), _sanitize_log_value(hash2))\n')
+    assert not _lazy_findings('logger.debug("Found path of length %d: %s → %s", len(hops), _sanitize_log_value(hash1), _sanitize_log_value(hash2))\n')
 
 
 @pytest.mark.unit
@@ -1024,7 +1133,7 @@ def test_lazy_scan_flags_consolidation_memory_values():
     assert not _lazy_findings(wrapped_inferred, con_extra)
 
     # An f-string in a consolidation logger call is caught by the AST scan.
-    fstring_sample = 'self.logger.info(f"Completed {time_horizon} consolidation in {duration:.2f}s")\n'
+    fstring_sample = 'self.logger.info(' 'f"Completed {time_horizon} consolidation in {duration:.2f}s")\n'
     assert _ast_findings(fstring_sample)
 
 
@@ -1042,7 +1151,7 @@ def test_lazy_scan_flags_handler_and_web_api_values():
     break the parametrized module scans; this sentinel fails at the sample
     level so the regression is caught before the module-level scan runs.
     """
-    # error_msg is listed in EXTERNAL_NAMES; the traceback text is not.
+    # error_msg is listed in EXTERNAL_NAMES; _traceback_findings() covers the traceback.
     bare_msg = 'logger.error("%s\\n%s", error_msg, traceback.format_exc())\n'
     wrapped_msg = 'logger.error("%s\\n%s", _sanitize_log_value(error_msg), traceback.format_exc())\n'
     assert _lazy_findings(bare_msg)
@@ -1073,7 +1182,7 @@ def test_lazy_scan_flags_handler_and_web_api_values():
     assert not _lazy_findings(named_len)
 
     # An f-string in one of these modules' logger calls is caught by the AST scan.
-    fstring_sample = 'logger.info(f"Extracted subgraph: {len(subgraph[\'nodes\'])} nodes")\n'
+    fstring_sample = 'logger.info(' 'f"Extracted subgraph: {len(subgraph[\'nodes\'])} nodes")\n'
     assert _ast_findings(fstring_sample)
 
 

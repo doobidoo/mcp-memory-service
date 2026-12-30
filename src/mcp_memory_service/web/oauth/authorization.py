@@ -25,12 +25,14 @@ import hashlib
 import logging
 import base64
 import secrets
+import traceback
 from typing import Optional, Tuple
 from urllib.parse import urlencode, urlsplit
 from fastapi import APIRouter, Depends, HTTPException, status, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 import jwt
 
+from ...compat import _sanitize_log_value
 from ...config import (
     OAUTH_ISSUER,
     OAUTH_ACCESS_TOKEN_EXPIRE_MINUTES,
@@ -279,7 +281,11 @@ def _scope_denied_redirect(redirect_uri: str, state: Optional[str]) -> RedirectR
         "error": "invalid_scope",
         "error_description": "Requested scope exceeds the scope this client is registered for",
     }
-    return RedirectResponse(url=_callback_url(redirect_uri, error_params, state))
+    # The same callback handles a submitted consent form. Always follow it by GET.
+    return RedirectResponse(
+        url=_callback_url(redirect_uri, error_params, state),
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
 
 
 async def validate_redirect_uri(client_id: str, redirect_uri: Optional[str]) -> str:
@@ -579,7 +585,7 @@ async def _grant_authorization_code(
     state: Optional[str],
     code_challenge: Optional[str],
     code_challenge_method: Optional[str],
-) -> HTMLResponse:
+) -> HTMLResponse | RedirectResponse:
     """Store an authorization code and send the browser to the client's callback.
 
     ``redirect_uri`` is the validated one, so a failure here can be reported
@@ -601,12 +607,18 @@ async def _grant_authorization_code(
     except HTTPException:
         raise
     except Exception:
-        logger.error("Authorization error occurred", exc_info=True)
+        logger.error(
+            "Authorization error occurred\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         error_params = {
             "error": "server_error",
             "error_description": "Internal server error",
         }
-        return RedirectResponse(url=_callback_url(redirect_uri, error_params, state))
+        return RedirectResponse(
+            url=_callback_url(redirect_uri, error_params, state),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
 
 
 @router.post("/authorize", dependencies=[Depends(auth_rate_limit)])
@@ -1252,7 +1264,10 @@ async def token(
         # Re-raise HTTP exceptions
         raise
     except Exception:
-        logger.error("Token endpoint error", exc_info=True)
+        logger.error(
+            "Token endpoint error\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={

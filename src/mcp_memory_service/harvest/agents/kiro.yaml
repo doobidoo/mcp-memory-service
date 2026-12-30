@@ -1,0 +1,27 @@
+# What the harvest parser needs to know about Kiro sessions.
+#
+# Data only: how a line is taken apart stays in harvest/parser.py. Format
+# detection also stays there, because its order spans every agent, and so do the
+# injected-content markers and the length cutoff, which all agents share.
+agent: kiro
+
+# Session files below the session root. *.jsonl at the root is common to all agents.
+session_globs:
+  - "cli/*.jsonl"             # CLI mirror, when the root is ~/.kiro/sessions
+  - "*/*/messages.jsonl"      # workspace sessions: {hash}/{uuid}/messages.jsonl
+
+# Legacy lines: "kind" -> role. A kind that is not listed is counted and dropped.
+legacy_kind_roles:
+  Prompt: user
+  Response: assistant
+  AssistantMessage: assistant
+
+# v4 lines: "payload.type" -> role. tool_result has its own rules in the parser.
+payload_type_roles:
+  user: user
+  assistant: assistant
+
+# conversations_v2 history: assistant variants that carry text, first match wins.
+history_assistant_variants:
+  - Response
+  - ToolUse

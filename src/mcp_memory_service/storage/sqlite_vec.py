@@ -61,12 +61,6 @@ from .mixins.embeddings import (
     SENTENCE_TRANSFORMERS_AVAILABLE,
 )
 
-# Re-export SentenceTransformer for test patching compatibility
-try:
-    from sentence_transformers import SentenceTransformer
-except ImportError:
-    SentenceTransformer = None  # type: ignore[assignment,misc]
-
 # Re-export deserialize_embedding from base mixin
 from .mixins.base import deserialize_embedding
 

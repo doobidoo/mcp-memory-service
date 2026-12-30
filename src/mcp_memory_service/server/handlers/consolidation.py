@@ -22,16 +22,33 @@ Extracted from server_impl.py Phase 2.2 refactoring.
 import json
 import logging
 import traceback
-from typing import List
+from typing import Any, List, Optional
 
 from mcp import types
 from ...config import CONSOLIDATION_ENABLED
 from ...models.ontology import coerce_memory_type
+from ...models.origin import CONSOLIDATION, with_origin
 
 logger = logging.getLogger(__name__)
 
 
 from ...compat import _sanitize_log_value
+
+async def _dry_run_response(
+    server, time_horizon: str, dry_run: Any
+) -> Optional[List[types.TextContent]]:
+    """The response to a dry run, or None when the run is a real one (#2271).
+
+    A dry run writes nothing and answers in JSON, so a caller can compare it
+    with the run that follows.
+    """
+    if not isinstance(dry_run, bool):
+        return [types.TextContent(type="text", text="Error: dry_run must be a boolean")]
+    if not dry_run:
+        return None
+    plan = await server.consolidator.preview(time_horizon)
+    return [types.TextContent(type="text", text=json.dumps(plan))]
+
 
 async def handle_consolidate_memories(
     server, arguments: dict
@@ -65,6 +82,12 @@ async def handle_consolidate_memories(
                     text="Error: Invalid time_horizon. Must be one of: daily, weekly, monthly, quarterly, yearly, incremental",
                 )
             ]
+
+        preview = await _dry_run_response(
+            server, time_horizon, arguments.get("dry_run", False)
+        )
+        if preview is not None:
+            return preview
 
         # time_horizon is checked against the allow-list above, so it can only be
         # one of six literals here — lazy %-formatting rather than a sanitize call.
@@ -114,7 +137,11 @@ Memories Archived: {report.memories_archived}"""
 
     except Exception as e:
         error_msg = f"Error during consolidation: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -167,7 +194,11 @@ async def handle_consolidation_status(
 
     except Exception as e:
         error_msg = f"Error getting consolidation status: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -240,7 +271,11 @@ async def handle_consolidation_recommendations(
 
     except Exception as e:
         error_msg = f"Error getting consolidation recommendations: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -301,7 +336,11 @@ async def handle_scheduler_status(server, arguments: dict) -> List[types.TextCon
 
     except Exception as e:
         error_msg = f"Error getting scheduler status: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -357,7 +396,11 @@ async def handle_trigger_consolidation(
 
     except Exception as e:
         error_msg = f"Error triggering consolidation: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -394,7 +437,11 @@ async def handle_pause_consolidation(
 
     except Exception as e:
         error_msg = f"Error pausing consolidation: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -434,7 +481,11 @@ async def handle_resume_consolidation(
 
     except Exception as e:
         error_msg = f"Error resuming consolidation: {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -488,7 +539,11 @@ async def handle_memory_consolidate(server, arguments: dict) -> List[types.TextC
                 ]
 
             return await handle_consolidate_memories(
-                server, {"time_horizon": time_horizon}
+                server,
+                {
+                    "time_horizon": time_horizon,
+                    "dry_run": arguments.get("dry_run", False),
+                },
             )
 
         elif action == "status":
@@ -603,6 +658,7 @@ async def handle_memory_consolidate(server, arguments: dict) -> List[types.TextC
                 content_hash=new_hash,
                 tags=tags if isinstance(tags, list) else [],
                 memory_type=memory_type,
+                metadata=with_origin(None, CONSOLIDATION),
             )
 
             # Store merged content FIRST (safety: store before delete).
@@ -650,5 +706,9 @@ async def handle_memory_consolidate(server, arguments: dict) -> List[types.TextC
 
     except Exception as e:
         error_msg = f"Error in memory_consolidate action '{_sanitize_log_value(action)}': {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]

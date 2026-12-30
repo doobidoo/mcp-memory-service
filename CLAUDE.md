@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with this MCP Memory Service repository. It is written to be self-sufficient: a model should be able to work correctly here from this file alone, without filling gaps from prior knowledge.
+This file provides guidance to Claude Code (claude.ai/code) when working with this MCP Memory Service repository. It holds the rules most tasks need. Detail lives in `.claude/directives/`: read the linked file when the task touches its topic, do not fill gaps from prior knowledge.
 
 > **Personal Customizations**: You can create `CLAUDE.local.md` (gitignored) for personal notes, custom workflows, or environment-specific instructions. This file contains shared project conventions.
 
@@ -23,7 +23,7 @@ Quick reference; each rule is expanded in the sections below. Violations cause r
 11. **Before any SSH/network task, verify `hostname` and connection direction** (source → target).
 12. **Report outcomes faithfully.** "Tests pass" means you ran them and saw them pass; if a step was skipped or failed, say so with the output.
 13. **Write in the maintainer's or contributor's own voice.** Commit messages, PR descriptions, CHANGELOG entries, issue/PR comments, and release notes read as authored by the maintainer or contributor.
-14. **CONTRIBUTING.md binds maintainers and agents too.** Before starting work on issue #N, check for existing work three ways: `gh issue view N --json comments,assignees,closedByPullRequestsReferences` (claims, assignee, linked PRs), `gh pr list --search "N" --state all`, and a `gh pr list --search "<topic keywords>" --state open`, since a PR can cover an issue without naming its number. If someone else claimed it or an open PR covers it, stop and report that. Otherwise claim it the way CONTRIBUTING.md asks: comment on the issue, and also run `gh issue edit N --add-assignee @me` so other sessions can see the claim. Henry asking for the work is the maintainer confirmation. An agent never claims an issue it was not asked to take. Every review thread (Greptile's included) gets a fix or a reply before it is resolved; see "Source Control & Hosting" for the ruleset that enforces this.
+14. **CONTRIBUTING.md binds maintainers and agents too.** Before starting work on issue #N, check for existing work three ways: `gh issue view N --json comments,assignees,closedByPullRequestsReferences` (claims, assignee, linked PRs), `gh pr list --search "N" --state all`, and a `gh pr list --search "<topic keywords>" --state open`, since a PR can cover an issue without naming its number. If someone else claimed it or an open PR covers it, stop and report that. Otherwise claim it the way CONTRIBUTING.md asks: comment on the issue, and also run `gh issue edit N --add-assignee @me` so other sessions can see the claim. Henry asking for the work is the maintainer confirmation. An agent never claims an issue it was not asked to take. Reply in every review thread, including Greptile's, and verify the reply before resolving it.
 
 ## Answering vs Acting
 
@@ -45,7 +45,6 @@ At the end of any session that produces a decision, root cause, or reusable less
 
 - Always run git operations with an explicit `-C <path>` or confirm `pwd` first; never assume the current tree is the intended worktree.
 - Quote all shell variables and prefer `bash -c` over zsh for loops; word-splitting has produced false PASS results in verification loops.
-- Bulk tag pushes are limited to 2 refs at a time by the repo ruleset — batch accordingly.
 
 ## Critical Directives
 
@@ -62,7 +61,7 @@ Full detail (workflow list, rulesets, PyPI auth, mirror recipe, Codeberg numberi
 - **Only GitHub-owned actions, SHA-pinned.** A third-party `uses:` fails at run time, not at review.
 - **A push may update at most two refs.** Batch tag pushes in pairs.
 - **`ResolveThreads` has no bypass.** An open review thread blocks merge by every route, `--admin` included. Do not add a bypass.
-- **One publisher.** `release.yml` alone publishes to PyPI and Docker Hub; disarm it before wiring any second publisher.
+- **One publisher.** `release.yml` alone publishes to PyPI, Docker Hub and the MCP Registry; disarm it before wiring any second publisher.
 - **GitLab mirror: fast-forwards of `main` only, never tags.** Prove the fast-forward first (recipe in the directive); never force.
 - **Codeberg is frozen: no pushes, no mirroring.** Issue/PR numbers below #341 are Codeberg numbers; cite them as "Codeberg #N" ([`docs/codeberg-issue-map.md`](docs/codeberg-issue-map.md)).
 
@@ -82,43 +81,24 @@ This repo uses a project virtualenv at `.venv` (Python 3.12). The system `python
 .venv/bin/python -m pip install -e .            # editable install
 ```
 
-The venv is not guaranteed to carry the dev tooling. A bare `FAIL - Test suite` at step
-`[3/9]` of `pre_pr_check.sh` with no test names under it is an environment failure, not
-a broken change; the repair command is in
-[`.claude/directives/development-setup.md`](.claude/directives/development-setup.md).
-
-The commands below are written as bare `python`/`pytest` for brevity — run them via `.venv/bin/...`. `git commit` needs no `PATH` prefix: the pre-commit hook (`scripts/hooks/pre-commit`) picks `.venv/bin/python` itself. If it reports "Package not installed", see Troubleshooting. Do not reintroduce `PATH=".venv/bin:$PATH" git commit`: lean-ctx blocks inline `PATH` overrides.
+- A bare `FAIL - Test suite` at step `[3/9]` of `pre_pr_check.sh` with no test names under it means the venv lacks the dev tooling, not that the change is broken. Repair command: [`development-setup`](.claude/directives/development-setup.md).
+- `git commit` needs no `PATH` prefix: the pre-commit hook picks `.venv/bin/python` itself. Do not reintroduce `PATH=".venv/bin:$PATH" git commit`: lean-ctx blocks inline `PATH` overrides. If the hook reports "Package not installed", see Troubleshooting.
 
 ### Development Server
 
-The lifecycle CLI (`memory launch|stop|restart|info|logs`, see `memory --help`) is the
-preferred way to manage the server. The legacy entry points
-(`python -m mcp_memory_service.server`, `scripts/server/run_http_server.py`,
-`scripts/update_and_restart.sh`) still work but may be deprecated in a future release;
-`run_http_server.py` and `update_and_restart.sh` are not the path for new deployments.
+Manage the server with `memory launch|stop|restart|info|logs` (see `memory --help`). The older entry points (`python -m mcp_memory_service.server`, `scripts/server/run_http_server.py`, `scripts/update_and_restart.sh`) still work but may be deprecated; the two scripts are not the path for new deployments.
 
 ### Testing
 
-Standard `pytest` invocations apply; markers are declared in `pytest.ini`. Exact test
-count: `.venv/bin/pytest --collect-only -q | tail -1`.
+Pytest markers are declared in `pytest.ini`.
 
-```bash
-# Pre-PR validation (MANDATORY before submitting PR)
-bash scripts/pr/pre_pr_check.sh
-```
-
-**Full command reference:** [scripts/README.md](scripts/README.md). Validation and
-diagnostics live in `scripts/validation/`; the HTTP health endpoint is
-`/api/health` on the configured port (default 8000).
+**Full command reference:** [scripts/README.md](scripts/README.md). Validation and diagnostics live in `scripts/validation/`; the HTTP health endpoint is `/api/health` on the configured port (default 8000).
 
 ## Code Architecture
 
 Package layout: `ls src/mcp_memory_service/`. Non-obvious entry points:
 
-- `server_impl.py` - the `MemoryServer` class. `list_tools()` builds the tool list from the declarative registry, `call_tool()` dispatches through the routing table, and the `handle_*` methods live here too.
-- `tools/registry.py` - `TOOL_REGISTRY`, the declarative list of `ToolDef` objects, each mapping 1:1 to a `types.Tool`. Count: `grep -c 'ToolDef(' src/mcp_memory_service/tools/registry.py`.
-- `tools/routing.py` - `ROUTING_TABLE` (name -> handler) plus `resolve_handler(name)` with lazy import.
-- `server/handlers/*.py` - request handlers, signature `async def handle_X(server, arguments) -> List[types.TextContent]`.
+- MCP tools are declared in `tools/registry.py`, dispatched through `tools/routing.py` and implemented in `server/handlers/*.py`; `server_impl.py` holds the `MemoryServer` class. How the pieces fit: [`extending`](.claude/directives/extending.md).
 - `compat.py` - compatibility shims and `_sanitize_log_value()`.
 - `consolidation/` - dream-inspired memory maintenance, not a data-consolidation layer.
 
@@ -127,13 +107,8 @@ initialization across MCP tool calls. Do not instantiate storage per call.
 
 ### Web layer (`web/`)
 
-FastAPI dashboard plus REST API. Two things that are not visible from the file names:
-
-- `api/mcp.py` is a thin MCP-over-HTTP protocol shim. Its tool surface and dispatch
-  are inherited from the shared `MemoryServer`, so tools are not defined twice.
-- Tools that read caller-supplied filesystem paths are filtered out of the remote
-  transport by `local_only_tools()` in `server_impl.py`. This is the confused-deputy
-  guard, not an optimization.
+- `api/mcp.py` is a thin MCP-over-HTTP shim over the shared `MemoryServer`. Do not define tools twice.
+- `local_only_tools()` in `server_impl.py` keeps tools that read caller-supplied filesystem paths off the remote transport. This is the confused-deputy guard, not an optimization.
 
 ## Test Architecture
 
@@ -158,31 +133,14 @@ for automatic cleanup. Never use that tag for real data.
 
 ## Configuration
 
-Full variable list: `.env.example`. Precedence: environment variables, then `.env`,
-then global Claude config, then defaults. After changing `.env`, restart with
-`memory restart`.
+Every setting with its default: [configuration guide](docs/mastery/configuration-guide.md). Document a default there and link to it from elsewhere; `scripts/ci/check_doc_settings.py` checks it. Template: `.env.example`. Precedence: environment variables, then `.env`, then global Claude config, then defaults. After changing `.env`, run `memory restart`.
 
-Three settings that cause real incidents when wrong:
+Settings that cause real incidents when wrong (values and reasons: [`storage-backends`](.claude/directives/storage-backends.md)):
 
-- `MCP_MEMORY_SQLITE_PRAGMAS` must include `journal_mode=WAL`. Without it, concurrent
-  reads and writes are disabled and the HTTP server plus MCP server running together
-  produce "database is locked". Working value:
-  `journal_mode=WAL,busy_timeout=15000,cache_size=20000`.
-- `MCP_HYBRID_SYNC_OWNER=http` for hybrid mode. Then only the HTTP server syncs to
-  Cloudflare, the MCP server skips Cloudflare initialization entirely and talks to
-  SQLite-Vec directly, and `claude_desktop_config.json` needs no Cloudflare
-  credentials. Claude Desktop gets memory access, the HTTP server owns sync.
-- `MCP_INIT_TIMEOUT` defaults to 30s on Windows and 15s elsewhere, auto-doubled on
-  first run. Slow Windows machines need it raised.
-
-### External embedding APIs
-
-Only supported on the `sqlite_vec` backend, not on `hybrid` or `cloudflare`. Set
-`MCP_EXTERNAL_EMBEDDING_URL` and `MCP_EXTERNAL_EMBEDDING_MODEL`, optionally
-`MCP_EXTERNAL_EMBEDDING_API_KEY`. Works with vLLM, Ollama, TEI, OpenAI or any
-OpenAI-compatible `/v1/embeddings` endpoint. Embedding dimensions must match the
-database schema, and changing them requires re-embedding every memory. Details:
-[`docs/deployment/external-embeddings.md`](docs/deployment/external-embeddings.md).
+- `MCP_MEMORY_SQLITE_PRAGMAS`: WAL is the default, never override `journal_mode` with anything else. When the HTTP and MCP servers share a database, set `busy_timeout=15000` to avoid "database is locked".
+- Hybrid mode: `memory server` ignores `MCP_HYBRID_SYNC_OWNER`. With `hybrid` it needs the Cloudflare credentials and exits without them; with `sqlite_vec` on the same database its writes stay local until the HTTP server is told to push them.
+- `MCP_INIT_TIMEOUT` needs raising on slow Windows machines.
+- External embedding APIs work only on the `sqlite_vec` backend. Changing the embedding dimensions means re-embedding every memory.
 
 Claude Desktop wiring: see README.
 
@@ -194,33 +152,15 @@ tie; the lines this project already applies as rules are listed in
 
 ### Quality gates
 
-Three layers: pre-commit (under 5s, Groq/Gemini complexity plus security, blocks on
-complexity above 8 or a security finding), the PR gate
-`bash scripts/pr/pre_pr_check.sh` (10-60s, blocks on security or health below 50), and
-a weekly pyscn review with trend tracking. Health score below 50 blocks a release,
-50-69 means refactor within two weeks, 70 and up is fine. Complexity target is grade
-A-B, meaning 8 or lower.
+Cyclomatic complexity stays at 8 or lower per function (Radon, in pre-commit, PR gate and CI). The check blocks new violations and any increase of an inherited score; there is no "warning" tier. A health score below 50 blocks a release. Layers and thresholds: [`code-quality-workflow`](.claude/directives/code-quality-workflow.md).
 
-The PR gate's complexity check is scoped to the diff: a finding counts only when it
-names a function the change actually touched. Everything the gate does report blocks;
-there is no "warning" tier below it. Background:
-[`.claude/directives/code-quality-workflow.md`](.claude/directives/code-quality-workflow.md).
+### Log injection guard
 
-### Log injection guard (v10.68.0, from CodeQL GHSA-84hp-mqvj-3p8h)
-
-Rule 7 in practice: `_sanitize_log_value()` strips newline, carriage return and escape
-characters, which prevents log forging and ANSI injection. `pre_pr_check.sh` check 6.5
-detects unwrapped f-string logger calls. For paths, validate with
-`Path(user_input).resolve()` and verify the result is under the expected base directory.
+Rule 7 in practice: `_sanitize_log_value()` prevents log forging and ANSI injection (CodeQL GHSA-84hp-mqvj-3p8h). Check 6.5 of `pre_pr_check.sh` flags unwrapped f-string logger calls. Never use `logger.exception()` or `exc_info=True`: they write the traceback unescaped. Pass `_sanitize_log_value(traceback.format_exc())` as an argument instead. For paths, validate with `Path(user_input).resolve()` and verify the result is under the expected base directory.
 
 ### Memory field access (cause of three production bugs)
 
-Rule 6 in practice: `tags`, `memory_type`, `content_hash` and `created_at` are top-level
-attributes of the `Memory` dataclass. `metadata` is a separate dict for custom key-value
-pairs only. `memory.metadata.get('tags', [])` silently returns `[]` and `memory['tags']`
-raises, which is how the metadata form reached production three times (PRs #466, #467,
-#469 in v10.13.1). Flag any `metadata.get('tags')` or `metadata.get('memory_type')` in
-review.
+Rule 6 in practice: `tags`, `memory_type`, `content_hash` and `created_at` are top-level attributes of the `Memory` dataclass; `metadata` holds custom key-value pairs only. `memory.metadata.get('tags', [])` silently returns `[]` and `memory['tags']` raises (PRs #466, #467, #469). Flag any `metadata.get('tags')` or `metadata.get('memory_type')` in review.
 
 ### External data parsers
 
@@ -230,47 +170,31 @@ observations are nested dicts rather than newline-separated strings.
 
 ### Directives to read before working
 
-- [`.claude/directives/development-setup.md`](.claude/directives/development-setup.md) - editable install
-- [`.claude/directives/pr-workflow.md`](.claude/directives/pr-workflow.md) - pre-PR checks
-- [`.claude/directives/refactoring-checklist.md`](.claude/directives/refactoring-checklist.md) - refactoring safety
-- [`.claude/directives/version-management.md`](.claude/directives/version-management.md) - release workflow (how)
-- [`.claude/directives/release-cadence.md`](.claude/directives/release-cadence.md) - release batching (when)
-- [`.claude/directives/extending.md`](.claude/directives/extending.md) - new MCP tool, storage backend, document loader
-- [`.claude/directives/troubleshooting.md`](.claude/directives/troubleshooting.md) - symptom-to-fix table
-- [`.claude/directives/forge-topology.md`](.claude/directives/forge-topology.md) - forge, rulesets, mirrors
-- [`.claude/directives/storage-backends.md`](.claude/directives/storage-backends.md) - backend details
-- [`.claude/directives/hooks-configuration.md`](.claude/directives/hooks-configuration.md) - hooks
-- [`.claude/directives/quality-system-details.md`](.claude/directives/quality-system-details.md) - quality tiers
-- [`.claude/directives/consolidation-details.md`](.claude/directives/consolidation-details.md) - consolidation, retention
-- [`.claude/directives/code-quality-workflow.md`](.claude/directives/code-quality-workflow.md) - code quality
-
-Version bumps follow the documented release workflow, never by hand. It keeps
-`pyproject.toml`, `_version.py`, CHANGELOG and the GitHub release in sync and writes
-the release notes.
+- [`development-setup`](.claude/directives/development-setup.md) - editable install
+- [`pr-workflow`](.claude/directives/pr-workflow.md) - pre-PR checks
+- [`refactoring-checklist`](.claude/directives/refactoring-checklist.md) - refactoring safety
+- [`version-management`](.claude/directives/version-management.md) - release workflow (how)
+- [`release-cadence`](.claude/directives/release-cadence.md) - release batching (when)
+- [`extending`](.claude/directives/extending.md) - new MCP tool, storage backend, document loader
+- [`troubleshooting`](.claude/directives/troubleshooting.md) - symptom-to-fix table
+- [`forge-topology`](.claude/directives/forge-topology.md) - forge, rulesets, mirrors
+- [`storage-backends`](.claude/directives/storage-backends.md) - backend details
+- [`hooks-configuration`](.claude/directives/hooks-configuration.md) - hooks
+- [`quality-system-details`](.claude/directives/quality-system-details.md) - quality tiers
+- [`consolidation-details`](.claude/directives/consolidation-details.md) - consolidation, retention
+- [`code-quality-workflow`](.claude/directives/code-quality-workflow.md) - code quality
 
 ### Gotchas when changing things
 
-- Dashboard (`web/static/`): the JS is covered only where someone wrote a node test for it
-  (`tests/web/*.cjs`, run through their pytest wrappers) plus static guards for text, style
-  and CSP. Layout and behaviour in a real browser are not. Verify in a browser and
-  attach manual testing evidence or screenshots to the PR.
-- Removing a feature, port or command: run `grep -r "<term>" docs/ README.md` and clean
-  up references in the same PR. `scripts/ci/check_dead_refs.sh` catches new dead refs
-  as check 6.8 of `pre_pr_check.sh` and as a step in the `shell-tests` job of `ci.yml`,
-  but it scans only `docs/` and `README.md`, so `CONTRIBUTING.md` and `SECURITY.md` are
-  outside its reach. Widening the scan targets is still open.
-- Moving, renaming or deleting a file: `scripts/ci/check_md_links.py` checks that every
-  relative and own-repo `blob/main` link in every tracked `.md` file still resolves
-  (check 6.9 of `pre_pr_check.sh`, and `links.yml` on every PR, docs-only ones
-  included). External links are checked only weekly by the same workflow; there, only
-  404, 410 and connection failures count, and the frozen Codeberg archive is skipped.
+What the CI checks behind these cover and miss: [`pr-workflow`](.claude/directives/pr-workflow.md).
+
+- Dashboard (`web/static/`): verify in a real browser and attach evidence to the PR. The node tests do not cover layout or behaviour.
+- Removing a feature, port or command: run `grep -r "<term>" docs/ README.md CONTRIBUTING.md SECURITY.md` and clean up references in the same PR.
+- Moving, renaming or deleting a file: every relative link in every tracked `.md` file must still resolve (`scripts/ci/check_md_links.py`).
 
 ### Extension points
 
-Adding an MCP tool, a storage backend, or a document loader — including the
-`readOnlyHint` OAuth-scope trap and the maintenance scripts:
-[`.claude/directives/extending.md`](.claude/directives/extending.md). Renaming a tool is
-a breaking change (the alias layer was removed in v11) — read that file first.
+Before adding an MCP tool, a storage backend or a document loader, or renaming a tool (a breaking change), read [`extending`](.claude/directives/extending.md). It covers the `readOnlyHint` OAuth-scope trap.
 
 ## Definition of Done
 
@@ -282,7 +206,7 @@ Work is not "done" until the relevant checks below have been run and pass. Repor
 - [ ] Non-Negotiables 6 and 7 hold for new code, and it stays within the complexity budget (A-B grade, complexity ≤8).
 - [ ] If a feature/port/command was removed: references cleaned up in the same change (see Gotchas).
 
-**Dashboard changes (`web/static/`):** verified in a browser (node tests cover rules, not layout) — include a screenshot or a note of what was exercised.
+**Dashboard changes:** verified in a browser (see Gotchas).
 
 **Before a release / version bump:** the Release Workflow Checklist above.
 
@@ -296,21 +220,14 @@ pre-commit trap) plus the heredoc permission-corruption warning:
 
 ## Documentation
 
-The wiki is the comprehensive reference:
-https://github.com/doobidoo/mcp-memory-service/wiki
-
-**When to update each:**
-- **CLAUDE.md** - Architecture changes, new patterns, development workflows
-- **README.md** - New features, installation changes, user-facing updates
-- **CHANGELOG.md** - Every version bump (via the release workflow)
-- **site/index.html** - Landing page: MINOR/MAJOR releases only (title, og:title, hero badge, "What's New" cards, test count, release link). Merging to main deploys it; there is no manual publish step. Never put version strings or content in `docs/index.html`; `site/index.html` is canonical. Why GitHub Pages stays enabled: [`.claude/directives/forge-topology.md`](.claude/directives/forge-topology.md).
-- **Wiki** - Detailed guides, troubleshooting, tutorials
+The wiki is the comprehensive reference: https://github.com/doobidoo/mcp-memory-service/wiki. Which document to update when: [`version-management`](.claude/directives/version-management.md). Never put version strings or content in `docs/index.html`; `site/index.html` is canonical.
 
 ## Skill routing
 
 When the user's request matches an available skill, invoke it via the Skill tool. When in doubt, invoke the skill.
 
 Key routing rules:
+- Pull request work at any stage → read and follow the repository [PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md).
 - Codebase / architecture question → invoke /graphify (see the graphify section below)
 - Contributor issue, PR comment, feature proposal, off-platform message → invoke /contributor-triage
 - Reviewing an incoming PR diff → invoke /pr-review

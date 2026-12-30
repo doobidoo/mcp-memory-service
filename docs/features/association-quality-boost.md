@@ -88,17 +88,17 @@ quality_multiplier = 1.0 + (quality_score * 0.5)  # 1.0-1.5x range
 
 Quality-based retention thresholds (v8.45.0+):
 
-| Quality Range | Retention | Example Boost Impact |
-|---------------|-----------|----------------------|
-| **High (≥0.7)** | 365 days | 0.6 → 0.72 crosses threshold |
-| **Medium (0.5-0.7)** | 180 days | 0.48 → 0.58 crosses threshold |
-| **Low (<0.5)** | 30-90 days | 0.4 → 0.48 stays low |
+| Quality Range | Retention |
+|---------------|-----------|
+| **High (≥0.7)** | 365 days |
+| **Medium (0.5-0.7)** | 180 days |
+| **Low (<0.5)** | 30-90 days |
 
-**Key Insight**: A 20% quality boost can move memories from "medium retention" to "high retention" tier.
+**Key Insight**: The boost raises the relevance score only; it does not move a memory to another quality retention tier.
 
 ### 3. **Forgetting Resistance**
 
-The boost helps memories resist archival:
+The boost helps memories resist archival through the higher relevance score. The inactivity threshold below uses the unboosted quality score:
 
 ```python
 # Quality-based forgetting threshold calculation
@@ -115,26 +115,6 @@ if days_inactive > threshold_days:
     archive(memory)
 ```
 
-## Persistence
-
-Boosted quality scores are persisted to memory metadata:
-
-```python
-{
-    "quality_score": 0.72,  # Boosted value
-    "quality_boost_applied": true,
-    "quality_boost_date": "2025-12-06T10:30:00Z",
-    "quality_boost_reason": "association_connections",
-    "quality_boost_connection_count": 8,
-    "original_quality_before_boost": 0.6
-}
-```
-
-This metadata allows:
-- **Audit trail**: Track which memories received boosts and why
-- **Reversibility**: Original scores preserved for analysis
-- **Analytics**: Monitor boost effectiveness over time
-
 ## Monitoring
 
 ### Consolidation Logs
@@ -144,25 +124,6 @@ Debug-level logging for each boost:
 ```
 Association quality boost: a1b2c3d4e5f6 quality 0.500 → 0.600 (8 connections)
 ```
-
-Info-level logging when persisting:
-
-```
-Persisting association quality boost for a1b2c3d4e5f6: 0.600 → 0.720
-```
-
-### Quality Distribution Analysis
-
-Check boost impact with:
-
-```bash
-curl http://127.0.0.1:8000/api/quality/distribution
-```
-
-Look for:
-- Increased high-quality memory count (≥0.7)
-- Decreased low-quality memory count (<0.5)
-- Distribution shift toward higher scores
 
 ## Use Cases
 
@@ -188,7 +149,7 @@ export MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST=5
 export MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR=1.2
 ```
 
-**Benefit**: Frequently referenced utilities and patterns get higher retention.
+**Benefit**: Frequently referenced utilities and patterns get higher relevance scores.
 
 ### 3. **Research Notes**
 
@@ -213,8 +174,7 @@ export MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR=1.1
 
 ### Memory Overhead
 
-**Minimal** - Adds ~200 bytes per boosted memory:
-- 5 metadata fields × ~40 bytes each
+**None** - The boosted quality value is not stored.
 
 ### Consolidation Time
 
@@ -233,11 +193,11 @@ Current implementation boosts quality based on connection **count**, not connect
 - Memory B: 4 connections to high-quality memories
 - Result: A gets boosted, B doesn't (despite likely being more valuable)
 
-**Future Enhancement**: Track connected memory quality (see `MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY` config variable for future use).
+**Future Enhancement**: Track connected memory quality (see Phase 2 below).
 
 ### 2. **No Decay of Boosts**
 
-Once boosted, quality scores persist indefinitely (unless manually reset).
+The boost is recomputed on each consolidation run and applies as long as the connection count stays at or above the threshold. The boosted value is never written to `quality_score`.
 
 **Example Issue**: A previously popular memory loses relevance but retains boost.
 
@@ -296,7 +256,7 @@ if quality_score >= 0.8:
 
 ### Issue: Too Many Low-Quality Memories Boosted
 
-**Symptoms**: Quality distribution shows unexpected high scores.
+**Symptoms**: Low-quality memories have unexpectedly high relevance scores.
 
 **Checks**:
 1. Review boost factor: `echo $MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR`
@@ -327,7 +287,6 @@ pytest tests/consolidation/test_decay.py -k "association" -v
 - ✅ Threshold enforcement (min connections)
 - ✅ Quality cap at 1.0
 - ✅ Feature can be disabled
-- ✅ Boosts persist to memory metadata
 
 ## Related Documentation
 
@@ -339,5 +298,4 @@ pytest tests/consolidation/test_decay.py -k "association" -v
 - **v8.47.0**: Initial implementation
   - Basic connection-count-based quality boost
   - Configurable via environment variables
-  - Metadata persistence
   - Comprehensive test coverage

@@ -1,8 +1,8 @@
 /**
  * Claude Code Session End Auto-Harvest Hook
  *
- * Triggers POST /api/harvest on session end to extract learnings from the
- * session transcript. Opt-in, fail-safe, never blocks session end.
+ * POST /api/harvest for default or /api/harvest/scoped for other stores.
+ * Extracts learnings from the session transcript on opt-in.
  *
  * Issue #631. Depends on PR #710 (v10.37.0+) for the harvest endpoint.
  */
@@ -11,6 +11,7 @@ const fs = require('fs');
 const fsp = require('fs').promises;
 const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
+const { normalizeStores } = require('../utilities/memory-client');
 const os = require('os');
 const http = require('http');
 const https = require('https');
@@ -80,24 +81,45 @@ async function writeFirstRunFlag() {
     }
 }
 
-/**
- * POST to /api/harvest with a hard timeout. Never throws.
- * Returns an object: { ok, status, body, error }.
- */
-function postHarvest(endpoint, apiKey, payload, timeoutMs, options = {}) {
+async function postHarvest(endpoint, apiKey, payload, timeoutMs, options = {}) {
+    // A socket inactivity timeout restarts on every chunk and on the second request.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const request = async (pathname, body) => {
+        const result = await harvestRequest(endpoint, apiKey, pathname, body, controller.signal, options);
+        return controller.signal.aborted ? { ok: false, error: `timeout after ${timeoutMs}ms` } : result;
+    };
+    try {
+        const scoped = payload.store && payload.store !== 'default';
+        if (scoped) {
+            const support = await request('/api/harvest/capabilities', null);
+            if (!support.ok || support.body?.store !== true) {
+                return {
+                    ok: false,
+                    error: support.error || `server did not confirm harvest store support (HTTP ${support.status})`
+                };
+            }
+        }
+        return await request(scoped ? '/api/harvest/scoped' : '/api/harvest', payload);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function harvestRequest(endpoint, apiKey, pathname, payload, signal, options) {
     return new Promise((resolve) => {
         let url;
         try {
-            url = new URL('/api/harvest', endpoint);
+            url = new URL(pathname, endpoint);
         } catch (err) {
             return resolve({ ok: false, error: `Invalid endpoint: ${err.message}` });
         }
 
         const isHttps = url.protocol === 'https:';
         const requestModule = isHttps ? https : http;
-        const body = JSON.stringify(payload);
+        const body = payload === null ? null : JSON.stringify(payload);
 
-        const headers = {
+        const headers = body === null ? {} : {
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(body)
         };
@@ -109,9 +131,9 @@ function postHarvest(endpoint, apiKey, payload, timeoutMs, options = {}) {
             hostname: url.hostname,
             port: url.port || (isHttps ? 443 : 80),
             path: url.pathname,
-            method: 'POST',
+            method: body === null ? 'GET' : 'POST',
             headers,
-            timeout: timeoutMs
+            signal
         };
         if (isHttps && options.allowSelfSignedCerts === true) {
             requestOptions.rejectUnauthorized = false;
@@ -136,12 +158,8 @@ function postHarvest(endpoint, apiKey, payload, timeoutMs, options = {}) {
         req.on('error', (err) => {
             resolve({ ok: false, error: err.message });
         });
-        req.on('timeout', () => {
-            req.destroy();
-            resolve({ ok: false, error: `timeout after ${timeoutMs}ms` });
-        });
 
-        req.write(body);
+        if (body !== null) req.write(body);
         req.end();
     });
 }
@@ -180,6 +198,9 @@ async function sessionEndHarvest(context) {
             // Opt-in: do nothing unless user turned it on.
             return;
         }
+
+        const { writeStore } = normalizeStores(config.memoryService);
+        if (writeStore === null) return;
 
         // Skip short sessions.
         const minMessages = Number.isFinite(cfg.minSessionMessages)
@@ -224,6 +245,7 @@ async function sessionEndHarvest(context) {
             || null;
 
         const payload = {
+            ...(writeStore !== 'default' ? { store: writeStore } : {}),
             sessions: Number.isFinite(cfg.sessions) ? cfg.sessions : 1,
             use_llm: !!cfg.useLlm,
             dry_run: dryRun,
@@ -236,7 +258,7 @@ async function sessionEndHarvest(context) {
 
         const timeoutMs = Number.isFinite(cfg.timeoutMs) ? cfg.timeoutMs : DEFAULT_TIMEOUT_MS;
 
-        console.log(`[Memory Hook] Harvest: POST ${endpoint}/api/harvest (project=${projectName}, dry_run=${dryRun})`);
+        console.log(`[Memory Hook] Harvest: requesting harvest (project=${projectName}, dry_run=${dryRun})`);
 
         const resp = await postHarvest(endpoint, apiKey, payload, timeoutMs, {
             allowSelfSignedCerts: cfg.allowSelfSignedCerts === true

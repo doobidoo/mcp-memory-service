@@ -24,11 +24,24 @@ Provides graph database operations including:
 import json
 import logging
 import traceback
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from mcp import types
+from ...models.ontology import SEARCH_HIDDEN_TYPES
 from ...scoring import composite_score, score_components
 from ...storage.graph import GraphStorage, normalize_entity_id
+from ...storage.mixins.retrieve import _MAX_TAGS_FOR_SEARCH
+from ...models.applicability import (
+    CONTEXT_MISSING,
+    MATCHES,
+    MISMATCHES,
+    NAMESPACE,
+    UNKNOWN,
+    ApplicabilityError,
+    build_observation,
+    evaluate,
+    validate_facts,
+)
 from ...config import SQLITE_VEC_PATH, STORAGE_BACKEND
 
 logger = logging.getLogger(__name__)
@@ -86,17 +99,26 @@ async def get_graph_storage() -> Optional[GraphStorage]:
 
 
 # Every action handle_memory_graph accepts. The tool schema enum in
-# tools/registry.py and the write-scope exemption in server_impl.py both
-# derive from this list — tests/web/api/test_mcp_transport_consistency.py
-# pins the three against each other so they cannot drift again.
+# tools/registry.py and the write-scope gate in server_impl.py both derive
+# from these lists — tests/web/api/test_transport_consistency.py pins the
+# three against each other so they cannot drift again.
 GRAPH_ACTIONS = [
-    "connected", "path", "subgraph", "extract_entities", "infer",
-    "suggest", "abduct", "list_entities", "entity_profile",
+    "connected", "path", "subgraph", "extract_entities", "record_evidence",
+    "infer", "suggest", "abduct", "list_entities", "entity_profile",
 ]
 
-# Actions that only read the graph. extract_entities stores entity links,
-# so it is deliberately absent (GHSA-2mw6-h564-86wv).
-GRAPH_READ_ACTIONS = tuple(a for a in GRAPH_ACTIONS if a != "extract_entities")
+# Actions that write. extract_entities stores entity links
+# (GHSA-2mw6-h564-86wv); record_evidence stores an observation on an edge.
+# Both this set and GRAPH_READ_ACTIONS are spelled out in full. The read set
+# used to be "every action except extract_entities", which took each new
+# action by default, so a write action landed in it by itself.
+GRAPH_WRITE_ACTIONS = frozenset({"extract_entities", "record_evidence"})
+
+# Actions that only read the graph.
+GRAPH_READ_ACTIONS = (
+    "connected", "path", "subgraph", "infer", "suggest", "abduct",
+    "list_entities", "entity_profile",
+)
 
 
 async def handle_memory_graph(server, arguments: dict) -> List[types.TextContent]:
@@ -204,6 +226,9 @@ async def handle_memory_graph(server, arguments: dict) -> List[types.TextContent
                 "entities": [{"name": e.name, "type": e.entity_type, "source": e.source} for e in entities]
             }
             return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
+
+        elif action == "record_evidence":
+            return await handle_record_evidence(server, arguments)
 
         elif action == "infer":
             return await handle_infer(arguments)
@@ -831,7 +856,7 @@ async def _build_knowledge_map(
                 first_hash = top_chunks[0].get("hash")
                 if first_hash:
                     try:
-                        connected = await graph.find_connected(first_hash, max_hops=3)
+                        connected = await graph.find_connected(first_hash, max_hops=3, store=store)
                         proximity_map = {h: d for h, d in connected}
                     except Exception as e:
                         # Proximity is the opt-in composite term; hop=None is
@@ -859,6 +884,333 @@ async def _build_knowledge_map(
     return knowledge_map
 
 
+def _refused(message: str) -> List[types.TextContent]:
+    return [types.TextContent(
+        type="text", text=json.dumps({"success": False, "error": message}, indent=2)
+    )]
+
+
+async def handle_record_evidence(
+    server: Any, arguments: Dict[str, Any]
+) -> List[types.TextContent]:
+    """Record on a ``fixes`` edge that its remedy was tried against its error.
+
+    ``server`` is the ``MemoryServer`` the dispatcher runs on. This handler
+    does not use it, and its type is not named here: ``server_impl`` imports
+    this module, so the import would close a cycle.
+
+    A write action. The edge has to be there already and run
+    remedy_hash → error_hash; this never creates one. The report is keyed by
+    ``observation_id``: the same id with the same content writes nothing,
+    the same id with different content is refused, and so is an outcome or
+    a fact outside the vocabulary.
+
+    Response: {"success": True, "status": "recorded" | "already recorded",
+    "remedy_hash", "error_hash", "observation_id", "outcome"}.
+    """
+    try:
+        observation = build_observation(
+            observation_id=arguments.get("observation_id"),
+            outcome=arguments.get("outcome"),
+            conditions=arguments.get("conditions"),
+            evidence_ref=arguments.get("evidence_ref"),
+            observed_at=arguments.get("observed_at"),
+            environment=arguments.get("environment"),
+        )
+        for field in ("remedy_hash", "error_hash"):
+            value = arguments.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ApplicabilityError(f"{field} is required")
+        remedy_hash = arguments["remedy_hash"].strip()
+        error_hash = arguments["error_hash"].strip()
+    except ApplicabilityError as e:
+        return _refused(str(e))
+
+    graph = await get_graph_storage()
+    if graph is None:
+        return _refused(
+            f"Graph operations not available for backend: {STORAGE_BACKEND}"
+        )
+    if not isinstance(graph, GraphStorage):
+        return _refused(
+            f"record_evidence is not available on the {STORAGE_BACKEND} backend: it "
+            "replaces an edge by upsert, so it cannot refuse an observation id "
+            "that is already there with different content"
+        )
+
+    try:
+        status = await graph.record_evidence(remedy_hash, error_hash, observation)
+    except ValueError as e:
+        return _refused(str(e))
+
+    return [types.TextContent(type="text", text=json.dumps({
+        "success": True,
+        "status": status,
+        "remedy_hash": remedy_hash,
+        "error_hash": error_hash,
+        "observation_id": observation["id"],
+        "outcome": observation["outcome"],
+    }, indent=2))]
+
+
+# Where a marked chunk goes in its entity's list: matching remedies first,
+# mismatching ones last, everything else where retrieval put it.
+_APPLICABILITY_ORDER = {MATCHES: 0, UNKNOWN: 1, MISMATCHES: 2}
+_NOT_READ = "applicability evidence is not read on this backend"
+_NOT_JOINED = "remedies that retrieval did not return are not read on this backend"
+
+# Fixes edges into the error to look at per call. Each costs three reads, and
+# an error many notes claim to fix must not turn one call into thousands of them.
+_MAX_JOINED_CANDIDATES = 50
+
+
+async def _context_facts(
+    storage: Any, context: Any, store: Optional[str]
+) -> Tuple[str, Dict[str, str]]:
+    """Check ``context`` and return the error's hash with the caller's facts.
+
+    The error has to be a memory this caller can read. The graph keeps no
+    store of its own, so without this a store-scoped caller could ask about
+    an edge that ends in another partition.
+    """
+    if not isinstance(context, dict):
+        raise ApplicabilityError("context must be an object with error_hash")
+    error_hash = context.get("error_hash")
+    if not isinstance(error_hash, str) or not error_hash.strip():
+        raise ApplicabilityError("context.error_hash is required")
+    facts = validate_facts(context.get("facts", {}), what="context.facts")
+    scoped = None if store == "all" else store
+    memory = await storage.get_by_hash(error_hash.strip(), store=scoped)
+    if memory is None:
+        raise ApplicabilityError("context.error_hash is not a memory in this store")
+    return error_hash.strip(), facts
+
+
+async def _remedy_verdict(
+    graph: Any, chunk_hash: str, error_hash: str, facts: Dict[str, str]
+) -> Optional[Dict[str, Any]]:
+    """The applicability of one chunk as a remedy of the error.
+
+    None where the chunk is not a remedy of that error by a ``fixes`` edge
+    running chunk → error. On a backend that cannot read the record the
+    verdict is unknown, with a note saying so.
+    """
+    if isinstance(graph, GraphStorage):
+        edge = await graph.get_directed_edge(chunk_hash, error_hash, "fixes")
+        if edge is None:
+            return None
+        record = edge["metadata"].get(NAMESPACE)
+        return evaluate(record, facts, chunk_hash, error_hash)
+    if await graph.has_edge(chunk_hash, error_hash, "fixes"):
+        return {"verdict": UNKNOWN, "observations": [], "note": _NOT_READ}
+    return None
+
+
+async def _mark_remedies(
+    entity: Dict[str, Any],
+    graph: Any,
+    error_hash: str,
+    facts: Dict[str, str],
+    report: Dict[str, Any],
+) -> None:
+    """Mark the remedies among one entity's chunks and count them.
+
+    Matching chunks come first and mismatching ones last; everything else
+    stays where retrieval put it.
+    """
+    order = []
+    for position, chunk in enumerate(entity["top_chunks"]):
+        chunk_hash = chunk.get("hash")
+        verdict = None
+        if chunk_hash and chunk_hash != error_hash:
+            verdict = await _remedy_verdict(graph, chunk_hash, error_hash, facts)
+        if verdict is None:
+            order.append((1, position, chunk))
+            continue
+        chunk["applicability"] = verdict
+        report["remedies"] += 1
+        report[verdict["verdict"]] += 1
+        order.append((_APPLICABILITY_ORDER[verdict["verdict"]], position, chunk))
+    entity["top_chunks"] = [
+        chunk for _, _, chunk in sorted(order, key=lambda item: item[:2])
+    ]
+
+
+def _in_view(knowledge_map: List[Dict[str, Any]]) -> Set[str]:
+    """The hashes the entities' lists hold."""
+    return {
+        chunk["hash"]
+        for entity in knowledge_map
+        for chunk in entity["top_chunks"]
+        if chunk.get("hash")
+    }
+
+
+def _like_key(tag: str) -> bytes:
+    """The tag as SQLite's LIKE compares it: bytes.lower() folds ASCII only."""
+    return tag.encode("utf-8", "surrogatepass").lower()
+
+
+def _asked_tags(tags: Optional[List[str]]) -> Optional[Set[bytes]]:
+    """The tags the call asked for, read as retrieve() reads them: the first
+    100, stripped, and compared without regard to ASCII letter case.
+
+    None where there is no filter. An empty set is a filter nothing can match.
+    """
+    if not tags:
+        return None
+    return {
+        _like_key(tag.strip())
+        for tag in tags[:_MAX_TAGS_FOR_SEARCH]
+        if isinstance(tag, str) and tag.strip()
+    }
+
+
+def _store_read(storage: Any, store: Optional[str]) -> Optional[str]:
+    """The store retrieval reads for this call, None for every store.
+
+    With no store given that is the default of the backend's own retrieve():
+    ``default`` on sqlite_vec and hybrid, every store on milvus.
+    """
+    import inspect  # inline import: keep optional dependencies lazy
+
+    if store is None:
+        parameter = inspect.signature(storage.retrieve).parameters.get("store")
+        store = parameter.default if parameter else None
+    return None if store == "all" else store
+
+
+async def _visible_remedy(
+    storage: Any, remedy_hash: str, wanted: Optional[Set[bytes]], store: Optional[str]
+) -> Any:
+    """The remedy as retrieval could have returned it, or None.
+
+    Same store, carrying one of the asked tags when there are any, not a type
+    the search hides when there are none, and not superseded. These are the
+    rules retrieve() applies, and a remedy is joined only where they let it
+    through (#2162 reads the neighbours of a search the same way).
+    """
+    memory = await storage.get_by_hash(remedy_hash, store=store)
+    if memory is None:
+        return None
+    # A tag filter is the ask for the types the search hides, as in retrieve().
+    if wanted is None and memory.memory_type in SEARCH_HIDDEN_TYPES:
+        return None
+    if wanted is not None and wanted.isdisjoint(map(_like_key, memory.tags)):
+        return None
+    lineage = await storage._get_supersession_map([remedy_hash], store=store)
+    return None if lineage.get(remedy_hash, (None, None))[0] else memory
+
+
+def _joined_first(entry: Dict[str, Any]) -> Tuple[int, str]:
+    """Matching remedies first and mismatching ones last, then by hash: the
+    list has no retrieval order to keep."""
+    applicability = entry["applicability"]["verdict"]
+    return _APPLICABILITY_ORDER[applicability], entry["hash"]
+
+
+async def _join_remedies(
+    storage: Any,
+    graph: Any,
+    knowledge_map: List[Dict[str, Any]],
+    error_hash: str,
+    facts: Dict[str, str],
+    report: Dict[str, Any],
+    limit: int,
+    tags: Optional[List[str]],
+    store: Optional[str],
+) -> None:
+    """List under ``joined`` the remedies of the error that no entity returned.
+
+    Retrieval ranks and ``chunks_per_entity`` cuts, so a remedy of the named
+    error can be left out of the view. Each one no entity's list holds is
+    listed with its applicability, marked as a returned one is. The list is
+    as long as an entity's; the eligible remedies that did not fit are
+    counted under ``held_back``. The ``fixes`` edges not looked at, because
+    there are more of them than the call reads, are counted under
+    ``unexamined``: whether they hold a remedy the caller may see is not known.
+    """
+    if not hasattr(graph, "get_incoming_sources"):
+        report["note"] = _NOT_JOINED
+        return
+    looked_at, candidates = await graph.get_incoming_sources(
+        error_hash, "fixes", exclude=_in_view(knowledge_map) | {error_hash},
+        limit=_MAX_JOINED_CANDIDATES, store=store,
+    )
+    wanted = _asked_tags(tags)
+    joined = []
+    for remedy_hash in looked_at:
+        memory = await _visible_remedy(storage, remedy_hash, wanted, store)
+        verdict = (
+            None if memory is None
+            else await _remedy_verdict(graph, remedy_hash, error_hash, facts)
+        )
+        if verdict is None:
+            continue
+        joined.append({
+            "hash": remedy_hash,
+            "content": (memory.content or "")[:500],
+            "applicability": verdict,
+        })
+    joined.sort(key=_joined_first)
+    shown = joined[:limit]
+    report["joined"] = shown
+    report["held_back"] = len(joined) - len(shown)
+    report["unexamined"] = candidates - len(looked_at)
+    for entry in shown:
+        report["remedies"] += 1
+        report[entry["applicability"]["verdict"]] += 1
+
+
+async def _annotate_applicability(
+    storage: Any,
+    graph: Any,
+    knowledge_map: List[Dict[str, Any]],
+    context: Any,
+    store: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    chunks_per_entity: int = 3,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Mark the returned chunks that are remedies of one error (#1580).
+
+    ``context`` names the error by content hash and gives the facts the
+    caller can see. A chunk that is a remedy of that error, by a ``fixes``
+    edge running chunk → error, gains an ``applicability`` field. No chunk
+    is added to an entity's list or dropped from it, and with no facts the
+    order is the retrieval order. A remedy that no entity's list holds is
+    listed in the report under ``joined`` instead.
+
+    Returns the knowledge map and the ``context`` report.
+    """
+    # The error and the remedies are read under the store retrieval reads.
+    scoped = _store_read(storage, store)
+    error_hash, facts = await _context_facts(storage, context, scoped)
+    report: Dict[str, Any] = {
+        "error_hash": error_hash,
+        "status": "evaluated" if facts else CONTEXT_MISSING,
+        "remedies": 0,
+        "matches": 0,
+        "mismatches": 0,
+        "unknown": 0,
+        "joined": [],
+        "held_back": 0,
+        "unexamined": 0,
+    }
+    if graph is None:
+        report["note"] = (
+            f"Graph operations not available for backend: {STORAGE_BACKEND}"
+        )
+        return knowledge_map, report
+
+    for entity in knowledge_map:
+        await _mark_remedies(entity, graph, error_hash, facts, report)
+    await _join_remedies(
+        storage, graph, knowledge_map, error_hash, facts, report,
+        chunks_per_entity, tags, scoped,
+    )
+    return knowledge_map, report
+
+
 async def handle_memory_explore(server, arguments: dict) -> List[types.TextContent]:
     """Explore a knowledge map of entities related to a query (read-only, LLM-free).
 
@@ -868,6 +1220,12 @@ async def handle_memory_explore(server, arguments: dict) -> List[types.TextConte
 
     Response: {"entities": [{entity_id, name, entity_type, summary,
     relation_count, top_chunks[]}], "count": N}.
+
+    With the opt-in ``context`` argument (#1580) each returned chunk that is
+    a remedy of the named error gains an ``applicability`` field, and the
+    response gains a ``context`` report. A remedy of that error that no
+    entity returned is listed in the report under ``joined``. Without the
+    argument nothing changes.
     """
     query = arguments.get("query", "")
     if not query:
@@ -883,6 +1241,7 @@ async def handle_memory_explore(server, arguments: dict) -> List[types.TextConte
     min_score = arguments.get("min_score", 0.0)
     store = arguments.get("store")  # forwarded to retrieve() when supported (now wired via #62)
     scoring = arguments.get("scoring")  # opt-in: "composite" enables graph-aware scoring (#55)
+    context = arguments.get("context")  # opt-in: evaluate remedies of one error (#1580)
 
     try:
         # 1. Candidate retrieval (real) — semantic search scoped by tags/store.
@@ -918,13 +1277,20 @@ async def handle_memory_explore(server, arguments: dict) -> List[types.TextConte
         )
         knowledge_map = knowledge_map[:max_entities]
 
+        payload = {"entities": knowledge_map, "count": len(knowledge_map)}
+        if context is not None:
+            knowledge_map, payload["context"] = await _annotate_applicability(
+                server.storage, graph, knowledge_map, context, store=store,
+                tags=tags, chunks_per_entity=chunks_per_entity,
+            )
+
         logger.info(
             "memory_explore: query=%s entities=%d candidates=%d",
             _sanitize_log_value(query), len(knowledge_map), len(chunk_pool)
         )
         return [types.TextContent(
             type="text",
-            text=json.dumps({"entities": knowledge_map, "count": len(knowledge_map)}, indent=2)
+            text=json.dumps(payload, indent=2)
         )]
 
     except Exception as e:
@@ -993,7 +1359,9 @@ async def _hydrate_chunks(
         proximity_map = {}
         if graph:
             try:
-                connected = await graph.find_connected(chunks[0]["hash"], max_hops=3)
+                connected = await graph.find_connected(
+                    chunks[0]["hash"], max_hops=3, store=store
+                )
                 proximity_map = {h: d for h, d in connected}
             except Exception as e:
                 # No entity name in scope here; the seed hash identifies the

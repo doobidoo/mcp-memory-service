@@ -47,6 +47,7 @@ except ImportError:
     DataType = None  # type: ignore
 
 from .milvus_expr import escape_expr_value
+from .shared import _safe_json_loads
 from ..compat import _sanitize_log_value
 from ..models.ontology import is_symmetric_relationship, validate_relationship
 
@@ -637,6 +638,72 @@ class MilvusGraphStorage:
             logger.error("Failed to store association: %s", _sanitize_log_value(exc))
             return False
 
+    def _row_fields(self) -> List[str]:
+        """Every stored edge field except the dummy vector."""
+        if self._has_store is None:
+            raise RuntimeError(
+                "the association collection's store field state is unknown (#2119)"
+            )
+        fields = [
+            "id", "source_hash", "target_hash", "similarity", "connection_types",
+            "metadata", "relationship_type", "created_at",
+        ]
+        return [*fields, "store"] if self._has_store else fields
+
+    async def edges_between(
+        self, hash_a: str, others: List[str], fields: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """The edges between ``hash_a`` and ``others``, both ways.
+
+        Complete rows, as relabel_edges() needs them, unless ``fields`` names some.
+        Reads by id with Strong consistency. By default a server may answer from
+        a state before the latest write, and a QueryIterator ignores the level.
+        Raises on failure.
+        """
+        ids = [
+            edge_id for other in others
+            for edge_id in (_edge_id(hash_a, other), _edge_id(other, hash_a))
+        ]
+        fields = fields or self._row_fields()
+        rows: List[Dict[str, Any]] = []
+        for start in range(0, len(ids), 1000):
+            rows.extend(await self._call_client(
+                "get",
+                collection_name=self.collection_name,
+                ids=ids[start:start + 1000],
+                output_fields=fields,
+                consistency_level="Strong",
+            ) or [])
+        return rows
+
+    async def relabel_edges(
+        self,
+        rows: List[Dict[str, Any]],
+        relationship_type: str,
+        extra_metadata: Dict[str, Any],
+    ) -> None:
+        """Change the type of edges_between() rows and add ``extra_metadata``.
+
+        Every other field keeps its value.
+        store_association() writes both directions of a symmetric type, so it
+        would replace a different edge that runs the other way. Raises on failure.
+        """
+        updated = [
+            {
+                **{field: row[field] for field in self._row_fields()},
+                "metadata": json.dumps({
+                    **_safe_json_loads(row["metadata"] or "", "relabel_edges"),
+                    **extra_metadata,
+                }),
+                "relationship_type": relationship_type,
+                "_dummy_vec": _DUMMY_VEC_VALUE,
+            }
+            for row in rows
+        ]
+        await self._call_client(
+            "upsert", collection_name=self.collection_name, data=updated
+        )
+
     # -- BFS traversal -------------------------------------------------------
 
     async def _query_edges(
@@ -644,6 +711,7 @@ class MilvusGraphStorage:
         field: str,
         hashes: Set[str],
         relationship_types: Optional[List[str]] = None,
+        store: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Query edges where ``field`` IN ``hashes``, with optional relationship filter."""
         if not hashes:
@@ -662,6 +730,7 @@ class MilvusGraphStorage:
                     for rt in relationship_types
                 )
                 expr += f' and relationship_type in [{safe_rts}]'
+        expr = self._scope_filter(expr, store) or expr
 
         try:
             return await self._drain_edges(
@@ -754,6 +823,7 @@ class MilvusGraphStorage:
         relationship_types: Optional[List[str]] = None,
         stop_at: Optional[str] = None,
         as_of: Optional[float] = None,
+        store: Optional[str] = None,
     ) -> Tuple[List[Tuple[str, int]], Optional[Dict[str, str]]]:
         """Application-layer BFS over the association collection.
 
@@ -776,7 +846,7 @@ class MilvusGraphStorage:
 
             if direction == "both":
                 # Single query for both directions — halves network round-trips
-                rows = await self._query_edges_both(frontier, relationship_types)
+                rows = await self._query_edges_both(frontier, relationship_types, store=store)
                 for row in rows:
                     # Issue #1724: skip edges outside the point-in-time window.
                     if as_of is not None and not self._edge_valid_at_as_of(row, as_of):
@@ -796,7 +866,7 @@ class MilvusGraphStorage:
                             parents[source] = target
             else:
                 if direction == "outgoing":
-                    rows = await self._query_edges("source_hash", frontier, relationship_types)
+                    rows = await self._query_edges("source_hash", frontier, relationship_types, store=store)
                     for row in rows:
                         if as_of is not None and not self._edge_valid_at_as_of(row, as_of):
                             continue
@@ -808,7 +878,7 @@ class MilvusGraphStorage:
                                 parents[target] = row["source_hash"]
 
                 elif direction == "incoming":
-                    rows = await self._query_edges("target_hash", frontier, relationship_types)
+                    rows = await self._query_edges("target_hash", frontier, relationship_types, store=store)
                     for row in rows:
                         if as_of is not None and not self._edge_valid_at_as_of(row, as_of):
                             continue
@@ -838,14 +908,18 @@ class MilvusGraphStorage:
         relationship_type: Optional[str] = None,
         direction: str = "both",
         as_of: Optional[float] = None,
+        store: Optional[str] = None,
     ) -> List[Tuple[str, int]]:
         """Find all memories connected within N hops using BFS.
 
         Issue #1724: as_of is a point-in-time bound (Unix epoch). Edges whose
         metadata carries valid_from/valid_until are only traversed when the
         window contains as_of; untimed edges always pass. Mirrors
-        GraphStorage.find_connected.
+        GraphStorage.find_connected. ``store`` confines every hop (#1880).
         """
+        if _named_store_refused(self, store, "find_connected"):
+            return []
+
         if not self._ensure_ready():
             return []
 
@@ -868,6 +942,7 @@ class MilvusGraphStorage:
                 direction=direction,
                 relationship_types=rt_list,
                 as_of=as_of,
+                store=store,
             )
             result.sort(key=lambda x: (x[1], x[0]))
             return result
@@ -881,8 +956,12 @@ class MilvusGraphStorage:
         hash2: str,
         max_depth: int = 5,
         relationship_types: Optional[List[str]] = None,
+        store: Optional[str] = None,
     ) -> Optional[List[str]]:
-        """Find shortest path between two memories using BFS."""
+        """Find shortest path between two memories using BFS, inside ``store`` if named."""
+        if _named_store_refused(self, store, "shortest_path"):
+            return None
+
         if not self._ensure_ready():
             return None
 
@@ -900,12 +979,16 @@ class MilvusGraphStorage:
                 direction="both",
                 relationship_types=relationship_types,
                 stop_at=hash2,
+                store=store,
             )
 
             # Check if hash2 was reached
             reached = {h for h, _ in result}
             if hash2 not in reached or parents is None:
-                logger.debug("No path found between %s and %s", hash1, hash2)
+                logger.debug(
+                    "No path found between %s and %s",
+                    _sanitize_log_value(hash1), _sanitize_log_value(hash2),
+                )
                 return None
 
             # Reconstruct path from parents dict
@@ -921,7 +1004,8 @@ class MilvusGraphStorage:
             hops.reverse()
 
             logger.debug(
-                "Found path of length %d: %s → %s", len(hops), hash1, hash2,
+                "Found path of length %d: %s → %s", len(hops),
+                _sanitize_log_value(hash1), _sanitize_log_value(hash2),
             )
             return hops
 
@@ -934,8 +1018,12 @@ class MilvusGraphStorage:
         memory_hash: str,
         radius: int = 2,
         relationship_type: Optional[str] = None,
+        store: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Extract subgraph centered on a memory for visualization."""
+        """Extract subgraph centered on a memory, inside ``store`` if named."""
+        if _named_store_refused(self, store, "get_subgraph"):
+            return {"nodes": [], "edges": []}
+
         if not self._ensure_ready():
             return {"nodes": [], "edges": []}
 
@@ -948,6 +1036,7 @@ class MilvusGraphStorage:
                 memory_hash,
                 max_hops=radius,
                 relationship_type=relationship_type,
+                store=store,
             )
 
             nodes: Set[str] = {memory_hash}
@@ -956,7 +1045,7 @@ class MilvusGraphStorage:
             # Fetch all edges between nodes in the subgraph
             rt_list = [relationship_type] if relationship_type else None
             rows = await self._query_edges(
-                "source_hash", nodes, rt_list,
+                "source_hash", nodes, rt_list, store=store,
             )
 
             edges: List[Dict[str, Any]] = []

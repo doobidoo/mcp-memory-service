@@ -31,6 +31,8 @@ Follow PEP 8 with four-space indentation, 88-character lines, and double
 quotes. The tree is not Black- or Ruff-clean, so do not run a formatter over
 files you touch; keep the diff to your change. Use `snake_case` for functions/modules and `PascalCase` for classes.
 Add type hints to function signatures and Google-style docstrings to public APIs.
+Test functions, fixtures and test helpers are exempt from the type hints: the
+suite is written without them.
 Follow neighboring code and use specific exceptions.
 
 ## Testing Guidelines
@@ -43,6 +45,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for CI proof requirements.
 
 ## Commit & Pull Request Guidelines
 
+For pull request work, follow the repository
+[PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md). Reply in each review thread,
+including Greptile threads, and verify the reply before resolving it.
+
 Branch before committing, using names such as `fix/issue-description`. Follow
 semantic commits, e.g. `fix(storage): handle literal tag wildcards`. Open PRs on
 GitHub with the problem, solution, linked issue, test commands/results, and
@@ -52,8 +58,10 @@ or `internal`. Codeberg is an archive.
 
 ## Issue Claim Automation
 
-Issues labelled `auto-assign` accept a standalone `/claim` comment. Wait for the actual assignment and confirmation before working;
-the confirmation approves only the issue's prepared scope. Other issues retain
+Issues labelled `auto-assign` accept a standalone `/claim` comment or the
+reporter's checked Contribution box on the original form. Adding the label
+processes pending requests. Wait for assignment and confirmation before working.
+The confirmation approves only the issue's prepared scope. Other issues retain
 manual maintainer confirmation. See CONTRIBUTING.md for the full rules.
 
 <!-- gitnexus:start -->

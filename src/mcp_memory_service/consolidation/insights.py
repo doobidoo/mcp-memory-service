@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
 from ..models.ontology import RUN_LOG_TYPE
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
 
 
 @dataclass
@@ -254,6 +255,7 @@ async def store_insights(insights: List[InsightCard], storage, graph=None) -> Li
                 "source_hashes": card.source_hashes,
                 "insight_type": card.insight_type,
                 "confidence": card.confidence,
+                ORIGIN_KEY: CONSOLIDATION,
             },
             created_at=now.timestamp(),
             created_at_iso=now.isoformat(),
@@ -304,7 +306,7 @@ async def _store_ack_sentinel(card: InsightCard, ack_hash: str, storage) -> None
         content_hash=ack_hash,
         tags=["insight-ack", "acknowledged", card.insight_type],
         memory_type="insight",
-        metadata={"ack_for": _insight_hash(card)},
+        metadata={"ack_for": _insight_hash(card), ORIGIN_KEY: CONSOLIDATION},
         created_at=now.timestamp(),
         created_at_iso=now.isoformat(),
     )

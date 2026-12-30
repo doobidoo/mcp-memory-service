@@ -42,6 +42,7 @@ def _make_storage(has_bm25: bool = True) -> MilvusMemoryStorage:
     storage._initialized = True
     storage.client = MagicMock()
     storage._has_content_lower = True
+    storage._has_agent_id = True
     storage._has_bm25 = has_bm25
     storage._lock = None
     storage._call_client = AsyncMock()
@@ -231,14 +232,49 @@ class TestSearchMemories:
         storage._run_hybrid_search.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_agent_id_filter_returns_error_without_querying(self):
-        """A non-None agent_id is reported as unsupported and Milvus is not queried (#1650)."""
+    @pytest.mark.parametrize("mode", ["semantic", "hybrid", "ranked"])
+    async def test_agent_id_filter_is_pushed_before_vector_search(self, mode):
+        """ANN and BM25 candidates are filtered by author before ranking."""
         storage = _make_storage(has_bm25=True)
+        storage._run_hybrid_search = AsyncMock(return_value=[
+            _make_hit(content_hash="h1", distance=0.9),
+        ])
+
+        result = await storage.search_memories(
+            query="test query", mode=mode, agent_id="agent-a"
+        )
+
+        assert "error" not in result
+        assert result["total"] == 1
+        filter_expr = storage._run_hybrid_search.call_args.args[2]
+        assert 'agent_id == "agent-a"' in filter_expr
+        assert 'tags like "%,agent:agent-a,%"' in filter_expr
+
+    @pytest.mark.asyncio
+    async def test_agent_id_filter_escapes_scalar_and_tag_channels(self):
+        storage = _make_storage(has_bm25=True)
+        storage._run_hybrid_search = AsyncMock(return_value=[])
+
+        from mcp_memory_service.storage.milvus_expr import escape_expr_value
+        from mcp_memory_service.storage.shared import _escape_like
+
+        author = 'ki%_ro"\\\\'
+        await storage.search_memories(query="test query", agent_id=author)
+
+        filter_expr = storage._run_hybrid_search.call_args.args[2]
+        assert f'agent_id == "{escape_expr_value(author)}"' in filter_expr
+        escaped_tag = escape_expr_value(_escape_like(f"agent:{author}"))
+        assert f'tags like "%,{escaped_tag},%"' in filter_expr
+
+    @pytest.mark.asyncio
+    async def test_agent_id_filter_returns_rebuild_error_without_querying_legacy_collection(self):
+        storage = _make_storage(has_bm25=True)
+        storage._has_agent_id = False
         storage._run_hybrid_search = AsyncMock()
 
         result = await storage.search_memories(query="test query", agent_id="agent-a")
 
-        assert "agent_id filtering is not implemented" in result["error"]
+        assert "recreate the collection" in result["error"]
         assert result["memories"] == []
         assert result["total"] == 0
         storage._run_hybrid_search.assert_not_called()
@@ -289,6 +325,38 @@ class TestSearchMemories:
         storage.get_by_exact_content.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_exact_mode_pushes_agent_filter_with_content_filter(self):
+        storage = _make_storage()
+        storage._query_memories = AsyncMock(return_value=[
+            Memory(content="exact match", content_hash="h1", tags=["t"]),
+        ])
+
+        result = await storage.search_memories(
+            query="Exact_Match", mode="exact", agent_id="agent-a"
+        )
+
+        assert result["total"] == 1
+        filter_expr = storage._query_memories.call_args.kwargs["filter_expr"]
+        assert 'agent_id == "agent-a"' in filter_expr
+        assert 'tags like "%,agent:agent-a,%"' in filter_expr
+        assert 'content_lower like "%exact\\\\_match%"' in filter_expr
+
+    @pytest.mark.asyncio
+    async def test_exact_legacy_content_scan_forwards_agent_filter(self):
+        storage = _make_storage()
+        storage._has_content_lower = False
+        storage.get_all_memories = AsyncMock(return_value=[
+            Memory(content="exact match", content_hash="h1", tags=["t"]),
+        ])
+
+        result = await storage.search_memories(
+            query="Exact", mode="exact", agent_id="agent-a"
+        )
+
+        assert result["total"] == 1
+        assert storage.get_all_memories.call_args.kwargs["agent_id"] == "agent-a"
+
+    @pytest.mark.asyncio
     async def test_time_filter_pushed_to_milvus(self):
         """Time filters are pushed as Milvus filter expressions."""
         storage = _make_storage()
@@ -296,13 +364,11 @@ class TestSearchMemories:
             _make_hit(content_hash="h1", distance=0.85),
         ])
 
-        result = await storage.search_memories(
+        await storage.search_memories(
             query="test", after="2026-01-01", before="2026-06-01"
         )
 
-        # Verify filter expression includes created_at constraints
-        call_args = storage._run_hybrid_search.call_args
-        filter_expr = call_args[0][2]
+        filter_expr = storage._run_hybrid_search.call_args.args[2]
         assert "created_at >=" in filter_expr
         assert "created_at <=" in filter_expr
 
@@ -343,6 +409,20 @@ class TestSearchMemories:
         assert [m["content_hash"] for m in result["memories"]] == ["h10", "h20"]
         assert "created_at >=" in storage._iterate_all_rows.call_args[0][0]
         storage._call_client.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_time_only_scan_pushes_agent_filter(self):
+        storage = _make_storage()
+        storage._query_memories = AsyncMock(return_value=[])
+
+        result = await storage.search_memories(
+            query=None, after="2026-01-01", agent_id="agent-a"
+        )
+
+        assert "error" not in result
+        filter_expr = storage._query_memories.call_args.kwargs["filter_expr"]
+        assert 'agent_id == "agent-a"' in filter_expr
+        assert 'tags like "%,agent:agent-a,%"' in filter_expr
 
     @pytest.mark.asyncio
     async def test_time_only_search_pushes_as_of_into_the_scan_filter(self):

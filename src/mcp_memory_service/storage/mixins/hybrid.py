@@ -15,6 +15,16 @@ from ..base import StorageError
 logger = logging.getLogger(__name__)
 
 _MIN_HYBRID_CANDIDATE_POOL = 30
+# Leave room for up to 100 tags and visibility filters on 999-variable builds.
+_BM25_BACKFILL_BATCH_SIZE = 800
+
+
+def _bm25_match_query(query: str) -> str:
+    """Quote individual FTS5 terms so operator words stay literal."""
+    # Trigrams cannot match terms shorter than three characters. If every
+    # term is short, search the whole phrase (e.g. "go up") instead.
+    terms = [word for word in query.split() if len(word) >= 3]
+    return " OR ".join('"{}"'.format(t.replace('"', '""')) for t in terms or [query])
 
 
 class HybridMixin:
@@ -41,11 +51,13 @@ class HybridMixin:
         as_of: Optional[float] = None,
         tags: Optional[List[str]] = None,
         store: Optional[str] = None,
+        content_hashes: Optional[List[str]] = None,
     ) -> List[Tuple[str, float]]:
         """Perform BM25 keyword search using FTS5.
 
         ``tags`` keeps rows holding any of them, as ``retrieve()`` does. Without
         tags, search-hidden types are left out (#2117).
+        ``content_hashes`` restricts scoring to a batch of vector candidates.
         """
         try:
             if not self.conn:
@@ -61,23 +73,7 @@ class HybridMixin:
                 logger.warning("Query is empty after sanitization")
                 return []
 
-            # Match any of the query's words, not the query as one phrase: a
-            # single quoted string is an FTS5 phrase query, which only matches
-            # the words adjacent and in order. Each word is quoted on its own
-            # so words like AND/OR/NOT/NEAR stay words instead of operators;
-            # bm25() still ranks rows matching more of them higher.
-            #
-            # The FTS5 trigram tokenizer cannot index terms shorter than three
-            # characters, so a query made entirely of short words (e.g. "go up")
-            # would match nothing as an OR of quoted terms. Fall back to the
-            # whole-query phrase in that case, which still searches something.
-            terms = [t for t in query_clean.split() if len(t) >= 3]
-            if terms:
-                fts_query = " OR ".join(
-                    '"{}"'.format(term.replace('"', '""')) for term in terms
-                )
-            else:
-                fts_query = '"{}"'.format(query_clean.replace('"', '""'))
+            fts_query = _bm25_match_query(query_clean)
 
             # Issue #1724 follow-up: when as_of is set, do NOT pre-exclude
             # superseded rows here — a row superseded after as_of was still
@@ -90,9 +86,10 @@ class HybridMixin:
             )
 
             if tags:
-                if len(tags) > _MAX_TAGS_FOR_SEARCH:
+                tags_given = len(tags)
+                if tags_given > _MAX_TAGS_FOR_SEARCH:
                     # Same cap as retrieve(), so both halves see the same tags.
-                    logger.warning("Too many tags provided for search (%s), limiting to %s", len(tags), _MAX_TAGS_FOR_SEARCH)
+                    logger.warning("Too many tags provided for search (%s), limiting to %s", tags_given, _MAX_TAGS_FOR_SEARCH)
                     tags = tags[:_MAX_TAGS_FOR_SEARCH]
                 scope_filter, scope_params = _any_tag_condition(tags)
                 if not scope_filter:
@@ -106,15 +103,31 @@ class HybridMixin:
             store_filter = " AND m.store = ?" if effective_store is not None else ""
             store_params = (effective_store,) if effective_store is not None else ()
 
+            candidate_filter = ""
+            params = [fts_query, *scope_params, *store_params]
+            if content_hashes is not None:
+                if not content_hashes:
+                    return []
+                placeholders = ",".join("?" for _ in content_hashes)
+                # Unary + keeps SQLite from restarting FTS5 MATCH for each
+                # rowid. Scan the matches once and test batch membership.
+                candidate_filter = (
+                    " AND +f.rowid IN (SELECT id FROM memories "
+                    f"WHERE content_hash IN ({placeholders}))"
+                )
+                params.extend(content_hashes)
+            params.append(n_results)
+
             def search_fts():
                 cursor = self.conn.execute(f'''
                     SELECT m.content_hash, bm25(memory_content_fts) as rank
                     FROM memory_content_fts f
                     JOIN memories m ON f.rowid = m.id
                     WHERE memory_content_fts MATCH ? AND m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{scope_filter}{store_filter}
+                    {candidate_filter}
                     ORDER BY rank
                     LIMIT ?
-                ''', (fts_query, *scope_params, *store_params, n_results))
+                ''', params)
                 return cursor.fetchall()
 
             results = await self._execute_with_retry(search_fts)
@@ -125,7 +138,7 @@ class HybridMixin:
 
         except Exception as e:
             logger.error("BM25 search failed: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     def _fuse_scores(
@@ -272,6 +285,33 @@ class HybridMixin:
             return []
         return [r for r in results if r.memory.content_hash in in_store]
 
+    async def _hybrid_keyword_scores(
+        self,
+        query: str,
+        bm25_results: List[Tuple[str, float]],
+        vector_results: List[MemoryQueryResult],
+        pool_k: int,
+        bm25_options: dict,
+    ) -> dict[str, float]:
+        """Include vector hits whose keyword matches fell below the cutoff (#2427)."""
+        scores = {h: self._normalize_bm25_score(rank) for h, rank in bm25_results}
+        if len(bm25_results) < pool_k:
+            return scores  # Every keyword match is already in the pool.
+
+        missing = [
+            r.memory.content_hash for r in vector_results
+            if r.memory.content_hash not in scores
+        ]
+        size = _BM25_BACKFILL_BATCH_SIZE
+        for start in range(0, len(missing), size):
+            batch = missing[start:start + size]
+            matches = await self._search_bm25(
+                query, len(batch), content_hashes=batch, **bm25_options
+            )
+            for content_hash, rank in matches:
+                scores[content_hash] = self._normalize_bm25_score(rank)
+        return scores
+
     async def _backfill_semantic_scores(
         self,
         query: str,
@@ -330,6 +370,114 @@ class HybridMixin:
             )
         return scores
 
+    async def _bm25_only_results(
+        self,
+        query: str,
+        hashes: List[str],
+        store: Optional[str],
+        include_superseded: bool,
+        as_of: Optional[float],
+    ) -> dict[str, MemoryQueryResult]:
+        """Load keyword-only hits with their semantic score and supersession data."""
+        if not hashes:
+            return {}
+
+        # Compute similarity outside the vector pool (#2228). Missing embeddings
+        # still get zero. Keep historical rows for the as_of post-filter (#1724).
+        scores = await self._backfill_semantic_scores(query, hashes, store, as_of)
+        superseded_filter = (
+            "" if include_superseded or as_of is not None
+            else " AND (m.superseded_by IS NULL OR m.superseded_by = '')"
+        )
+        results = {}
+        try:
+            for start in range(0, len(hashes), 999):
+                batch = hashes[start:start + 999]
+                placeholders = ",".join("?" for _ in batch)
+
+                def fetch_batch(ph=placeholders, b=batch):
+                    return self.conn.execute(
+                        f"""
+                        SELECT content_hash, content, tags, memory_type, metadata,
+                               created_at, updated_at, created_at_iso, updated_at_iso,
+                               m.superseded_by, COALESCE(m.superseded_at, (
+                                   SELECT s.created_at FROM memories s
+                                   WHERE s.content_hash = m.superseded_by
+                                     AND s.deleted_at IS NULL
+                               ))
+                        FROM memories m
+                        WHERE content_hash IN ({ph}) AND deleted_at IS NULL
+                          AND (m.embedding_pending IS NULL OR m.embedding_pending = 0)
+                          {superseded_filter}
+                        """,
+                        b,
+                    ).fetchall()
+
+                for row in await self._execute_with_retry(fetch_batch):
+                    memory = self._row_to_memory(row)
+                    if memory:
+                        results[memory.content_hash] = MemoryQueryResult(
+                            memory=memory,
+                            relevance_score=scores.get(memory.content_hash, 0.0),
+                            superseded_by=row[9] or None,
+                            superseded_at=row[10],
+                        )
+        except Exception as e:
+            logger.warning(
+                "Batch fetch for BM25-only hits failed, results may be incomplete: %s",
+                _sanitize_log_value(e),
+            )
+        return results
+
+    async def _hybrid_candidates(
+        self, query: str, pool_k: int, options: dict
+    ) -> Tuple[List[Tuple[str, float]], List[MemoryQueryResult]]:
+        """Run both searches, retaining keyword hits if the vector provider fails."""
+        async def _vector_or_empty() -> List[MemoryQueryResult]:
+            try:
+                return await self.retrieve(query, pool_k, **options)
+            except StorageError as e:
+                logger.warning(
+                    "Vector half of hybrid search unavailable, using keyword matches "
+                    "only: %s",
+                    _sanitize_log_value(e),
+                )
+                return []
+
+        keywords, vectors = await asyncio.gather(
+            self._search_bm25(query, pool_k, **options), _vector_or_empty()
+        )
+        return keywords, vectors
+
+    def _fuse_weighted(
+        self,
+        candidates: dict[str, MemoryQueryResult],
+        bm25_scores: dict[str, float],
+        keyword_weight: Optional[float],
+        semantic_weight: Optional[float],
+    ) -> List[MemoryQueryResult]:
+        """Rank candidates with both scores, preserving supersession metadata."""
+        merged = []
+        for content_hash, result in candidates.items():
+            keyword = bm25_scores.get(content_hash, 0.0)
+            semantic = result.relevance_score
+            merged.append(
+                MemoryQueryResult(
+                    memory=result.memory,
+                    relevance_score=self._fuse_scores(
+                        keyword, semantic, keyword_weight, semantic_weight
+                    ),
+                    superseded_by=result.superseded_by,
+                    superseded_at=result.superseded_at,
+                    debug_info={
+                        "keyword_score": keyword,
+                        "semantic_score": semantic,
+                        "backend": "hybrid-bm25-vector",
+                    },
+                )
+            )
+        return sorted(merged, key=lambda r: r.relevance_score, reverse=True)
+
     async def retrieve_hybrid(
         self,
         query: str,
@@ -355,166 +503,42 @@ class HybridMixin:
         try:
             effective_store = None if store in (None, "all") else store
             pool_k = max(n_results * 2, _MIN_HYBRID_CANDIDATE_POOL)
-            bm25_task = asyncio.create_task(
-                self._search_bm25(
-                    query,
-                    pool_k,
-                    include_superseded=include_superseded,
-                    as_of=as_of,
-                    tags=tags,
-                    store=effective_store,
-                )
+            options = dict(
+                include_superseded=include_superseded,
+                as_of=as_of,
+                tags=tags,
+                store=effective_store,
+            )
+            bm25_results, vector_results = await self._hybrid_candidates(
+                query, pool_k, options
             )
 
-            async def _vector_or_empty():
-                # Issue #1467: retrieve() raises StorageError when the vector
-                # half cannot run (e.g. the embedding provider is down). Keep
-                # the BM25 half instead of losing it in gather().
-                try:
-                    return await self.retrieve(
-                        query,
-                        pool_k,
-                        tags=tags,
-                        include_superseded=include_superseded,
-                        store=effective_store,
-                        as_of=as_of,
-                    )
-                except StorageError as e:
-                    logger.warning(
-                        "Vector half of hybrid search unavailable, using keyword matches only: %s",
-                        _sanitize_log_value(e),
-                    )
-                    return []
-
-            vector_task = asyncio.create_task(_vector_or_empty())
-
-            bm25_results, vector_results = await asyncio.gather(bm25_task, vector_task)
-
             from ...config import MCP_HYBRID_FUSION_METHOD
-            if MCP_HYBRID_FUSION_METHOD == 'rrf':
-                # Fuse everything, then scope to the store before truncating, as the
-                # weighted path below does.
-                # Issue #1724: as_of is applied inside _fuse_rrf (pre-truncation).
-                fused = await self._fuse_rrf(bm25_results, vector_results, len(bm25_results) + len(vector_results), as_of=as_of)
-                return self._only_in_store(fused, effective_store)[:n_results]
 
-            bm25_scores = {}
-            for content_hash, bm25_rank in bm25_results:
-                bm25_scores[content_hash] = self._normalize_bm25_score(bm25_rank)
-
-            semantic_scores = {}
-            vector_memories = {}
-            for result in vector_results:
-                semantic_scores[result.memory.content_hash] = result.relevance_score
-                vector_memories[result.memory.content_hash] = result.memory
-
-            all_hashes = set(bm25_scores.keys()) | set(semantic_scores.keys())
-
-            # Issue #2228: a memory found only by BM25 sits outside the vector
-            # candidate pool, which says nothing about its similarity to the
-            # query. Compute its real semantic score instead of leaving 0.0.
-            backfill_hashes = [h for h in bm25_scores if h not in semantic_scores]
-            if backfill_hashes:
-                semantic_scores.update(
-                    await self._backfill_semantic_scores(
-                        query, backfill_hashes, effective_store, as_of
+            if MCP_HYBRID_FUSION_METHOD == "rrf":
+                # RRF uses the original ranks and applies as_of before truncation.
+                fused = await self._fuse_rrf(
+                    bm25_results, vector_results,
+                    len(bm25_results) + len(vector_results), as_of=as_of,
+                )
+            else:
+                bm25_scores = await self._hybrid_keyword_scores(
+                    query, bm25_results, vector_results, pool_k, options
+                )
+                candidates = {r.memory.content_hash: r for r in vector_results}
+                bm25_only = [h for h in bm25_scores if h not in candidates]
+                candidates.update(
+                    await self._bm25_only_results(
+                        query, bm25_only, effective_store, include_superseded, as_of
                     )
                 )
-
-            bm25_only_hashes = [h for h in all_hashes if h not in vector_memories]
-            fetched_memories = {}
-            # Issue #1724: (superseded_by, eff_superseded_at) per BM25-only hash.
-            bm25_supersession = {}
-            if bm25_only_hashes:
-                try:
-                    for batch_start in range(0, len(bm25_only_hashes), 999):
-                        batch = bm25_only_hashes[batch_start : batch_start + 999]
-                        placeholders = ",".join("?" for _ in batch)
-
-                        # Issue #1724: keep supersession lineage for the as_of
-                        # post-filter below. When as_of is set, superseded rows
-                        # stay in the candidate pool (they may have been current
-                        # at as_of); the historical bound is applied post-fusion.
-                        # Successor lookups are live-row only (deleted_at).
-                        superseded_filter = (
-                            "" if (include_superseded or as_of is not None)
-                            else " AND (m.superseded_by IS NULL OR m.superseded_by = '')"
-                        )
-
-                        def fetch_batch(ph=placeholders, b=batch, sf=superseded_filter):
-                            cursor = self.conn.execute(
-                                f"SELECT content_hash, content, tags, memory_type, metadata, "
-                                f"created_at, updated_at, created_at_iso, updated_at_iso, "
-                                f"m.superseded_by, "
-                                f"COALESCE(m.superseded_at, (SELECT s.created_at FROM memories s WHERE s.content_hash = m.superseded_by AND s.deleted_at IS NULL)) "
-                                f"FROM memories m WHERE content_hash IN ({ph}) AND deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){sf}",
-                                b,
-                            )
-                            return cursor.fetchall()
-
-                        rows = await self._execute_with_retry(fetch_batch)
-                        for row in rows:
-                            memory = self._row_to_memory(row)
-                            if memory:
-                                fetched_memories[memory.content_hash] = memory
-                                # Issue #1724: keep supersession lineage for the
-                                # as_of post-filter below (_row_to_memory ignores
-                                # the trailing columns).
-                                bm25_supersession[memory.content_hash] = (
-                                    row[9] or None, row[10],
-                                )
-                except Exception as e:
-                    logger.warning(
-                        "Batch fetch for BM25-only hashes failed, some results may be missing: %s",
-                        _sanitize_log_value(e),
-                    )
-
-            merged_results = []
-            vector_results_by_hash = {r.memory.content_hash: r for r in vector_results}
-            for content_hash in all_hashes:
-                keyword_score = bm25_scores.get(content_hash, 0.0)
-                semantic_score = semantic_scores.get(content_hash, 0.0)
-
-                final_score = self._fuse_scores(
-                    keyword_score,
-                    semantic_score,
-                    keyword_weight,
-                    semantic_weight
+                fused = self._fuse_weighted(
+                    candidates, bm25_scores, keyword_weight, semantic_weight
                 )
+                if as_of is not None:
+                    fused = self._post_filter_as_of(fused, as_of)
 
-                memory = vector_memories.get(content_hash) or fetched_memories.get(
-                    content_hash
-                )
-
-                if memory:
-                    # Issue #1724: carry supersession lineage so the as_of
-                    # post-filter below works for BM25-only hits too. Vector
-                    # hits already carry it from retrieve().
-                    vresult = vector_results_by_hash.get(content_hash)
-                    if vresult is not None:
-                        sup_by, sup_at = vresult.superseded_by, vresult.superseded_at
-                    else:
-                        sup_by, sup_at = bm25_supersession.get(content_hash, (None, None))
-                    merged_results.append(MemoryQueryResult(
-                        memory=memory,
-                        relevance_score=final_score,
-                        superseded_by=sup_by,
-                        superseded_at=sup_at,
-                        debug_info={
-                            "keyword_score": keyword_score,
-                            "semantic_score": semantic_score,
-                            "backend": "hybrid-bm25-vector"
-                        }
-                    ))
-
-            merged_results.sort(key=lambda r: r.relevance_score, reverse=True)
-
-            # Issue #1724: the BM25 half has no SQL-level as_of support; filter
-            # the fused set here (no-op when as_of is None).
-            if as_of is not None:
-                merged_results = self._post_filter_as_of(merged_results, as_of)
-
-            results = self._only_in_store(merged_results, effective_store)[:n_results]
+            results = self._only_in_store(fused, effective_store)[:n_results]
 
             logger.info("Hybrid search found %d results (BM25: %d, Vector: %d)",
                         len(results), len(bm25_results), len(vector_results))
@@ -523,5 +547,5 @@ class HybridMixin:
 
         except Exception as e:
             logger.error("Hybrid search failed: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []

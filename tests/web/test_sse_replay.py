@@ -18,10 +18,14 @@ Exercises SSEManager directly with a fake Request so we don't need to
 spin up the full FastAPI app or any storage backend.
 """
 
+import asyncio
+import json
 from dataclasses import dataclass
+from typing import Any, Dict
 
 import pytest
 
+from mcp_memory_service.web import sse
 from mcp_memory_service.web.sse import SSEEvent, SSEManager
 
 
@@ -45,6 +49,44 @@ async def _drain(queue):
     while not queue.empty():
         drained.append(queue.get_nowait())
     return drained
+
+
+class _StrictClient:
+    """EventSource client that takes the HTML standard literally.
+
+    The last event ID starts empty on every stream, and only an event with an
+    id changes it. The next connect sends whatever the last stream left.
+    """
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, replay_buffer_size: int = 10
+    ) -> None:
+        self.manager = SSEManager(replay_buffer_size=replay_buffer_size)
+        self.last_event_id = ""
+        monkeypatch.setattr(sse, "sse_manager", self.manager)
+
+    async def connect(self) -> Dict[str, Any]:
+        """Open a stream and return the data of its welcome event."""
+        headers = {"Last-Event-ID": self.last_event_id} if self.last_event_id else {}
+        request = _FakeRequest(headers=headers)
+        request.query_params = {}
+        self.last_event_id = ""
+        self._stream = (await sse.create_event_stream(request)).body_iterator
+        return json.loads((await self.read())["data"])
+
+    async def read(self) -> Dict[str, Any]:
+        """Read one event, failing instead of hanging if none arrives."""
+        event = await asyncio.wait_for(anext(self._stream), timeout=1)
+        self.last_event_id = event.get("id", self.last_event_id)
+        return event
+
+    async def drop(self) -> None:
+        """Lose the connection."""
+        await self._stream.aclose()
+
+
+def _stored(n: int) -> SSEEvent:
+    return SSEEvent(event_type="memory_stored", data={"n": n})
 
 
 @pytest.mark.asyncio
@@ -190,3 +232,120 @@ async def test_replay_disabled_when_buffer_size_zero():
 
     assert len(events) == 1
     assert "replay" not in events[0].data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event_type, filtered", [("heartbeat", False), ("memory_stored", True)]
+)
+async def test_resume_after_an_event_that_is_not_buffered(
+    monkeypatch: pytest.MonkeyPatch, event_type: str, filtered: bool
+) -> None:
+    """A heartbeat or a filtered broadcast must not move the client's position."""
+    client = _StrictClient(monkeypatch)
+    await client.connect()
+    await client.manager.broadcast_event(_stored(1))
+    await client.read()
+    await client.manager.broadcast_event(
+        SSEEvent(event_type=event_type, data={}),
+        connection_filter=set(client.manager.connections) if filtered else None,
+    )
+    await client.read()
+    await client.drop()
+
+    await client.manager.broadcast_event(_stored(2))
+    welcome = await client.connect()
+
+    assert welcome["replay"]["events_replayed"] == 1
+    assert json.loads((await client.read())["data"])["n"] == 2
+    await client.drop()
+
+
+@pytest.mark.asyncio
+async def test_resume_again_after_a_resume_without_new_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The welcome of a resumed stream keeps the position the client asked for."""
+    client = _StrictClient(monkeypatch)
+    await client.connect()
+    await client.manager.broadcast_event(_stored(1))
+    await client.read()
+    await client.drop()
+    await client.connect()
+    await client.drop()
+
+    await client.manager.broadcast_event(_stored(2))
+    welcome = await client.connect()
+
+    assert welcome["replay"]["events_replayed"] == 1
+    assert json.loads((await client.read())["data"])["n"] == 2
+    await client.drop()
+
+
+@pytest.mark.asyncio
+async def test_drop_between_the_welcome_and_the_replayed_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resumed welcome must not skip events that are still to be replayed."""
+    client = _StrictClient(monkeypatch)
+    await client.connect()
+    await client.manager.broadcast_event(_stored(1))
+    await client.read()
+    await client.drop()
+    await client.manager.broadcast_event(_stored(2))
+    await client.connect()
+    await client.drop()
+
+    welcome = await client.connect()
+
+    assert welcome["replay"]["events_replayed"] == 1
+    assert json.loads((await client.read())["data"])["n"] == 2
+    await client.drop()
+
+
+@pytest.mark.asyncio
+async def test_resume_after_dropping_before_the_first_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh stream starts at the newest buffered event, not before it."""
+    client = _StrictClient(monkeypatch)
+    await client.manager.broadcast_event(_stored(1))
+    await client.connect()
+    await client.drop()
+
+    await client.manager.broadcast_event(_stored(2))
+    welcome = await client.connect()
+
+    assert welcome["replay"]["events_replayed"] == 1
+    assert json.loads((await client.read())["data"])["n"] == 2
+    await client.drop()
+
+
+@pytest.mark.asyncio
+async def test_drop_with_an_empty_buffer_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a buffered event to start from, the client learns it missed some."""
+    client = _StrictClient(monkeypatch)
+    await client.connect()
+    await client.drop()
+
+    await client.manager.broadcast_event(_stored(1))
+    welcome = await client.connect()
+
+    assert welcome["replay"]["status"] == "id_not_in_buffer"
+    await client.drop()
+
+
+@pytest.mark.asyncio
+async def test_events_keep_their_id_when_replay_is_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """replay_buffer_size=0 does not remove the ids of ordinary events."""
+    client = _StrictClient(monkeypatch, replay_buffer_size=0)
+    await client.connect()
+    event = _stored(1)
+    await client.manager.broadcast_event(event)
+
+    assert (await client.read())["id"] == event.event_id
+    await client.drop()

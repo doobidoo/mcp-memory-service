@@ -156,7 +156,7 @@ class TestExternalEmbeddingFallbackBehavior:
              patch("mcp_memory_service.storage.sqlite_vec._MODEL_CACHE", {}), \
              patch("mcp_memory_service.storage.sqlite_vec._DIMENSION_CACHE", {}):
             # Patch the SentenceTransformer path so we don't need the full model
-            with patch("mcp_memory_service.storage.sqlite_vec.SentenceTransformer", return_value=mock_model):
+            with patch("mcp_memory_service.storage.mixins.embeddings.SentenceTransformer", return_value=mock_model):
                 try:
                     await storage._initialize_embedding_model()
                 except RuntimeError as exc:

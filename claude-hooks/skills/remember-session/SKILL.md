@@ -14,6 +14,8 @@ Use the first one that works:
 1. A `memory_store` tool from the memory MCP server. Its name may carry a prefix (`mcp__memory__memory_store`, `mcp__plugin_mcp-memory-service_memory__memory_store`). If the tools sit behind a gateway, discover them through the gateway first.
 2. HTTP: `POST <endpoint>/api/memories` with header `X-API-Key: <apiKey>` and body `{"content", "tags", "memory_type"}`. Endpoint and key are `memoryService.http.endpoint` and `memoryService.http.apiKey` in `~/.claude/hooks/config.json`. Search is `POST <endpoint>/api/search` with `{"query", "n_results"}`.
 
+If `memoryService.writeStore` in that config names a store other than `default`, add `"store": "<writeStore>"` to every write and search in this skill, on both paths. Without it the memories land in the shared `default` store.
+
 If neither works, stop and tell the user. Do not write a local file instead.
 
 ## 2. Project tag

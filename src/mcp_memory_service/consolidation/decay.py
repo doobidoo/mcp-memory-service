@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from ..compat import _sanitize_log_value
 from .base import ConsolidationBase, ConsolidationConfig
 from ..models.memory import Memory
-from ..models.ontology import get_parent_type, get_retention_overlay, get_stored_parent
+from ..models.ontology import get_retention_overlay, get_retention_parent
 
 @dataclass
 class RelevanceScore:
@@ -106,9 +106,7 @@ class ExponentialDecayCalculator(ConsolidationBase):
         retention_periods = {**get_retention_overlay(), **self.retention_periods}
         retention_type = memory_type
         if retention_type not in retention_periods:
-            retention_type = (
-                get_parent_type(memory_type) or get_stored_parent(memory_type) or memory_type
-            )
+            retention_type = get_retention_parent(memory_type, retention_periods) or memory_type
         retention_period = retention_periods.get(retention_type, 30)
 
         # Calculate exponential decay factor

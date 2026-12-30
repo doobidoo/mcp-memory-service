@@ -231,25 +231,22 @@ class TestGraphAnalyticsAgainstRealGraphCollection:
 
         viz = await storage.get_graph_visualization_data()
 
-        # Nodes are memories that appear as an edge *source*, matching the
-        # SQLite query's INNER JOIN on source_hash. 'causes' is directed, so b
-        # is only ever a target and is not rendered; 'related' is symmetric, so
-        # c gets a reverse edge and is.
-        assert {n["id"] for n in viz["nodes"]} == {a.content_hash, c.content_hash}
+        # Either end of an edge makes a memory a node, matching SQLite. 'causes'
+        # is directed and stored once, so b is only ever a target; it is drawn
+        # all the same.
+        everyone = {a.content_hash, b.content_hash, c.content_hash}
+        assert {n["id"] for n in viz["nodes"]} == everyone
 
         node_a = next(n for n in viz["nodes"] if n["id"] == a.content_hash)
         assert node_a["connections"] == 2  # distinct targets: b and c
-        assert viz["meta"]["total_nodes"] == 2
+        assert viz["meta"]["total_nodes"] == 3
         assert set(viz["meta"]) == {
             "total_nodes", "total_edges", "min_connections", "limit",
         }
 
-        # The a->b edge is dropped because b is not a rendered node.
-        assert all(
-            e["source"] in {a.content_hash, c.content_hash}
-            and e["target"] in {a.content_hash, c.content_hash}
-            for e in viz["edges"]
-        )
+        # The a->b edge is drawn now that b is a node.
+        assert all(e["source"] in everyone and e["target"] in everyone for e in viz["edges"])
+        assert (a.content_hash, b.content_hash) in {(e["source"], e["target"]) for e in viz["edges"]}
 
 
 class TestVersionedUpdate:

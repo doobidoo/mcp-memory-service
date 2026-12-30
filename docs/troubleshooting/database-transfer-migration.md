@@ -36,11 +36,19 @@ The sqlite-vec extension uses binary format that can be corrupted during network
 
 ### Solution: Use tar+gzip for Transfer
 
+**Before you start:** stop every process that uses the database, on both machines. `memory stop` only stops the HTTP server. Claude Desktop, Claude Code and other MCP clients run their own server process, so quit them too. Then check that nothing has the database open:
+
+```bash
+# macOS: "$HOME/Library/Application Support/mcp-memory/sqlite_vec.db"
+lsof ~/.local/share/mcp-memory/sqlite_vec.db
+# Must print nothing
+```
+
 **Step 1: Create archive on source machine**
 ```bash
 # Include all DB files (main DB + WAL + SHM)
 cd ~/.local/share/mcp-memory
-tar czf /tmp/sqlite_vec.tar.gz sqlite_vec.db*
+memory stop && tar czf /tmp/sqlite_vec.tar.gz sqlite_vec.db*
 ```
 
 **Step 2: Transfer archive**
@@ -60,12 +68,15 @@ sqlite3 sqlite_vec.db "PRAGMA integrity_check;"
 ```
 
 **Step 4: Move to target location**
+
+This replaces the database on the destination. Repeat the `lsof` check there first: deleting the `-wal` and `-shm` files while a process has the database open can lose data.
+
 ```bash
 # macOS
-cp sqlite_vec.db* ~/Library/Application\ Support/mcp-memory/
+memory stop && rm -f ~/Library/Application\ Support/mcp-memory/sqlite_vec.db-{wal,shm} && cp sqlite_vec.db* ~/Library/Application\ Support/mcp-memory/
 
 # Linux
-cp sqlite_vec.db* ~/.local/share/mcp-memory/
+memory stop && rm -f ~/.local/share/mcp-memory/sqlite_vec.db-{wal,shm} && cp sqlite_vec.db* ~/.local/share/mcp-memory/
 ```
 
 ### Why tar+gzip Works
@@ -84,11 +95,10 @@ cp sqlite_vec.db* ~/.local/share/mcp-memory/
 
 ### Symptom
 
-After exporting memories from the Web Dashboard (http://127.0.0.1:8000/) and trying to import with `scripts/sync/import_memories.py`:
+If an export file lacks required keys, `scripts/sync/import_memories.py` reports:
 
 ```
-ERROR - Invalid export format in export.json
-Expected either CLI format (export_metadata) or Web Dashboard format (export_date)
+ERROR - Error reading export.json: Invalid export format in export.json: expected memories and either export_metadata (CLI) or export_date (Web Dashboard)
 ```
 
 ### Root Cause
@@ -196,7 +206,7 @@ If you see:
 
 ```bash
 # Create backup
-cp ~/.local/share/mcp-memory/sqlite_vec.db ~/.local/share/mcp-memory/sqlite_vec.db.backup-$(date +%Y%m%d)
+sqlite3 ~/.local/share/mcp-memory/sqlite_vec.db ".backup '$HOME/.local/share/mcp-memory/sqlite_vec.db.backup'"
 ```
 
 **Add missing columns (if needed):**
@@ -254,7 +264,7 @@ BACKUP_DIR=~/.local/share/mcp-memory/backups/manual_$(date +%Y%m%d_%H%M%S)
 mkdir -p "$BACKUP_DIR"
 
 cd ~/.local/share/mcp-memory
-tar czf "$BACKUP_DIR/sqlite_vec.tar.gz" sqlite_vec.db*
+memory stop && tar czf "$BACKUP_DIR/sqlite_vec.tar.gz" sqlite_vec.db*
 
 # Verify backup integrity
 cd "$BACKUP_DIR"

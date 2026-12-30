@@ -787,6 +787,72 @@ class TestTimeParser:
         assert datetime.fromtimestamp(start_ts).date() == date(2026, 10, 1)  # noqa: DTZ006
         assert datetime.fromtimestamp(end_ts).date() == date(2026, 12, 31)  # noqa: DTZ006
     
+    @pytest.mark.parametrize(
+        ("quarter", "expected_start", "expected_end"),
+        [
+            ("first", date(2020, 1, 1), date(2020, 3, 31)),
+            ("second", date(2020, 4, 1), date(2020, 6, 30)),
+            ("third", date(2020, 7, 1), date(2020, 9, 30)),
+            ("fourth", date(2020, 10, 1), date(2020, 12, 31)),
+            ("1st", date(2020, 1, 1), date(2020, 3, 31)),
+            ("2nd", date(2020, 4, 1), date(2020, 6, 30)),
+            ("3rd", date(2020, 7, 1), date(2020, 9, 30)),
+            ("4th", date(2020, 10, 1), date(2020, 12, 31)),
+        ],
+    )
+    def test_extract_explicit_quarter_year_without_of(
+        self, monkeypatch, quarter, expected_start, expected_end
+    ):
+        """Issue #2388: recall dropped the explicit year when "of" was omitted."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        cleaned, (start_ts, end_ts) = extract_time_expression(
+            f"notes about backups {quarter} quarter 2020"
+        )
+        assert cleaned == "notes about backups"
+        assert datetime.fromtimestamp(start_ts).date() == expected_start  # noqa: DTZ006
+        assert datetime.fromtimestamp(end_ts).date() == expected_end  # noqa: DTZ006
+
+    @pytest.mark.parametrize(
+        "quarter", ["first", "second", "third", "fourth", "1st", "2nd", "3rd", "4th"]
+    )
+    def test_extract_explicit_quarter_year_with_or_without_of(
+        self, monkeypatch, quarter
+    ):
+        """Both quarter-year spellings select the same year and clean the query."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        without_of = extract_time_expression(f"notes {quarter} quarter 2020")
+        with_of = extract_time_expression(f"notes {quarter} quarter of 2020")
+        assert without_of == with_of
+
+    @pytest.mark.parametrize(
+        ("query", "cleaned", "iso_date"),
+        [
+            ("second quarter 2020-05-01", "", "2020-05-01"),
+            ("notes second quarter 2020-05-01", "notes", "2020-05-01"),
+            (
+                "second quarter 2020-05-01 about backups",
+                "about backups",
+                "2020-05-01",
+            ),
+            (
+                "notes second quarter 2020-05-01 about backups",
+                "notes about backups",
+                "2020-05-01",
+            ),
+            ("notes 4th quarter 2020-05-01", "notes", "2020-05-01"),
+            ("notes 2nd quarter 05/01/2020", "notes", "2020-05-01"),
+        ],
+    )
+    def test_extract_quarter_keeps_following_full_date(
+        self, monkeypatch, query, cleaned, iso_date
+    ):
+        """The quarter match must not swallow the year of a following date."""
+        _freeze_clock(monkeypatch, date(2026, 11, 15))
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(iso_date),
+        )
+
     def test_between_month_names_across_new_year(self, monkeypatch):
         """Issue #2030: a cross-year month range came back inverted and matched nothing."""
         _freeze_clock(monkeypatch, date(2026, 11, 15))
@@ -835,6 +901,99 @@ class TestTimeParser:
             _, end_ts = parse_time_expression(q)
             # Falls back to single-expression parse (January), not March 2027
             assert datetime.fromtimestamp(end_ts).month == 1  # noqa: DTZ006
+
+    def test_yearless_end_month_anchors_to_start_year(self, monkeypatch):
+        """Issue #2304: bare end month after a dated start resolves forward."""
+        _freeze_clock(monkeypatch, date(2026, 12, 21))
+        for query, first, last in (
+            ("between january 2025 and march", date(2025, 1, 1), date(2025, 3, 31)),
+            ("from january 2025 to march", date(2025, 1, 1), date(2025, 3, 31)),
+            (
+                "between november 2024 and february",
+                date(2024, 11, 1),
+                date(2025, 2, 28),
+            ),
+            ("from november 2024 to february", date(2024, 11, 1), date(2025, 2, 28)),
+            ("from november 2023 to february", date(2023, 11, 1), date(2024, 2, 29)),
+            ("between march 2025 and march", date(2025, 3, 1), date(2025, 3, 31)),
+            ("from march 2025 to march", date(2025, 3, 1), date(2025, 3, 31)),
+            ("between jan 2025 and march", date(2025, 1, 1), date(2025, 3, 31)),
+            ("from 15 jan 2025 to march", date(2025, 1, 15), date(2025, 3, 31)),
+            ("between jan 15, 2025 and march", date(2025, 1, 15), date(2025, 3, 31)),
+            ("from 2025-01-15 to march", date(2025, 1, 15), date(2025, 3, 31)),
+            ("between 1/15/2025 and march", date(2025, 1, 15), date(2025, 3, 31)),
+            ("from first quarter of 2025 to may", date(2025, 1, 1), date(2025, 5, 31)),
+            # Mirror and explicit-year ranges keep their existing behavior.
+            ("between march and may 2025", date(2025, 3, 1), date(2025, 5, 31)),
+            (
+                "between january 2025 and march 2026",
+                date(2025, 1, 1),
+                date(2026, 3, 31),
+            ),
+            (
+                "between november 2025 and february",
+                date(2025, 11, 1),
+                date(2026, 2, 28),
+            ),
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts).date() == first, query
+            assert datetime.fromtimestamp(end_ts).date() == last, query
+
+        # Relative start keeps the bare end at its most recent occurrence.
+        rel_start, rel_end = parse_time_expression(
+            "between 18 months ago and november"
+        )
+        assert datetime.fromtimestamp(rel_start).date() == date(2025, 6, 1)
+        assert datetime.fromtimestamp(rel_end).date() == date(2026, 11, 30)
+
+    def test_yearless_end_month_never_creates_future_window(self, monkeypatch):
+        """A yearless end month only shortens; it never jumps past today (#1347)."""
+        _freeze_clock(monkeypatch, date(2026, 2, 15))
+        start_ts, end_ts = parse_time_expression("between january 2024 and march")
+        assert datetime.fromtimestamp(start_ts).date() == date(2024, 1, 1)
+        assert datetime.fromtimestamp(end_ts).date() == date(2024, 3, 31)
+
+        # March 2026 is ahead of 2026-02-15, so bare "march" stays 2025-03;
+        # the inverted range falls back to the explicit start month.
+        for query in (
+            "between january 2026 and march",
+            "from january 2026 to march",
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts).date() == date(2026, 1, 1), query
+            assert datetime.fromtimestamp(end_ts).date() == date(2026, 1, 31), query
+
+        # An explicit future start year also must not drag a bare end month into
+        # the future.
+        _freeze_clock(monkeypatch, date(2026, 12, 21))
+        for query in (
+            "between january 2027 and march",
+            "from january 2027 to march",
+        ):
+            start_ts, end_ts = parse_time_expression(query)
+            assert datetime.fromtimestamp(start_ts).date() == date(2027, 1, 1), query
+            assert datetime.fromtimestamp(end_ts).date() == date(2027, 1, 31), query
+
+    def test_extract_yearless_end_month_range(self, monkeypatch):
+        """Recall extraction shares the yearless end-month anchoring."""
+        _freeze_clock(monkeypatch, date(2026, 12, 21))
+        for query, first, last in (
+            (
+                "find notes between january 2025 and march about auth",
+                date(2025, 1, 1),
+                date(2025, 3, 31),
+            ),
+            (
+                "find notes from january 2025 to march about auth",
+                date(2025, 1, 1),
+                date(2025, 3, 31),
+            ),
+        ):
+            cleaned, (start_ts, end_ts) = extract_time_expression(query)
+            assert cleaned == "find notes about auth", query
+            assert datetime.fromtimestamp(start_ts).date() == first, query
+            assert datetime.fromtimestamp(end_ts).date() == last, query
 
     def test_extract_between_month_years(self):
         """Extraction keeps complete month-year endpoints and removes them cleanly (#2086)."""
@@ -975,10 +1134,10 @@ class TestTimeParser:
         two_weeks = parse_time_expression("last 2 weeks")
         assert datetime.fromtimestamp(two_weeks[0]) == datetime(2026, 10, 26)  # noqa: DTZ006
 
-        # "recent" alone is 7 days, "summer" alone the season.
+        # "recent" alone is 7 days, "during summer" the season.
         for query, search_text in (
             ("recent auth notes from the last 2 weeks", "auth notes from the"),
-            ("summer project progress in the last 2 weeks", "project progress in the"),
+            ("project progress in the last 2 weeks during summer", "project progress in the"),
         ):
             cleaned, window = extract_time_expression(query)
             assert window == two_weeks, query
@@ -1070,5 +1229,317 @@ class TestTimeParser:
         assert 6 <= days_diff <= 8  # Allow for some time variance
 
 
+class TestBareSeasonAndMonthContext:
+    """A bare season or month name is a date filter only with time context."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "Spring Boot config",
+            "fallback config",
+            "March of the Penguins notes",
+            "what may happen next",
+            "notes on fall protection",
+            "notes next spring",
+            "next march",
+        ],
+    )
+    def test_without_context_it_is_search_text(self, query):
+        """No context word, or only next before it, leaves the query as search text."""
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("notes in spring", "notes", "spring"),
+            ("Notes DURING summer", "Notes", "summer"),
+            ("notes since march", "notes", "march"),
+            ("notes last march", "notes", "march"),
+            ("Notes Last March", "Notes", "march"),
+            ("notes until june", "notes", "june"),
+            ("notes this march", "notes", "march"),
+            ("Spring Boot config in spring", "Spring Boot config", "spring"),
+        ],
+    )
+    def test_time_context_keeps_the_filter(self, query, cleaned, period):
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            (
+                "plugin spring boot config in spring",
+                "plugin spring boot config",
+                "spring",
+            ),
+            ("login march notes in march", "login march notes", "march"),
+            ("notes in spring and plugin spring", "notes and plugin spring", "spring"),
+        ],
+    )
+    def test_only_the_matched_span_leaves_the_search_text(self, query, cleaned, period):
+        """The accepted "in spring" also ends "plugin spring": cut by position, not by text."""
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query", ["january", "January", "spring", "Autumn", "  march  "]
+    )
+    def test_a_query_that_is_only_the_word_still_filters(self, query):
+        cleaned, window = extract_time_expression(query)
+        assert cleaned == ""
+        assert window[0] is not None and window[1] is not None
+        assert window == parse_time_expression(query)
+
+    def test_explicit_dates_need_no_context(self):
+        cleaned, window = extract_time_expression("notes march 2024")
+        assert cleaned == "notes"
+        assert window == parse_time_expression("march 2024")
+
+        cleaned, window = extract_time_expression("notes from january to march")
+        assert cleaned == "notes"
+        assert window == parse_time_expression("from january to march")
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "changes in spring boot config",
+            "bug in Spring Boot",
+            "migrate from Spring Boot 2",
+            "changes in the spring boot docs",
+            "history of the spring boot project",
+            "docs in spring.io",
+            "config in spring-boot",
+            "notes in spring android build",
+            "config in spring order",
+            "the spring release notes",
+            "notes about the summer sale",
+        ],
+    )
+    def test_a_name_after_the_context_word_is_search_text(self, query):
+        """A context word before "Spring Boot" does not make it a date."""
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("notes in spring", "notes", "spring"),
+            ("notes in spring and auth", "notes and auth", "spring"),
+            ("notes in spring or auth", "notes or auth", "spring"),
+            ("notes in SPRING AND auth", "notes AND auth", "spring"),
+        ],
+    )
+    def test_end_of_query_and_or_after_the_word_is_a_date(self, query, cleaned, period):
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query, period",
+        [
+            ("what did we ship in march?", "march"),
+            ("notes in spring, auth", "spring"),
+            ("notes in spring.", "spring"),
+            ("notes (in spring)", "spring"),
+        ],
+    )
+    def test_punctuation_after_the_word_is_a_date(self, query, period):
+        cleaned, window = extract_time_expression(query)
+        assert window == parse_time_expression(period)
+        assert period not in cleaned.lower()
+        assert cleaned.startswith(("notes", "what did we ship"))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("notes in march about docker", "notes about docker", "march"),
+            ("in march we chose sqlite", "we chose sqlite", "march"),
+            ("notes in june for auth", "notes for auth", "june"),
+            ("notes during summer with docker", "notes with docker", "summer"),
+            ("notes in march on auth", "notes on auth", "march"),
+            ("since march I have used sqlite", "I have used sqlite", "march"),
+            ("notes in march i chose sqlite", "notes i chose sqlite", "march"),
+            ("Notes IN MARCH ABOUT docker", "Notes ABOUT docker", "march"),
+        ],
+    )
+    def test_a_word_that_carries_the_request_on_keeps_the_filter(
+        self, query, cleaned, period
+    ):
+        """about, for, with, on, we and I after the word continue the request."""
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "in Spring Boot",
+            "after fall detection",
+            "notes in Spring Boot about docker",
+            "from Spring Web docs",
+            "before fall onboarding",
+            "after fall injury report",
+        ],
+    )
+    def test_a_name_stays_search_text_when_nothing_continues_the_request(self, query):
+        """Only whole words continue the request: Web, onboarding and injury do not."""
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query, cleaned, period",
+        [
+            ("what happened in the spring", "what happened", "spring"),
+            ("notes during the summer", "notes", "summer"),
+            ("notes end of march", "notes end", "march"),
+            ("notes early march", "notes", "march"),
+            ("notes mid march", "notes", "march"),
+            ("notes mid-march", "notes", "march"),
+            ("notes late march", "notes", "march"),
+            ("notes past spring", "notes", "spring"),
+            ("Notes EARLY March", "Notes", "march"),
+        ],
+    )
+    def test_article_and_period_words_keep_the_filter(self, query, cleaned, period):
+        """"in the spring", "end of march", "early march", "past spring" are dates."""
+        assert extract_time_expression(query) == (
+            cleaned,
+            parse_time_expression(period),
+        )
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestWeekendExpressions:
+    """'weekend' must not be read as 'week' (Mon-Sun)."""
+
+    @staticmethod
+    def _days(result):
+        start, end = result
+        return datetime.fromtimestamp(start).date(), datetime.fromtimestamp(end).date()
+
+    @pytest.mark.parametrize(
+        "today, expected",
+        [
+            (date(2026, 12, 23), (date(2026, 12, 19), date(2026, 12, 20))),  # Wednesday
+            (date(2026, 12, 27), (date(2026, 12, 19), date(2026, 12, 20))),  # Sunday
+        ],
+    )
+    def test_last_weekend_is_previous_saturday_and_sunday(
+        self, monkeypatch, today, expected
+    ):
+        _freeze_clock(monkeypatch, today)
+        assert self._days(parse_time_expression("last weekend")) == expected
+
+    @pytest.mark.parametrize(
+        "today, expected",
+        [
+            (date(2026, 12, 23), (date(2026, 12, 26), date(2026, 12, 27))),  # Wednesday
+            (date(2026, 12, 27), (date(2026, 12, 26), date(2026, 12, 27))),  # Sunday
+        ],
+    )
+    def test_this_weekend_is_saturday_and_sunday_of_this_week(
+        self, monkeypatch, today, expected
+    ):
+        _freeze_clock(monkeypatch, today)
+        assert self._days(parse_time_expression("this weekend")) == expected
+
+    def test_extract_removes_weekend_from_search_text(self, monkeypatch):
+        _freeze_clock(monkeypatch, date(2026, 12, 23))
+        cleaned, result = extract_time_expression("notes from last weekend")
+        assert cleaned == "notes from"
+        assert self._days(result) == (date(2026, 12, 19), date(2026, 12, 20))
+
+
+class TestLastWeekdayAndThisMorning:
+    """The documented "last Tuesday", "last Tuesday morning" and "this morning"."""
+
+    @pytest.fixture(autouse=True)
+    def _wednesday(self, monkeypatch):
+        _freeze_clock(monkeypatch, date(2026, 12, 23))
+
+    @staticmethod
+    def _window(result):
+        return tuple(
+            datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") for ts in result
+        )
+
+    @pytest.mark.parametrize(
+        "query, day",
+        [
+            ("last Thursday", "2026-12-17"),
+            ("last Friday", "2026-12-18"),
+            ("last Saturday", "2026-12-19"),
+            ("last Sunday", "2026-12-20"),
+            ("last Monday", "2026-12-21"),
+            ("last Tuesday", "2026-12-22"),
+            ("last Wednesday", "2026-12-16"),  # today is a Wednesday
+        ],
+    )
+    def test_last_weekday_is_the_most_recent_one_before_today(self, query, day):
+        expected = (f"{day} 00:00", f"{day} 23:59")
+        assert self._window(parse_time_expression(query)) == expected
+        cleaned, window = extract_time_expression(f"notes {query} about docker")
+        assert cleaned == "notes about docker"
+        assert self._window(window) == expected
+
+    @pytest.mark.parametrize(
+        "query, expected",
+        [
+            ("this morning", ("2026-12-23 05:00", "2026-12-23 11:59")),
+            ("This afternoon", ("2026-12-23 13:00", "2026-12-23 17:59")),
+            ("this evening", ("2026-12-23 18:00", "2026-12-23 21:59")),
+            ("last Tuesday morning", ("2026-12-22 05:00", "2026-12-22 11:59")),
+            (
+                "from last Monday to this morning",
+                ("2026-12-21 00:00", "2026-12-23 11:59"),
+            ),
+            (
+                "between last Friday and last Monday",
+                ("2026-12-18 00:00", "2026-12-21 23:59"),
+            ),
+        ],
+    )
+    def test_dayparts_and_ranges(self, query, expected):
+        assert self._window(parse_time_expression(query)) == expected
+        cleaned, window = extract_time_expression(f"notes {query}")
+        assert cleaned == "notes"
+        assert self._window(window) == expected
+
+    @pytest.mark.parametrize(
+        "query, other_time",
+        [
+            ("last Monday, March 2, 2026", "2026-03-02"),
+            ("last Friday december 5 2025", "2025-12-05"),
+            ("last Friday in early march", "march"),
+            ("last Friday of march", "march"),
+            ("last Friday in the summer", "summer"),
+            ("last week and this morning", "last week"),
+        ],
+    )
+    def test_another_time_in_the_query_wins(self, query, other_time):
+        expected = parse_time_expression(other_time)
+        assert expected[0] is not None
+        assert parse_time_expression(query) == expected
+        assert extract_time_expression(query)[1] == expected
+
+    @pytest.mark.parametrize(
+        "query",
+        ["from last Monday to last Friday", "between last Monday and last Friday"],
+    )
+    def test_a_range_that_runs_backwards_is_not_cut_to_one_day(self, query):
+        assert parse_time_expression(query) == (None, None)
+        assert extract_time_expression(query) == (query, (None, None))
+
+    @pytest.mark.parametrize(
+        "query", ["Tuesday deploys", "last mondays", "last friday of the month"]
+    )
+    def test_other_text_stays_search_text(self, query):
+        assert extract_time_expression(query) == (query, (None, None))

@@ -16,16 +16,17 @@
 
 import os
 import json
-from typing import List, Dict, Any, Optional
+import re
+from typing import List, Dict, Any, Optional, Set
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
-import hashlib
 
 from .base import ConsolidationBase, ConsolidationConfig
 from .decay import RelevanceScore
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from ..utils.hashing import generate_content_hash
 
 @dataclass
 class ForgettingCandidate:
@@ -56,7 +57,6 @@ class ControlledForgettingEngine(ConsolidationBase):
     def __init__(self, config: ConsolidationConfig):
         super().__init__(config)
         self.relevance_threshold = config.relevance_threshold
-        self.access_threshold_days = config.access_threshold_days
         self.archive_location = config.archive_location or "~/.mcp_memory_archive"
         
         # Ensure archive directory exists
@@ -82,12 +82,15 @@ class ControlledForgettingEngine(ConsolidationBase):
         # Get access patterns from kwargs
         access_patterns = kwargs.get('access_patterns', {})
         time_horizon = kwargs.get('time_horizon', 'monthly')
+        # dry_run: decide as usual, write no archive file (#2271)
+        dry_run = kwargs.get("dry_run", False)
         
         # Identify forgetting candidates
         candidates = await self._identify_forgetting_candidates(
             memories, score_lookup, access_patterns, time_horizon
         )
-        
+        candidates = self._drop_incompressible(candidates)
+
         if not candidates:
             self.logger.info("No memories identified for forgetting")
             return []
@@ -95,7 +98,10 @@ class ControlledForgettingEngine(ConsolidationBase):
         # Process candidates
         results = []
         for candidate in candidates:
-            result = await self._process_forgetting_candidate(candidate)
+            if dry_run:
+                result = self._plan_forgetting_candidate(candidate)
+            else:
+                result = await self._process_forgetting_candidate(candidate)
             results.append(result)
         
         # Log forgetting summary
@@ -131,6 +137,7 @@ class ControlledForgettingEngine(ConsolidationBase):
 
         candidates = []
         current_time = datetime.now(timezone.utc)
+        redundant = self._find_redundant_copies(memories, score_lookup)
 
         for memory in memories:
             # Skip protected memories
@@ -218,10 +225,9 @@ class ControlledForgettingEngine(ConsolidationBase):
                 forgetting_reasons.append("low_quality")
                 archive_priority = min(archive_priority, 2)
             
-            # Duplicate content check. Only the *redundant* copies are flagged: the
-            # best-ranked member of a near-duplicate group is never a candidate, so
-            # deduplication always leaves a survivor in storage.
-            if self._is_redundant_copy(memory, memories, score_lookup):
+            # Duplicate content check. Only copies that a memory which stays
+            # already covers are flagged.
+            if memory.content_hash in redundant:
                 forgetting_reasons.append("potential_duplicate")
                 can_be_deleted = True
                 archive_priority = 1
@@ -284,7 +290,7 @@ class ControlledForgettingEngine(ConsolidationBase):
         """Check if memory appears to be a duplicate of another memory.
 
         Note this is a *symmetric* relation, so it is true for both members of a pair.
-        Use :meth:`_is_redundant_copy` to decide what may be deleted.
+        Use :meth:`_find_redundant_copies` to decide what may be deleted.
         """
         return any(self._is_near_duplicate_of(memory, other) for other in all_memories
                    if other.content_hash != memory.content_hash)
@@ -331,48 +337,93 @@ class ControlledForgettingEngine(ConsolidationBase):
             memory.content_hash or "",                 # then a stable tiebreak
         )
 
-    def _is_redundant_copy(
-        self,
-        memory: Memory,
-        all_memories: List[Memory],
-        score_lookup: Dict[str, "RelevanceScore"],
-    ) -> bool:
-        """True only if a near-duplicate exists that OUTRANKS this memory.
+    def _covers(self, kept: Memory, other: Memory) -> bool:
+        """Whether ``other`` may go because ``kept`` is a near-duplicate that stays.
 
-        `_appears_to_be_duplicate` is symmetric, so flagging on it deleted *every*
-        member of a duplicate group instead of the extras. Ranking each candidate
-        against its own duplicates fixes that without needing to build groups first,
-        which matters because near-duplicate matching is not transitive: the
-        best-ranked member of any group is outranked by nobody, so it is never
-        flagged and always survives.
+        A longer text is not covered by a shorter one it happens to contain.
         """
-        mine = self._keep_rank(memory, score_lookup)
-        for other_memory in all_memories:
-            if other_memory.content_hash == memory.content_hash:
-                continue
-            if not self._is_near_duplicate_of(memory, other_memory):
-                continue
-            if self._keep_rank(other_memory, score_lookup) < mine:
-                return True
-        return False
-    
+        kept_text = kept.content.strip().lower()
+        other_text = other.content.strip().lower()
+        if kept_text != other_text and kept_text in other_text:
+            return False
+        return self._is_near_duplicate_of(kept, other)
+
+    def _find_redundant_copies(
+        self, memories: List[Memory], score_lookup: Dict[str, "RelevanceScore"]
+    ) -> Set[str]:
+        """Hashes of the memories that a memory which stays already covers.
+
+        Near-duplicate matching is not transitive: A can match B and B match C
+        while A and C have little in common. So each memory is compared only
+        with the ones already chosen to stay, never with one that goes itself.
+        Texts contained in a longer one come last, which lets the longer one
+        stay. Otherwise the best-ranked copy does.
+        """
+        texts = [m.content.strip().lower() for m in memories]
+
+        def order(index: int) -> tuple:
+            text = texts[index]
+            contained = any(len(t) > len(text) and text in t for t in texts)
+            return (contained, self._keep_rank(memories[index], score_lookup))
+
+        kept: List[Memory] = []
+        redundant = set()
+        for index in sorted(range(len(memories)), key=order):
+            memory = memories[index]
+            if any(self._covers(other, memory) for other in kept):
+                redundant.add(memory.content_hash)
+            else:
+                kept.append(memory)
+        return redundant
+
+    @staticmethod
+    def _choose_action(candidate: ForgettingCandidate) -> str:
+        """The action a candidate gets: "deleted", "archived" or "compressed"."""
+        if candidate.can_be_deleted and "potential_duplicate" in candidate.forgetting_reasons:
+            # Delete obvious duplicates or expired temporary content
+            return "deleted"
+        if candidate.archive_priority <= 2:
+            # Archive high and medium priority candidates
+            return "archived"
+        # Compress low priority candidates
+        return "compressed"
+
+    def _drop_incompressible(
+        self, candidates: List[ForgettingCandidate]
+    ) -> List[ForgettingCandidate]:
+        """Leave out memories that compressing would only store again as they are."""
+        return [
+            c for c in candidates
+            if self._choose_action(c) != "compressed"
+            or self._create_compressed_content(c.memory.content)
+            != c.memory.content.strip()
+        ]
+
+    def _plan_forgetting_candidate(self, candidate: ForgettingCandidate) -> ForgettingResult:
+        """The result a candidate would get, without writing anything (#2271)."""
+        return ForgettingResult(
+            memory_hash=candidate.memory.content_hash,
+            action_taken=self._choose_action(candidate),
+            archive_path=None,
+            compressed_version=None,
+            metadata={
+                "archive_priority": candidate.archive_priority,
+                "reasons": candidate.forgetting_reasons,
+                "dry_run": True,
+            },
+        )
+
     async def _process_forgetting_candidate(self, candidate: ForgettingCandidate) -> ForgettingResult:
         """Process a single forgetting candidate."""
         memory = candidate.memory
         
         try:
-            # Determine action based on candidate properties
-            if candidate.can_be_deleted and 'potential_duplicate' in candidate.forgetting_reasons:
-                # Delete obvious duplicates or expired temporary content
+            action = self._choose_action(candidate)
+            if action == "deleted":
                 return await self._delete_memory(candidate)
-            
-            elif candidate.archive_priority <= 2:
-                # Archive high and medium priority candidates
+            if action == "archived":
                 return await self._archive_memory(candidate)
-            
-            else:
-                # Compress low priority candidates
-                return await self._compress_memory(candidate)
+            return await self._compress_memory(candidate)
         
         except Exception as e:
             self.logger.error("Error processing forgetting candidate %s: %s", _sanitize_log_value(memory.content_hash), _sanitize_log_value(e))
@@ -448,12 +499,12 @@ class ControlledForgettingEngine(ConsolidationBase):
         compressed_content = self._create_compressed_content(original_content)
         
         # Create compressed memory
-        compressed_hash = hashlib.sha256(compressed_content.encode()).hexdigest()
+        compressed_hash = generate_content_hash(compressed_content)
         compressed_memory = Memory(
             content=compressed_content,
             content_hash=compressed_hash,
             tags=memory.tags + ['compressed'],
-            memory_type='pattern',  # Changed from 'compressed' to valid ontology type
+            memory_type=memory.memory_type,  # Also decides how long it is kept
             metadata={
                 **memory.metadata,
                 'original_hash': memory.content_hash,
@@ -474,7 +525,7 @@ class ControlledForgettingEngine(ConsolidationBase):
         archive_file = self.compressed_archive / f"original_{timestamp}_{short_hash}.json"
         
         with open(archive_file, 'w', encoding='utf-8') as f:
-            json.dump(memory.to_dict(), f, indent=2, ensure_ascii=False)
+            json.dump({'memory': memory.to_dict()}, f, indent=2, ensure_ascii=False)
         
         # Create metadata entry
         await self._create_metadata_entry(memory, archive_file, 'compressed')
@@ -527,7 +578,7 @@ class ControlledForgettingEngine(ConsolidationBase):
     def _create_compressed_content(self, original_content: str) -> str:
         """Create compressed version of content preserving key information."""
         # Simple compression strategy: extract key sentences and important terms
-        sentences = original_content.split('.')
+        sentences = [s for s in original_content.split('.') if s.strip()]
         
         # Keep first and last sentences if content is long enough
         if len(sentences) > 3:
@@ -552,7 +603,6 @@ class ControlledForgettingEngine(ConsolidationBase):
     
     def _extract_important_terms(self, text: str) -> List[str]:
         """Extract important terms from text."""
-        import re
         
         # Extract capitalized words, numbers, and technical terms
         terms = set()
@@ -598,10 +648,14 @@ class ControlledForgettingEngine(ConsolidationBase):
                 try:
                     with open(archive_file, 'r', encoding='utf-8') as f:
                         data = json.load(f)
-                    
-                    # Check if this is the memory we're looking for
-                    if data.get('memory', {}).get('content_hash') == memory_hash:
-                        memory_data = data['memory']
+                    if not isinstance(data, dict):
+                        continue
+
+                    # Check both wrapped archives and legacy unwrapped compressed backups.
+                    # Legacy backups come from Memory.to_dict(), which spreads custom metadata
+                    # (including a possible "memory" key) at the top level alongside content_hash.
+                    memory_data = data if 'content_hash' in data else data.get('memory')
+                    if isinstance(memory_data, dict) and memory_data.get('content_hash') == memory_hash:
                         return Memory.from_dict(memory_data)
                 
                 except Exception as e:
@@ -609,51 +663,95 @@ class ControlledForgettingEngine(ConsolidationBase):
         
         return None
     
+    def _scan_archive_files(self) -> tuple[int, int, int]:
+        """Return (archived_count, compressed_count, total_size_bytes) from disk."""
+        # Priority-2 archives live alongside compressed originals in compressed/.
+        archived_files = 0
+        compressed_files = 0
+        total_size = 0
+        for archive_dir, is_compressed_dir in (
+            (self.daily_archive, False),
+            (self.compressed_archive, True),
+        ):
+            if not archive_dir.exists():
+                continue
+            for file in archive_dir.glob("*.json"):
+                try:
+                    total_size += file.stat().st_size
+                except FileNotFoundError:
+                    continue
+                if is_compressed_dir and file.name.startswith("original_"):
+                    compressed_files += 1
+                else:
+                    archived_files += 1
+        return archived_files, compressed_files, total_size
+
+    @staticmethod
+    def _update_timestamp_bounds(
+        timestamp: Any, oldest: Optional[str], newest: Optional[str]
+    ) -> tuple[Optional[str], Optional[str]]:
+        if timestamp is not None and not isinstance(timestamp, str):
+            raise TypeError("forgetting log timestamp must be a string")
+        if not timestamp:
+            return oldest, newest
+        if not oldest or timestamp < oldest:
+            oldest = timestamp
+        if not newest or timestamp > newest:
+            newest = timestamp
+        return oldest, newest
+
+    def _read_forgetting_log(self) -> Optional[Dict[str, Any]]:
+        """Parse forgetting_log.jsonl, returning None if missing/empty/invalid."""
+        log_file = self.metadata_archive / "forgetting_log.jsonl"
+        try:
+            counts = {'archived': 0, 'compressed': 0, 'deleted': 0}
+            oldest: Optional[str] = None
+            newest: Optional[str] = None
+            has_entries = False
+            with open(log_file, 'r', encoding='utf-8') as f:
+                for raw_line in f:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    entry = json.loads(line)
+                    action = entry.get('action', 'unknown')
+                    if action in counts:
+                        counts[action] += 1
+                    oldest, newest = self._update_timestamp_bounds(
+                        entry.get('timestamp'), oldest, newest
+                    )
+                    has_entries = True
+        except FileNotFoundError:
+            return None
+        except Exception as e:
+            self.logger.warning(
+                "Error reading forgetting log: %s", _sanitize_log_value(e)
+            )
+            return None
+
+        if not has_entries:
+            return None
+        return {
+            'total_archived': counts['archived'],
+            'total_compressed': counts['compressed'],
+            'total_deleted': counts['deleted'],
+            'oldest_archive': oldest,
+            'newest_archive': newest,
+        }
+
     async def get_forgetting_statistics(self) -> Dict[str, Any]:
         """Get statistics about forgetting operations."""
-        stats = {
-            'total_archived': 0,
-            'total_compressed': 0,
+        archived_files, compressed_files, archive_size_bytes = (
+            self._scan_archive_files()
+        )
+        log_stats = self._read_forgetting_log()
+        if log_stats is not None:
+            return {**log_stats, 'archive_size_bytes': archive_size_bytes}
+        return {
+            'total_archived': archived_files,
+            'total_compressed': compressed_files,
             'total_deleted': 0,
-            'archive_size_bytes': 0,
+            'archive_size_bytes': archive_size_bytes,
             'oldest_archive': None,
-            'newest_archive': None
+            'newest_archive': None,
         }
-        
-        # Count files in archive directories
-        for archive_dir in [self.daily_archive, self.compressed_archive]:
-            if archive_dir.exists():
-                files = list(archive_dir.glob("*.json"))
-                stats['total_archived'] += len(files)
-                
-                for file in files:
-                    stats['archive_size_bytes'] += file.stat().st_size
-        
-        # Read forgetting log for detailed stats
-        log_file = self.metadata_archive / "forgetting_log.jsonl"
-        if log_file.exists():
-            try:
-                with open(log_file, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        entry = json.loads(line.strip())
-                        action = entry.get('action', 'unknown')
-                        
-                        if action == 'archived':
-                            stats['total_archived'] += 1
-                        elif action == 'compressed':
-                            stats['total_compressed'] += 1
-                        elif action == 'deleted':
-                            stats['total_deleted'] += 1
-                        
-                        # Track date range
-                        timestamp = entry.get('timestamp')
-                        if timestamp:
-                            if not stats['oldest_archive'] or timestamp < stats['oldest_archive']:
-                                stats['oldest_archive'] = timestamp
-                            if not stats['newest_archive'] or timestamp > stats['newest_archive']:
-                                stats['newest_archive'] = timestamp
-                                
-            except Exception as e:
-                self.logger.warning("Error reading forgetting log: %s", _sanitize_log_value(e))
-        
-        return stats

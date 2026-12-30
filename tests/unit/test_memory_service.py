@@ -5,6 +5,8 @@ These tests verify the MemoryService class centralizes memory operations
 correctly and provides consistent behavior across all interfaces.
 """
 
+import hashlib
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime
@@ -346,7 +348,6 @@ async def test_retrieve_memories_with_filters(memory_service, mock_storage, samp
     # Return memories that will be filtered by MemoryService
     # Create a memory with matching tags for filtering
     from mcp_memory_service.models.memory import Memory
-    import hashlib
     content_hash = hashlib.sha256("test content".encode()).hexdigest()
     matching_memory = Memory(
         content="test content",
@@ -1032,3 +1033,17 @@ def test_to_dict_tags_override_prevents_metadata_leak():
         f"Expected proper tags list, got: {result['tags']}"
     assert isinstance(result["tags"], list), \
         f"tags should be a list, not {type(result['tags'])}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_length", [1000, 100], ids=["single", "split"])
+async def test_store_succeeds_when_quality_scoring_fails(memory_service, mock_storage, max_length):
+    mock_storage.max_content_length = max_length
+    module = "mcp_memory_service.services.memory_service"
+    with patch(f"{module}.ENABLE_AUTO_SPLIT", True), \
+         patch(f"{module}.MCP_QUALITY_BOOST_ENABLED", True), \
+         patch(f"{module}.async_scorer.score_memory", side_effect=RuntimeError("scorer down")) as score:
+        result = await memory_service.store_memory(content="word " * 60)
+
+    assert result["success"] is True
+    assert score.call_count == result.get("total_chunks", 1)

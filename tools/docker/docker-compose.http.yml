@@ -40,6 +40,8 @@ services:
       - MCP_HTTP_PORT=8000
       - MCP_HTTP_HOST=0.0.0.0
       - MCP_API_KEY=${MCP_API_KEY:?MCP_API_KEY is not set. Generate one with 'openssl rand -hex 32' and put it in tools/docker/.env}
+      # Optional: keys with limited scopes, name:key:scope1,scope2;...
+      - MCP_API_KEYS=${MCP_API_KEYS:-}
       
       # Optional: HTTPS configuration
       # - MCP_HTTPS_ENABLED=true

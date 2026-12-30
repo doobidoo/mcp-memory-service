@@ -59,3 +59,36 @@ test('overdue schedule does not claim a running sync or leak a timer', () => {
     assert.equal(elements.deltaSyncSchedule.textContent, 'Scheduled sync due');
     assert.equal(timers.size, 0);
 });
+
+test('opening the dashboard refreshes the recent memories (#2337)', async () => {
+    const { app, timers } = dashboard();
+    let loads = 0;
+    app.loadDashboardData = async () => { loads++; };
+    app.checkSyncStatus = async () => {};
+    await app.loadViewData('dashboard');
+    assert.equal(timers.size, 1);
+    await [...timers.values()][0]();
+    assert.equal(loads, 1);
+});
+
+for (const status of ['completed', 'failed']) {
+    test(`a ${status} import refreshes the dashboard once it ends (#2337)`, async () => {
+        const { app, timers } = dashboard();
+        const answers = ['processing', status];
+        let refreshes = 0;
+        app.apiCall = async () => ({ status: answers.shift() });
+        app._reportUpload = app.updateUploadProgress = app.loadUploadHistory = () => {};
+        app._scheduleDashboardRefresh = () => { refreshes++; };
+        const runNext = async () => {
+            const [key, fn] = [...timers.entries()][0];
+            timers.delete(key);
+            await fn();
+        };
+        app.monitorUploadProgress('upload-1');
+        await runNext();
+        assert.equal(refreshes, 0, 'still processing');
+        await runNext();
+        assert.equal(refreshes, 1);
+        assert.equal(timers.size, 0, 'polling stops');
+    });
+}

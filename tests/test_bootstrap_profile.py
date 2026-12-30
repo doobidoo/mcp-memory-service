@@ -5,9 +5,13 @@ The memory_bootstrap_profile tool generates a confidence-weighted behavioral
 profile for ephemeral agents to load at spawn.
 """
 
+import inspect
 import json
 import os
+import re
+
 import pytest
+
 from mcp_memory_service.server import MemoryServer
 
 
@@ -21,8 +25,9 @@ class TestBootstrapProfile:
     """P5: memory_bootstrap_profile tool."""
 
     @pytest.mark.asyncio
-    async def test_get_bootstrap_profile_tool_registered(self):
+    async def test_get_bootstrap_profile_tool_registered(self, monkeypatch):
         """The tool must be listed in available tools."""
+        monkeypatch.setenv("MCP_MEMORY_TOOL_PROFILE", "full")
         server = MemoryServer()
         tools = await server.handle_list_tools()
         tool_names = [t.name for t in tools]
@@ -155,9 +160,6 @@ class TestBootstrapProfile:
         project scope") although handle_get_bootstrap_profile never looked at
         it, so callers believed they were getting a project-scoped profile.
         """
-        import inspect
-        import re
-
         from mcp_memory_service.server_impl import MemoryServer as ServerImpl
         from mcp_memory_service.tools.registry import TOOL_REGISTRY
 

@@ -108,6 +108,21 @@ class TestToolRegistry:
         assert "store" in explore.input_schema["properties"]
         assert "store" in detail.input_schema["properties"]
 
+    def test_duplicate_guidance_distinguishes_exact_hashes_from_similar_content(self):
+        from mcp_memory_service.tools.registry import TOOL_REGISTRY
+
+        descriptions = {tool.name: tool.description for tool in TOOL_REGISTRY}
+        cleanup = descriptions["memory_cleanup"]
+        assert "exact content-hash duplicates" in cleanup
+        assert "schema" in cleanup
+        assert "memory_consolidate" in cleanup
+        assert "memory_distill" in cleanup
+
+        for name in ("memory_consolidate", "memory_quality"):
+            assert "For duplicates alone use memory_cleanup" not in descriptions[name]
+        quality = " ".join(descriptions["memory_quality"].split())
+        assert "remove duplicates" not in quality
+
     def test_tooldef_frozen(self):
         """ToolDef should be immutable (frozen dataclass)."""
         from mcp_memory_service.tools.registry import TOOL_REGISTRY

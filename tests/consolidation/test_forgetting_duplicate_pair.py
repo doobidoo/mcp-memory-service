@@ -54,6 +54,13 @@ def _score(h, total=0.9):
     )
 
 
+def _sliding_notes():
+    """Five 20-word notes, each two words further along the same text."""
+    words = [f"word{i}" for i in range(30)]
+    starts = range(0, 10, 2)
+    return [_mem(" ".join(words[i : i + 20]), f"hash_{i}") for i in starts]
+
+
 @pytest.mark.unit
 class TestDuplicatePairSurvivor:
 
@@ -99,6 +106,34 @@ class TestDuplicatePairSurvivor:
         assert "hash_high" not in deleted, (
             "the best-rated copy was deleted and a worse one kept: %s" % deleted
         )
+
+    @pytest.mark.parametrize("short_score, long_score", [(0.95, 0.30), (0.30, 0.95)])
+    @pytest.mark.asyncio
+    async def test_longer_memory_outlives_the_one_it_contains(
+        self, engine, short_score, long_score
+    ):
+        """A runbook that quotes a short note is not a copy of that note."""
+        runbook = ORIGINAL + " Steps: " + " ".join(f"check{i}" for i in range(80))
+        memories = [_mem(ORIGINAL, "hash_note"), _mem(runbook, "hash_runbook")]
+        scores = [_score("hash_note", short_score), _score("hash_runbook", long_score)]
+        results = await engine.process(
+            memories, scores, access_patterns={}, time_horizon="weekly"
+        )
+        deleted = [r.memory_hash for r in results if r.action_taken == "deleted"]
+        assert deleted == ["hash_note"]
+
+    @pytest.mark.asyncio
+    async def test_every_deleted_memory_has_a_near_duplicate_that_stays(self, engine):
+        """Each note resembles its neighbour, but the first and last do not match."""
+        memories = _sliding_notes()
+        assert not engine._is_near_duplicate_of(memories[0], memories[2])
+
+        deleted = await self._deleted(engine, memories)
+
+        assert deleted
+        gone = [m for m in memories if m.content_hash in deleted]
+        stays = [m for m in memories if m.content_hash not in deleted]
+        assert all(engine._appears_to_be_duplicate(m, stays) for m in gone)
 
     @pytest.mark.asyncio
     async def test_unique_memory_is_never_a_duplicate(self, engine):

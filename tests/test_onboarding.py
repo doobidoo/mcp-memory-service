@@ -42,8 +42,9 @@ class TestOnboardingResource:
         assert "memory_commit_session" in content
 
     @pytest.mark.asyncio
-    async def test_onboarding_tool_registered(self):
+    async def test_onboarding_tool_registered(self, monkeypatch):
         """memory_onboarding_guide tool should be in tool list."""
+        monkeypatch.setenv("MCP_MEMORY_TOOL_PROFILE", "full")
         server = MemoryServer()
         tools = await server.handle_list_tools()
         tool_names = [t.name for t in tools]

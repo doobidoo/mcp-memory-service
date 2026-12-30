@@ -3,10 +3,8 @@
 # Runs scripts/maintenance/github_triage_digest.py, which is standard library only,
 # so there is no install step and nothing beyond actions/checkout.
 #
-# The digest always lands in the run summary. It is also commented on the issue
-# named by the repository variable TRIAGE_DIGEST_ISSUE (Settings -> Secrets and
-# variables -> Actions -> Variables). While that variable is unset, or when a manual
-# run asks for a dry run, nothing is posted.
+# Publish to the active triage-digest issue and rotate after 15 bot digests.
+# Manual dry runs only print the report.
 
 name: Triage Digest
 
@@ -61,15 +59,11 @@ jobs:
       if: ${{ !cancelled() }}
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        DIGEST_ISSUE: ${{ vars.TRIAGE_DIGEST_ISSUE }}
         DRY_RUN: ${{ inputs.dry_run }}
       run: |
-        args=()
-        if [ -n "$DIGEST_ISSUE" ]; then
-          args+=(--issue "$DIGEST_ISSUE")
-          if [ "$DRY_RUN" != "true" ]; then
-            args+=(--post)
-          fi
+        args=(--rotate)
+        if [ "$DRY_RUN" != "true" ]; then
+          args+=(--post)
         fi
         if [ -f "$RUNNER_TEMP/review-report.json" ]; then
           args+=(--review-report "$RUNNER_TEMP/review-report.json")

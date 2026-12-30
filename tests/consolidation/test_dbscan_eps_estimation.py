@@ -134,3 +134,36 @@ class TestEstimateEps:
         # The old formula is expected to reproduce the production symptom:
         # most of the dataset ends up in one chained component.
         assert old_largest > n * 0.5
+
+    def test_clusters_with_outliers_picks_convex_elbow_not_outlier_tail(self):
+        """With dense clusters plus distant outliers, the sorted k-distance
+        curve is convex (flat for clusters, steep jump for outliers). The knee
+        must sit at the elbow (maximizing x - y), keeping the clusters separate
+        and excluding outliers rather than picking an outlier distance."""
+        from sklearn.cluster import DBSCAN
+
+        rng = np.random.default_rng(42)
+        dim = 32
+        c1 = np.zeros(dim)
+        c1[0] = 1.0
+        c2 = np.zeros(dim)
+        c2[1] = 1.0
+
+        cluster_1 = np.vstack([
+            c1 + rng.normal(scale=0.005, size=(3, dim)),
+            c1 + rng.normal(scale=0.10, size=(12, dim)),
+        ])
+        cluster_2 = c2 + rng.normal(scale=0.10, size=(12, dim))
+        outliers = np.eye(dim)[2:7]
+        embeddings = np.vstack([cluster_1, cluster_2, outliers])
+
+        eps = SemanticClusteringEngine._estimate_eps(embeddings, min_samples=3)
+        labels = DBSCAN(eps=eps, min_samples=3, metric="cosine").fit_predict(embeddings)
+
+        # Must pick the cluster elbow (~0.21), not the outlier tail (~0.83),
+        # keeping the two clusters distinct and leaving the 5 outliers as noise.
+        assert eps < 0.35, f"eps={eps:.4f} picked the outlier tail instead of the knee"
+        assert len(set(labels[:15])) == 1 and labels[0] >= 0
+        assert len(set(labels[15:27])) == 1 and labels[15] >= 0
+        assert labels[0] != labels[15]
+        assert all(label == -1 for label in labels[27:])
