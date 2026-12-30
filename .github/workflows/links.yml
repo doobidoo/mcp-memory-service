@@ -2,6 +2,8 @@
 # ci.yml skips its test jobs on docs-only diffs, and those are exactly the
 # changes that break links. A moved or deleted file breaks them too, so there is
 # no paths filter at all; the internal check is offline and takes about a second.
+# The settings check lives here for the same reason: a changed default in src/ can
+# make a document wrong just as an edited document can.
 #
 # External links are checked weekly, never on pull requests. Sites answer
 # unreliably (bot protection, rate limits), and a red PR caused by somebody
@@ -32,6 +34,16 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Check internal links
       run: python3 scripts/ci/check_md_links.py
+
+  settings:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    name: Documented settings
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Compare documented settings with the code
+      run: python3 scripts/ci/check_doc_settings.py
 
   external:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

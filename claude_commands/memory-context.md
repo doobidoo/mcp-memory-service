@@ -17,7 +17,7 @@ I'll help you capture the current conversation and project context as a memory t
    - Action items or next steps identified
    - Code changes or configurations applied
 
-4. **Smart Tagging**: I'll automatically generate relevant tags based on the session content and project context, including the machine hostname as a source identifier.
+4. **Smart Tagging**: I'll automatically generate relevant tags based on the session content and project context.
 
 5. **Memory Storage**: I'll store the session summary with appropriate metadata for easy future retrieval.
 
@@ -32,7 +32,7 @@ claude /memory-context --include-files --include-commits
 
 ## Implementation:
 
-I'll automatically analyze our current session and project state, then store it to your MCP Memory Service at `https://memory.local:8443/`:
+I'll analyze our current session and project state, then store it with `POST /api/memories`. The server address is `$MEMORY_URL`, or `http://127.0.0.1:8000` if that is not set. I send `$MCP_API_KEY` in the `X-API-Key` header when it is set, and use curl's `-k` flag only for a self-signed certificate.
 
 1. **Conversation Analysis**: Extract key topics, decisions, and insights from our current chat
 2. **Project State Capture**: 
@@ -40,13 +40,13 @@ I'll automatically analyze our current session and project state, then store it 
    - Recent commits and file changes
    - Branch information and repository state
 3. **Context Synthesis**: Combine conversation and project context into a coherent summary
-4. **Memory Creation**: Store the context with automatic tags including machine hostname
+4. **Memory Creation**: Store the context with automatic tags
 5. **Auto-Save**: Memory is stored immediately without confirmation prompts
 
-The service uses HTTPS with curl `-k` flag for secure communication and automatically detects client hostname using the `X-Client-Hostname` header.
+I send this machine's hostname in the `X-Client-Hostname` header. The server adds it as a tag only if `MCP_MEMORY_INCLUDE_HOSTNAME=true` is set there.
 
 The stored memory will include:
-- **Source Machine**: Hostname tag for tracking memory origin (e.g., "source:your-machine-name")
+- **Source Machine**: Hostname as a tag, if the server is set up for it (e.g., "source:your-machine-name")
 - **Session Summary**: Concise overview of our conversation
 - **Key Decisions**: Important choices or conclusions reached
 - **Technical Details**: Code changes, configurations, or technical insights

@@ -230,6 +230,7 @@ For long-lived services, prefer Docker Milvus or Zilliz Cloud over Milvus Lite �
 - **CLI and terminal (MCP):** Claude Code · Gemini CLI · OpenCode · Codex CLI · DeepSeek Harness · Goose · Aider · Amp
 - **Desktop and IDE (MCP):** Claude Desktop · VS Code · Cursor · Windsurf · Raycast · JetBrains · Zed
 - **Chat (MCP):** ChatGPT (Developer Mode) · claude.ai (Remote MCP over HTTPS)
+- **Mobile (REST)** · [SecondBrain Pro](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations/secondbrain-pro.md) lets you save and search memories on your own server from an iPhone or iPad. This mode requires the app’s Premium upgrade. To save directly from the share sheet, use the [iOS Shortcut](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations/ios-shortcut.md).
 
 Full list, plus clients without OAuth such as Home Assistant:
 **[docs/integrations.md](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations.md)**
@@ -352,7 +353,7 @@ Backends, embedding models, quality scoring and every environment variable:
 - **[Architecture Overview](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/architecture.md)** – How it works under the hood
 - **[Knowledge Graph Dashboard](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/features/knowledge-graph-dashboard.md)** – Interactive graph visualization
 - **[Benchmarks](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/BENCHMARKS.md)** – LongMemEval, DevBench, LoCoMo, xerj agent-memory, with run commands
-- **[Migration Guide](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/MIGRATION.md)** – Upgrading between major versions
+- **[Migration guides](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/migration/README.md)** – Upgrade clients or move stored data
 - **[Troubleshooting](https://github.com/doobidoo/mcp-memory-service/tree/main/docs/troubleshooting)** – Common issues and solutions
 - **[Wiki](https://github.com/doobidoo/mcp-memory-service/wiki)** – Long-form guides and API reference
 - **[Full documentation index](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/README.md)** – Everything else
@@ -380,8 +381,8 @@ Releases, good first issues and new Discussions are announced on our
 [Discord server](https://discord.gg/zrsNMEzmCj), which is also the place for informal chat.
 Claiming an issue, decisions and reviews stay on GitHub.
 
-Who authors this project, who holds copyright, and what every change passes before
-it reaches `main`: [AUTHORSHIP.md](https://github.com/doobidoo/mcp-memory-service/blob/main/AUTHORSHIP.md).
+Who authors this project, who holds copyright, and how changes are reviewed and
+checked: [AUTHORSHIP.md](https://github.com/doobidoo/mcp-memory-service/blob/main/AUTHORSHIP.md).
 
 **Quick Development Setup:**
 ```bash

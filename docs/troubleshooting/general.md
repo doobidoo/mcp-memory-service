@@ -4,133 +4,67 @@ This guide covers common issues and their solutions when working with the MCP Me
 
 ## First-Time Setup Warnings (Normal Behavior)
 
-### Expected Warnings on First Run
-
-The following warnings are **completely normal** during first-time setup:
-
-#### "No snapshots directory" Warning
-```
-WARNING:mcp_memory_service.storage.sqlite_vec:Failed to load from cache: No snapshots directory
-```
-- **Status:** ✅ Normal - Service is checking for cached models
-- **Action:** None required - Model will download automatically
-- **Duration:** Appears only on first run
-
-#### "TRANSFORMERS_CACHE deprecated" Warning  
-```
-WARNING: Using TRANSFORMERS_CACHE is deprecated
-```
-- **Status:** ✅ Normal - Informational warning from Hugging Face
-- **Action:** None required - Doesn't affect functionality
-- **Duration:** May appear on each run (can be ignored)
-
-#### Model Download Messages
-```
-Downloading model 'all-MiniLM-L6-v2'...
-```
-- **Status:** ✅ Normal - One-time model download (~25MB)
-- **Action:** Wait 1-2 minutes for download to complete
-- **Duration:** First run only
-
-For detailed information, see the [First-Time Setup Guide](../first-time-setup.md).
+For cache warnings, download progress and health checks, see
+[First run](../first-time-setup.md).
 
 ## Python 3.13 sqlite-vec Issues
 
-### Problem: sqlite-vec Installation Fails on Python 3.13
-**Error:** `Failed to install SQLite-vec: Command ... returned non-zero exit status 1`
+If pip cannot find a compatible `sqlite-vec` build, check the interpreter
+and platform in the environment that runs the service.
 
-**Cause:** sqlite-vec doesn't have pre-built wheels for Python 3.13 yet, and no source distribution is available on PyPI.
+```bash
+python -c "import sys, platform; print(sys.executable, sys.version, platform.machine())"
+python -m pip --version
+```
 
-**Solutions:**
+If installation fails on Python 3.13, try a fresh Python 3.12 environment
+alongside the existing one. On macOS, `brew install python@3.12` provides
+the interpreter. On Ubuntu 24.04, install `python3.12` and `python3.12-venv`.
 
-1. **Use Python 3.12 (Recommended)**
-   ```bash
-   # macOS
-   brew install python@3.12
-   python3.12 -m venv .venv
-   source .venv/bin/activate
-   pip install -e .
-   ```
+```bash
+python3.12 -m venv .venv-memory
+source .venv-memory/bin/activate
+python -m pip install --upgrade pip
+python -m pip install "mcp-memory-service[sqlite]"
+```
 
-2. **Manual Installation Attempts**
-   ```bash
-   # Force source build
-   pip install --no-binary :all: sqlite-vec
-   
-   # Install from GitHub
-   pip install git+https://github.com/asg017/sqlite-vec.git#subdirectory=python
-   
-   # Alternative: pysqlite3-binary
-   pip install pysqlite3-binary
-   ```
-
-3. **Report Issue**
-   - Check for updates: https://github.com/asg017/sqlite-vec/issues
-   - sqlite-vec may add Python 3.13 support in future releases
+Point the MCP client at the new environment's `memory` executable. If pip
+still fails, include the platform, Python version and first installation
+error when [reporting the problem](https://github.com/doobidoo/mcp-memory-service/issues).
 
 ## macOS SQLite Extension Issues
 
-### Problem: `AttributeError: 'sqlite3.Connection' object has no attribute 'enable_load_extension'`
-**Error:** Python 3.12 (and other versions) on macOS failing with sqlite-vec backend
+If startup reports `no attribute 'enable_load_extension'` or fails to load
+`sqlite-vec`, test the same Python interpreter the client uses. This loads
+the extension into an in-memory database.
 
-**Cause:** Python on macOS is not compiled with `--enable-loadable-sqlite-extensions` by default. The system SQLite library doesn't support extensions.
+```bash
+python - <<'PYTHON'
+import sqlite3
+import sqlite_vec
 
-**Platform:** Affects macOS (all versions), particularly with system Python
+db = sqlite3.connect(":memory:")
+db.enable_load_extension(True)
+sqlite_vec.load(db)
+db.enable_load_extension(False)
+print(db.execute("SELECT vec_version()").fetchone()[0])
+db.close()
+PYTHON
+```
 
-**Solutions:**
+A version string confirms the extension loaded. A missing `sqlite_vec` module
+points to an [installation problem](#python-313-sqlite-vec-issues).
+If `enable_load_extension` is missing, the Python build lacks extension
+loading support. Changing packages in that environment will not add the method.
 
-1. **Use Homebrew Python (Recommended)**
-   ```bash
-   # Install Homebrew Python (includes extension support)
-   brew install python
-   hash -r  # Refresh shell command cache
-   python3 --version  # Verify Homebrew version
-   
-   # Reinstall MCP Memory Service
-   pip install -e .
-   ```
+- On macOS, try the Homebrew interpreter in a fresh environment as described
+  above. If you build Python with pyenv, use a SQLite library with extension
+  support and set `PYTHON_CONFIGURE_OPTS="--enable-loadable-sqlite-extensions"`
+  when building Python.
+- On Linux, check the SQLite development headers and the build options if
+  you compiled Python yourself. On Windows, try a current python.org build.
 
-2. **Use pyenv with Extension Support**
-   ```bash
-   # Install pyenv
-   brew install pyenv
-   
-   # Install Python with extension support
-   PYTHON_CONFIGURE_OPTS="--enable-loadable-sqlite-extensions" \
-   LDFLAGS="-L$(brew --prefix sqlite)/lib" \
-   CPPFLAGS="-I$(brew --prefix sqlite)/include" \
-   pyenv install 3.12.0
-   
-   pyenv local 3.12.0
-   pip install -e .
-   ```
-
-3. **Verify Extension Support**
-   ```bash
-   python3 -c "
-   import sqlite3
-   conn = sqlite3.connect(':memory:')
-   if hasattr(conn, 'enable_load_extension'):
-       try:
-           conn.enable_load_extension(True)
-           print('✅ Extension support working')
-       except Exception as e:
-           print(f'❌ Extension support disabled: {e}')
-   else:
-       print('❌ No enable_load_extension attribute')
-   "
-   ```
-
-**Why this happens:**
-- Security: Extension loading disabled by default
-- Compilation: System Python not built with extension support
-- Library: macOS bundled SQLite lacks extension loading capability
-
-**Detection:** The installer now automatically detects this issue and provides guidance.
-
-## Common Installation Issues
-
-[Content from installation.md's troubleshooting section - already well documented]
+Repeat the in-memory test before reconnecting the client.
 
 ## MCP Protocol Issues
 
@@ -150,8 +84,6 @@ If you're seeing "Method not found" errors or JSON error popups in Claude Deskto
    - resources/read
    - resource_templates/list
 3. Update your Claude Desktop configuration using the provided template
-
-[Additional content from MCP_PROTOCOL_FIX.md]
 
 ## Windows-Specific Issues
 
@@ -212,7 +144,7 @@ The first memory operation (e.g. `memory_store`, `memory_search`) will take ~30s
 1. **Update to Latest Version (Recommended)**
    ```bash
    cd path/to/mcp-memory-service
-   git pull origin master
+   git pull origin main
    pip install -e .
    ```
 

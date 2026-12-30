@@ -8,19 +8,20 @@ import sys
 import json
 import argparse
 import subprocess
+import tempfile
 from pathlib import Path
 import pwd
 import grp
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent))
+# service_utils lives in scripts/service/
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "service"))
 
 try:
-    from scripts.service_utils import (
+    from service_utils import (
         get_project_root, get_service_paths, get_service_environment,
         generate_api_key, save_service_config, load_service_config,
         check_dependencies, get_service_command, print_service_info,
-        require_admin
+        require_admin, open_private
     )
 except ImportError as e:
     print(f"Error importing service utilities: {e}")
@@ -49,6 +50,12 @@ def get_systemd_paths(user_level=True):
     return service_dir, service_file, systemctl_cmd
 
 
+def _quote_unit_value(value: str) -> str:
+    """Quote one ExecStart argument or Environment assignment for a unit file."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
+
+
 def create_systemd_service(api_key, user_level=True):
     """Create the systemd service unit file."""
     paths = get_service_paths()
@@ -64,8 +71,15 @@ def create_systemd_service(api_key, user_level=True):
     # Build environment lines
     env_lines = []
     for key, value in environment.items():
-        env_lines.append(f'Environment={key}={value}')
+        env_lines.append(f"Environment={_quote_unit_value(f'{key}={value}')}")
     
+    # A "$" would start a variable in ExecStart, but not in Environment
+    exec_start = " ".join(
+        _quote_unit_value(arg).replace("$", "$$") for arg in command
+    )
+    # WorkingDirectory takes the rest of the line, so it is not quoted
+    working_dir = str(paths["project_root"]).replace("%", "%%")
+
     # Create service content
     service_content = f'''[Unit]
 Description={SERVICE_DESCRIPTION}
@@ -83,8 +97,8 @@ Type=simple
 Group={groupname}
 '''
     
-    service_content += f'''WorkingDirectory={paths['project_root']}
-ExecStart={' '.join(command)}
+    service_content += f'''WorkingDirectory={working_dir}
+ExecStart={exec_start}
 {chr(10).join(env_lines)}
 Restart=always
 RestartSec=10
@@ -253,18 +267,16 @@ def install_service(user_level=True):
     
     # Write service file
     if user_level:
-        with open(service_file, 'w') as f:
+        # The unit holds the API key, so owner-only rights
+        with open_private(service_file) as f:
             f.write(service_content)
-        os.chmod(service_file, 0o644)
     else:
         # Use sudo to write system service file
-        import tempfile
         with tempfile.NamedTemporaryFile(mode='w', delete=False) as tmp:
             tmp.write(service_content)
             tmp_path = tmp.name
         
-        subprocess.run(['sudo', 'cp', tmp_path, str(service_file)], check=True)
-        subprocess.run(['sudo', 'chmod', '644', str(service_file)], check=True)
+        subprocess.run(['sudo', 'install', '-m', '600', tmp_path, str(service_file)], check=True)
         os.unlink(tmp_path)
     
     print(f"✅ Created service file at: {service_file}")

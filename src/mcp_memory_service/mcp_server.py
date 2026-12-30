@@ -19,6 +19,7 @@ import json
 import logging
 import sys
 import time
+import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -73,6 +74,7 @@ from .config import (
     HTTP_HOST,
     HTTP_PORT,
 )
+from .models.origin import DIRECT
 from .storage.base import MemoryStorage
 from .services.memory_service import MemoryService
 from .services.graph_service import GraphService
@@ -424,7 +426,10 @@ def _check_rate_limit(ctx: Context, tool_name: str) -> None:
     try:
         decision = _tool_rate_limiter.check(_rate_limit_caller_identity(ctx), tool_name)
     except Exception:
-        logger.exception("MCP tool rate limiter failed; allowing request")
+        logger.error(
+            "MCP tool rate limiter failed; allowing request\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return
     if decision.allowed:
         return
@@ -535,6 +540,7 @@ Examples:
         metadata=metadata,
         client_hostname=_resolve_hostname(client_hostname),
         restore_deleted=restore_deleted,
+        origin=DIRECT,
     )
 
     # Transform MemoryService response to MCP tool format

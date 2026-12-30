@@ -7,14 +7,24 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from ..compat import _sanitize_log_value
 from .agents import load_agent_profile
+from .transcript_filter import is_typed_prompt, strip_fork_boilerplate
 
 logger = logging.getLogger(__name__)
 
 _KIRO = load_agent_profile("kiro")
+
+
+def claude_project_dir_name(cwd: str) -> str:
+    """Name of the directory Claude Code keeps the transcripts of ``cwd`` in.
+
+    It replaces every character that is not a letter or a digit, not only the
+    path separators: ``/home/me/my_app.web`` becomes ``-home-me-my-app-web``.
+    """
+    return re.sub(r"[^a-zA-Z0-9]", "-", cwd)
 
 
 @dataclass
@@ -24,6 +34,25 @@ class ParsedMessage:
     text: str
     timestamp: Optional[str] = None
     uuid: Optional[str] = None
+
+
+def _load_object(line: str) -> Optional[dict]:
+    """The JSON object on ``line``, or None if it does not hold one."""
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _as_dict(value: Any) -> dict:
+    """``value`` if it is an object, else an empty one. Any field can be null."""
+    return value if isinstance(value, dict) else {}
+
+
+def _as_text(value: Any) -> str:
+    """``value`` stripped if it is a string, else an empty string."""
+    return value.strip() if isinstance(value, str) else ""
 
 
 class TranscriptParser:
@@ -204,14 +233,14 @@ class TranscriptParser:
 
         format_detected = None
 
-        with open(filepath, 'r', encoding='utf-8') as f:
+        # A crash can cut the last line inside a character
+        with open(filepath, 'r', encoding='utf-8', errors='replace') as f:
             for line_num, line in enumerate(f, 1):
                 line = line.strip()
                 if not line:
                     continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
+                obj = _load_object(line)
+                if obj is None:
                     logger.debug("Skipping corrupt line %d in %s", line_num, _sanitize_log_value(filepath.name))
                     continue
 
@@ -360,24 +389,41 @@ class TranscriptParser:
                     self._record_coverage(f"sqlite:{unknown_key}", was_extracted=False)
         return results
 
+    @staticmethod
+    def _claude_texts(content: Any) -> List[str]:
+        """Texts of a message. Claude Code writes a plain string or a list of blocks."""
+        if isinstance(content, str):
+            return [content.strip()]
+        if not isinstance(content, list):
+            return []
+        return [
+            _as_text(block.get("text"))
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+
     def _parse_claude_line(self, obj: dict) -> List[ParsedMessage]:
         """Parse a single Claude Code JSONL line."""
         msg_type = obj.get("type")
         if msg_type not in self.RELEVANT_TYPES:
             return []
 
-        message = obj.get("message", {})
-        content = message.get("content", [])
+        texts = self._claude_texts(_as_dict(obj.get("message")).get("content"))
         timestamp = obj.get("timestamp")
         uuid = obj.get("uuid")
 
-        results = []
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text", "").strip()
-                if text and not self._is_system_content(text):
-                    results.append(ParsedMessage(role=msg_type, text=text, timestamp=timestamp, uuid=uuid))
-        return results
+        # The harness also writes under the user role (task notifications,
+        # compaction summaries, command output). Those are not the user's words.
+        if msg_type == "user":
+            if not is_typed_prompt(obj, "\n".join(texts)):
+                return []
+            texts = [strip_fork_boilerplate(text) for text in texts]
+
+        return [
+            ParsedMessage(role=msg_type, text=text, timestamp=timestamp, uuid=uuid)
+            for text in texts
+            if text and not self._is_system_content(text)
+        ]
 
     def _parse_kiro_line(self, obj: dict) -> List[ParsedMessage]:
         """Parse a single Kiro CLI JSONL line."""
@@ -390,7 +436,7 @@ class TranscriptParser:
             self._record_coverage(kind, was_extracted=False)
             return []
 
-        data = obj.get("data", {})
+        data = _as_dict(obj.get("data"))
         content = data.get("content", []) if isinstance(data.get("content"), list) else []
         timestamp = obj.get("timestamp")
         uuid = obj.get("uuid")
@@ -410,7 +456,7 @@ class TranscriptParser:
                 continue
             block_kind = block.get("kind")
             if block_kind == "text":
-                text = block.get("data", "").strip()
+                text = _as_text(block.get("data"))
                 if text and not self._is_system_content(text):
                     results.append(ParsedMessage(role=role, text=text, timestamp=timestamp, uuid=uuid))
                     self._record_coverage(block_kind, was_extracted=True, text=text)
@@ -488,11 +534,11 @@ class TranscriptParser:
         if event_type not in self.OPENCLAW_MESSAGE_TYPES:
             return []
 
-        data = obj.get("data", {})
+        data = _as_dict(obj.get("data"))
         timestamp = obj.get("ts")
 
         if event_type == "prompt.submitted":
-            text = data.get("prompt", "").strip()
+            text = _as_text(data.get("prompt"))
             if text and not self._is_system_content(text):
                 return [ParsedMessage(role="user", text=text, timestamp=timestamp)]
 

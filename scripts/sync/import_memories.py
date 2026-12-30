@@ -25,7 +25,6 @@ import asyncio
 import sys
 import logging
 import argparse
-import json
 from pathlib import Path
 from datetime import datetime
 
@@ -34,7 +33,7 @@ project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root / "src"))
 
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
-from mcp_memory_service.sync.importer import MemoryImporter
+from mcp_memory_service.sync.importer import MemoryImporter, load_export
 from mcp_memory_service.config import SQLITE_VEC_PATH, EMBEDDING_MODEL_NAME
 from mcp_memory_service.compat import _sanitize_log_value
 
@@ -68,43 +67,11 @@ async def import_memories(
     logger.info(f"Starting memory import to {db_path}")
     logger.info(f"JSON files: {[str(f) for f in json_files]}")
     
-    # Validate input files
+    # Load each export before confirmation and reuse it for analysis and import.
+    exports = {}
     for json_file in json_files:
-        if not json_file.exists():
-            logger.error(f"JSON file not found: {json_file}")
-            return False
-        
-        # Quick validation of JSON format (support both CLI and Web Dashboard formats)
         try:
-            with open(json_file, 'r') as f:
-                data = json.load(f)
-
-                # Check for CLI export format (with export_metadata)
-                has_cli_format = "export_metadata" in data and "memories" in data
-
-                # Check for Web Dashboard export format (with export_date)
-                has_web_format = "export_date" in data and "memories" in data
-
-                if not (has_cli_format or has_web_format):
-                    logger.error(f"Invalid export format in {json_file}")
-                    logger.error(f"Expected either CLI format (export_metadata) or Web Dashboard format (export_date)")
-                    return False
-
-                # Normalize Web Dashboard format to CLI format for processing
-                if has_web_format and not has_cli_format:
-                    logger.info(f"Detected Web Dashboard export format in {json_file}")
-                    # Add minimal export_metadata for compatibility
-                    data["export_metadata"] = {
-                        "export_timestamp": data.get("export_date", ""),
-                        "total_memories": data.get("total_memories", len(data["memories"])),
-                        "source_machine": "web-dashboard-export",
-                        "exporter_version": "web-dashboard"
-                    }
-                    # Write normalized data back for processing
-                    with open(json_file, 'w') as out_f:
-                        json.dump(data, out_f, indent=2)
-                    logger.info(f"Normalized {json_file} to CLI export format")
-
+            exports[json_file] = load_export(json_file)
         except Exception as e:
             logger.error(f"Error reading {json_file}: {str(e)}")
             return False
@@ -123,7 +90,7 @@ async def import_memories(
         
         # Show analysis first
         logger.info("Analyzing import files...")
-        analysis = await importer.analyze_import(json_files)
+        analysis = await importer.analyze_import(json_files, exports=exports)
         
         logger.info(f"Import Analysis:")
         logger.info(f"  Total memories to process: {analysis['total_memories']}")
@@ -152,7 +119,8 @@ async def import_memories(
             json_files=json_files,
             deduplicate=deduplicate,
             add_source_tags=add_source_tags,
-            dry_run=dry_run
+            dry_run=dry_run,
+            exports=exports,
         )
         
         # Show results

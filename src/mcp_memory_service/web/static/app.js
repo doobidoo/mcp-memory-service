@@ -1660,23 +1660,21 @@ class MemoryDashboard {
             return;
         }
 
-        // File selection buttons
-        const fileSelectBtn = document.getElementById('fileSelectBtn');
-        const fileInput = document.getElementById('fileInput');
-
-        if (fileSelectBtn && fileInput) {
-            fileSelectBtn.addEventListener('click', () => {
-                fileInput.click();
-            });
-
-            fileInput.addEventListener('change', (e) => {
-                this.handleFileSelection(e.target.files);
-            });
-        }
-
-        // Drag and drop
         const dropZone = document.getElementById('dropZone');
         if (dropZone) {
+            // Selection and upload replace the button and input inside the drop zone.
+            dropZone.addEventListener('click', (e) => {
+                if (e.target.closest('#fileSelectBtn')) {
+                    dropZone.querySelector('#fileInput')?.click();
+                }
+            });
+
+            dropZone.addEventListener('change', (e) => {
+                if (e.target.id === 'fileInput') {
+                    this.handleFileSelection(e.target.files);
+                }
+            });
+
             dropZone.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 dropZone.classList.add('drag-over');
@@ -2002,8 +2000,6 @@ class MemoryDashboard {
                         <input type="file" id="fileInput" multiple accept=".pdf,.docx,.pptx,.txt,.md,.json" style="display: none;">
                     `;
                 }
-                // Re-setup event listeners for the new elements
-                this.setupDocumentsEventListeners();
             }
 
         } catch (error) {
@@ -4042,17 +4038,17 @@ class MemoryDashboard {
             }
         }).join('');
 
-        // Add click handlers for individual memories
+        // Each selector returns only its own card type, in display order.
+        const singles = groupedMemories.filter(group => group.type === 'single');
+        const documents = groupedMemories.filter(group => group.type === 'document');
         container.querySelectorAll('.memory-card').forEach((card, index) => {
-            const group = groupedMemories[index];
-            if (group.type === 'single') {
-                card.addEventListener('click', () => this.handleMemoryClick(group.memory));
-            }
+            const { memory } = singles[index];
+            card.addEventListener('click', () => this.handleMemoryClick(memory));
         });
 
         // Add click handlers for document groups
         container.querySelectorAll('.document-group').forEach((groupEl, index) => {
-            const group = groupedMemories.filter(g => g.type === 'document')[index];
+            const group = documents[index];
             if (group) {
                 groupEl.addEventListener('click', (e) => {
                     // Don't trigger if clicking on action buttons
@@ -4064,7 +4060,7 @@ class MemoryDashboard {
 
         // Add click handlers for document action buttons
         container.querySelectorAll('.document-group').forEach((groupEl, index) => {
-            const group = groupedMemories.filter(g => g.type === 'document')[index];
+            const group = documents[index];
             if (group) {
                 // View chunks button
                 const viewBtn = groupEl.querySelector('.btn-view-chunks');
@@ -4118,7 +4114,9 @@ class MemoryDashboard {
 
                 const group = documentGroups.get(uploadId);
                 group.memories.push(memory);
-                group.tags.add(...(memory.tags || []));
+                for (const tag of memory.tags || []) {
+                    group.tags.add(tag);
+                }
                 processedHashes.add(memory.content_hash);
             } else if (!processedHashes.has(memory.content_hash)) {
                 // Regular memory
@@ -4335,7 +4333,7 @@ class MemoryDashboard {
     : memory.content;
 
     return `
-    <div class="memory-card" data-memory-id="${memory.content_hash}">
+    <div class="memory-card" data-memory-id="${this.escapeHtml(memory.content_hash)}">
         ${this.renderQualityBadge(memory)}
     <div class="memory-header">
         <div class="memory-meta">
@@ -5179,7 +5177,7 @@ class MemoryDashboard {
                             <div class="memory-chunk-item">
                                 <div class="chunk-header">
                                     <span class="chunk-number">Chunk ${chunkIndex + 1}${page}</span>
-                                    <span class="chunk-hash" title="${memory.content_hash}">${memory.content_hash.substring(0, 12)}...</span>
+                                    <span class="chunk-hash" title="${this.escapeHtml(memory.content_hash)}">${this.escapeHtml(memory.content_hash.substring(0, 12))}...</span>
                                 </div>
                                 <div class="chunk-content">${this.escapeHtml(contentPreview)}</div>
                                 <div class="chunk-tags">
@@ -6567,8 +6565,12 @@ class MemoryDashboard {
         };
         input.onchange = () => {
             const value = Number(input.value);
-            this.tagManagementMinCount = Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1;
-            input.value = String(this.tagManagementMinCount);
+            const minimum = Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1;
+            input.value = String(minimum);
+            // Leaving the field for a button fires this between mouse down and up:
+            // new rows would swallow the click.
+            if (minimum === this.tagManagementMinCount) return;
+            this.tagManagementMinCount = minimum;
             renderRows();
         };
         renderRows();
@@ -6707,37 +6709,47 @@ class MemoryDashboard {
             return;
         }
 
-        if (!await this.confirmBulkOperation(`Delete all memories before ${date}?`)) {
-            return;
-        }
-
         this._clearOperationError('bulk-delete-date');
-        // No page overlay: the island shows the deletion, the button shows it is running.
         const deleteDateBtn = document.getElementById('deleteByDateBtn');
         if (deleteDateBtn) deleteDateBtn.disabled = true;
-        this._reportOperation('bulk-delete-date', {
-            state: 'busy',
-            progress: 'unknown',
-            label: { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' },
-            text: { key: 'manage.bulk.deleting', fallback: 'Deleting memories' },
-        });
         try {
+            const { count } = await this.apiCall(`/manage/before-date/count?before_date=${encodeURIComponent(date)}`);
+            if (count === 0) {
+                this.showToast(this.t('toast.noMemoriesBeforeDate', 'No memories before {date}', { date }), 'info');
+                return;
+            }
+            if (!await this.confirmBulkOperation(this.t('manage.bulk.deleteDate.confirm', 'Delete {count} memories created before {date}?', { count, date }))) {
+                return;
+            }
+
+            // No page overlay: the island shows the deletion, the button shows it is running.
+            this._reportOperation('bulk-delete-date', {
+                state: 'busy',
+                progress: 'unknown',
+                label: { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' },
+                text: { key: 'manage.bulk.deleting', fallback: 'Deleting memories' },
+            });
             const result = await this.apiCall('/manage/bulk-delete', 'POST', {
-                    before_date: date
-                });
+                before_date: date,
+                confirm_count: count
+            }).catch((error) => {
+                console.error('Bulk delete by date failed:', error);
+                return { success: false };
+            });
 
             if (result.success) {
                 this.showToast(result.message, 'success');
                 this.statusIsland?.clear('bulk-delete-date');
-                await this.loadManageData();
-                await this.loadDashboardData();
             } else {
                 this._reportOperationError(
                     'bulk-delete-date',
-                    (result.message ? { fallback: result.message } : { key: 'toast.operationFailed', fallback: 'Operation failed' }),
+                    (result.message ? { fallback: result.message } : { key: 'toast.bulkDeleteFailed', fallback: 'Bulk delete operation failed' }),
                     { key: 'manage.bulk.deleteDate.title', fallback: 'Delete by Date' }
                 );
             }
+            // Also after a failure: part of the memories may be gone.
+            await this.loadManageData();
+            await this.loadDashboardData();
         } catch (error) {
             console.error('Bulk delete by date failed:', error);
             this._reportOperationError(
@@ -6808,21 +6820,47 @@ class MemoryDashboard {
      * Rename a tag
      */
     async renameTag(oldTag) {
-        const newTag = prompt(`Rename tag "${oldTag}" to:`, oldTag);
+        const input = prompt(this.t('manage.tags.renamePrompt', 'Rename tag "{tag}" to:', { tag: oldTag }), oldTag);
+        // The server stores tags in lower case; compare the same way.
+        const newTag = (input || '').trim().toLowerCase();
         if (!newTag || newTag === oldTag) return;
 
-        this.showToast(this.t('toast.tagRenameTodo', 'Tag renaming not yet implemented'), 'warning');
+        const endpoint = `/manage/tags/${encodeURIComponent(oldTag)}?new_tag=${encodeURIComponent(newTag)}`;
+        const usedTag = await this._changeTag(endpoint, 'PUT');
+        if (usedTag && await this.confirmBulkOperation(this.t('manage.tags.mergeConfirm', 'Tag "{tag}" already exists. Merge both tags?', { tag: usedTag }))) {
+            await this._changeTag(`${endpoint}&merge=true`, 'PUT');
+        }
     }
 
     /**
      * Delete a tag
      */
     async deleteTag(tag, count) {
-        if (!await this.confirmBulkOperation(`Delete tag "${tag}" from ${count} memories?`)) {
+        if (!await this.confirmBulkOperation(this.t('manage.tags.deleteConfirm', 'Remove tag "{tag}" from {count} memories? The memories themselves are kept.', { tag, count }))) {
             return;
         }
 
-        this.showToast(this.t('toast.tagDeleteTodo', 'Tag deletion not yet implemented'), 'warning');
+        await this._changeTag(`/manage/tags/${encodeURIComponent(tag)}`, 'DELETE');
+    }
+
+    /**
+     * Send a tag change and refresh the tag table and the statistics.
+     * Returns the name the server refused because that tag is already in use.
+     */
+    async _changeTag(endpoint, method) {
+        try {
+            const result = await this.apiCall(endpoint, method);
+            const message = result.success
+                ? this.t('toast.tagChanged', 'Tag changed in {count} memories', { count: result.affected_count })
+                : result.message;
+            this.showToast(message, result.success ? 'success' : 'error');
+            await this.loadManageData();
+            await this.loadDashboardData();
+        } catch (error) {
+            if (error.detail?.error === 'tag_exists') return error.detail.tag;
+            console.error('Tag change failed:', error);
+            this.showToast(error.message || this.t('toast.operationFailed', 'Operation failed'), 'error');
+        }
     }
 
     // ===== ANALYTICS TAB METHODS =====
@@ -10463,7 +10501,7 @@ class MemoryDashboard {
         }
 
         const html = memories.map(memory => `
-            <div class="memory-preview" data-content-hash="${memory.content_hash}">
+            <div class="memory-preview" data-content-hash="${this.escapeHtml(memory.content_hash)}">
                 <div class="quality-badge quality-tier-high">
                     <span class="quality-score">${memory.quality_score.toFixed(2)}</span>
                 </div>
@@ -10488,7 +10526,7 @@ class MemoryDashboard {
         }
 
         const html = memories.map(memory => `
-            <div class="memory-preview" data-content-hash="${memory.content_hash}">
+            <div class="memory-preview" data-content-hash="${this.escapeHtml(memory.content_hash)}">
                 <div class="quality-badge quality-tier-low">
                     <span class="quality-score">${memory.quality_score.toFixed(2)}</span>
                 </div>

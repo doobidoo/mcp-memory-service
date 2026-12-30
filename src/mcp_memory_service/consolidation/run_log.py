@@ -6,6 +6,7 @@ from datetime import datetime
 
 from ..models.memory import Memory
 from ..models.ontology import RUN_LOG_TAG, RUN_LOG_TYPE
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
 from ..storage.base import MemoryStorage
 from ..utils.hashing import generate_content_hash
 from .base import ConsolidationReport
@@ -57,6 +58,7 @@ def build_run_log(
             "errors": [
                 error[:_MAX_ERROR_CHARS] for error in report.errors[:_MAX_ERRORS]
             ],
+            ORIGIN_KEY: CONSOLIDATION,
         },
     )
 

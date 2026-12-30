@@ -58,7 +58,7 @@ in packaged form.
 | Client | Guide | Layers covered |
 |---|---|---|
 | iOS Shortcut | [`integrations/ios-shortcut.md`](../docs/integrations/ios-shortcut.md) | 1 |
-| Home Assistant | [`integration/home-assistant.md`](../docs/integration/home-assistant.md) | 1 |
+| Home Assistant | [`integrations/home-assistant.md`](../docs/integrations/home-assistant.md) | 1 |
 | LangGraph | [`agents/langgraph.md`](../docs/agents/langgraph.md) | 1 + 🟡 5 |
 | CrewAI | [`agents/crewai.md`](../docs/agents/crewai.md) | 1 + 🟡 5 |
 | AutoGen | [`agents/autogen.md`](../docs/agents/autogen.md) | 1 + 🟡 5 |
@@ -81,10 +81,6 @@ GitHub Copilot CLI · Continue · Zed · Cody
 **Frameworks and pipelines:** any HTTP client against the REST API
 
 All of them sit at layer 1.
-
-`docs/integrations/gemini.md` is context for an agent working *inside this
-repository* — it describes how to build and run the server, not how to connect a
-Gemini client — so the Gemini clients are listed here instead of under Client guides.
 
 ## Adding an agent
 

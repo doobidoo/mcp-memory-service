@@ -56,3 +56,34 @@ test('document viewer renders page and chunk metadata as text', async () => {
     assert.match(modal.innerHTML, /Chunk 1 /);
     assert.match(modal.innerHTML, /Chunk 5 .*Page 12/);
 });
+
+test('recent cards open their own memories after a document group', () => {
+    const { app, modal } = dashboard();
+    const cards = [new EventTarget(), new EventTarget()];
+    modal.querySelectorAll = selector => selector === '.memory-card' ? cards : [];
+    const opened = [];
+    app.handleMemoryClick = memory => opened.push(memory.content_hash);
+    const alpha = { content_hash: 'a', created_at: 3, content: 'Alpha', tags: [] };
+    const bravo = { ...alpha, content_hash: 'b', created_at: 1, content: 'Bravo' };
+    const doc = {
+        content_hash: 'c', created_at: 4, content: 'Notes', tags: ['project'],
+        metadata: { upload_id: 'u', source_file: 'notes.txt' },
+    };
+    app.renderRecentMemories([bravo, doc, alpha]);
+    for (const card of cards) card.dispatchEvent(new Event('click'));
+    assert.deepEqual(opened, ['a', 'b']);
+});
+
+test('document cards combine custom tags across chunks, including untagged chunks', () => {
+    const { app } = dashboard();
+    const chunk = { content: 'Notes', metadata: { upload_id: 'u', source_file: 'notes.txt' } };
+    const [group] = app.groupMemoriesByUpload([
+        { ...chunk, content_hash: 'a', tags: ['upload_id:u', 'agenda', 'venue'] },
+        { ...chunk, content_hash: 'b', tags: ['venue', 'project'] },
+        { ...chunk, content_hash: 'c', tags: [] },
+    ]);
+    assert.deepEqual([...group.tags], ['upload_id:u', 'agenda', 'venue', 'project']);
+    const html = app.renderDocumentGroup(group);
+    for (const tag of ['agenda', 'venue', 'project']) assert.ok(html.includes(`>${tag}</span>`));
+    assert.doesNotMatch(html, /upload_id:u/);
+});

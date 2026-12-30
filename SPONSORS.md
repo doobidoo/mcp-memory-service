@@ -2,7 +2,7 @@
 
 MCP Memory Service is built and maintained by one person, Henry Krupp, in the hours
 left over from a full-time job. As of December 20, 2026, the project has over
-2,200 [GitHub stars](https://github.com/doobidoo/mcp-memory-service/stargazers)
+2,200 [GitHub stars](https://github.com/doobidoo/mcp-memory-service)
 and [PyPI Stats](https://pypistats.org/packages/mcp-memory-service) reports
 9,250 downloads in the past month.
 

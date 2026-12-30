@@ -26,10 +26,12 @@ from typing import Optional
 import click
 
 from ..config.documents import resolve_document_chunk_settings
-from ..ingestion import get_loader_for_file, is_supported_file, SUPPORTED_FORMATS
+from ..ingestion import get_loader_for_file, SUPPORTED_FORMATS
 from ..models.memory import Memory
 from ..models.ontology import coerce_memory_type
+from ..models.origin import DOCUMENT, with_origin
 from ..utils import _process_and_store_chunk, generate_content_hash
+from ..utils.directory_ingestion import DirectoryFileDiscovery
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,18 @@ def add_ingestion_commands(cli_group):
     cli_group.add_command(ingest_document)
     cli_group.add_command(ingest_directory)
     cli_group.add_command(list_formats)
+
+
+def _parse_cli_tags(tags: tuple[str, ...]) -> list[str]:
+    """Parse repeated and comma-separated CLI ``--tags`` values."""
+    return list(
+        dict.fromkeys(
+            tag.strip()
+            for value in tags
+            for tag in value.split(",")
+            if tag.strip()
+        )
+    )
 
 
 @click.command()
@@ -104,6 +118,7 @@ def ingest_document(
                 click.echo(f"🔧 Using loader: {loader.__class__.__name__}")
                 click.echo(f"⚙️  Chunk size: {chunk_size}, Overlap: {chunk_overlap}")
             
+            cli_tags = _parse_cli_tags(tags)
             start_time = time.time()
             chunks_processed = 0
             chunks_stored = 0
@@ -118,7 +133,7 @@ def ingest_document(
                     
                     try:
                         # Combine CLI tags with chunk metadata tags
-                        all_tags = list(tags)
+                        all_tags = list(cli_tags)
                         if chunk.metadata.get('tags'):
                             # Handle tags from chunk metadata (can be string or list)
                             chunk_tags = chunk.metadata['tags']
@@ -133,7 +148,7 @@ def ingest_document(
                             content_hash=generate_content_hash(chunk.content),
                             tags=list(set(all_tags)),  # Remove duplicates
                             memory_type=coerce_memory_type(memory_type),
-                            metadata=chunk.metadata
+                            metadata=with_origin(chunk.metadata, DOCUMENT)
                         )
                         
                         # Store the memory
@@ -250,25 +265,12 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                 click.echo(f"📊 Max files: {max_files}, Recursive: {recursive}")
             
             # Find all supported files
-            all_files = []
-            for ext in file_extensions:
-                ext_pattern = f"*.{ext.lstrip('.')}"
-                if recursive:
-                    files = list(directory_path.rglob(ext_pattern))
-                else:
-                    files = list(directory_path.glob(ext_pattern))
-                all_files.extend(files)
-            
-            # Remove duplicates and filter supported files
-            unique_files = []
-            seen = set()
-            for file_path in all_files:
-                if file_path not in seen and is_supported_file(file_path):
-                    unique_files.append(file_path)
-                    seen.add(file_path)
-            
-            # Limit number of files
-            files_to_process = unique_files[:max_files]
+            files_to_process = DirectoryFileDiscovery(
+                directory_path=directory_path,
+                file_extensions=file_extensions,
+                recursive=recursive,
+                max_files=max_files,
+            ).discover_files()
             
             if not files_to_process:
                 click.echo(f"❌ No supported files found in directory: {directory_path}")
@@ -282,6 +284,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                     click.echo(f"   📄 {file_path}")
                 return True
             
+            cli_tags = _parse_cli_tags(tags)
             start_time = time.time()
             total_chunks_processed = 0
             total_chunks_stored = 0
@@ -320,7 +323,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                                 chunk,
                                 storage,
                                 file_path.name,
-                                base_tags=list(tags),
+                                base_tags=cli_tags,
                                 context_tags={
                                     "source_dir": directory_path.name,
                                     "file_type": file_path.suffix.lstrip('.')

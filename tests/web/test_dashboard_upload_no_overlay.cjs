@@ -25,9 +25,53 @@ function dashboard() {
     app.selectedFiles = [{ name: 'a.txt', size: 1, lastModified: 1 }];
     app.processingMode = 'individual';
     app.loadUploadHistory = async () => {};
-    app.setupDocumentsEventListeners = () => {};
-    return { app, island, button, label };
+    return { app, island, button, label, document: context.document };
 }
+
+test('the file picker still works when an upload replaces the drop zone contents', async () => {
+    const { app, document } = dashboard();
+    let opened = 0;
+    let input;
+    let browse;
+    // Bubble events through the persistent parent even after its children change.
+    function element(id, parent) {
+        const listeners = {};
+        return {
+            id,
+            closest(selector) { return selector === '#' + id ? this : null; },
+            addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
+            emit(type, target = this) {
+                for (const fn of listeners[type] || []) fn({ target });
+                parent?.emit(type, target);
+            },
+        };
+    }
+    const dropZone = element('dropZone');
+    const content = {
+        set innerHTML(html) {
+            input = element('fileInput', dropZone);
+            input.click = () => { opened++; };
+            browse = html.includes('fileSelectBtn') ? element('fileSelectBtn', dropZone) : null;
+        },
+    };
+    dropZone.querySelector = selector => ({ '.drop-zone-content': content, '#fileInput': input })[selector];
+    document.querySelector = () => null;
+    document.getElementById = id => ({ dropZone, fileInput: input, fileSelectBtn: browse })[id];
+    content.innerHTML = '<button id="fileSelectBtn"></button>';
+    app.uploadSingleDocument = async () => {};
+    app.setupDocumentsEventListeners();
+    browse.emit('click');
+    assert.equal(opened, 1);
+    input.files = app.selectedFiles;
+    input.emit('change');
+    await app.handleDocumentUpload();
+    assert.ok(browse);
+    browse.emit('click');
+    assert.equal(opened, 2);
+    input.files = [{ name: 'next.txt' }];
+    input.emit('change');
+    assert.equal(app.selectedFiles[0].name, 'next.txt');
+});
 
 test('an upload shows no overlay, disables the button and reports busy to the island', async () => {
     const { app, island, button } = dashboard();

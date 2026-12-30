@@ -28,6 +28,13 @@ def cloudflare_storage():
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_d1_sync_delay():
+    """The migration waits seconds for D1 to sync; the mocked D1 needs none."""
+    with patch('asyncio.sleep', new_callable=AsyncMock):
+        yield
+
+
 class TestCloudflareD1Migration:
     """Test suite for D1 schema migration."""
 

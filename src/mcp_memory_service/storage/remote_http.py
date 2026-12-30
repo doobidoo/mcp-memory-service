@@ -26,6 +26,7 @@ import httpx
 from mcp_memory_service.compat import _sanitize_log_value
 from mcp_memory_service.models.memory import Memory, MemoryQueryResult
 from mcp_memory_service.storage.base import MemoryStorage, RecreateRefused
+from mcp_memory_service.storage.preconditions import UNSUPPORTED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,24 @@ def _store_params(store: Optional[str]) -> Dict[str, Any]:
     if store in (None, "default"):
         return {}
     return {"params": {"store": store}}
+
+
+def _store_payload(
+    memory: Memory, store: Optional[str], recreate: Optional[bool]
+) -> Dict[str, Any]:
+    """Pass a named store in the create body, keeping legacy default writes intact."""
+    payload = {
+        "content": memory.content,
+        "content_hash": memory.content_hash,
+        "tags": memory.tags,
+        "memory_type": memory.memory_type,
+        "metadata": memory.metadata or {},
+    }
+    if _is_named_store(store):
+        payload["store"] = store
+    if recreate is True:
+        payload["restore_deleted"] = True
+    return payload
 
 
 def _httpx_verify(verify: bool | str | ssl.SSLContext) -> bool | ssl.SSLContext:
@@ -448,16 +467,10 @@ class RemoteHTTPStorage(MemoryStorage):
         ``restore_deleted``); a 409 from the server comes back as a ``RecreateRefused``
         message carrying the delete's event_id and HLC, like the local backend's.
         """
+        if self._refuses_store(store, "store"):
+            return False, _UNSCOPED_PEER_MESSAGE
         try:
-            payload = {
-                "content": memory.content,
-                "content_hash": memory.content_hash,
-                "tags": memory.tags,
-                "memory_type": memory.memory_type,
-                "metadata": memory.metadata or {}
-            }
-            if recreate is True:
-                payload["restore_deleted"] = True
+            payload = _store_payload(memory, store, recreate)
             # TODO Bug #5: POST /api/memories endpoint (MemoryCreateRequest) does not accept 
             # created_at/updated_at fields. Server always assigns current timestamp.
             # This means pulled memories lose their original timestamps on re-store.
@@ -588,8 +601,12 @@ class RemoteHTTPStorage(MemoryStorage):
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """Update memory metadata via HTTP PUT, confined to ``store`` when it names one."""
+        if if_metadata is not None:
+            # Never apply a conditional update unconditionally (#2269).
+            return False, UNSUPPORTED_MESSAGE
         if self._refuses_store(store, "update_memory_metadata"):
             return False, _UNSCOPED_PEER_MESSAGE
         try:

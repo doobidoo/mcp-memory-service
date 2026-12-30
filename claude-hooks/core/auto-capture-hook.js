@@ -223,6 +223,8 @@ async function storeMemory(config, content, memoryType, tags) {
             apiKey: config.memoryService.http.apiKey,
         },
         allowSelfSignedCerts: config.memoryService.allowSelfSignedCerts === true,
+        writeStore: config.memoryService.writeStore,
+        readStores: config.memoryService.readStores,
     });
 
     try {
@@ -239,6 +241,7 @@ async function storeMemory(config, content, memoryType, tags) {
             metadata: {
                 source: 'auto-capture',
                 hook: 'PostToolUse',
+                write_origin: 'harvest',
                 captured_at: new Date().toISOString(),
             },
         });

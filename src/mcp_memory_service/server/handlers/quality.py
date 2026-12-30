@@ -24,7 +24,7 @@ import traceback
 import json
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from mcp import types
 
@@ -34,6 +34,7 @@ from ...config import (
     MAINTAIN_AUTO_RESOLVE_THRESHOLD,
     MAINTAIN_AUTO_RESOLVE_AGE_DAYS,
 )
+from ...storage.base import CONFLICT_CHANGED
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,8 @@ async def handle_memory_quality(server, arguments: dict) -> List[types.TextConte
 
     # Validate action
     valid_actions = [
-        "rate", "get", "analyze", "maintain", "maintain_status", "rebuild_entities"
+        "rate", "get", "analyze", "maintain", "maintain_status", "rebuild_entities",
+        "dismiss",
     ]
     if action not in valid_actions:
         return [types.TextContent(
@@ -79,6 +81,9 @@ async def handle_memory_quality(server, arguments: dict) -> List[types.TextConte
             # Keep optional maintenance backends out of ordinary quality calls.
             from .entity_rebuild import handle_rebuild_entities  # inline import
             return await handle_rebuild_entities(server, arguments)
+
+        # These take the arguments as they are.
+        direct = {"maintain": handle_maintain, "dismiss": handle_dismiss}
 
         # Route to appropriate handler based on action
         if action == "rate":
@@ -108,8 +113,8 @@ async def handle_memory_quality(server, arguments: dict) -> List[types.TextConte
                 "max_quality": arguments.get("max_quality", 1.0)
             })
 
-        elif action == "maintain":
-            return await handle_maintain(server, arguments)
+        elif action in direct:
+            return await direct[action](server, arguments)
 
         elif action == "maintain_status":
             return await handle_maintain_status()
@@ -120,7 +125,11 @@ async def handle_memory_quality(server, arguments: dict) -> List[types.TextConte
 
     except Exception as e:
         error_msg = f"Error in memory_quality action '{_sanitize_log_value(action)}': {str(e)}"
-        logger.error("%s\n%s", _sanitize_log_value(error_msg), traceback.format_exc())
+        logger.error(
+            "%s\n%s",
+            _sanitize_log_value(error_msg),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=error_msg)]
 
 
@@ -222,7 +231,11 @@ async def handle_rate_memory(server, arguments: dict) -> List[types.TextContent]
         return [types.TextContent(type="text", text="\n".join(response))]
 
     except Exception as e:
-        logger.error("Error in rate_memory: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in rate_memory: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error rating memory: {str(e)}")]
 
 
@@ -293,7 +306,11 @@ async def handle_get_memory_quality(server, arguments: dict) -> List[types.TextC
         return [types.TextContent(type="text", text="\n".join(response_lines))]
 
     except Exception as e:
-        logger.error("Error in get_memory_quality: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in get_memory_quality: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error getting memory quality: {str(e)}")]
 
 
@@ -316,7 +333,11 @@ async def handle_analyze_quality_distribution(server, arguments: dict) -> List[t
         try:
             all_memories = await storage.get_all_memories()
         except Exception as e:
-            logger.error("Error retrieving all memories: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+            logger.error(
+                "Error retrieving all memories: %s\n%s",
+                _sanitize_log_value(e),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return [types.TextContent(type="text", text=f"Error: Unable to retrieve all memories from storage backend: {str(e)}")]
 
         if not all_memories:
@@ -358,7 +379,11 @@ async def handle_analyze_quality_distribution(server, arguments: dict) -> List[t
         return [types.TextContent(type="text", text="\n".join(response_lines))]
 
     except Exception as e:
-        logger.error("Error in analyze_quality_distribution: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Error in analyze_quality_distribution: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return [types.TextContent(type="text", text=f"Error analyzing quality distribution: {str(e)}")]
 
 
@@ -377,6 +402,16 @@ async def handle_maintain_status() -> List[types.TextContent]:
     if not _last_maintain_run:
         return [types.TextContent(type="text", text=json.dumps({"status": "never_run"}))]
     return [types.TextContent(type="text", text=json.dumps(_last_maintain_run, indent=2, default=str))]
+
+
+async def _auto_resolve(storage, winner_hash: str, loser_hash: str) -> Tuple[bool, str]:
+    """Resolve a listed pair unless it was closed meanwhile. Returns the action."""
+    ok, msg = await storage.resolve_conflict(winner_hash, loser_hash, only_if_open=True)
+    if ok:
+        return True, "auto_resolved"
+    if msg == CONFLICT_CHANGED:
+        return False, "skipped_conflict_changed"
+    return False, f"resolve_failed: {msg}"
 
 
 async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
@@ -413,8 +448,8 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
         conflict_details = []
         for c in conflicts:
             detail = {
-                "hash_a": c["hash_a"][:12],
-                "hash_b": c["hash_b"][:12],
+                "hash_a": c["hash_a"],
+                "hash_b": c["hash_b"],
                 "similarity": round(c.get("similarity", 0), 3),
             }
             can_resolve = (
@@ -455,14 +490,14 @@ async def handle_maintain(server, arguments: dict) -> List[types.TextContent]:
                 else:
                     winner_hash, loser_hash = c["hash_b"], c["hash_a"]
 
-                ok, msg = await storage.resolve_conflict(winner_hash, loser_hash)
+                ok, detail["action"] = await _auto_resolve(
+                    storage, winner_hash, loser_hash
+                )
                 if ok:
                     resolved += 1
-                    detail["action"] = "auto_resolved"
-                    detail["winner"] = winner_hash[:12]
+                    detail["winner"] = winner_hash
                 else:
                     skipped += 1
-                    detail["action"] = f"resolve_failed: {msg}"
             else:
                 skipped += 1
                 detail["action"] = "skipped" if dry_run else "below_threshold"
@@ -678,7 +713,8 @@ async def handle_memory_conflicts(server, arguments: dict) -> List[types.TextCon
 
     lines = [f"Found {len(conflicts)} conflict(s):\n"]
     for c in conflicts:
-        lines.append(f"- {c['hash_a'][:12]} vs {c['hash_b'][:12]} "
+        # Full hashes: resolve and dismiss match them exactly.
+        lines.append(f"- {c['hash_a']} vs {c['hash_b']} "
                      f"(similarity: {c['similarity']:.2f}, divergence: {c.get('divergence', '?')})")
         lines.append(f"  A: {c['content_a'][:100]}")
         lines.append(f"  B: {c['content_b'][:100]}")
@@ -708,4 +744,17 @@ async def handle_memory_resolve(server, arguments: dict) -> List[types.TextConte
         return [types.TextContent(type="text", text="Error: winner_hash and loser_hash required (or pass hashes list for batch)")]
 
     ok, msg = await server.storage.resolve_conflict(winner, loser)
+    return [types.TextContent(type="text", text=msg)]
+
+
+async def handle_dismiss(server, arguments: dict) -> List[types.TextContent]:
+    """Dismiss a conflict that is not a contradiction; both memories stay current."""
+    hash_a = arguments.get("hash_a", "")
+    hash_b = arguments.get("hash_b", "")
+    if not hash_a or not hash_b:
+        text = "Error: hash_a and hash_b required"
+        return [types.TextContent(type="text", text=text)]
+
+    await server._ensure_storage_initialized()
+    _, msg = await server.storage.dismiss_conflict(hash_a, hash_b)
     return [types.TextContent(type="text", text=msg)]

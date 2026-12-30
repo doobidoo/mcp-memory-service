@@ -154,17 +154,16 @@ def server(debug, http, http_host, http_port, sse, streamable_http, sse_host, ss
     if http:
         port = int(os.environ.get('MCP_HTTP_PORT', '8000'))
         host = os.environ.get('MCP_HTTP_HOST', '127.0.0.1')
-        base_url = f"http://{host}:{port}"
+        from .lifecycle import _resolve_server_tls, _run_foreground
+        tls = _resolve_server_tls()
+        base_url = f"{tls.scheme}://{host}:{port}"
 
-        click.echo("Starting HTTP REST API server with dashboard...")
         click.echo(f"Dashboard will be available at: {base_url}")
-        click.echo(f"API docs at: {base_url}/docs")
+        click.echo(f"API docs at: {base_url}/api/docs")
         click.echo("")
 
         try:
-            from ..web.app import app
-            import uvicorn
-            uvicorn.run(app, host=host, port=port, log_level="info" if not debug else "debug")
+            _run_foreground(host, port, debug, tls)
         except ImportError as e:
             click.echo(f"Error: Missing dependencies for HTTP server: {e}", err=True)
             click.echo("Install with: pip install 'mcp-memory-service[full]'", err=True)

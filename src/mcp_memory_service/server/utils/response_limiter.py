@@ -19,6 +19,8 @@ import os
 import warnings
 from typing import Any, Dict, List, Tuple
 
+from ...models.origin import neutralize_origin_lines
+
 # Default max response size (can be overridden by environment variable)
 # 0 = unlimited (for backward compatibility)
 DEFAULT_MAX_CHARS = 0
@@ -188,7 +190,7 @@ def format_truncated_response(
 
 def _format_memory(memory: dict[str, Any], index: int) -> str:
     """Render one complete record; shared by legacy and bounded responses."""
-    memory_lines = [f"=== Memory {index} ==="]
+    memory_lines = []
 
     # Add timestamp if available
     created_at = memory.get("created_at")
@@ -217,7 +219,12 @@ def _format_memory(memory: dict[str, Any], index: int) -> str:
             memory_lines.append(f"Tags: {tags}")
 
     memory_lines.append("---")
-    return "\n".join(memory_lines)
+    # Everything above is text a client may have written, so only the line added
+    # here can read as the origin (#2333).
+    head = [f"=== Memory {index} ==="]
+    if memory.get("origin"):
+        head.append(f"Origin: {memory['origin']}")
+    return "\n".join([*head, neutralize_origin_lines("\n".join(memory_lines))])
 
 
 def format_bounded_response(

@@ -21,6 +21,7 @@ import logging
 
 from ..models.memory import Memory
 from ..models.ontology import coerce_memory_type
+from ..models.origin import DOCUMENT, with_origin
 from .hashing import generate_content_hash
 
 logger = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ def create_memory_from_chunk(
         content_hash=generate_content_hash(chunk.content),
         tags=list(set(all_tags)),  # Remove duplicates
         memory_type=coerce_memory_type(memory_type),
-        metadata=chunk_metadata
+        metadata=with_origin(chunk_metadata, DOCUMENT)
     )
 
 

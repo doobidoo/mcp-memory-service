@@ -18,13 +18,17 @@ Management endpoints for the HTTP interface.
 Provides memory maintenance, bulk operations, and system management tools.
 """
 
+import asyncio
 import logging
-from typing import List, Optional
-from datetime import datetime
+import weakref
+from typing import Any, List, Optional
+from datetime import date
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
 
+from ...models.memory import Memory
+from ...services.memory_service import normalize_tags
 from ...storage.base import MemoryStorage, UntaggedCountChanged
 # OAuth config no longer needed - auth is always enabled
 from ..dependencies import get_storage
@@ -82,6 +86,92 @@ class SystemOperationRequest(BaseModel):
     operation: str = Field(..., description="Operation: 'cleanup_duplicates'")
 
 
+async def _count_before(storage: MemoryStorage, before_date: str) -> tuple[date, int]:
+    """Parse the date and count the memories created before that day."""
+    try:
+        day = date.fromisoformat(before_date)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="Invalid date format. Use YYYY-MM-DD"
+        )
+    try:
+        return day, await storage.count_memories_before_date(day)
+    except NotImplementedError:
+        raise HTTPException(
+            status_code=501, detail="Delete by date not supported by storage backend"
+        )
+
+
+@router.get("/before-date/count", tags=["management"])
+async def count_memories_before_date(
+    before_date: str,
+    storage: MemoryStorage = Depends(get_storage),
+    user: AuthenticationResult = Depends(require_write_access)
+):
+    """Count the memories that a bulk delete with this ``before_date`` removes."""
+    try:
+        _, count = await _count_before(storage, before_date)
+        return {"count": count}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Count before date failed: %s", _sanitize_log_value(e))
+        raise HTTPException(status_code=500, detail="Count before date failed")
+
+
+async def _delete_before(
+    storage: MemoryStorage, before_date: str, confirm_count: Optional[int]
+) -> BulkOperationResponse:
+    """Delete by date, only with the exact count: one wrong year can empty the store."""
+    day, count = await _count_before(storage, before_date)
+    if confirm_count != count:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation count mismatch. "
+            f"Expected {count}, got {confirm_count}. "
+            "Use GET /api/manage/before-date/count to get the current count."
+        )
+    message = f"No memories before {day}"
+    deleted = 0
+    if count:
+        deleted, message = await storage.delete_before_date(day)
+    # SQLite and Cloudflare delete one by one and skip what fails.
+    if deleted < count:
+        message = f"Deleted only {deleted} of {count} memories before {day}"
+    return BulkOperationResponse(
+        success=deleted >= count,
+        message=message,
+        affected_count=deleted,
+        operation=f"Delete memories before {day}"
+    )
+
+
+def _validate_bulk_delete_filters(request: BulkDeleteRequest) -> None:
+    """Reject missing or combined bulk-delete filters before touching storage."""
+    supplied = [
+        name
+        for name, value in (
+            ("tag", request.tag),
+            ("before_date", request.before_date),
+            ("memory_type", request.memory_type),
+        )
+        if value
+    ]
+    if not supplied:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one filter (tag, before_date, or memory_type) must be specified",
+        )
+    if len(supplied) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Only one filter (tag, before_date, or memory_type) may be specified "
+                f"per request; got: {', '.join(supplied)}"
+            ),
+        )
+
+
 @router.post("/bulk-delete", response_model=BulkOperationResponse, tags=["management"])
 async def bulk_delete_memories(
     request: BulkDeleteRequest,
@@ -91,19 +181,22 @@ async def bulk_delete_memories(
     """
     Perform bulk delete operations on memories.
 
-    Supports deletion by tag, date range, or memory type.
-    Requires confirmation count for safety.
+    Accepts exactly one filter: ``tag``, ``before_date``, or ``memory_type``;
+    supplying multiple filters answers 400 before deleting anything.
+    ``before_date`` needs the exact ``confirm_count`` from
+    ``GET /api/manage/before-date/count``; for a tag it is optional. Deletion
+    by memory type answers 501.
     """
     try:
+        _validate_bulk_delete_filters(request)
+
+        if request.before_date:
+            return await _delete_before(
+                storage, request.before_date, request.confirm_count
+            )
+
         affected_count = 0
         operation_desc = ""
-
-        # Validate that at least one filter is provided
-        if not any([request.tag, request.before_date, request.memory_type]):
-            raise HTTPException(
-                status_code=400,
-                detail="At least one filter (tag, before_date, or memory_type) must be specified"
-            )
 
         # Count memories that would be affected
         if request.tag:
@@ -115,17 +208,6 @@ async def bulk_delete_memories(
                 tag_memories = await storage.search_by_tag([request.tag])
                 affected_count = len(tag_memories)
             operation_desc = f"Delete memories with tag '{request.tag}'"
-
-        elif request.before_date:
-            # Count memories before date
-            try:
-                datetime.fromisoformat(request.before_date)
-                # This would need a method to count by date range
-                # For now, we'll estimate or implement a simple approach
-                affected_count = 0  # Placeholder
-                operation_desc = f"Delete memories before {request.before_date}"
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
 
         elif request.memory_type:
             # Count memories by type
@@ -153,11 +235,6 @@ async def bulk_delete_memories(
                 affected_count = success_count
             else:
                 raise HTTPException(status_code=501, detail="Tag-based deletion not supported by storage backend")
-
-        elif request.before_date:
-            # Implement date-based deletion
-            # This would need to be implemented in the storage layer
-            raise HTTPException(status_code=501, detail="Date-based bulk deletion not yet implemented")
 
         elif request.memory_type:
             # Implement type-based deletion
@@ -247,7 +324,7 @@ async def delete_untagged_memories(
 
     Args:
         confirm_count: REQUIRED - Must match the exact count of untagged memories.
-                      Use GET /api/manage/count-untagged to get this count first.
+                      Use GET /api/manage/untagged/count to get this count first.
 
     Security:
         - confirm_count is REQUIRED (not optional)
@@ -271,7 +348,7 @@ async def delete_untagged_memories(
             raise HTTPException(
                 status_code=400,
                 detail=f"Confirmation count mismatch. Expected {actual_count}, got {confirm_count}. "
-                       f"Use GET /api/manage/count-untagged to get the current count."
+                       f"Use GET /api/manage/untagged/count to get the current count."
             )
 
         if actual_count == 0:
@@ -304,7 +381,7 @@ async def delete_untagged_memories(
         raise HTTPException(
             status_code=400,
             detail=f"Confirmation count mismatch. Expected {e.actual}, got {e.expected}. "
-                   f"Use GET /api/manage/count-untagged to get the current count."
+                   f"Use GET /api/manage/untagged/count to get the current count."
         )
     except Exception as e:
         logger.error("Delete untagged failed: %s", _sanitize_log_value(e))
@@ -351,43 +428,132 @@ async def get_tag_statistics(
         raise HTTPException(status_code=500, detail=f"Failed to get tag statistics: {str(e)}")
 
 
-@router.put("/tags/{old_tag}", response_model=BulkOperationResponse, tags=["management"])
+_TAG_LOCKS: "weakref.WeakKeyDictionary[Any, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _tag_lock() -> asyncio.Lock:
+    """One lock for tag changes, so two of them never undo each other.
+
+    Per event loop, for the same reason as the split edit lock in memories.py.
+    """
+    # ponytail: covers this process only, a compare-and-set in the storage
+    # backends if several servers ever change tags on one database
+    return _TAG_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
+async def _memories_with_tag(storage: MemoryStorage, tag: str) -> List[Memory]:
+    """Return every live memory holding ``tag``, including ``embedding_pending`` rows.
+
+    The tag search may ignore letter case, the tag statistics do not; both
+    rename/delete and tag statistics must include pending rows so counts and
+    updates agree (#2509).
+    """
+    found = await storage.search_by_tags([tag], operation="OR", include_pending=True)
+    return [m for m in found if tag in m.tags]
+
+
+async def _refuse_used_tag(storage: MemoryStorage, tag: str) -> None:
+    """Answer 409 with the normalized name, so the caller can ask before merging."""
+    # The statistics include memories still waiting for their embedding, which the
+    # tag search leaves out. Cloudflare lists names no memory has any more with 0.
+    stats = await storage.get_all_tags_with_counts()
+    if any(entry["tag"] == tag and entry["count"] for entry in stats):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "tag_exists",
+                "error_description": "The new tag is already in use",
+                "tag": tag,
+            }
+        )
+
+
+async def _replace_tag(
+    storage: MemoryStorage, memories: List[Memory], old_tag: str, new_tag: Optional[str]
+) -> BulkOperationResponse:
+    """Replace ``old_tag`` on the given memories; ``None`` removes it."""
+    changed = 0
+    # ponytail: one update per memory, a storage-level batch if this gets too slow
+    for found in memories:
+        # The search result can be old by now, and the update writes the whole list.
+        memory = await storage.get_by_hash(found.content_hash)
+        if memory is None or old_tag not in memory.tags:
+            continue
+        tags = dict.fromkeys(new_tag if tag == old_tag else tag for tag in memory.tags)
+        tags.pop(None, None)
+        updated, _ = await storage.update_memory_metadata(
+            memory.content_hash, {"tags": list(tags)}
+        )
+        changed += bool(updated)
+
+    return BulkOperationResponse(
+        success=bool(memories) and changed == len(memories),
+        message=f"Changed {changed} of {len(memories)} memories with tag '{old_tag}'",
+        affected_count=changed,
+        operation="rename_tag" if new_tag else "delete_tag"
+    )
+
+
+@router.put(
+    "/tags/{old_tag:path}", response_model=BulkOperationResponse, tags=["management"]
+)
 async def rename_tag(
     old_tag: str,
     new_tag: str,
     confirm_count: Optional[int] = Query(None, description="Confirmation count"),
+    merge: bool = Query(False, description="Merge if the new tag is already in use"),
     storage: MemoryStorage = Depends(get_storage),
     user: AuthenticationResult = Depends(require_write_access)
 ):
     """
     Rename a tag across all memories.
 
-    Updates all memories that have the old tag to use the new tag instead.
+    The new name is normalized like the tags of a new memory (lower case, no
+    commas). If it is already in use, the answer is 409 with the normalized name,
+    unless ``merge`` is set.
     """
+    normalized = normalize_tags([new_tag])
+    if not normalized or normalized[0] == old_tag:
+        raise HTTPException(
+            status_code=400, detail="The new tag must be a different, non-empty name"
+        )
     try:
-        # Count memories with this tag
-        if hasattr(storage, 'count_memories_by_tag'):
-            affected_count = await storage.count_memories_by_tag([old_tag])
-        else:
-            tag_memories = await storage.search_by_tag([old_tag])
-            affected_count = len(tag_memories)
-
-        # Safety check
-        if confirm_count is not None and confirm_count != affected_count:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Confirmation count mismatch. Expected {affected_count}, got {confirm_count}"
-            )
-
-        # Implement tag renaming (this would need to be implemented in storage layer)
-        # For now, return not implemented
-        raise HTTPException(status_code=501, detail="Tag renaming not yet implemented")
-
+        async with _tag_lock():
+            memories = await _memories_with_tag(storage, old_tag)
+            if confirm_count is not None and confirm_count != len(memories):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Confirmation count mismatch. "
+                    f"Expected {len(memories)}, got {confirm_count}"
+                )
+            if not merge:
+                await _refuse_used_tag(storage, normalized[0])
+            return await _replace_tag(storage, memories, old_tag, normalized[0])
     except HTTPException:
         raise
     except Exception as e:
         logger.error("Tag rename failed: %s", _sanitize_log_value(e))
-        raise HTTPException(status_code=500, detail=f"Tag rename failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Tag rename failed")
+
+
+@router.delete(
+    "/tags/{tag:path}", response_model=BulkOperationResponse, tags=["management"]
+)
+async def delete_tag(
+    tag: str,
+    storage: MemoryStorage = Depends(get_storage),
+    user: AuthenticationResult = Depends(require_write_access)
+):
+    """Remove a tag from all memories. The memories themselves are kept."""
+    try:
+        async with _tag_lock():
+            memories = await _memories_with_tag(storage, tag)
+            return await _replace_tag(storage, memories, tag, None)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Tag removal failed: %s", _sanitize_log_value(e))
+        raise HTTPException(status_code=500, detail="Tag removal failed")
 
 
 @router.post("/system/{operation}", response_model=BulkOperationResponse, tags=["management"])

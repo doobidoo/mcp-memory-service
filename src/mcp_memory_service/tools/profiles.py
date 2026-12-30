@@ -7,7 +7,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from .registry import TOOL_REGISTRY, ToolDef
+from .registry import ORIGIN_NOTE, TOOL_REGISTRY, ToolDef
 
 _BY_NAME = {tool.name: tool for tool in TOOL_REGISTRY}
 _MINIMAL = {
@@ -43,33 +43,43 @@ _GROUPS = {
 _DEFAULTS = {"memory_store": "store", "memory_health": "health"}
 _DESCRIPTIONS = {
     "memory_store": (
-        "Save one note as content with optional metadata.tags. To preserve raw "
-        "turns use action=session. For a summary use memory_session action=commit."
+        "Save one note as content with optional metadata.tags. To archive a raw "
+        "conversation use action=session with ordered turns (role and content). "
+        "For your own summary use memory_session action=commit."
     ),
     "memory_session": (
-        "Load rules at session start with bootstrap and agent_ids (requires write). "
-        "Use commit for your end-of-session summary with session_id, agent_id, "
-        "task_summary and outcome. For raw turns use memory_store action=session."
+        "Load rules at session start with action=bootstrap and agent_ids "
+        "(requires write access and MCP_BOOTSTRAP_ENABLED=true). Submit your "
+        "summary at session end with action=commit, "
+        "session_id, agent_id, task_summary and outcome. For raw turns use "
+        "memory_store action=session."
     ),
     "memory_graph": (
         "Group a topic query by entity with action=explore. Pass an entity_id "
         "to memory_detail for its evidence. Use connected with hash for neighbors "
         "or path with hash1 and hash2 for a route. For matching memories use "
-        "memory_search. ontology_* manages types. extract_entities writes links. "
+        "memory_search. Inspect the ontology with action=ontology_get or register "
+        "a memory type with action=ontology_add_type and name. "
+        "extract_entities writes links. "
         "record_evidence writes the outcome of a remedy to an existing fixes edge."
     ),
     "memory_quality": (
-        "Rate or inspect by content_hash, analyze scores, list conflicts or "
-        "resolve with winner_hash and loser_hash. maintain checks for conflicts "
-        "and stale records. dry_run=false resolves eligible conflicts. Back up "
-        "and pause writers before applying rebuild_entities."
+        "Check for conflicts and stale records with action=maintain (dry_run=true "
+        "by default). dry_run=false can resolve eligible conflicts. For duplicate "
+        "cleanup or consolidation use memory_maintain. List conflicts with "
+        "action=conflicts, resolve with winner_hash and loser_hash, or dismiss "
+        "a false conflict with hash_a and hash_b. Use get or rate by content_hash "
+        "or analyze scores. Before rebuild_entities, pause writers and back up "
+        "the database. For local files use HTTP POST /api/backup/now and check "
+        "success=true."
     ),
     "memory_maintain": (
-        "cleanup removes duplicates immediately (no preview). distill extracts "
-        "new insights and keeps originals (dry_run=true by default). merge stores "
-        "merged_content then deletes sources in content_hashes. Use run or "
-        "recommend with time_horizon for consolidation. For conflicts and stale "
-        "records use memory_quality action=maintain."
+        "Plan consolidation with action=recommend or start it with action=run. "
+        "Both require time_horizon and MCP_CONSOLIDATION_ENABLED=true. "
+        "For conflicts and stale records use memory_quality action=maintain. "
+        "action=cleanup removes duplicates immediately (no preview). "
+        "distill extracts new insights and keeps originals (dry_run=true by "
+        "default). merge stores merged_content then deletes sources in content_hashes."
     ),
     "memory_health": (
         "Check whether the memory database works, or inspect server caches. Use "
@@ -82,7 +92,8 @@ _DESCRIPTIONS = {
     ),
     "memory_search": (
         "Find individual memories by query, time window or exact content_hash. "
-        "Use memory_list for pages. Supply content_hash without query."
+        "Use memory_list for pages. Supply content_hash without query.\n\n"
+        + ORIGIN_NOTE
     ),
     "memory_detail": (
         "Get ranked chunks for one entity_id from memory_graph action=explore. "

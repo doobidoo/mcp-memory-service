@@ -124,7 +124,9 @@ async def test_maintain_auto_resolves_above_threshold(mock_server):
 
     assert report["steps"]["conflicts"]["auto_resolved"] == 1
     # Newer memory (ccc333ddd444) should be the winner
-    storage.resolve_conflict.assert_called_once_with("ccc333ddd444", "aaa111bbb222")
+    storage.resolve_conflict.assert_called_once_with(
+        "ccc333ddd444", "aaa111bbb222", only_if_open=True
+    )
 
 
 @pytest.mark.unit

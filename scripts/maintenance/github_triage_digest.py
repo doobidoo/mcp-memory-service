@@ -3,8 +3,9 @@
 
 Replaces codeberg_triage_digest.py, which kept reporting on the frozen Codeberg
 archive after development moved back to GitHub on 2026-09-05. The digest shape is
-unchanged: new items from the last 24h, issues quiet for N days that are waiting on a
-maintainer reply, open PRs, and unlabelled issues. Capped at 30 lines.
+capped at 30 lines. Claim follow-up drafts are for manual posting on the issue.
+Only an exact, unedited maintainer copy (including <!-- claim-follow-up:v1 -->)
+starts the two-day reply window. No claims are assigned, removed or messaged.
 In rotating mode only the digest threads are managed.
 
 Issue numbers and logins are rendered as inline code so the daily comment neither
@@ -30,11 +31,22 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import urllib.error
 import urllib.request
 from typing import Any, Callable
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.maintenance.github_claim_followup import (
+    CLAIM_QUESTION as CLAIM_QUESTION,
+    MANUAL,
+    claim_action,
+    review_reason,
+)
 
 API = "https://api.github.com"
 REPO = os.environ.get("GITHUB_REPOSITORY", "doobidoo/mcp-memory-service")
@@ -50,6 +62,7 @@ BOT = "github-actions[bot]"
 # Cap on the per-issue comment lookups the stale filter is allowed to make, so a
 # large backlog cannot turn one digest into hundreds of API calls.
 STALE_LOOKUP_CAP = 20
+CLAIM_LOOKUP_CAP = 10
 
 Get = Callable[[str], Any]
 
@@ -92,7 +105,9 @@ def get_all(get: Get, path: str) -> list[dict]:
     """Follow page numbers until a short page, up to MAX_PAGES."""
     items: list[dict] = []
     for page in range(1, MAX_PAGES + 1):
-        batch = get(f"{path}&per_page={PER_PAGE}&page={page}") or []
+        batch = get(f"{path}&per_page={PER_PAGE}&page={page}")
+        if not isinstance(batch, list):
+            sys.exit("Incomplete GitHub listing. Cannot build a reliable digest.")
         items.extend(batch)
         if len(batch) < PER_PAGE:
             break
@@ -122,44 +137,129 @@ def maintainer_spoke_last(item: dict, get: Get) -> bool:
     return (comments[-1].get("user") or {}).get("login") in MAINTAINERS
 
 
+def daily_window(items: list[dict], cap: int, now: dt.datetime) -> list[dict]:
+    """Walk the sorted candidates in consecutive daily blocks without a cursor."""
+    if len(items) <= cap:
+        return items
+    start = now.date().toordinal() * cap % len(items)
+    return (items[start:] + items[:start])[:cap]
+
+
+def _claim_candidates(issues: list[dict]) -> list[dict]:
+    def contributor(user: dict) -> bool:
+        return user["login"] not in MAINTAINERS and not user["login"].endswith("[bot]")
+
+    return sorted(
+        (item for item in issues if any(map(contributor, item.get("assignees") or []))),
+        key=lambda item: item["number"],
+    )
+
+
+def _referenced_issues(pulls: list[dict]) -> set[int]:
+    # A bare #N must not be the suffix of a foreign owner/repo#N reference.
+    repo = re.escape(REPO)
+    local = re.compile(
+        rf"(?<![\w./-])(?:#|{repo}#|https?://github\.com/{repo}/issues/)"
+        r"([0-9]{1,10})\b",
+        re.IGNORECASE,
+    )
+    return {
+        int(number)
+        for pr in pulls
+        for number in local.findall(pr.get("body") or "")
+    }
+
+
+def _check_claim(
+    get: Get, item: dict, now: dt.datetime, referenced: set[int], truncated: bool
+) -> str | None:
+    # An existing PR cannot settle who should own an issue.
+    if reason := review_reason(item):
+        return reason
+    number = item["number"]
+    if number in referenced:
+        return None
+    if truncated:
+        return MANUAL
+    try:
+        events = get(f"/issues/{number}/timeline?per_page={PER_PAGE}")
+        if not isinstance(events, list) or len(events) >= PER_PAGE:
+            return MANUAL
+        return claim_action(item, events, now, MAINTAINERS)
+    except (SystemExit, OSError, KeyError, TypeError, ValueError):
+        # make_api exits on HTTP errors. Do not log the response body
+        # or turn unavailable history into an overdue claim.
+        return MANUAL
+
+
+def claim_followups(
+    get: Get, issues: list[dict], pulls: list[dict], now: dt.datetime, truncated: bool
+) -> tuple[list[dict], int]:
+    """Check one bounded issue timeline per candidate, including PR references."""
+    candidates = _claim_candidates(issues)
+    selected = daily_window(candidates, CLAIM_LOOKUP_CAP, now)
+    referenced = _referenced_issues(pulls)
+    actions = []
+    for item in selected:
+        action = _check_claim(get, item, now, referenced, truncated)
+        if action:
+            actions.append({"number": item["number"], "action": action})
+    return actions, len(candidates) - len(selected)
+
+
+def _split_issues(
+    raw: list[dict], digest_issue: int | None, rotate: bool
+) -> tuple[list[dict], list[dict]]:
+    # The issues endpoint returns pull requests too.
+    issues, threads = [], []
+    for item in raw:
+        if "pull_request" in item or item["number"] == digest_issue:
+            continue
+        if rotate and is_digest_thread(item):
+            threads.append(item)
+        else:
+            issues.append(item)
+    return issues, threads
+
+
+def _stale_issues(
+    get: Get, issues: list[dict], claims: list[dict], now: dt.datetime, stale_days: int
+) -> tuple[list[dict], int]:
+    claim_numbers = {item["number"] for item in claims}
+    aged = sorted(
+        (i for i in issues if (now - parse(i["updated_at"])).days >= stale_days
+         and i["number"] not in claim_numbers),
+        key=lambda i: (i["updated_at"], i["number"]),
+    )
+    checked = daily_window(aged, STALE_LOOKUP_CAP, now)
+    stale = [item for item in checked if not maintainer_spoke_last(item, get)]
+    return stale, len(aged) - len(checked)
+
+
+def _recent(items: list[dict], since: dt.datetime) -> list[dict]:
+    return [i for i in items if parse(i["created_at"]) >= since]
+
+
 def collect(get: Get, stale_days: int, now: dt.datetime,
             digest_issue: int | None = None, *, rotate: bool = False) -> dict[str, Any]:
+    """Collect public triage items, keeping the per-issue lookups bounded."""
     day_ago = now - dt.timedelta(days=1)
-
-    # The issues endpoint returns pull requests too; they carry a `pull_request` key.
     raw_issues = get_all(get, "/issues?state=open")
     pulls = get_all(get, "/pulls?state=open")
     # get_all stops at MAX_PAGES; a full last page means there may be more.
     capped = PER_PAGE * MAX_PAGES
     truncated = len(raw_issues) >= capped or len(pulls) >= capped
-    threads = [i for i in raw_issues if is_digest_thread(i)] if rotate else []
-    issues = [
-        i for i in raw_issues
-        if "pull_request" not in i and i["number"] != digest_issue and i not in threads
-    ]
-
-    def is_new(item: dict) -> bool:
-        return parse(item["created_at"]) >= day_ago
-
-    # Age-filter first, then spend one request per survivor, oldest first, up to
-    # the cap. Doing it the other way round would query the whole backlog.
-    aged = sorted(
-        (i for i in issues if (now - parse(i["updated_at"])).days >= stale_days),
-        key=lambda i: i["updated_at"],
-    )
-    stale, checked = [], 0
-    for item in aged:
-        if checked >= STALE_LOOKUP_CAP:
-            break
-        checked += 1
-        if not maintainer_spoke_last(item, get):
-            stale.append(item)
+    issues, threads = _split_issues(raw_issues, digest_issue, rotate)
+    claims, unchecked = claim_followups(get, issues, pulls, now, truncated)
+    stale, stale_unchecked = _stale_issues(get, issues, claims, now, stale_days)
 
     return {
-        "new_issues": [i for i in issues if is_new(i)],
-        "new_pulls": [p for p in pulls if is_new(p)],
+        "claims": claims,
+        "claims_unchecked": unchecked,
+        "new_issues": _recent(issues, day_ago),
+        "new_pulls": _recent(pulls, day_ago),
         "stale": stale,
-        "stale_unchecked": max(0, len(aged) - checked),
+        "stale_unchecked": stale_unchecked,
         "unlabelled": [i for i in issues if not i.get("labels")],
         "open_pulls": pulls,
         "open_issues": issues,
@@ -204,7 +304,12 @@ def render(data: dict[str, Any], stale_days: int, now: dt.datetime) -> str:
     budget = MAX_LINES - 2
     dropped: list[str] = []
 
+    # The review report already applies the reminder markers. Show the most
+    # specific action first. Keep omitted PRs eligible for the open PR list.
+    seen: set[int] = set()
+
     def section(name: str, items: list[dict], cap: int, fmt) -> None:
+        items = [item for item in items if item["number"] not in seen]
         if not items:
             return
         room = budget - len(lines) - 2          # minus header and trailing blank
@@ -215,7 +320,9 @@ def render(data: dict[str, Any], stale_days: int, now: dt.datetime) -> str:
             dropped.append(name)
             return
         lines.append(f"**{name}** ({len(items)})")
-        lines.extend(fmt(item) for item in items[:shown])
+        for item in items[:shown]:
+            lines.append(fmt(item))
+            seen.add(item["number"])
         if shown < len(items):
             lines.append(f"- ... and {len(items) - shown} more not listed")
         lines.append("")
@@ -231,6 +338,11 @@ def render(data: dict[str, Any], stale_days: int, now: dt.datetime) -> str:
     section("Review threads awaiting reviewer reply", data.get("waiting_reviewer", []), 5,
             lambda p: f"- {ref(p)} {title(p, 64)} — "
             f"[thread]({p['threads'][0]}) ({len(p['threads'])} open)")
+    section("Claim follow-up", data.get("claims", []), CLAIM_LOOKUP_CAP,
+            lambda i: f"- {ref(i)} {i['action']}")
+    if count := data.get("claims_unchecked"):
+        noun = "history" if count == 1 else "histories"
+        note("claim lookup cap", f"_{count} claim {noun} unchecked (daily cap)._")
     section("New in the last 24h", data["new_issues"] + data["new_pulls"], 6,
             lambda i: f"- {ref(i)} {title(i, 72)} — `{i['user']['login']}`")
     section(f"Quiet {stale_days}+ days, awaiting my reply", data["stale"], 6,

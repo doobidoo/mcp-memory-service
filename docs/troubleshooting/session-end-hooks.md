@@ -140,10 +140,10 @@ Even if SessionEnd fires correctly, memory creation requires:
 - Configurable: `sessionAnalysis.minSessionLength` in `config.json`
 - Reason: Prevents noise from trivial sessions
 
-### 2. Minimum Confidence Score
-- Default: **> 0.1** (10% confidence)
-- Based on conversation analysis quality
-- Low confidence = session too generic to extract insights
+### 2. Substantive Content
+- At least one decision, insight or code change
+- Topics or next steps alone do not count
+- `#remember` bypasses this check
 
 ### 3. Session Consolidation Enabled
 ```json
@@ -170,7 +170,7 @@ SessionEnd analyzes your conversation to extract:
 - **Code Changes**: Phrases like "implemented", "created", "refactored"
 - **Next Steps**: Phrases like "next we need", "TODO", "remaining"
 
-If conversation lacks these patterns, confidence will be low and memory won't be created.
+If the conversation contains no decisions, insights or code changes, no memory is created.
 
 ---
 
@@ -277,7 +277,7 @@ Use this checklist when SessionEnd memories aren't being created:
 2. **Test hook manually** - Run `session-end.js` directly
 3. **Verify connection** - Test health endpoint
 4. **Read hook logs** - Look for error messages in terminal
-5. **Consult session requirements** - Length, confidence, enabled settings
+5. **Consult session requirements** - Length, substance, enabled settings
 
 ---
 
@@ -288,11 +288,11 @@ Use this checklist when SessionEnd memories aren't being created:
 **File**: `~/.claude/hooks/core/session-end.js`
 
 **Key Code Sections**:
-- **Lines 298-365**: Main `onSessionEnd()` function
-- **Line 316**: Minimum session length check (100 chars)
-- **Line 329**: Minimum confidence check (0.1)
-- **Line 305**: Session consolidation enabled check
-- **Lines 213-293**: `storeSessionMemory()` - HTTP API call
+- **`onSessionEnd()`**: main handler
+- **Minimum session length check** in `onSessionEnd()`
+- **`isSessionMeaningful()`**: requires at least one decision, insight or code change
+- **Session consolidation enabled check** in `onSessionEnd()`
+- **`storeSessionMemory()`**: HTTP API call
 
 ### Configuration Structure
 
@@ -335,7 +335,7 @@ Use this checklist when SessionEnd memories aren't being created:
           {
             "type": "command",
             "command": "node \"/home/user/.claude/hooks/core/session-end.js\"",
-            "timeout": 15  // 15 seconds (vs 10s for SessionStart)
+            "timeout": 15  // 15 seconds (vs 30s for SessionStart)
           }
         ]
       }
@@ -362,7 +362,7 @@ Use this checklist when SessionEnd memories aren't being created:
 
 **A**: Check these conditions:
 1. Conversation was too short (< 100 chars)
-2. Conversation lacked decision/insight patterns (low confidence)
+2. Conversation had no decisions, insights or code changes
 3. Connection to memory service failed (check endpoint)
 4. Session consolidation disabled in config
 

@@ -22,6 +22,7 @@ from pathlib import Path
 import asyncio
 import logging
 import time
+import traceback
 
 from .base import ConsolidationConfig, ConsolidationReport, ConsolidationError
 from .decay import ExponentialDecayCalculator, RelevanceScore
@@ -46,6 +47,7 @@ from .relationship_inference import (
     apply_review_band,
 )
 from ..models.ontology import RUN_LOG_TYPE
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
 from .run_log import build_run_log, store_run_log
 from .run_tracker import RunTracker, read_last_run_at
 from ..compat import _sanitize_log_value
@@ -96,9 +98,14 @@ class StorageProtocol(Protocol):
         offset: int = 0,
         memory_type: Optional[str] = None,
         tags: Optional[List[str]] = None,
+        store: Optional[str] = "default",
     ) -> List[Memory]: pass
     async def get_memories_by_time_range(
-        self, start_time: float, end_time: float, include_embeddings: bool = False
+        self,
+        start_time: float,
+        end_time: float,
+        include_embeddings: bool = False,
+        store: Optional[str] = None,
     ) -> List[Memory]:
         pass
 
@@ -176,7 +183,16 @@ class StorageProtocol(Protocol):
     ) -> Tuple[bool, str]:
         pass
 
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Return outgoing partial corrections, or none without graph support."""
+        pass
+
     async def mark_superseded_batch(self, pairs: List[Tuple[str, str]]) -> int:
+        pass
+
+    async def prune_orphaned_graph_edges(self) -> int:
         pass
 
     async def get_stats(self) -> Dict[str, Any]:
@@ -211,17 +227,21 @@ class SyncPauseContext:
     async def __aenter__(self):
         if self.is_hybrid:
             self.logger.info("Pausing hybrid backend sync during consolidation")
-            await self.storage.pause_sync()
-            self.sync_paused = True
+            result = await self.storage.pause_sync(owner=self)
+            self.sync_paused = result["success"]
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self.sync_paused:
             try:
                 self.logger.info("Resuming hybrid backend sync after consolidation")
-                await self.storage.resume_sync()
+                await self.storage.resume_sync(owner=self)
             except Exception as e:
-                self.logger.error("Failed to resume sync: %s", _sanitize_log_value(e), exc_info=True)
+                self.logger.error(
+                    "Failed to resume sync: %s\n%s",
+                    _sanitize_log_value(e),
+                    _sanitize_log_value(traceback.format_exc()),
+                )
 
 
 def check_horizon_requirements(
@@ -831,9 +851,11 @@ class DreamInspiredConsolidator:
     async def _get_memories_in_range(
         self, start_time: float, end_time: float
     ) -> List[Memory]:
-        """Memories created in the range, with embeddings, without run logs (#2097)."""
+        """Select source memories in the same partition as the derived memories."""
+        # The writer creates summaries and associations in the default store.
+        # Memory objects from a global scan do not retain partition information.
         memories = await self.storage.get_memories_by_time_range(
-            start_time, end_time, include_embeddings=True,
+            start_time, end_time, include_embeddings=True, store="default",
         )
         return [m for m in memories if m.memory_type != RUN_LOG_TYPE]
 
@@ -1157,7 +1179,9 @@ class DreamInspiredConsolidator:
         """Get existing memory associations to avoid duplicates."""
         try:
             # Look for existing association memories by tag instead of scanning all
-            all_memories = await self.storage.search_by_tag(["association"])
+            all_memories = await self.storage.get_all_memories(
+                tags=["association"], store="default"
+            )
             associations = set()
 
             for memory in all_memories:
@@ -1225,6 +1249,7 @@ class DreamInspiredConsolidator:
                         "discovery_method": association.discovery_method,
                         "discovery_date": association.discovery_date.isoformat(),
                         **association.metadata,
+                        ORIGIN_KEY: CONSOLIDATION,
                     },
                     created_at=datetime.now().timestamp(),
                     created_at_iso=datetime.now().isoformat() + "Z",
@@ -1267,6 +1292,24 @@ class DreamInspiredConsolidator:
         else:
             self.logger.info("Stored %d associations as memories", stored_count)
 
+    async def _correction_pairs(self, associations: Sequence) -> set[frozenset[str]]:
+        """Protect explicit corrections from inferred edges in either direction."""
+        if not hasattr(type(self.storage), "partial_references"):
+            return set()
+        hashes = list({
+            h for pair in associations
+            for h in (getattr(pair, "source_memory_hashes", None) or [])[:2]
+        })
+        protected = set()
+        for start in range(0, len(hashes), 500):
+            edges = await self.storage.partial_references(
+                set(hashes[start:start + 500]), store="default"
+            )
+            protected.update(
+                frozenset((edge["source_hash"], edge["target_hash"])) for edge in edges
+            )
+        return protected
+
     async def _store_associations_in_graph_table(self, associations) -> None:
         """Store associations in graph table using GraphStorage."""
         if self.graph_storage is None:
@@ -1283,6 +1326,9 @@ class DreamInspiredConsolidator:
         all_memories = await self.storage.get_all_memories()
         memory_map = {m.content_hash: m for m in all_memories}
 
+        # A symmetric inferred edge would replace the explicit row even
+        # when discovery presented the newer memory first.
+        protected = await self._correction_pairs(associations)
         for association in associations:
             try:
                 source_hashes = association.source_memory_hashes
@@ -1297,6 +1343,8 @@ class DreamInspiredConsolidator:
                 target_hash = source_hashes[1]
 
                 # Get source and target memories for relationship inference
+                if frozenset((source_hash, target_hash)) in protected:
+                    continue
                 source_memory = memory_map.get(source_hash)
                 target_memory = memory_map.get(target_hash)
 
@@ -1439,52 +1487,28 @@ class DreamInspiredConsolidator:
             if result.action_taken == "deleted":
                 await self.storage.delete_memory(result.memory_hash)
             elif result.action_taken == "compressed" and result.compressed_version:
-                # Replace original with compressed version
-                await self.storage.delete_memory(result.memory_hash)
-                success, _ = await self.storage.store(result.compressed_version)
-                if not success:
-                    mem_hash = result.memory_hash
+                # Store first: the original may only go once its replacement is
+                # there. The two are similar, so skip the semantic check.
+                success, message = await self.storage.store(
+                    result.compressed_version, skip_semantic_dedup=True
+                )
+                if success:
+                    await self.storage.delete_memory(result.memory_hash)
+                else:
                     logger.warning(
-                        "Failed to store compressed version for %s", mem_hash
+                        "Keeping %s, its compressed version was not stored: %s",
+                        _sanitize_log_value(result.memory_hash),
+                        _sanitize_log_value(message),
                     )
             # 'archived' memories are handled by the forgetting engine
 
     async def _prune_orphaned_graph_edges(self) -> int:
         """Remove graph edges referencing deleted or non-existent memories (#632).
 
-        Note: has_entity edges use target_hash for entity *names* (not content
-        hashes), so the target-existence check must exclude them. Source-orphan
-        pruning still applies to has_entity (if the memory is deleted, its
-        entity links should go too).
+        A failure is logged and must not abort the consolidation run.
         """
         try:
-            conn = getattr(self.storage, 'conn', None)
-            # For hybrid backend, access the primary (sqlite) storage
-            if conn is None:
-                primary = getattr(self.storage, 'primary_storage', None)
-                if primary:
-                    conn = getattr(primary, 'conn', None)
-            if conn is None:
-                return 0
-
-            cursor = conn.execute("""
-                DELETE FROM memory_graph
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM memories m
-                    WHERE m.content_hash = memory_graph.source_hash
-                    AND m.deleted_at IS NULL
-                )
-                OR (
-                    memory_graph.relationship_type != 'has_entity'
-                    AND NOT EXISTS (
-                        SELECT 1 FROM memories m
-                        WHERE m.content_hash = memory_graph.target_hash
-                        AND m.deleted_at IS NULL
-                    )
-                )
-            """)
-            conn.commit()
-            return cursor.rowcount
+            return await self.storage.prune_orphaned_graph_edges()
         except Exception as e:
             self.logger.warning("Failed to prune orphaned graph edges: %s", _sanitize_log_value(e))
             return 0

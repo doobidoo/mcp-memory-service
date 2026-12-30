@@ -13,6 +13,7 @@ Semantic dedup is off unless a test turns it on.
 Run: pytest tests/storage/test_milvus_conflict_tag_cleanup.py -v
 """
 
+import asyncio
 import hashlib
 import json
 import uuid
@@ -25,6 +26,7 @@ pymilvus = pytest.importorskip("pymilvus")
 milvus_lite = pytest.importorskip("milvus_lite")
 
 from mcp_memory_service.models.memory import Memory  # noqa: E402
+from mcp_memory_service.storage.base import CONFLICT_CHANGED  # noqa: E402
 from mcp_memory_service.storage.milvus import MilvusMemoryStorage  # noqa: E402
 from mcp_memory_service.utils.hashing import generate_content_hash  # noqa: E402
 
@@ -372,3 +374,275 @@ async def test_reconcile_skips_a_row_that_gained_a_partner_since_the_scan(storag
     assert report["found"] == 1
     assert report["cleared"] == 0
     assert await _is_tagged(storage, a)
+
+
+# -- dismiss --------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_dismiss_keeps_both_memories_and_the_other_conflict(storage):
+    hub = await _store(storage, _HUB)
+    spoke_1 = await _store(storage, _SPOKE_1)
+    spoke_2 = await _store(storage, _SPOKE_2)
+    assert len(await storage.get_conflicts()) == 2
+
+    ok, msg = await storage.dismiss_conflict(spoke_1, hub)
+    assert ok, msg
+
+    listed = await storage.get_conflicts()
+    assert [{c["hash_a"], c["hash_b"]} for c in listed] == [{hub, spoke_2}]
+    assert not await _is_tagged(storage, spoke_1)
+    assert await _is_tagged(storage, hub)
+
+
+@pytest.mark.asyncio
+async def test_dismiss_supersedes_nothing_and_is_recorded_on_the_edge(storage):
+    hub = await _store(storage, _HUB)
+    spoke_1 = await _store(storage, _SPOKE_1)
+
+    ok, msg = await storage.dismiss_conflict(spoke_1, hub)
+    assert ok, msg
+
+    for content_hash in (hub, spoke_1):
+        memory = await storage.get_by_hash(content_hash)
+        assert not memory.metadata.get("superseded_by")
+    graph = await storage._get_graph_storage()
+    edge = await graph.get_association(hub, spoke_1)
+    assert edge["relationship_type"] == "related"
+    assert edge["metadata"]["dismissed_from"] == "contradicts"
+    assert "divergence" in edge["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_dismiss_refuses_a_pair_that_is_not_listed(storage):
+    hub = await _store(storage, _HUB)
+    spoke_1 = await _store(storage, _SPOKE_1)
+    spoke_2 = await _store(storage, _SPOKE_2)
+    ok, msg = await storage.resolve_conflict(hub, spoke_2)
+    assert ok, msg
+
+    for a, b in ((spoke_1, spoke_2), (hub, spoke_2), (hub, hub), (hub, "f" * 64)):
+        ok, msg = await storage.dismiss_conflict(a, b)
+        assert not ok
+        assert msg.startswith("No unresolved conflict between")
+
+    listed = await storage.get_conflicts()
+    assert [{c["hash_a"], c["hash_b"]} for c in listed] == [{hub, spoke_1}]
+
+
+async def _edge_rows(storage, a, b):
+    graph = await storage._get_graph_storage()
+    rows = await graph.edges_between(a, [b])
+    return {(r["source_hash"], r["target_hash"]): r for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_dismiss_changes_only_type_and_metadata_of_both_edges(storage):
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+    before = await _edge_rows(storage, hub, spoke)
+    assert set(before) == {(hub, spoke), (spoke, hub)}
+
+    ok, msg = await storage.dismiss_conflict(hub, spoke)
+    assert ok, msg
+
+    after = await _edge_rows(storage, hub, spoke)
+    assert set(after) == set(before)
+    changed = {"relationship_type", "metadata"}
+    for key, row in after.items():
+        assert row["relationship_type"] == "related"
+        assert {k: v for k, v in row.items() if k not in changed} == {
+            k: v for k, v in before[key].items() if k not in changed
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("swap", [False, True])
+async def test_dismiss_keeps_an_edge_of_another_type_in_the_other_direction(
+    storage, swap
+):
+    pair = await _store(storage, _HUB), await _store(storage, _SPOKE_1)
+    source, target = pair[::-1] if swap else pair
+    graph = await storage._get_graph_storage()
+    assert await graph.store_association(
+        source, target, 0.9, ["derived"], {"x": 1}, relationship_type="follows"
+    )
+    assert len(await storage.get_conflicts()) == 1
+
+    ok, msg = await storage.dismiss_conflict(*pair)
+    assert ok, msg
+
+    edges = await _edge_rows(storage, *pair)
+    kept = edges[(source, target)]
+    assert (kept["relationship_type"], json.loads(kept["metadata"])) == (
+        "follows", {"x": 1}
+    )
+    assert edges[(target, source)]["relationship_type"] == "related"
+    assert await storage.get_conflicts() == []
+
+
+@pytest.mark.asyncio
+async def test_dismiss_refuses_an_untagged_pair_the_list_leaves_out(storage):
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+    for content_hash in (hub, spoke):
+        assert await storage._upsert_without_conflict_tag(content_hash)
+    assert await storage.get_conflicts() == []
+
+    ok, msg = await storage.dismiss_conflict(hub, spoke)
+
+    assert not ok
+    assert msg.startswith("No unresolved conflict between")
+    rows = (await _edge_rows(storage, hub, spoke)).values()
+    assert {r["relationship_type"] for r in rows} == {"contradicts"}
+
+
+@pytest.mark.asyncio
+async def test_dismiss_says_when_a_tag_could_not_be_cleared(storage, monkeypatch):
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+
+    async def fail(_content_hash):
+        raise RuntimeError("write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_upsert_without_conflict_tag", fail)
+        ok, msg = await storage.dismiss_conflict(hub, spoke)
+
+    assert ok
+    assert "could not be cleared" in msg
+    report = await storage.reconcile_conflict_tags(dry_run=False)
+    assert report["cleared"] == 2
+
+
+@pytest.mark.asyncio
+async def test_dismiss_clears_the_tags_when_the_edge_scan_lags(storage, monkeypatch):
+    """A server may answer a scan from before the relabel. Lite never does."""
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+    graph = await storage._get_graph_storage()
+    before = await graph._drain_edges(
+        'relationship_type == "contradicts"', ["source_hash", "target_hash"]
+    )
+
+    async def lagging_scan(_filter, _fields):
+        return before
+
+    monkeypatch.setattr(graph, "_drain_edges", lagging_scan)
+
+    ok, msg = await storage.dismiss_conflict(hub, spoke)
+
+    assert ok, msg
+    assert not await _is_tagged(storage, hub)
+    assert not await _is_tagged(storage, spoke)
+
+
+@pytest.mark.asyncio
+async def test_tag_cleanup_does_not_need_the_store_field_state(storage, monkeypatch):
+    """The state is unknown when describe_collection failed at startup (#2119)."""
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+    graph = await storage._get_graph_storage()
+    monkeypatch.setattr(graph, "_has_store", None)
+
+    assert await storage.mark_superseded_batch([(hub, spoke)]) == 1
+
+    assert not await _is_tagged(storage, hub)
+
+
+@pytest.mark.asyncio
+async def test_the_pair_check_reads_with_strong_consistency(storage, monkeypatch):
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+    graph = await storage._get_graph_storage()
+    levels = []
+
+    def record(owner):
+        call = owner._call_client
+
+        async def recording(method, *args, **kwargs):
+            levels.append((method, kwargs.get("consistency_level")))
+            return await call(method, *args, **kwargs)
+
+        monkeypatch.setattr(owner, "_call_client", recording)
+
+    record(storage)
+    record(graph)
+
+    assert len(await storage._listed_conflict_edges(hub, spoke)) == 2
+    assert levels == [("get", "Strong"), ("get", "Strong")]
+
+
+# -- resolve_conflict(only_if_open=True), as maintain calls it -------------------
+
+
+@pytest.mark.asyncio
+async def test_guarded_resolve_leaves_a_dismissed_pair_alone(storage):
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+    assert (await storage.dismiss_conflict(hub, spoke))[0]
+    before = {h: (await storage.get_by_hash(h)).metadata for h in (hub, spoke)}
+
+    result = await storage.resolve_conflict(hub, spoke, only_if_open=True)
+
+    assert result == (False, CONFLICT_CHANGED)
+    assert {h: (await storage.get_by_hash(h)).metadata for h in before} == before
+    # A manual resolve does not ask.
+    ok, msg = await storage.resolve_conflict(hub, spoke)
+    assert ok, msg
+
+
+@pytest.mark.asyncio
+async def test_guarded_resolve_of_an_open_pair(storage):
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+
+    ok, msg = await storage.resolve_conflict(hub, spoke, only_if_open=True)
+
+    assert ok, msg
+    assert (await storage.get_by_hash(spoke)).metadata["superseded_by"] == hub
+
+
+@pytest.mark.asyncio
+async def test_guarded_resolve_changes_nothing_when_the_check_fails(
+    storage, monkeypatch
+):
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+
+    async def fail(_a, _b):
+        raise RuntimeError("read failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_listed_conflict_edges", fail)
+        ok, msg = await storage.resolve_conflict(hub, spoke, only_if_open=True)
+
+    assert not ok
+    assert "read failed" in msg
+    assert len(await storage.get_conflicts()) == 1
+
+
+@pytest.mark.asyncio
+async def test_dismiss_waits_for_a_resolve_that_has_checked_the_pair(
+    storage, monkeypatch
+):
+    hub = await _store(storage, _HUB)
+    spoke = await _store(storage, _SPOKE_1)
+    read, dismissals = storage._listed_conflict_edges, []
+
+    async def read_then_dismiss(a, b):
+        edges = await read(a, b)
+        if not dismissals:
+            dismissals.append(asyncio.create_task(storage.dismiss_conflict(a, b)))
+            # Without the lock the dismissal finishes here and both succeed.
+            await asyncio.wait(dismissals, timeout=1)
+        return edges
+
+    monkeypatch.setattr(storage, "_listed_conflict_edges", read_then_dismiss)
+
+    resolved, msg = await storage.resolve_conflict(hub, spoke, only_if_open=True)
+    dismissed, refusal = await dismissals[0]
+
+    assert resolved, msg
+    assert not dismissed
+    assert refusal.startswith("No unresolved conflict between")

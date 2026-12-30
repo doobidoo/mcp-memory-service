@@ -325,7 +325,7 @@ class RetrieveMixin:
             raise
         except Exception as e:
             logger.error("Failed to retrieve memories: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             raise StorageError("retrieve(): query failed") from e
 
     async def search_by_tag(self, tags: List[str], time_start: Optional[float] = None, include_superseded: bool = True) -> List[Memory]:
@@ -397,7 +397,7 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Failed to search by tags: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     async def search_by_tags(
@@ -493,7 +493,7 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Failed to search by tags with operation %s: %s", _sanitize_log_value(operation), _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     async def search_by_tag_chronological(self, tags: List[str], limit: int = None, offset: int = 0) -> List[Memory]:
@@ -563,7 +563,7 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Failed to search by tags chronologically: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     async def get_by_hash(self, content_hash: str, store: Optional[str] = None) -> Optional[Memory]:
@@ -865,6 +865,8 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Error listing stores: %s", _sanitize_log_value(e))
+            if should_raise_read_error():
+                raise
             return []
 
     async def get_recent_memories(self, n: int = 10) -> List[Memory]:
@@ -1065,6 +1067,33 @@ class RetrieveMixin:
         except Exception as e:
             logger.error("Unexpected error getting tags with counts: %s", _sanitize_log_value(e))
             raise
+
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Count live memories per memory type.
+
+        Errors propagate, so a failed count is not shown as an empty store.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
+        """
+        if not self.conn:
+            return {}
+        scope = "" if store is None else " AND store = ?"
+        params = () if store is None else (store,)
+
+        def _count():
+            return self.conn.execute(
+                "SELECT COALESCE(NULLIF(memory_type, ''), 'untyped') AS mem_type, "
+                "COUNT(*) FROM memories "
+                f"WHERE deleted_at IS NULL{scope} GROUP BY mem_type",
+                params,
+            ).fetchall()
+
+        rows = await self._execute_with_retry(_count)
+        return {row[0]: row[1] for row in rows}
 
     async def get_relationship_type_distribution(self) -> Dict[str, int]:
         """Get distribution of relationship types in the knowledge graph."""
@@ -1514,7 +1543,7 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Error in recall: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     async def get_memories_by_time_range(

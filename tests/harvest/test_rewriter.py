@@ -382,3 +382,58 @@ class TestOpenAICompatiblePayload:
         assert captured["max_completion_tokens"] == 1000
         assert "max_tokens" not in captured
         assert "temperature" not in captured
+
+
+class TestExplicitProviderChainNoGroqFallback:
+    """An explicit provider chain disables the legacy Groq fallback (#2475)."""
+
+    def test_incomplete_provider_warns_and_is_not_configured_even_with_groq_key(
+        self, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("HARVEST_LLM_PROVIDERS", "ollama")
+        monkeypatch.setenv("HARVEST_LLM_OLLAMA_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.delenv("HARVEST_LLM_OLLAMA_MODEL", raising=False)
+        monkeypatch.setenv("GROQ_API_KEY", "gsk-should-not-use")
+
+        with caplog.at_level("WARNING"):
+            rewriter = HarvestRewriter()
+
+        assert rewriter._providers == []
+        assert rewriter.is_configured is False
+        assert "HARVEST_LLM_OLLAMA_MODEL" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_call_llm_refuses_groq_for_incomplete_chain(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("HARVEST_LLM_PROVIDERS", "ollama")
+        monkeypatch.setenv("HARVEST_LLM_OLLAMA_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.delenv("HARVEST_LLM_OLLAMA_MODEL", raising=False)
+        monkeypatch.setenv("GROQ_API_KEY", "gsk-should-not-use")
+
+        rewriter = HarvestRewriter()
+        with patch.object(rewriter, "_call_groq", new_callable=AsyncMock) as mock_groq:
+            with pytest.raises(RuntimeError, match="no usable provider"):
+                await rewriter._call_llm("session text", timeout=5.0)
+            mock_groq.assert_not_called()
+
+    @pytest.mark.parametrize("names", ["  ", ", ,", "local"])
+    def test_blank_provider_settings_do_not_enable_groq(self, monkeypatch, names):
+        monkeypatch.setenv("HARVEST_LLM_PROVIDERS", names)
+        monkeypatch.setenv("HARVEST_LLM_LOCAL_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.setenv("HARVEST_LLM_LOCAL_MODEL", "  ")
+        monkeypatch.setenv("GROQ_API_KEY", "unused")
+        assert not HarvestRewriter().is_configured
+
+    def test_skip_incomplete_entry_and_keep_local_provider(self, monkeypatch, caplog):
+        monkeypatch.setenv("HARVEST_LLM_PROVIDERS", "missing, local")
+        monkeypatch.delenv("HARVEST_LLM_MISSING_BASE_URL", raising=False)
+        monkeypatch.setenv("HARVEST_LLM_MISSING_API_KEY", "unused-secret")
+        monkeypatch.setenv("HARVEST_LLM_LOCAL_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.setenv("HARVEST_LLM_LOCAL_MODEL", "local-model")
+        monkeypatch.setenv("GROQ_API_KEY", "unused")
+        rewriter = HarvestRewriter()
+        assert rewriter.is_configured
+        assert [p.name for p in rewriter._providers] == ["local"]
+        assert "HARVEST_LLM_MISSING_BASE_URL" in caplog.text
+        assert "unused-secret" not in caplog.text

@@ -70,5 +70,5 @@ curl -H "Authorization: Bearer your-secure-key" \
 
 ## Advanced Usage
 
-- See the [Multi-Client Setup Guide](../docs/integration/multi-client.md) for Codex, Cursor, Qwen, and Gemini recipes.
+- See the [Multi-Client Setup Guide](../docs/integrations/multi-client.md) for Codex, Cursor, Qwen, and Gemini recipes.
 - For Cursor/Qwen/Gemini direct HTTP usage, prefer the Streamable HTTP endpoint: `http(s)://<host>:8000/mcp` with header `Authorization: Bearer <MCP_API_KEY>`.

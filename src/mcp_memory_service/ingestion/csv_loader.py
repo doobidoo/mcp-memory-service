@@ -122,6 +122,8 @@ class CSVLoader(DocumentLoader):
 
             # Prepare headers
             headers = detected_header if detected_header else [f"col_{i+1}" for i in range(len(rows[0]))]
+            # Rows can be longer than the first one, for example below a title line
+            column_count = max(len(headers), max(map(self._used_width, rows)))
 
             # Convert rows to text chunks
             text_content = self._rows_to_text(
@@ -136,7 +138,7 @@ class CSVLoader(DocumentLoader):
                 'delimiter': detected_delimiter,
                 'quotechar': quotechar,
                 'has_header': bool(detected_header),
-                'column_count': len(headers),
+                'column_count': column_count,
                 'row_count': len(rows),
                 'headers': headers,
                 'max_rows_per_chunk': max_rows_per_chunk,
@@ -235,14 +237,9 @@ class CSVLoader(DocumentLoader):
             # Auto-detect headers if not specified
             detected_header = None
             if has_header is None:
-                # Simple heuristic: if first row contains mostly strings and no numbers,
-                # assume it's a header
-                first_row = rows[0]
-                if len(first_row) > 1:  # Need at least 2 columns
-                    non_numeric_count = sum(1 for cell in first_row if not self._is_numeric(cell))
-                    if non_numeric_count >= len(first_row) * 0.7:  # 70% non-numeric
-                        detected_header = first_row
-                        rows = rows[1:]  # Remove header from data rows
+                if self._starts_with_header(rows):
+                    detected_header = rows[0]
+                    rows = rows[1:]  # Remove header from data rows
             elif has_header:
                 detected_header = rows[0]
                 rows = rows[1:]
@@ -473,6 +470,22 @@ class CSVLoader(DocumentLoader):
 
         return ","  # Default fallback
 
+    def _starts_with_header(self, rows: List[List[str]]) -> bool:
+        """Guess whether the first row is a header: mostly text, few numbers.
+
+        Args:
+            rows: Non-empty CSV rows
+
+        Returns:
+            True if the first row appears to name the columns of the others
+        """
+        first_row = rows[0]
+        # A header needs at least 2 columns, and a row below it to describe
+        if len(rows) < 2 or len(first_row) < 2:
+            return False
+        non_numeric_count = sum(1 for cell in first_row if not self._is_numeric(cell))
+        return non_numeric_count >= len(first_row) * 0.7  # 70% non-numeric
+
     def _is_numeric(self, value: str) -> bool:
         """
         Check if a string value represents a number.
@@ -488,6 +501,14 @@ class CSVLoader(DocumentLoader):
             return True
         except ValueError:
             return False
+
+    @staticmethod
+    def _used_width(row: List[str]) -> int:
+        """Return the number of cells up to the last one that is not blank."""
+        width = len(row)
+        while width and not row[width - 1].strip():
+            width -= 1
+        return width
 
     def _rows_to_text(
         self,
@@ -525,14 +546,17 @@ class CSVLoader(DocumentLoader):
                 else:
                     text_parts.append("Row:\n")
 
-                # Ensure row has same number of columns as headers
+                # Ensure row has at least as many columns as headers
                 while len(row) < len(headers):
                     row.append("")
-                row = row[:len(headers)]  # Truncate if too many columns
 
                 # Format each column
-                for col_idx, (header, value) in enumerate(zip(headers, row)):
+                for header, value in zip(headers, row):
                     text_parts.append(f"  {header}: {value}\n")
+
+                # Keep the cells beyond the headers under a numbered name
+                for col_idx in range(len(headers), self._used_width(row)):
+                    text_parts.append(f"  col_{col_idx+1}: {row[col_idx]}\n")
 
                 text_parts.append("\n")  # Blank line between rows
 

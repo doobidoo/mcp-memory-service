@@ -43,6 +43,7 @@
   "faq_2_answer": "使用本機 SQLite 設定時，記憶存在你自己的系統上，Embedding 也在本機計算。AI 用戶端會把哪些資料送給模型供應商，取決於用戶端本身。Cloudflare 儲存與同步都是要另外設定的選項。",
   "faq_3_question": "只能搭配 Claude 使用嗎？",
   "faq_3_answer": "不是。除了 MCP，服務也提供 REST API 和命令列。其他相容的用戶端和你自己寫的應用程式都能連接。",
+  "secondbrain_link": "在 iPhone 和 iPad 上設定 SecondBrain Pro",
   "faq_4_question": "MCP Memory Service 是免費的嗎？",
   "faq_4_answer": "服務以 Apache 2.0 授權開源，可以自行架設。AI 用戶端的使用費、主機費用以及選用的外部服務，都可能產生額外成本。",
   "footer_text": "MCP Memory Service 是開源專案。其他文件以英文提供。",

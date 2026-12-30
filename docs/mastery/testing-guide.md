@@ -59,8 +59,8 @@ uv run pytest -q
 ## Coverage of Key Areas
 
 - Storage CRUD and vector search (`test_sqlite_vec_storage.py`).
-- Time parsing and timestamp recall (`test_time_parser.py`, `test_timestamp_recall.py`).
-- Tag and metadata semantics (`test_tag_storage.py`, `unit/test_tags.py`).
+- Time parsing and timestamp recall (`test_time_parser.py`).
+- Tag and metadata semantics (`test_tag_taxonomy.py`, `services/test_search_by_tag_matching.py`).
 - Health checks and database init (`test_database.py`).
 - Cloudflare adapters have unit-level coverage stubbing network (`unit/test_cloudflare_storage.py`).
 
@@ -86,7 +86,7 @@ Run HTTP server (background, dashboard + REST API):
 memory launch
 ```
 
-Use any MCP client (Claude Desktop/Code) and exercise tools: store, retrieve, search_by_tag, delete, health.
+Use any MCP client (Claude Desktop/Code) and exercise tools: store, retrieve, list by tag (memory_list), delete, health.
 
 ## Debugging and Logs
 

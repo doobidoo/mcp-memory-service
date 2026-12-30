@@ -25,6 +25,7 @@ import uuid
 import asyncio
 import logging
 import tempfile
+import traceback
 from typing import Annotated, List, Dict, Any, Optional
 from datetime import datetime
 from pathlib import Path
@@ -36,9 +37,11 @@ from pydantic import BaseModel
 from ..oauth.middleware import require_read_access, require_write_access, AuthenticationResult
 
 from ...config.documents import resolve_document_chunk_settings
+from ...config.transport import DOCUMENT_UPLOAD_MAX_BODY_BYTES
 from ...ingestion import get_loader_for_file, SUPPORTED_FORMATS
 from ...models.memory import Memory
 from ...models.ontology import coerce_memory_type
+from ...models.origin import DOCUMENT, with_origin
 from ...utils import _process_and_store_chunk, generate_content_hash
 from ..dependencies import get_storage
 
@@ -48,6 +51,7 @@ router = APIRouter()
 
 # Constants
 MAX_TAG_LENGTH = 100
+_UPLOAD_CHUNK_BYTES = 64 * 1024
 
 
 from ...compat import _sanitize_log_value
@@ -124,7 +128,10 @@ async def ensure_storage_initialized():
             logger.info("Storage initialized successfully in API context")
             return storage
         except Exception as init_error:
-            logger.exception("Failed to initialize storage")
+            logger.error(
+                "Failed to initialize storage\n%s",
+                _sanitize_log_value(traceback.format_exc()),
+            )
             # Don't raise HTTPException here since this is called from background tasks
             raise init_error
 
@@ -157,6 +164,29 @@ def _cleanup_temp_files(*paths: Optional[str]) -> None:
             except OSError:
                 # File already deleted or unreachable; ignore cleanup errors
                 pass
+
+
+async def _save_upload(
+    file: UploadFile, upload_id: str, remaining: int
+) -> tuple[str, int]:
+    """Copy a file in bounded reads and discard an incomplete temporary file."""
+    suffix = Path(file.filename or "").suffix
+    temp_file = tempfile.NamedTemporaryFile(
+        delete=False, prefix=f"{upload_id}_", suffix=suffix
+    )
+    size = 0
+    try:
+        with temp_file:
+            while chunk := await file.read(min(_UPLOAD_CHUNK_BYTES, remaining + 1)):
+                if len(chunk) > remaining:
+                    raise HTTPException(status_code=413, detail="Upload too large")
+                temp_file.write(chunk)
+                size += len(chunk)
+                remaining -= len(chunk)
+        return temp_file.name, size
+    except (Exception, asyncio.CancelledError):
+        _cleanup_temp_files(temp_file.name)
+        raise
 
 
 @router.post("/upload", response_model=Dict[str, Any])
@@ -193,11 +223,6 @@ async def upload_document(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     temp_path = None
     try:
-        # Read file content
-        file_content = await file.read()
-        file_size = len(file_content)
-        logger.info("File content received: %d bytes", file_size)
-
         # Validate file type
         file_ext = Path(file.filename).suffix.lower().lstrip('.')
         if file_ext not in SUPPORTED_FORMATS:
@@ -213,19 +238,9 @@ async def upload_document(
         # Create upload session
         upload_id = str(uuid.uuid4())
 
-        # Create secure temporary file (avoids path traversal vulnerability)
-        # Extract safe file extension for suffix
-        file_ext = Path(file.filename).suffix if file.filename else ""
-        temp_file = tempfile.NamedTemporaryFile(
-            delete=False,
-            prefix=f"{upload_id}_",
-            suffix=file_ext
+        temp_path, file_size = await _save_upload(
+            file, upload_id, DOCUMENT_UPLOAD_MAX_BODY_BYTES
         )
-        temp_path = temp_file.name
-
-        # Save uploaded file temporarily
-        with temp_file:
-            temp_file.write(file_content)
 
         # Initialize upload session
         session = UploadStatus(
@@ -256,13 +271,11 @@ async def upload_document(
         }
 
     except HTTPException:
-        # File creation currently happens after validation, but guard against
-        # leaks if validation or file creation order changes in the future.
         _cleanup_temp_files(temp_path)
         raise
     except Exception:
         _cleanup_temp_files(temp_path)
-        logger.exception("Upload error")
+        logger.error("Upload error\n%s", _sanitize_log_value(traceback.format_exc()))
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @router.post("/batch-upload", response_model=Dict[str, Any])
@@ -306,6 +319,7 @@ async def batch_upload_documents(
         batch_id = str(uuid.uuid4())
 
         # Validate and save all files
+        total_file_size = 0
         for file in files:
             file_ext = Path(file.filename).suffix.lower().lstrip('.')
             if file_ext not in SUPPORTED_FORMATS:
@@ -315,21 +329,11 @@ async def batch_upload_documents(
                     detail=f"Unsupported file type for {file.filename}: {file_ext}. Supported: {supported}"
                 )
 
-            # Create secure temporary file (avoids path traversal vulnerability)
-            content = await file.read()
-            safe_ext = Path(file.filename).suffix.lower() if file.filename else ""
-            temp_file = tempfile.NamedTemporaryFile(
-                delete=False,
-                prefix=f"{batch_id}_",
-                suffix=safe_ext
+            temp_path, file_size = await _save_upload(
+                file, batch_id, DOCUMENT_UPLOAD_MAX_BODY_BYTES - total_file_size
             )
-            temp_path = temp_file.name
-            temp_paths.append((file.filename, temp_path, len(content)))
-            with temp_file:
-                temp_file.write(content)
-
-        # Calculate total file size for the batch
-        total_file_size = sum(file_size for _, _, file_size in temp_paths)
+            temp_paths.append((file.filename, temp_path, file_size))
+            total_file_size += file_size
 
         # Initialize batch session
         session = UploadStatus(
@@ -358,12 +362,15 @@ async def batch_upload_documents(
             "message": f"Batch of {len(files)} documents queued for processing"
         }
 
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError):
         _cleanup_temp_files(*(p for _, p, _ in temp_paths))
         raise
     except Exception:
         _cleanup_temp_files(*(p for _, p, _ in temp_paths))
-        logger.exception("Batch upload error")
+        logger.error(
+            "Batch upload error\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @router.get("/status/{upload_id}", response_model=UploadStatus)
@@ -415,7 +422,10 @@ async def get_upload_history(user: AuthenticationResult = Depends(require_read_a
 
         return {"uploads": history}
     except Exception:
-        logger.exception("Error in get_upload_history")
+        logger.error(
+            "Error in get_upload_history\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         # Return empty history on error so the UI doesn't break
         return {"uploads": []}
 
@@ -478,7 +488,7 @@ async def process_single_file_upload(
                     content_hash=generate_content_hash(chunk.content),
                     tags=list(set(all_tags)),  # Remove duplicates
                     memory_type=coerce_memory_type(memory_type),
-                    metadata=chunk_metadata
+                    metadata=with_origin(chunk_metadata, DOCUMENT)
                 )
 
                 # Store the memory
@@ -508,7 +518,11 @@ async def process_single_file_upload(
         return {"chunks_processed": chunks_processed, "chunks_stored": chunks_stored}
 
     except Exception:
-        logger.exception("Document processing error: %s", upload_id)
+        logger.error(
+            "Document processing error: %s\n%s",
+            upload_id,
+            _sanitize_log_value(traceback.format_exc()),
+        )
         session = upload_sessions.get(upload_id)
         if session:
             session.status = "failed"
@@ -622,7 +636,11 @@ async def process_batch_upload(
         logger.info("Batch processing completed: %s, %d/%d chunks", batch_id, total_chunks_stored, total_chunks_processed)
 
     except Exception:
-        logger.exception("Batch processing error: %s", batch_id)
+        logger.error(
+            "Batch processing error: %s\n%s",
+            batch_id,
+            _sanitize_log_value(traceback.format_exc()),
+        )
         session = upload_sessions.get(batch_id)
         if session:
             session.status = "failed"
@@ -727,7 +745,10 @@ async def remove_document(
     except HTTPException:
         raise
     except Exception:
-        logger.exception("Unexpected error removing document")
+        logger.error(
+            "Unexpected error removing document\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Internal server error")
 
 @router.delete("/remove-by-tags")
@@ -772,8 +793,26 @@ async def remove_documents_by_tags(
         }
 
     except Exception:
-        logger.exception("Unexpected error removing documents by tags")
+        logger.error(
+            "Unexpected error removing documents by tags\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         raise HTTPException(status_code=500, detail="Internal server error")
+
+def _empty_search_result(upload_id: str, session: Any, error: str) -> Dict[str, Any]:
+    """Empty answer with status 200: the dashboard shows it as "no chunks"."""
+    return {
+        "status": "partial",
+        "upload_id": upload_id,
+        "filename": (
+            session.filename if session
+            else f"Document (upload_id: {upload_id[:8]}...)"
+        ),
+        "total_found": 0,
+        "memories": [],
+        "error": error,
+    }
+
 
 @router.get("/search-content/{upload_id}")
 async def search_document_content(
@@ -813,7 +852,9 @@ async def search_document_content(
 
         # If no memories found and no session, this upload_id doesn't exist
         if not all_memories and not session:
-            raise HTTPException(status_code=404, detail=f"No memories found for upload_id: {upload_id}")
+            return _empty_search_result(
+                upload_id, session, "No memories found for this upload"
+            )
 
         # Apply limit after retrieval
         memories = all_memories[:limit] if limit and limit > 0 else all_memories
@@ -858,15 +899,10 @@ async def search_document_content(
         }
 
     except Exception:
-        logger.exception("Unexpected error searching document content")
-        # Get filename from session if available
-        filename = session.filename if session else f"Document (upload_id: {upload_id[:8]}...)"
-        # Return empty results instead of error to avoid breaking UI
-        return {
-            "status": "partial",
-            "upload_id": upload_id,
-            "filename": filename,
-            "total_found": 0,
-            "memories": [],
-            "error": "An error occurred while searching document content"
-        }
+        logger.error(
+            "Unexpected error searching document content\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
+        return _empty_search_result(
+            upload_id, session, "An error occurred while searching document content"
+        )

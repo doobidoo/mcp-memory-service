@@ -109,3 +109,42 @@ console.log(app.renderMemoryDetails({
     assert "<img" not in result.stdout
     assert "<b>hash" not in result.stdout
     assert "&lt;img src=x onerror=&quot;window.compromised=1&quot;&gt;" in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_dashboard_quotes_memory_identifiers():
+    """A memory identifier must round-trip through every rendered attribute."""
+    source = APP_JS.read_text()
+    script = source[
+        source.index("class MemoryDashboard {"):
+        source.index("// Initialize the application when DOM is ready")
+    ]
+    script += """
+const app = Object.create(MemoryDashboard.prototype);
+const memory = {
+    content_hash: 'a"b&c<d>e0123456', content: 'note', created_at: 1,
+    quality_score: 0.5, tags: []
+};
+const box = {innerHTML: '', style: {}, querySelectorAll: () => []};
+global.document = {getElementById: () => box};
+app.renderTimeIcon = () => '';
+app.setCountedText = () => {};
+app.apiCall = async () => ({status: 'success', total_found: 1, memories: [memory]});
+const card = app.renderMemoryCard(memory);
+app.renderTopQualityMemories([memory]);
+const top = box.innerHTML;
+app.renderBottomQualityMemories([memory]);
+const bottom = box.innerHTML;
+app.viewDocumentMemory('doc').then(() => {
+    console.log(JSON.stringify([card, top, bottom, box.innerHTML]));
+});
+"""
+    result = subprocess.run(
+        ["node", "-"], input=script, capture_output=True, text=True, check=True
+    )
+    card, top, bottom, chunks = json.loads(result.stdout)
+    encoded = "a&quot;b&amp;c&lt;d&gt;e0123456"
+    assert f'data-memory-id="{encoded}"' in card
+    assert f'data-content-hash="{encoded}"' in top
+    assert f'data-content-hash="{encoded}"' in bottom
+    assert f'title="{encoded}">a&quot;b&amp;c&lt;d&gt;e012...</span>' in chunks

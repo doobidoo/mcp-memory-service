@@ -27,7 +27,7 @@ import traceback
 import json
 import platform
 import logging
-from collections import deque
+from collections import Counter, deque
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 
@@ -92,6 +92,7 @@ from .utils.agent_context import (
 from .utils.tool_rate_limit import ToolRateLimiter, resolve_caller_identity
 from .config import (
     BACKUPS_PATH,
+    safe_get_bool_env,
     SERVER_NAME,
     STORAGE_BACKEND,
     EMBEDDING_MODEL_NAME,
@@ -110,6 +111,7 @@ from .config import (
     CLOUDFLARE_MAX_RETRIES,
     CLOUDFLARE_BASE_DELAY,
     # Hybrid backend configuration
+    hybrid_cloudflare_config,
     HYBRID_SYNC_INTERVAL,
     HYBRID_BATCH_SIZE,
     # Milvus backend configuration
@@ -121,6 +123,7 @@ from .config import (
 )
 # Storage imports will be done conditionally in the server class
 from .models.memory import Memory
+from .models.origin import CONSOLIDATION, DIRECT, HARVEST, with_origin
 from .server.handlers.resources import read_store_resource, split_store_selector
 from .utils.system_detection import (
     get_system_info,
@@ -262,7 +265,12 @@ class MemoryServer:
         (`async_main`) calls `MemoryServer()` with no args and gets the
         existing lazy-init behavior.
         """
-        self.server = Server(SERVER_NAME)
+        self.skills = None
+        if safe_get_bool_env("MCP_MEMORY_ENABLE_SKILLS", False):
+            from .server.skills import SkillServer
+
+            self.skills = SkillServer(SERVER_NAME)
+        self.server = self.skills or Server(SERVER_NAME)
         self.system_info = get_system_info()
 
         # Whether this instance is reachable by a caller who does not already
@@ -334,7 +342,7 @@ class MemoryServer:
 
         except Exception as e:
             logger.error("Initialization error: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
 
             # Set storage to None to prevent any hanging
             self.storage = None
@@ -481,34 +489,15 @@ class MemoryServer:
                 )
                 logger.info("✅ EAGER INIT: CloudflareStorage instance created with index: %s", CLOUDFLARE_VECTORIZE_INDEX)
             elif STORAGE_BACKEND == 'hybrid':
-                # Initialize Hybrid storage (SQLite-vec + Cloudflare)
                 logger.info("🔄 EAGER INIT: Using Hybrid storage...")
                 from .storage.hybrid import HybridMemoryStorage
-
-                # Prepare Cloudflare configuration dict
-                cloudflare_config = None
-                if all([CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID]):
-                    cloudflare_config = {
-                        'api_token': CLOUDFLARE_API_TOKEN,
-                        'account_id': CLOUDFLARE_ACCOUNT_ID,
-                        'vectorize_index': CLOUDFLARE_VECTORIZE_INDEX,
-                        'd1_database_id': CLOUDFLARE_D1_DATABASE_ID,
-                        'r2_bucket': CLOUDFLARE_R2_BUCKET,
-                        'embedding_model': CLOUDFLARE_EMBEDDING_MODEL,
-                        'large_content_threshold': CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-                        'max_retries': CLOUDFLARE_MAX_RETRIES,
-                        'base_delay': CLOUDFLARE_BASE_DELAY
-                    }
-                    logger.info("🔄 EAGER INIT: Cloudflare config prepared for hybrid storage")
-                else:
-                    logger.warning("🔄 EAGER INIT: Incomplete Cloudflare config, hybrid will run in SQLite-only mode")
 
                 self.storage = HybridMemoryStorage(
                     sqlite_db_path=SQLITE_VEC_PATH,
                     embedding_model=EMBEDDING_MODEL_NAME,
-                    cloudflare_config=cloudflare_config,
+                    cloudflare_config=hybrid_cloudflare_config(),
                     sync_interval=HYBRID_SYNC_INTERVAL or 300,
-                    batch_size=HYBRID_BATCH_SIZE or 50
+                    batch_size=HYBRID_BATCH_SIZE or 100
                 )
                 logger.info("✅ EAGER INIT: HybridMemoryStorage instance created")
             elif STORAGE_BACKEND == 'milvus':
@@ -569,7 +558,7 @@ class MemoryServer:
         except Exception as e:
             logger.error("❌ EAGER INIT: Storage initialization failed: %s", _sanitize_log_value(e))
             logger.error("📋 EAGER INIT: Full traceback:")
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return False
 
     async def _ensure_storage_initialized(self):
@@ -645,37 +634,20 @@ class MemoryServer:
                     )
                     logger.info("✅ LAZY INIT: Created Cloudflare storage with Vectorize index: %s", CLOUDFLARE_VECTORIZE_INDEX)
                 elif STORAGE_BACKEND == 'hybrid':
-                    # Hybrid backend using SQLite-vec as primary and Cloudflare as secondary
                     logger.info("🔄 LAZY INIT: Importing HybridMemoryStorage...")
                     from .storage.hybrid import HybridMemoryStorage
 
-                    # Prepare Cloudflare configuration dict
-                    cloudflare_config = None
-                    if all([CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID]):
-                        cloudflare_config = {
-                            'api_token': CLOUDFLARE_API_TOKEN,
-                            'account_id': CLOUDFLARE_ACCOUNT_ID,
-                            'vectorize_index': CLOUDFLARE_VECTORIZE_INDEX,
-                            'd1_database_id': CLOUDFLARE_D1_DATABASE_ID,
-                            'r2_bucket': CLOUDFLARE_R2_BUCKET,
-                            'embedding_model': CLOUDFLARE_EMBEDDING_MODEL,
-                            'large_content_threshold': CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-                            'max_retries': CLOUDFLARE_MAX_RETRIES,
-                            'base_delay': CLOUDFLARE_BASE_DELAY
-                        }
-                        logger.info("🔄 LAZY INIT: Cloudflare config prepared for hybrid storage")
-                    else:
-                        logger.warning("🔄 LAZY INIT: Incomplete Cloudflare config, hybrid will run in SQLite-only mode")
-
-                    logger.info("🔄 LAZY INIT: Creating HybridMemoryStorage instance...")
                     self.storage = HybridMemoryStorage(
                         sqlite_db_path=SQLITE_VEC_PATH,
                         embedding_model=EMBEDDING_MODEL_NAME,
-                        cloudflare_config=cloudflare_config,
+                        cloudflare_config=hybrid_cloudflare_config(),
                         sync_interval=HYBRID_SYNC_INTERVAL or 300,
-                        batch_size=HYBRID_BATCH_SIZE or 50
+                        batch_size=HYBRID_BATCH_SIZE or 100
                     )
-                    logger.info("✅ LAZY INIT: Created Hybrid storage at: %s with Cloudflare sync", SQLITE_VEC_PATH)
+                    logger.info(
+                        "LAZY INIT: Created hybrid storage at %s",
+                        _sanitize_log_value(SQLITE_VEC_PATH),
+                    )
                 elif STORAGE_BACKEND == 'milvus':
                     # Milvus backend — Milvus Lite (file) / self-hosted server / Zilliz Cloud
                     logger.info("🧬 LAZY INIT: Importing MilvusMemoryStorage...")
@@ -747,7 +719,7 @@ class MemoryServer:
             except Exception as e:
                 logger.error("❌ LAZY INIT: Failed to initialize %s storage: %s", STORAGE_BACKEND, _sanitize_log_value(e))
                 logger.error("📋 LAZY INIT: Full traceback:")
-                logger.error(traceback.format_exc())
+                logger.error("%s", _sanitize_log_value(traceback.format_exc()))
                 # Set storage to None to indicate failure
                 self.storage = None
                 self._storage_initialized = False
@@ -812,7 +784,7 @@ class MemoryServer:
                     print(f"[WARNING] Eager initialization error: {str(e)}, will use lazy loading", file=sys.stderr, flush=True)  # debug: startup diagnostic, stderr keeps it off the JSON-RPC channel
                 logger.warning("⚠️  SERVER INIT: Eager initialization error: %s, falling back to lazy loading", _sanitize_log_value(e))
                 logger.warning("📋 SERVER INIT: Eager init error traceback:")
-                logger.warning(traceback.format_exc())
+                logger.warning("%s", _sanitize_log_value(traceback.format_exc()))
                 # Reset state for lazy loading
                 self.storage = None
                 self._storage_initialized = False
@@ -826,37 +798,10 @@ class MemoryServer:
         except Exception as e:
             logger.error("❌ SERVER INIT: Async initialization error: %s", _sanitize_log_value(e))
             logger.error("📋 SERVER INIT: Full traceback:")
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             # Add explicit console error output for Smithery to see
             print(f"Initialization error: {str(e)}", file=sys.stderr, flush=True)  # debug: intentional startup diagnostic on stderr
             # Don't raise the exception, just return False
-            return False
-
-    async def validate_database_health(self):
-        """Validate database health during initialization."""
-        from .utils.db_utils import validate_database, repair_database
-        
-        try:
-            # Check database health
-            is_valid, message = await validate_database(self.storage)
-            if not is_valid:
-                logger.warning("Database validation failed: %s", _sanitize_log_value(message))
-                
-                # Attempt repair
-                logger.info("Attempting database repair...")
-                repair_success, repair_message = await repair_database(self.storage)
-                
-                if not repair_success:
-                    logger.error("Database repair failed: %s", _sanitize_log_value(repair_message))
-                    return False
-                else:
-                    logger.info("Database repair successful: %s", _sanitize_log_value(repair_message))
-                    return True
-            else:
-                logger.info("Database validation successful: %s", _sanitize_log_value(message))
-                return True
-        except Exception as e:
-            logger.error("Database validation error: %s", _sanitize_log_value(e))
             return False
 
     async def _initialize_consolidation(self):
@@ -933,7 +878,7 @@ class MemoryServer:
                 
         except Exception as e:
             logger.error("Failed to initialize consolidation system: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             self.consolidator = None
             self.consolidation_scheduler = None
 
@@ -966,7 +911,7 @@ class MemoryServer:
 
         except Exception as e:
             logger.error("Failed to initialize integrity monitor: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             self.integrity_monitor = None
 
     def handle_method_not_found(self, method: str) -> None:
@@ -1019,6 +964,9 @@ class MemoryServer:
                 ),
             ]
             
+            if self.skills:
+                resources.append(self.skills.resource)
+
             # Add tag-specific resources for existing tags. Tags span every
             # store, so, as in handle_read_resource, a store-restricted caller
             # (a read:<store> token without global `read`) gets none of them:
@@ -1510,7 +1458,8 @@ class MemoryServer:
                 content=learning_note,
                 content_hash=content_hash,
                 tags=["learning", topic.lower().replace(" ", "_")],
-                memory_type="learning"
+                memory_type="learning",
+                metadata=with_origin(None, DIRECT),
             )
             success, message = await self.storage.store(memory)
 
@@ -1786,7 +1735,10 @@ class MemoryServer:
                 name,
             )
         except Exception:
-            logger.exception("MCP tool rate limiter failed; allowing request")
+            logger.error(
+                "MCP tool rate limiter failed; allowing request\n%s",
+                _sanitize_log_value(traceback.format_exc()),
+            )
         else:
             if not decision.allowed:
                 if decision.should_log:
@@ -1863,7 +1815,12 @@ class MemoryServer:
                 return result
             return [types.TextContent(type="text", text=str(result))]
         except Exception as e:
-            logger.error("Error in tool %s: %s", _sanitize_log_value(name), _sanitize_log_value(e), exc_info=True)
+            logger.error(
+                "Error in tool %s: %s\n%s",
+                _sanitize_log_value(name),
+                _sanitize_log_value(e),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             # Propagate instead of returning the error as text: the SDK maps an
             # exception to isError=True, which is the only signal automation can
             # trust. Returning TextContent made every failed tool look successful
@@ -1883,11 +1840,7 @@ class MemoryServer:
     async def handle_store_memory(self, arguments: dict) -> List[types.TextContent]:
         """Store new memory (delegates to handler)."""
         from .server.handlers import memory as memory_handlers
-        result = await memory_handlers.handle_store_memory(self, arguments)
-        # §3: Increment consolidation counter on successful store
-        self._consolidation_counter += 1
-        await self._check_consolidation_threshold()
-        return result
+        return await memory_handlers.handle_store_memory(self, arguments)
 
     async def handle_memory_observe(self, arguments: dict) -> List[types.TextContent]:
         """Observe conversation and auto-capture learnings (delegates to handler)."""
@@ -2050,12 +2003,75 @@ class MemoryServer:
         from .server.handlers import documents as document_handlers
         return await document_handlers.handle_memory_ingest(self, arguments)
 
+    @staticmethod
+    def _tracker_prefix(store: str) -> str:
+        # Content hashes are unique across stores. Identical session lists need
+        # distinct tracker content, retaining the original format for default.
+        if store == "default":
+            return "harvested_sessions:"
+        return f"harvested_sessions[{store}]:"
+
+    async def _harvest_tracker(self, store: str) -> tuple[set[str], Optional[str]]:
+        """Read one store's session IDs and the hash needed to replace its tracker."""
+        tracker = await self.memory_service.list_memories(
+            page=1, page_size=1, tags=["harvest-tracker"], store=store,
+        )
+        prefix = self._tracker_prefix(store)
+        for mem in tracker.get("memories", []):
+            content = mem.get("content", "")
+            if content.startswith(prefix):
+                ids = content.removeprefix(prefix).split(",")
+                return set(filter(None, ids)), mem.get("content_hash")
+        return set(), None
+
+    async def _track_harvest(self, store: str, new_ids: set[str]) -> None:
+        """Merge completed sessions with the latest tracker, including explicit IDs."""
+        async with self._harvest_lock:
+            try:
+                previous, old_hash = await self._harvest_tracker(store)
+                if new_ids <= previous:
+                    return
+                ids = previous | new_ids
+                if old_hash:
+                    await self.memory_service.storage.delete(old_hash, store=store)
+                await self.memory_service.store_memory(
+                    content=self._tracker_prefix(store) + ",".join(sorted(ids)),
+                    store=store,
+                    tags=["harvest-tracker"],
+                    memory_type="observation",
+                    metadata={"count": len(ids)},
+                    origin=HARVEST,
+                    skip_semantic_dedup=True,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to update harvest tracker: %s", _sanitize_log_value(exc)
+                )
+
     async def handle_memory_harvest(self, arguments: dict) -> List[types.TextContent]:
         """Handle memory_harvest tool calls — extract learnings from session transcripts."""
         import os  # inline import: only needed on this branch
         from pathlib import Path as _Path
         from .harvest.harvester import SessionHarvester
-        from .harvest.models import HarvestConfig, MAX_CANDIDATE_PREVIEW_LENGTH
+        from .harvest.models import (
+            MAX_CANDIDATE_PREVIEW_LENGTH,
+            HarvestConfig,
+            valid_harvest_store,
+        )
+        from .harvest.parser import claude_project_dir_name
+
+        store = arguments.get("store", "default")
+        if not valid_harvest_store(store):
+            return [types.TextContent(
+                type="text",
+                text=json.dumps({"error": "Expected a single writable store"}),
+            )]
+        # The legacy commit bridge writes observations and counters globally.
+        if store != "default" and arguments.get("auto_commit"):
+            return [types.TextContent(
+                type="text",
+                text=json.dumps({"error": "auto_commit requires the default store"}),
+            )]
 
         # Resolve project directory
         project_path = arguments.get("project_path")
@@ -2068,7 +2084,7 @@ class MemoryServer:
                 # Default: Claude Code project dir from cwd
                 cwd = _Path.cwd()
                 claude_projects = _Path.home() / ".claude" / "projects"
-                project_dir_name = str(cwd).replace(os.sep, "-")
+                project_dir_name = claude_project_dir_name(str(cwd))
                 project_path = claude_projects / project_dir_name
                 # Fallback: Kiro CLI sessions if Claude path doesn't exist
                 if not project_path.exists():
@@ -2085,6 +2101,7 @@ class MemoryServer:
             )]
 
         config = HarvestConfig(
+            store=store,
             sessions=arguments.get("sessions", 1),
             session_ids=arguments.get("session_ids"),
             types=arguments.get("types", ["decision", "bug", "convention", "learning", "context"]),
@@ -2100,22 +2117,15 @@ class MemoryServer:
             await self._ensure_storage_initialized()
             memory_service = self.memory_service
 
-        # T1 Fix: Filter out already-harvested sessions to prevent cross-run duplicates
         already_harvested = set()
         if not config.dry_run and not config.session_ids:
             async with self._harvest_lock:
                 try:
-                    tracker = await self.memory_service.list_memories(
-                        page=1, page_size=1, tags=["harvest-tracker"],
+                    already_harvested, _ = await self._harvest_tracker(store)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to read harvest tracker: %s", _sanitize_log_value(exc)
                     )
-                    for mem in tracker.get("memories", []):
-                        content = mem.get("content", "")
-                        if content.startswith("harvested_sessions:"):
-                            ids_str = content.split(":", 1)[1]
-                            already_harvested = {s for s in ids_str.split(",") if s}
-                            break
-                except Exception:
-                    pass  # First run or tracker not found — proceed normally
 
         harvester = SessionHarvester(
             project_dir=project_path,
@@ -2148,27 +2158,9 @@ class MemoryServer:
 
             results = await harvester.harvest_and_store(config)
 
-            # Track newly harvested sessions
-            if results:
-                new_ids = {r.session_id for r in results if r.session_id}
-                if new_ids:
-                    all_harvested = already_harvested | new_ids
-                    tracker_content = f"harvested_sessions:{','.join(sorted(all_harvested))}"
-                    # Upsert tracker (delete old + store new)
-                    try:
-                        old_tracker = await self.memory_service.list_memories(
-                            page=1, page_size=1, tags=["harvest-tracker"],
-                        )
-                        for mem in old_tracker.get("memories", []):
-                            await self.memory_service.storage.delete(mem["content_hash"])
-                        await self.memory_service.store_memory(
-                            content=tracker_content,
-                            tags=["harvest-tracker"],
-                            memory_type="observation",
-                            metadata={"count": len(all_harvested)},
-                        )
-                    except Exception as e:
-                        logger.warning("Failed to update harvest tracker: %s", _sanitize_log_value(e))
+            new_ids = {r.session_id for r in results if r.session_id}
+            if new_ids:
+                await self._track_harvest(store, new_ids)
 
         output = {
             "dry_run": config.dry_run,
@@ -2211,7 +2203,7 @@ class MemoryServer:
                     continue
                 # Map candidates to memory_commit_session fields
                 decisions = [
-                    {"decision": c.content[:500], "reason": "harvested"}
+                    {"what": c.content[:500], "why": "harvested"}
                     for c in r.candidates if c.memory_type == "decision"
                 ]
                 errors = [
@@ -2236,7 +2228,9 @@ class MemoryServer:
                     "belief_updates": belief_updates,
                 }
                 try:
-                    commit_result = await self.handle_commit_session_legacy(commit_args)
+                    commit_result = await self.handle_commit_session_legacy(
+                        commit_args, origin=HARVEST
+                    )
                     auto_commit_results.append({
                         "session_id": r.session_id,
                         "committed": True,
@@ -2352,54 +2346,77 @@ class MemoryServer:
 
         # Batch rewrite via LLM
         from .harvest.rewriter import HarvestRewriter
-        from pathlib import Path as _Path
         rewriter = HarvestRewriter()
 
         items = [{"content": m["content"][:800], "memory_type": m["memory_type"]} for m in candidates]
         batch_results = await rewriter.rewrite_batch(items)
 
-        stored = []
-        skipped = 0
+        counts = Counter()
+        insights = []
+        errors = []
         distilled_at = datetime.now(timezone.utc).isoformat()
         for mem, result in zip(candidates, batch_results):
             if not result:
-                skipped += 1
+                counts["skipped"] += 1
                 continue
             # Note: no meta-filter here — LLM already decides what's actionable.
             # Meta-filter is for harvest (raw conversations), not distill (curated memories).
-            # Store insight
-            original_tags = mem.get("tags", "")
-            if isinstance(original_tags, list):
-                original_tags = ",".join(original_tags)
-            new_tags = f"memory-distill,consolidado,{original_tags}".rstrip(",")
-            # #2312: the rewrite says what the source said, so it keeps the source's
-            # date; the time of this run goes into the metadata.
-            await self.memory_service.store_memory(
-                content=result.content,
-                tags=new_tags,
-                memory_type=result.memory_type,
-                metadata={"source_hash": mem["content_hash"], "distilled_at": distilled_at},
-                created_at=mem.get("created_at"),
+            status, error = await self._store_distilled_insight(
+                mem, result.content, result.memory_type, distilled_at
             )
-            # Mark original as processed
-            if isinstance(original_tags, list):
-                tag_list = [t.strip() for t in original_tags if t.strip()]
-            else:
-                tag_list = [t.strip() for t in original_tags.split(",") if t.strip()]
-            tag_list.append("memory-distilled")
-            await self.memory_service.storage.update_memory_metadata(
-                mem["content_hash"], {"tags": tag_list}
-            )
-            stored.append({"hash": mem["content_hash"], "insight": result.content[:100], "type": result.memory_type})
+            counts[status] += 1
+            if status == "stored":
+                insights.append({
+                    "hash": mem["content_hash"],
+                    "insight": result.content[:100],
+                    "type": result.memory_type,
+                })
+            if error is not None:
+                errors.append({
+                    "hash": mem["content_hash"],
+                    "stage": "store" if status == "rejected" else "mark",
+                    "error": error,
+                })
 
         output = {
             "dry_run": False,
             "processed": len(candidates),
-            "stored": len(stored),
-            "skipped": skipped,
-            "insights": stored,
+            "stored": counts["stored"],
+            "existing": counts["existing"],
+            "rejected": counts["rejected"],
+            "skipped": counts["skipped"],
+            "mark_failed": sum(error["stage"] == "mark" for error in errors),
+            "insights": insights,
+            "errors": errors,
         }
         return [types.TextContent(type="text", text=_json.dumps(output, indent=2))]
+
+    async def _store_distilled_insight(
+        self, mem: dict, content: str, memory_type: str, distilled_at: str
+    ) -> tuple[str, str | None]:
+        """Return the write status and any storage or source-marking error."""
+        source_hash = mem["content_hash"]
+        tag_list = [tag.strip() for tag in mem["tags"] if tag.strip()]
+        # #2312: keep the source's date; record the run time in metadata.
+        write = await self.memory_service.store_memory(
+            content=content,
+            tags=["memory-distill", "consolidado", *tag_list],
+            memory_type=memory_type,
+            metadata={"source_hash": source_hash, "distilled_at": distilled_at},
+            created_at=mem.get("created_at"),
+            origin=CONSOLIDATION,
+        )
+        complete = write["success"] and not write.get("failed_chunks")
+        # An exact match (including every chunk) also permits retrying a
+        # failed source mark or completing an earlier partial write.
+        if not complete and not await self.memory_service.has_stored_content(content):
+            return "rejected", write.get("error", "Incomplete insight write")
+        status = "stored" if write["success"] else "existing"
+
+        marked, message = await self.memory_service.storage.update_memory_metadata(
+            source_hash, {"tags": [*tag_list, "memory-distilled"]}, store="default"
+        )
+        return status, None if marked else message
 
     async def handle_get_quarantined_memories(self, arguments: dict) -> List[types.TextContent]:
         """List quarantined memories."""
@@ -2474,8 +2491,53 @@ class MemoryServer:
 
     # ─── Session Legacy & Bootstrap Profile Handlers ──────────────
 
-    async def handle_commit_session_legacy(self, arguments: dict) -> List[types.TextContent]:
-        """Record end-of-session learnings as structured observations."""
+    async def _store_belief_updates(
+        self, belief_updates: list, session_id: str, agent_id: str, origin: str
+    ) -> int:
+        """Store a session commit's belief updates; returns how many were stored."""
+        stored = 0
+        for update in belief_updates:
+            belief = update.get("belief")
+            if not belief:
+                continue
+            metadata = {
+                "observation_type": "belief_update",
+                "session_id": session_id,
+                "agent_id": agent_id,
+                "source": "observation",
+            }
+            confidence = update.get("new_confidence")
+            # Clients send this untyped. min_confidence searches compare it with
+            # a float, so anything but a number from 0 to 1 is left out.
+            if type(confidence) in (int, float) and 0 <= confidence <= 1:
+                metadata["confidence"] = confidence
+            result = await self.memory_service.store_memory(
+                content=f"Belief update: {belief}",
+                tags="belief-update",
+                memory_type="observation",
+                metadata=metadata,
+                agent_id=agent_id,
+                origin=origin,
+            )
+            # A duplicate or a storage error is returned, not raised. A duplicate
+            # is normal after a harvest, which has already stored the same sentence.
+            if result.get("success"):
+                stored += 1
+            else:
+                logger.info(
+                    "Belief update not stored: %s",
+                    _sanitize_log_value(result.get("error")),
+                )
+        return stored
+
+    async def handle_commit_session_legacy(
+        self, arguments: dict, *, origin: str = DIRECT
+    ) -> List[types.TextContent]:
+        """Record end-of-session learnings as structured observations.
+
+        ``origin`` is for the harvest bridge, whose text comes from a transcript.
+        It is not read from ``arguments``, which a client controls.
+        """
         await self._ensure_storage_initialized()
 
         session_id = arguments.get("session_id")
@@ -2504,6 +2566,7 @@ class MemoryServer:
                     "outcome": outcome,
                 },
                 agent_id=agent_id,
+                origin=origin,
             )
             observations_created += 1
 
@@ -2531,6 +2594,7 @@ class MemoryServer:
                         "source": "observation",
                     },
                     agent_id=agent_id,
+                    origin=origin,
                 )
                 observations_created += 1
 
@@ -2548,8 +2612,13 @@ class MemoryServer:
                         "source": "observation",
                     },
                     agent_id=agent_id,
+                    origin=origin,
                 )
                 observations_created += 1
+
+            observations_created += await self._store_belief_updates(
+                arguments.get("belief_updates", []), session_id, agent_id, origin
+            )
 
             # Increment session counter for fresh-start sentinel
             await self._increment_session_counter(agent_id)
@@ -2608,44 +2677,13 @@ class MemoryServer:
         """Periodic: check for unresolved memory conflicts and log warnings."""
         try:
             await self._ensure_storage_initialized()
-            result = await self.handle_memory_conflicts({})
-            if result and hasattr(result[0], 'text'):
-                import json as _json
-                data = _json.loads(result[0].text)
-                conflicts = data.get("conflicts", [])
-                unresolved = [c for c in conflicts if c.get("status") != "resolved"]
-                if unresolved:
-                    logger.warning(
-                        "Contradiction check: %s unresolved conflict(s)", len(unresolved)
-                    )
+            conflicts = await self.storage.get_conflicts()
+            if conflicts:
+                logger.warning(
+                    "Contradiction check: %s unresolved conflict(s)", len(conflicts)
+                )
         except Exception as e:
             logger.warning("Scheduled contradiction_check failed (non-fatal): %s", _sanitize_log_value(e))
-
-    # --- §3: Threshold trigger for consolidation ---
-
-    _consolidation_counter: int = 0
-    _last_consolidation_at: float = 0
-    _consolidation_threshold: int = int(os.environ.get("MCP_CONSOLIDATION_THRESHOLD", "50"))
-    _consolidation_min_interval: int = int(os.environ.get("MCP_CONSOLIDATION_MIN_INTERVAL", "86400"))
-
-    async def _check_consolidation_threshold(self):
-        """Check if consolidation should be triggered based on store count."""
-        if (self._consolidation_counter >= self._consolidation_threshold
-                and (time.time() - self._last_consolidation_at) > self._consolidation_min_interval):
-            self._consolidation_counter = 0
-            task = asyncio.create_task(self._background_consolidation())
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
-
-    async def _background_consolidation(self):
-        """Background: run incremental consolidation."""
-        try:
-            await self._ensure_storage_initialized()
-            await self.handle_memory_consolidate({"time_horizon": "incremental"})
-            self._last_consolidation_at = time.time()
-            logger.info("Background consolidation (threshold-triggered) completed")
-        except Exception as e:
-            logger.warning("Background consolidation failed (non-fatal): %s", _sanitize_log_value(e))
 
     # --- §7: Resource URI helpers ---
 
@@ -2701,6 +2739,7 @@ class MemoryServer:
                     "source": "observation",
                 },
                 agent_id=agent_id,
+                origin=DIRECT,
             )
         except Exception as e:
             logger.debug("Failed to increment session counter: %s", _sanitize_log_value(e))
@@ -2947,7 +2986,8 @@ class MemoryServer:
             content=content,
             tags=tags,
             memory_type=memory_type,
-            metadata=metadata
+            metadata=metadata,
+            origin=DIRECT,
         )
 
         # Add a 'hash' field for test compatibility
@@ -3047,191 +3087,6 @@ class MemoryServer:
             "storage_type": stats.get("storage_backend", "unknown"),
             **stats  # Include all other stats
         }
-
-    def _resolve_local_db_path(self) -> Optional[str]:
-        """Resolve the local database file backing the current storage.
-
-        Returns the file path, ``':memory:'`` for a SQLite store with no file,
-        or None when the backend has no local file at all (Milvus server,
-        Zilliz Cloud, Cloudflare). Callers must treat None as "unsupported"
-        rather than as an in-memory database — conflating the two is what made
-        these operations report success without writing anything.
-        """
-        for owner in (self.storage, getattr(self.storage, 'sqlite_storage', None)):
-            if owner is not None and hasattr(owner, 'db_path'):
-                return owner.db_path or ':memory:'
-
-        # Milvus Lite keeps everything in one local SQLite file.
-        lite_path = getattr(self.storage, 'lite_db_path', None)
-        return lite_path or None
-
-    async def create_backup(self, description: str = None) -> Dict[str, Any]:
-        """
-        Create a database backup (test-compatible wrapper).
-
-        Args:
-            description: Optional description for the backup
-
-        Returns:
-            Dictionary with success status and backup path
-        """
-        await self._ensure_storage_initialized()
-
-        # Use backup scheduler if available
-        if hasattr(self, 'backup_scheduler') and self.backup_scheduler:
-            result = await self.backup_scheduler.create_backup(description)
-            # Normalize response for test compatibility
-            if result.get('success'):
-                return {
-                    "success": True,
-                    "backup_path": result.get('path')
-                }
-            return result
-
-        # Fallback: Create backup directly if no scheduler
-        from pathlib import Path
-        import sqlite3  # inline import: diagnostics path only
-        from datetime import datetime, timezone
-        import tempfile  # inline import: diagnostics path only
-
-        try:
-            # Get database path from storage
-            db_path = self._resolve_local_db_path()
-
-            if db_path is None:
-                return {
-                    "success": False,
-                    "error": (
-                        "Backup is not available for this storage backend "
-                        "(no local database file)."
-                    ),
-                }
-
-            # Handle in-memory databases (for tests)
-            if not db_path or db_path == ':memory:':
-                # Create temp backup for in-memory databases
-                timestamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
-                backup_filename = f"memory_backup_{timestamp}.db"
-                temp_dir = Path(tempfile.gettempdir()) / "mcp_test_backups"
-                temp_dir.mkdir(exist_ok=True)
-                backup_path = temp_dir / backup_filename
-
-                # For in-memory, we can't really backup, so just create empty file
-                backup_path.touch()
-
-                return {
-                    "success": True,
-                    "backup_path": str(backup_path)
-                }
-
-            if not Path(db_path).exists():
-                return {
-                    "success": False,
-                    "error": f"Database file not found: {db_path}"
-                }
-
-            # Create backups directory
-            backups_dir = Path(db_path).parent / "backups"
-            backups_dir.mkdir(exist_ok=True)
-
-            # Generate backup filename
-            timestamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
-            backup_filename = f"memory_backup_{timestamp}.db"
-            backup_path = backups_dir / backup_filename
-
-            # Create backup using SQLite's native backup API
-            def _do_backup():
-                source = sqlite3.connect(str(db_path))
-                dest = sqlite3.connect(str(backup_path))
-                try:
-                    source.backup(dest)
-                finally:
-                    source.close()
-                    dest.close()
-
-            await asyncio.to_thread(_do_backup)
-
-            return {
-                "success": True,
-                "backup_path": str(backup_path)
-            }
-
-        except Exception as e:
-            return {
-                "success": False,
-                "error": str(e)
-            }
-
-    async def optimize_db(self) -> Dict[str, Any]:
-        """
-        Optimize database by running VACUUM and rebuilding indexes (test-compatible wrapper).
-
-        Returns:
-            Dictionary with success status and optimized size
-        """
-        await self._ensure_storage_initialized()
-
-        try:
-            # Get database path
-            db_path = self._resolve_local_db_path()
-
-            if db_path is None:
-                return {
-                    "success": False,
-                    "error": (
-                        "Database optimization is not available for this storage "
-                        "backend (no local database file)."
-                    ),
-                }
-
-            # Handle in-memory databases (for tests)
-            if not db_path or db_path == ':memory:':
-                return {
-                    "success": True,
-                    "optimized_size": 0,
-                    "size_before": 0,
-                    "size_saved": 0
-                }
-
-            from pathlib import Path
-            import sqlite3
-
-            if not Path(db_path).exists():
-                return {
-                    "success": False,
-                    "error": f"Database file not found: {db_path}"
-                }
-
-            # Get size before optimization
-            size_before = Path(db_path).stat().st_size
-
-            # Run VACUUM to optimize database
-            def _do_optimize():
-                conn = sqlite3.connect(str(db_path))
-                try:
-                    conn.execute("VACUUM")
-                    conn.execute("ANALYZE")
-                    conn.commit()
-                finally:
-                    conn.close()
-
-            await asyncio.to_thread(_do_optimize)
-
-            # Get size after optimization
-            size_after = Path(db_path).stat().st_size
-
-            return {
-                "success": True,
-                "optimized_size": size_after,
-                "size_before": size_before,
-                "size_saved": size_before - size_after
-            }
-
-        except Exception as e:
-            return {
-                "success": False,
-                "error": str(e)
-            }
 
     async def cleanup_duplicates(self) -> Dict[str, Any]:
         """
@@ -3415,7 +3270,7 @@ async def async_main():
 
     except Exception as e:
         logger.error("Server error: %s", _sanitize_log_value(e))
-        logger.error(traceback.format_exc())
+        logger.error("%s", _sanitize_log_value(traceback.format_exc()))
         print(f"Fatal server error: {str(e)}", file=sys.stderr, flush=True)  # debug: intentional startup diagnostic on stderr
         raise
 
@@ -3489,7 +3344,11 @@ def main():
         logger.info("Shutting down gracefully (KeyboardInterrupt)...")
         _cleanup_on_shutdown()
     except Exception as e:
-        logger.error("Fatal error: %s\n%s", _sanitize_log_value(e), traceback.format_exc())
+        logger.error(
+            "Fatal error: %s\n%s",
+            _sanitize_log_value(e),
+            _sanitize_log_value(traceback.format_exc()),
+        )
         sys.exit(1)
 
 if __name__ == "__main__":
