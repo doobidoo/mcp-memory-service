@@ -498,14 +498,15 @@ async def test_milvus_count_rpc_failure_stops_before_deletion(backend, monkeypat
     memory = await _store(primary, 1, ["old"])
     assert await graph.store_entity_link(memory.content_hash, "old", "tag")
     before = await _rows(graph)
-    query = primary.client.query
+    drain = primary._drain_live_rows
 
-    def count_rpc_failure(*args, **kwargs):
-        if kwargs.get("output_fields") == ["count(*)"]:
+    async def count_scan_failure(filter_expr, output_fields):
+        # count_all_memories() counts a row scan that asks for the ids only (#2136).
+        if output_fields == ["id"]:
             raise RuntimeError("count RPC unavailable")
-        return query(*args, **kwargs)
+        return await drain(filter_expr, output_fields)
 
-    monkeypatch.setattr(primary.client, "query", count_rpc_failure)
+    monkeypatch.setattr(primary, "_drain_live_rows", count_scan_failure)
     assert await primary.count_all_memories() == 0
     result = await _run(storage, dry_run=False)
     assert result["success"] is False

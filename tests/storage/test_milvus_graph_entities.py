@@ -34,8 +34,9 @@ def tmp_dir():
 
 
 @pytest.fixture()
-async def graph(tmp_dir):
+async def graph(tmp_dir, make_milvus_memory_collection):
     uri = os.path.join(tmp_dir, "test.db")
+    make_milvus_memory_collection(uri, "test_mem")
     gs = MilvusGraphStorage(uri=uri, collection_name="test_mem")
     await gs.initialize()
     yield gs
