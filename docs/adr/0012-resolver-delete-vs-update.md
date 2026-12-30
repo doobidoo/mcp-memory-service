@@ -66,7 +66,7 @@ For delete-vs-update of the same hash:
     to refuses: `content_hash` is unique across stores, and naming another store's delete
     would disclose what that store held. New delete events record their `store`. Older ones,
     and those of a bootstrap baseline, are attributed to the create before them or to the
-    tombstone row; if neither exists, they refuse only while `default` is the only store.
+    tombstone row; if neither exists, they refuse nobody.
   - `True` — purge and stamp, as `None` does, but said explicitly.
 
   `MemoryService.store_memory()` — the one external entry point behind REST, the MCP

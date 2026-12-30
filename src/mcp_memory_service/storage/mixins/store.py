@@ -181,17 +181,8 @@ class StoreMixin:
                 _sanitize_log_value(content_hash), _sanitize_log_value(e),
             )
             return None
-        if not rows:
-            return None
-        owner = tombstone[0] if tombstone else self._only_store()
+        owner = tombstone[0] if tombstone else None
         return self._latest_delete_in_store(rows, store, owner)
-
-    def _only_store(self) -> Optional[str]:
-        """``"default"`` if no other store is in use, else None for "cannot tell"."""
-        other = self.conn.execute(
-            "SELECT 1 FROM memories WHERE store != 'default' LIMIT 1"
-        ).fetchone()
-        return None if other else "default"
 
     def _latest_delete_in_store(
         self, rows: list, store: str, owner: Optional[str]

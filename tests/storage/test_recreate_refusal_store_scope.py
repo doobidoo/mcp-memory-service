@@ -155,12 +155,12 @@ async def test_row_older_than_the_event_log(
 
 
 @pytest.mark.asyncio
-async def test_unattributed_delete_is_refused_when_only_default_exists(
+async def test_unattributed_delete_is_not_taken_for_a_default_one(
     monkeypatch, storage, write
 ):
-    """With a single store there is nobody to leak to, so #1560 keeps holding."""
+    """No row of another store is left, which does not prove there never was one."""
     monkeypatch.setenv("MCP_SYNC_EVENTLOG", "off")
-    assert (await write("default"))[0]
+    assert (await write("tenant-a"))[0]
     monkeypatch.setenv("MCP_SYNC_EVENTLOG", "on")
     assert (await storage.delete(HASH))[0]
     _forget_store_in_delete_events(storage)
@@ -168,7 +168,7 @@ async def test_unattributed_delete_is_refused_when_only_default_exists(
 
     ok, message = await write("default", False)
 
-    assert not ok and isinstance(message, RecreateRefused)
+    assert ok and not isinstance(message, RecreateRefused)
 
 
 @pytest.mark.asyncio
