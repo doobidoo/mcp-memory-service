@@ -32,6 +32,7 @@ from pydantic import BaseModel
 
 from ..oauth.middleware import require_read_access, require_admin_access
 from ...compat import _sanitize_log_value
+from ...env_files import dotenv_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -478,8 +479,7 @@ async def get_env_configuration(user = Depends(require_read_access)):
     Returns categorized configuration with current values, defaults, and descriptions.
     Sensitive values (API keys, tokens) are masked for security.
     """
-    # Find .env file
-    env_path = Path.cwd() / ".env"
+    env_path = _find_env_path()
 
     # Parse .env file
     env_vars = {}
@@ -601,7 +601,9 @@ def _partial_reveal(value: Optional[str], head: int = 7, tail: int = 4) -> Optio
 
 
 def _find_env_path() -> Path:
-    return Path.cwd() / ".env"
+    """The .env the server reads at startup, or where to create it if there is none."""
+    candidates = dotenv_candidates()
+    return next((path for path in candidates if path.exists()), candidates[-1])
 
 
 def _read_env_file_dict(env_path: Path) -> dict:
@@ -646,6 +648,9 @@ def _write_credential_to_env(env_path: Path, key: str, value: str) -> None:
             new_lines[-1] += "\n"
         new_lines.append(f"{key}={value}\n")
 
+    if not env_path.exists():
+        env_path.parent.mkdir(parents=True, exist_ok=True)
+        env_path.touch(mode=0o600)
     with open(env_path, 'w', encoding='utf-8') as f:
         f.writelines(new_lines)
 

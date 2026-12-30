@@ -41,7 +41,7 @@ def cp950_locale(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def env_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_api, "_find_env_path", lambda: tmp_path / ".env")
     for key in ("GROQ_API_KEY", "MCP_MEMORY_SQLITE_PATH"):
         monkeypatch.delenv(key, raising=False)
     # The quality route writes to os.environ; setenv makes monkeypatch restore it afterwards

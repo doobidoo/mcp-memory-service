@@ -32,6 +32,7 @@ import time
 import logging
 
 from ..compat import TRUE_VALUES, _sanitize_log_value
+from ..env_files import dotenv_candidates, ignored_cwd_dotenv
 
 # Load environment variables from .env file if it exists
 # Search multiple locations to handle both development and installed scenarios
@@ -43,22 +44,7 @@ def _find_and_load_dotenv():
         # dotenv not available, skip loading
         return None
 
-    # Possible .env locations (in priority order):
-    env_candidates = [
-        # 1. Current working directory (highest priority)
-        Path.cwd() / ".env",
-        # 2. Relative to this config file (for source installs)
-        Path(__file__).parent.parent.parent.parent / ".env",
-        # 3. Project root markers (look for pyproject.toml)
-        *[p.parent / ".env" for p in Path(__file__).parents if (p / "pyproject.toml").exists()],
-        # 4. Common Windows project paths
-        Path("C:/REPOSITORIES/personal/mcp-memory-service/.env"),
-        Path("C:/REPOSITORIES/mcp-memory-service/.env"),
-        # 5. User home directory
-        Path.home() / ".mcp-memory" / ".env",
-    ]
-
-    for env_file in env_candidates:
+    for env_file in dotenv_candidates():
         try:
             if env_file.exists():
                 load_dotenv(env_file, override=False)  # Don't override existing env vars
@@ -71,6 +57,13 @@ def _find_and_load_dotenv():
 _loaded_env_file = _find_and_load_dotenv()
 if _loaded_env_file:
     logging.getLogger(__name__).info("Loaded environment from %s", _sanitize_log_value(_loaded_env_file))
+_ignored_env_file = ignored_cwd_dotenv()
+if _ignored_env_file:
+    logging.getLogger(__name__).warning(
+        "Ignoring %s: the working directory's .env is not read. If these are your "
+        "settings, move them to ~/.mcp-memory/.env or set them in the environment.",
+        _sanitize_log_value(_ignored_env_file),
+    )
 
 logger = logging.getLogger(__name__)
 

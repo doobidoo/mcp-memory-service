@@ -51,8 +51,8 @@ def isolated_cwd(tmp_path, monkeypatch):
     """Run every test from a directory with no .env, and with no TLS env vars
     leaking in from the developer's shell.
 
-    Also pins the .env search to that directory. _dotenv_candidates() mirrors
-    config.base, which walks up from the source file to the project root -- so
+    Also pins the .env search to that directory. _dotenv_candidates() is the list
+    config.base uses, which includes the root of a source checkout -- so
     on a real checkout it finds the developer's own .env and every assertion
     here would depend on their local TLS settings. The candidate list itself is
     covered structurally by TestDotenvCandidates below."""
@@ -75,11 +75,12 @@ class TestDotenvCandidates:
     config module the spawned child imports -- otherwise the two disagree
     about the server's own settings, which is the class of bug being fixed."""
 
-    def test_mirrors_config_base_search_order(self, tmp_path):
+    def test_shares_the_config_search_list(self, tmp_path):
         # _REAL_DOTENV_CANDIDATES is captured at import time, before the
         # autouse fixture replaces the module attribute.
         candidates = _REAL_DOTENV_CANDIDATES()
-        assert candidates[0] == Path.cwd() / ".env", "cwd must have highest priority"
+        # A .env in the working directory belongs to whatever project is open there.
+        assert Path.cwd() / ".env" not in candidates
         # The source-relative project root, how a source install finds its .env.
         repo_root = Path(lifecycle.__file__).parent.parent.parent.parent
         assert repo_root / ".env" in candidates

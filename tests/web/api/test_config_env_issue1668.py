@@ -12,7 +12,7 @@ STATIC_DIR = Path(__file__).resolve().parents[3] / "src" / "mcp_memory_service" 
 
 
 async def _quality_parameters(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, configured: dict):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_api, "_find_env_path", lambda: tmp_path / ".env")
     for key, value in configured.items():
         monkeypatch.setenv(key, value)
 
@@ -87,7 +87,7 @@ def test_saving_openai_compatible_needs_base_url_and_model(
     # QualityConfig.validate() refuses openai-compatible without a base URL and a
     # model, so saving it from the Quality tab would restart into a server that
     # does not come back.
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_api, "_find_env_path", lambda: tmp_path / ".env")
     monkeypatch.setenv("MCP_QUALITY_AI_PROVIDER", "local")
     for key in ("MCP_QUALITY_AI_BASE_URL", "MCP_QUALITY_AI_MODEL"):
         monkeypatch.delenv(key, raising=False)
@@ -120,7 +120,7 @@ def test_saving_openai_compatible_needs_base_url_and_model(
 def test_saving_openai_compatible_with_base_url_and_model_succeeds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_api, "_find_env_path", lambda: tmp_path / ".env")
     monkeypatch.setenv("MCP_QUALITY_AI_PROVIDER", "local")
     monkeypatch.setenv("MCP_QUALITY_AI_BASE_URL", "http://localhost:11434/v1")
     monkeypatch.setenv("MCP_QUALITY_AI_MODEL", "llama3.2")
