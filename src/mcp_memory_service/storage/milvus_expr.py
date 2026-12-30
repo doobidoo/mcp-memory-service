@@ -32,9 +32,18 @@ class QueryIteratorLike(Protocol):
     Described structurally so this module does not import pymilvus.
     """
 
-    def next(self) -> list: ...
+    # The bodies are `pass` rather than `...`: both are no-ops, but CodeQL's
+    # py/ineffectual-statement ("Statement has no effect") flags the ellipsis
+    # expression in a Protocol stub. The bodies stay comments plus `pass`
+    # because a docstring is a statement of its own and would make the `pass`
+    # unnecessary (ruff PIE790).
+    def next(self) -> list:
+        # Return the next batch of rows, or an empty list at the end.
+        pass
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        # Release the iterator on the server.
+        pass
 
 
 def drain_query_iterator(iterator: QueryIteratorLike) -> list[dict[str, Any]]:
