@@ -622,7 +622,8 @@ or memory_distill to derive new insights while preserving the sources.""",
                     }
 
                     # Claim a job: apply only if job_status is still "pending"
-                    # (sqlite_vec and hybrid). The last line of the result is JSON:
+                    # (sqlite_vec and hybrid). Unless the call fails for another
+                    # reason, the last line of the result is JSON:
                     # {"applied": true}, or {"applied": false,
                     # "reason": "precondition_failed", "current": {...}}.
                     {
@@ -685,7 +686,7 @@ or memory_distill to derive new insights while preserving the sources.""",
                 },
                 "if_metadata": {
                     "type": "object",
-                    "description": "Apply the update only if each of these metadata keys currently equals the given value (string, number or boolean; null means the key is absent). The check and the write are one step on this server, so of two callers expecting the same state only one is applied. A failed check is not an error: the result ends with JSON {\"applied\": false, \"reason\": \"precondition_failed\", \"current\": {...}}. Supported backends: sqlite_vec, hybrid. Cannot be combined with versioned=true.",
+                    "description": "Apply the update only if each of these metadata keys currently equals the given value (string, number or boolean; null means the key is absent or null). The check and the write are one step on this server, so of two callers that expect the same value and change it, only one is applied. Include the changed key in updates: a claim that leaves job_status as it was does not stop the next one. A failed check is not an error: the result ends with JSON {\"applied\": false, \"reason\": \"precondition_failed\", \"current\": {...}}. Supported backends: sqlite_vec, hybrid. Cannot be combined with versioned=true.",
                     "additionalProperties": {"type": ["string", "number", "boolean", "null"]},
                 },
             },

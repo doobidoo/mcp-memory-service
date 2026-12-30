@@ -351,9 +351,9 @@ class MetadataMixin:
 
         With ``if_metadata`` set, the update applies only while each named
         metadata key still equals the expected value (``None``: key absent).
-        Of two callers that expect the same state only one is applied. The
-        other gets ``(False, failure_message(...))`` with the current values
-        (#2269).
+        Of two callers that expect the same state and change it, only one is
+        applied. The other gets ``(False, failure_message(...))`` with the
+        current values (#2269).
 
         The row is read, checked, merged and written under one write lock for
         every caller, so ``updates`` is always merged into the stored metadata
@@ -379,16 +379,19 @@ class MetadataMixin:
                 if began:
                     self.conn.execute("BEGIN IMMEDIATE")
                 sp = f"update_meta_{os.urandom(4).hex()}"
-                self.conn.execute(f"SAVEPOINT {sp}")
                 try:
-                    refusal = self._read_merge_write_metadata(
-                        content_hash, updates, preserve_timestamps, store, if_metadata
-                    )
-                    self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+                    self.conn.execute(f"SAVEPOINT {sp}")
+                    try:
+                        refusal = self._read_merge_write_metadata(
+                            content_hash, updates, preserve_timestamps, store, if_metadata
+                        )
+                        self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+                    except Exception:
+                        # Fail-closed (ADR-0008): discard the UPDATE and the event together.
+                        self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+                        self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+                        raise
                 except Exception:
-                    # Fail-closed (ADR-0008): discard the UPDATE and the event together.
-                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
-                    self.conn.execute(f"RELEASE SAVEPOINT {sp}")
                     if began:
                         self.conn.rollback()
                     raise

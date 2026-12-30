@@ -273,3 +273,20 @@ async def test_a_refused_update_leaves_an_open_transaction_to_its_owner(storage)
     assert storage.conn.in_transaction
     storage.conn.rollback()
     assert storage.conn.execute("SELECT tags FROM memories").fetchone()[0] == "job"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_event_append_releases_the_write_lock(storage, monkeypatch):
+    h = await _store_job(storage)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("event log is full")
+
+    monkeypatch.setattr(storage, "_append_sync_event", fail)
+
+    ok, message = await storage.update_memory_metadata(h, dict(SCORE))
+
+    assert not ok
+    assert "event log is full" in message
+    assert not storage.conn.in_transaction
+    assert _metadata(storage, h) == PENDING
