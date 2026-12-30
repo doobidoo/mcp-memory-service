@@ -22,7 +22,7 @@ API key, or an OAuth client registered with a scope.
 | store | a dedicated store, `jobs` in the examples | who may post and claim (see [Trust](#trust)) |
 | tag | `job` | how a worker finds jobs (tag search) |
 | `metadata.job_status` | `pending`, `running`, `done`, `failed` | the state a worker claims on |
-| `metadata.job_claimed_by` | worker name | who holds it |
+| `metadata.job_claimed_by` | worker name plus an ID that is new for every claim | which attempt holds it |
 | `metadata.job_progress` | short text, optional | the latest step, written while the job runs |
 | `metadata.job_last_seen` | Unix time, optional | heartbeat, see [When a worker dies](#when-a-worker-dies) |
 | `metadata.job_result` | short text | outcome, written by the worker |
@@ -76,19 +76,22 @@ curl -X POST $HUB/api/search/by-tag \
   -d '{"tags": ["job"], "store": "jobs"}'
 ```
 
-**Claim.** Apply only if the job is still pending.
+**Claim.** Apply only if the job is still pending. Put a new ID in `job_claimed_by` for
+every claim (`7f3a` here): with the bare worker name, an old attempt would still pass the
+holder check after the same worker claimed the job again.
 
 ```bash
 curl -X PUT "$HUB/api/memories/$HASH?store=jobs" \
   -H "Authorization: Bearer $WORKER" -H "Content-Type: application/json" \
-  -d '{"metadata": {"job_status": "running", "job_claimed_by": "builder-1"},
+  -d '{"metadata": {"job_status": "running", "job_claimed_by": "builder-1/7f3a"},
        "if_metadata": {"job_status": "pending"}}'
 ```
 
 - `200` with `"success": true`: the claim is yours. Do the work.
-- `409`: someone else got there first. The body names what is there now, and nothing
-  was written. Move on to the next job; this is the normal outcome for the loser of a
-  race, not an error.
+- `409`: the job is no longer pending, and this request wrote nothing. The body names
+  what is there now. Normally someone else got there first: move on to the next job, this
+  is not an error. If you are retrying a claim whose response was lost, read the job
+  first: if `job_claimed_by` holds the ID you sent, the claim is yours.
 
 ```json
 {"detail": {"applied": false, "reason": "precondition_failed",
@@ -101,19 +104,20 @@ curl -X PUT "$HUB/api/memories/$HASH?store=jobs" \
 curl -X PUT "$HUB/api/memories/$HASH?store=jobs" \
   -H "Authorization: Bearer $WORKER" -H "Content-Type: application/json" \
   -d '{"metadata": {"job_progress": "build done, publishing", "job_last_seen": 1799160000},
-       "if_metadata": {"job_status": "running", "job_claimed_by": "builder-1"}}'
+       "if_metadata": {"job_status": "running", "job_claimed_by": "builder-1/7f3a"}}'
 ```
 
-A `409` here means the job is no longer this worker's. It should stop.
+A `409` here means the job is no longer running under this attempt: it was reset, or this
+attempt has already finished it. A worker that has not finished it should stop.
 
-**Finish.** Name both the state and the holder, so a worker whose job was reset and
+**Finish.** Name both the state and the holder, so an attempt whose job was reset and
 re-claimed in the meantime cannot overwrite the new holder's result.
 
 ```bash
 curl -X PUT "$HUB/api/memories/$HASH?store=jobs" \
   -H "Authorization: Bearer $WORKER" -H "Content-Type: application/json" \
   -d '{"metadata": {"job_status": "done", "job_result": "published, 214 pages"},
-       "if_metadata": {"job_status": "running", "job_claimed_by": "builder-1"}}'
+       "if_metadata": {"job_status": "running", "job_claimed_by": "builder-1/7f3a"}}'
 ```
 
 Over MCP the same claim is one `memory_update` call. Unless the call fails for another
@@ -128,7 +132,7 @@ and Streamable HTTP transports).
 {
   "content_hash": "<hash>",
   "store": "jobs",
-  "updates": {"metadata": {"job_status": "running", "job_claimed_by": "builder-1"}},
+  "updates": {"metadata": {"job_status": "running", "job_claimed_by": "builder-1/7f3a"}},
   "if_metadata": {"job_status": "pending"}
 }
 ```
@@ -156,7 +160,7 @@ not atomic across servers that sync with each other.
 
 If two nodes each accept a claim for the same job, both claims succeed locally, both
 workers run the job, and sync later merges the two records field by field, so the result
-can mix both workers' values. Nothing reports this.
+can mix both workers' values. Sync does not report this.
 
 So: posters and workers all talk to the same node (the hub) for a given queue. A worker
 must not claim against a local replica that syncs to the hub. Other nodes only receive
@@ -294,16 +298,18 @@ update by someone who has checked that the worker is gone:
 ```bash
 curl -X PUT "$HUB/api/memories/$HASH?store=jobs" \
   -H "Authorization: Bearer $OPERATOR" -H "Content-Type: application/json" \
-  -d '{"metadata": {"job_status": "pending", "job_claimed_by": null, "job_last_seen": null},
-       "if_metadata": {"job_status": "running", "job_claimed_by": "builder-1",
+  -d '{"metadata": {"job_status": "pending", "job_claimed_by": null, "job_last_seen": null,
+                    "job_progress": null},
+       "if_metadata": {"job_status": "running", "job_claimed_by": "builder-1/7f3a",
                        "job_last_seen": 1799160000}}'
 ```
 
 Naming the `job_last_seen` you read means the reset is refused if the worker reported
 again in the meantime. Leave it out when the job has no heartbeat.
 
-If the worker was only slow, its next call now fails with 409 because it no longer
-holds the job. That is why every call of a worker names the holder.
+If the worker was only slow, its next call now fails with 409 because that attempt no
+longer holds the job. That is why every call after the claim names the holder in
+`if_metadata`, with the ID of the claim.
 
 Work that must not happen twice needs more than this: the worker has to make its own
 action idempotent, because a job can be reset while the first attempt is still running.

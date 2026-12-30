@@ -130,10 +130,10 @@ change it, exactly one is applied and the others are told what is there now.
 
 ```python
 response = await client.put(f"{BASE_URL}/api/memories/{content_hash}", params={"store": "jobs"}, json={
-    "metadata": {"job_status": "running", "job_claimed_by": "builder-1"},
+    "metadata": {"job_status": "running", "job_claimed_by": "builder-1/7f3a"},
     "if_metadata": {"job_status": "pending"},
 })
-if response.status_code == 409:     # another worker claimed it; nothing was written
+if response.status_code == 409:     # no longer pending; this call wrote nothing
     current = response.json()["detail"]["current"]
 ```
 
