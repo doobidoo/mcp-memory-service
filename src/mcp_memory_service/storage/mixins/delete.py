@@ -6,6 +6,7 @@ import logging
 import math
 import time
 from datetime import datetime, date
+from functools import partial
 from typing import List, Tuple, Optional
 
 from ..base import UntaggedCountChanged, _matches_tag_filter
@@ -421,7 +422,10 @@ class DeleteMixin:
             self.conn.commit()
             return cursor.rowcount
 
-        return await self._execute_with_retry(lambda: self._guard_delete(_prune))
+        # Same lock StoreMixin holds across its INSERT/commit sequence, so neither the
+        # commit nor a rollback here can land between a store()'s insert and its commit.
+        async with self._savepoint_lock:
+            return await self._execute_with_retry(partial(self._guard_delete, _prune))
 
     async def delete_by_tag(self, tag: str) -> Tuple[int, str]:
         """Soft-delete memories by tag (exact match only)."""

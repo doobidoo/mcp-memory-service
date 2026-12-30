@@ -739,13 +739,25 @@ class StoreMixin:
             self.conn.commit()
             return local_results
 
+        def batch_or_rollback():
+            # A failed batch leaves earlier items in the open transaction. Undo them
+            # before the lock drops, or a waiting operation commits them.
+            try:
+                return batch_insert()
+            except Exception:
+                try:
+                    self.conn.rollback()
+                except sqlite3.Error as rb_err:
+                    logger.error("Batch rollback failed: %s", _sanitize_log_value(rb_err))
+                raise
+
         if not hasattr(self, '_savepoint_lock'):
             self._savepoint_lock = asyncio.Lock()
 
         results: List[Tuple[bool, str]] = [None] * len(memories)
         try:
             async with self._savepoint_lock:
-                results = await self._execute_with_retry(batch_insert)
+                results = await self._execute_with_retry(batch_or_rollback)
 
             stored = sum(1 for r in results if r and r[0])
             logger.info("Batch stored %s/%s memories in single transaction", stored, len(memories))
@@ -753,16 +765,6 @@ class StoreMixin:
             error_msg = f"Batch transaction failed: {e}"
             logger.error("%s", _sanitize_log_value(error_msg))
             logger.error("%s", _sanitize_log_value(traceback.format_exc()))
-            # Roll the whole batch transaction back under the lock. batch_insert re-raised
-            # after rolling back only the failing item's SAVEPOINT; earlier items were
-            # RELEASE'd but never committed, so they linger in the open transaction and
-            # would otherwise leak into the next unrelated commit (greptile P1). Rolling
-            # back here under the same lock discards them atomically.
-            try:
-                async with self._savepoint_lock:
-                    await self._execute_with_retry(self.conn.rollback)
-            except Exception as rb_err:
-                logger.error("Batch rollback failed: %s", _sanitize_log_value(rb_err))
             # The whole transaction was rolled back → NOTHING persisted. Mark every result
             # as failed, not just the None ones: items that reported (True, ...) before the
             # commit failure were not actually committed (greptile P1).

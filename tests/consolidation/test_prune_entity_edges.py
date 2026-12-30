@@ -1,5 +1,6 @@
 """Orphan pruning of graph edges during consolidation (Codeberg #150)."""
 
+import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -124,3 +125,57 @@ async def test_failed_commit_leaves_no_open_transaction(sqlite_storage):
 
     assert not real.in_transaction
     assert _edges(real) == {("missing", live, "related")}
+
+
+@pytest.mark.asyncio
+async def test_prune_waits_for_a_store_in_progress(sqlite_storage):
+    """store() holds this lock between its insert and its commit."""
+    live = await _store(sqlite_storage, "PostgreSQL runs the billing service")
+    _add_edge(sqlite_storage.conn, "missing", live, "related")
+
+    async with sqlite_storage._savepoint_lock:
+        prune = asyncio.create_task(sqlite_storage.prune_orphaned_graph_edges())
+        await asyncio.sleep(0.05)
+        assert not prune.done()
+
+    assert await prune == 1
+
+
+@pytest.mark.asyncio
+async def test_prune_does_not_save_a_failed_batch(sqlite_storage, monkeypatch):
+    """A prune that waits for the lock must not commit half of a failed batch."""
+    memories = [
+        Memory(content=text, content_hash=generate_content_hash(text))
+        for text in ("The billing service restarts at noon", "Lisbon has two ferries")
+    ]
+    append_event = sqlite_storage._append_sync_event
+    run_in_thread = sqlite_storage._run_in_thread
+
+    def fail_on_second_item(conn, op, content_hash, *args, **kwargs):
+        if content_hash == memories[1].content_hash:
+            raise RuntimeError("event log failed")
+        return append_event(conn, op, content_hash, *args, **kwargs)
+
+    waiting = []
+
+    async def queue_prune_on_failure(operation, *args):
+        try:
+            return await run_in_thread(operation, *args)
+        except RuntimeError:
+            monkeypatch.setattr(sqlite_storage, "_run_in_thread", run_in_thread)
+            prune = sqlite_storage.prune_orphaned_graph_edges()
+            waiting.append(asyncio.create_task(prune))
+            await asyncio.sleep(0)
+            raise
+
+    monkeypatch.setattr(sqlite_storage, "_append_sync_event", fail_on_second_item)
+    monkeypatch.setattr(sqlite_storage, "_run_in_thread", queue_prune_on_failure)
+
+    results = await sqlite_storage.store_batch(memories)
+    await asyncio.gather(*waiting)
+
+    assert len(waiting) == 1
+
+    assert [success for success, _ in results] == [False, False]
+    rows = sqlite_storage.conn.execute("SELECT COUNT(*) FROM memories").fetchone()
+    assert rows[0] == 0
