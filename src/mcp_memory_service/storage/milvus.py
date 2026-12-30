@@ -118,6 +118,7 @@ from ..compat import _sanitize_log_value
 from ..models.memory import Memory, MemoryQueryResult
 from ..models.ontology import SEARCH_HIDDEN_TYPES, coerce_memory_type
 from ..utils.hashing import generate_content_hash
+from .preconditions import UNSUPPORTED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -3526,7 +3527,11 @@ class MilvusMemoryStorage(MemoryStorage):
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
+        if if_metadata is not None:
+            # Never apply a conditional update unconditionally (#2269).
+            return False, UNSUPPORTED_MESSAGE
         if not self._ensure_initialized():
             return False, "Milvus storage not initialized"
 

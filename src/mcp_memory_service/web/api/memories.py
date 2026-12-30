@@ -29,6 +29,12 @@ from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from ...storage.base import MemoryStorage
+from ...storage.preconditions import (
+    PRECONDITION_FAILED,
+    UNSUPPORTED_MESSAGE,
+    parse_failure,
+    validate_if_metadata,
+)
 from ...storage.mixins.base import deserialize_embedding
 from ...storage.resonance_db import ResonanceDB
 from ...models.memory import Memory
@@ -102,6 +108,15 @@ class MemoryUpdateRequest(BaseModel):
     tags: Optional[List[str]] = Field(None, description="Updated tags to categorize the memory")
     memory_type: Optional[str] = Field(None, description="Updated memory type (e.g., 'note', 'reminder', 'fact')")
     metadata: Optional[Dict[str, Any]] = Field(None, description="Updated metadata for the memory")
+    if_metadata: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "Apply the update only if each of these metadata keys currently equals "
+            "the given value (string, number or boolean; null means the key is absent "
+            "or null). A failed check returns 409 and changes nothing. Not available "
+            "together with a content change."
+        ),
+    )
 
     @field_validator("content")
     @classmethod
@@ -1268,6 +1283,63 @@ async def _update_memory_content(
     )
 
 
+def _check_update_condition(
+    request: MemoryUpdateRequest, existing_memory: Memory
+) -> None:
+    """Raise 400 for an ``if_metadata`` that cannot be used (#2269)."""
+    if request.if_metadata is None:
+        return
+    invalid = validate_if_metadata(request.if_metadata)
+    if invalid:
+        raise HTTPException(status_code=400, detail=invalid)
+    if request.content is not None and request.content != existing_memory.content:
+        raise HTTPException(
+            status_code=400,
+            detail="if_metadata cannot be combined with a content change",
+        )
+    if (
+        request.tags is None
+        and request.memory_type is None
+        and request.metadata is None
+    ):
+        # A precondition with nothing to apply would report success without checking it.
+        raise HTTPException(
+            status_code=400,
+            detail="if_metadata requires tags, memory_type or metadata to update",
+        )
+
+
+def _raise_condition_failure(message: str) -> None:
+    """Raise the HTTP error for a refused conditional update, if it has one."""
+    current = parse_failure(message)
+    if current is not None:
+        # The memory exists but no longer matches: a conflict, not a failure (#2269).
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "applied": False,
+                "reason": PRECONDITION_FAILED,
+                "current": current,
+            },
+        )
+    if message == UNSUPPORTED_MESSAGE:
+        raise HTTPException(status_code=501, detail=message)
+
+
+def _requested_updates(request: MemoryUpdateRequest) -> Dict[str, Any]:
+    """The non-content fields a request changes."""
+    updates: Dict[str, Any] = {}
+    if request.tags is not None:
+        updates["tags"] = request.tags
+    if request.memory_type is not None:
+        # Same ontology coercion as on store; this branch used to keep any string
+        # (GHSA-6wcg-fr6r-q2m5).
+        updates["memory_type"] = coerce_memory_type(request.memory_type)
+    if request.metadata is not None:
+        updates["metadata"] = without_origin(request.metadata)
+    return updates
+
+
 async def _update_memory_metadata_fields(
     storage: MemoryStorage,
     content_hash: str,
@@ -1276,14 +1348,7 @@ async def _update_memory_metadata_fields(
     store: str,
 ) -> MemoryUpdateResponse:
     """Apply non-content fields without changing the memory hash."""
-    updates = {}
-    if request.tags is not None:
-        updates["tags"] = request.tags
-    if request.memory_type is not None:
-        # Same ontology coercion as on store; this branch used to keep any string (GHSA-6wcg-fr6r-q2m5).
-        updates["memory_type"] = coerce_memory_type(request.memory_type)
-    if request.metadata is not None:
-        updates["metadata"] = without_origin(request.metadata)
+    updates = _requested_updates(request)
     if not updates:
         return MemoryUpdateResponse(
             success=True,
@@ -1292,13 +1357,20 @@ async def _update_memory_metadata_fields(
             memory=memory_to_response(existing_memory),
         )
 
+    # Passed only when set, so the call is unchanged for ordinary updates.
+    condition = (
+        {} if request.if_metadata is None else {"if_metadata": request.if_metadata}
+    )
     success, message = await storage.update_memory_metadata(
         content_hash=content_hash,
         updates=updates,
         preserve_timestamps=True,
         store=resolve_store(store),
+        **condition,
     )
     if not success:
+        if request.if_metadata is not None:
+            _raise_condition_failure(message)
         return MemoryUpdateResponse(
             success=False,
             message=message,
@@ -1340,6 +1412,8 @@ async def update_memory(
         existing_memory = await storage.get_by_hash(content_hash, store=resolve_store(store))
         if not existing_memory:
             raise HTTPException(status_code=404, detail=f"Memory with hash {content_hash} not found")
+
+        _check_update_condition(request, existing_memory)
 
         if request.content is not None and request.content != existing_memory.content:
             return await _update_memory_content(

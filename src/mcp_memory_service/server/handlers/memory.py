@@ -32,7 +32,7 @@ import traceback
 import uuid
 from contextlib import nullcontext
 from datetime import datetime
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from mcp import types
 
@@ -54,6 +54,11 @@ logger = logging.getLogger(__name__)
 
 
 from ...compat import _sanitize_log_value, env_is_true
+from ...storage.preconditions import (
+    PRECONDITION_FAILED,
+    parse_failure,
+    validate_if_metadata,
+)
 
 def _resolve_hostname(client_hostname: Optional[str]) -> Optional[str]:
     """Resolve the hostname to stamp on a stored memory (RFC mcp-hostname-stamping).
@@ -1985,6 +1990,92 @@ def _drop_versioned_only_fields(updates: dict) -> tuple[dict, str]:
     return {k: v for k, v in updates.items() if k not in ("content", "reason")}, note
 
 
+def _invalid_condition(if_metadata: Any, versioned: bool) -> Optional[str]:
+    """Why a memory_update precondition cannot be used, or None (#2269)."""
+    if if_metadata is None:
+        return None
+    invalid = validate_if_metadata(if_metadata)
+    if invalid:
+        return invalid
+    return "if_metadata cannot be combined with versioned=true." if versioned else None
+
+
+def _conditional_outcome(
+    content_hash: str, success: bool, message: str
+) -> Optional[List[types.TextContent]]:
+    """Result of a conditional update, with the outcome as JSON on the last line.
+
+    Losing the race is an expected result, not a tool error. Any other failure
+    returns None and is reported like that of an ordinary update.
+    """
+    if success:
+        logger.info(
+            "Conditional update applied for memory %s",
+            _sanitize_log_value(content_hash),
+        )
+        text, outcome = f"Successfully updated memory metadata. {message}", {
+            "applied": True
+        }
+    else:
+        current = parse_failure(message)
+        if current is None:
+            return None
+        logger.info(
+            "Conditional update not applied for memory %s: precondition failed",
+            _sanitize_log_value(content_hash),
+        )
+        text = "Update not applied: the memory no longer matches if_metadata."
+        outcome = {"applied": False, "reason": PRECONDITION_FAILED, "current": current}
+    return [types.TextContent(type="text", text=f"{text}\n{json.dumps(outcome)}")]
+
+
+async def _update_metadata_in_place(
+    storage: Any,
+    content_hash: str,
+    updates: dict,
+    if_metadata: Optional[dict],
+    **options: Any,
+) -> List[types.TextContent]:
+    """Run memory_update without a new version and phrase the result."""
+    updates, note = _drop_versioned_only_fields(updates)
+    if note and not updates:
+        return [types.TextContent(type="text", text=f"Error: {_CONTENT_NOT_CHANGED}")]
+    # Passed only when set, so the call is unchanged for ordinary updates.
+    if if_metadata is not None:
+        options["if_metadata"] = if_metadata
+    success, message = await storage.update_memory_metadata(
+        content_hash=content_hash, updates=updates, **options
+    )
+    if if_metadata is not None:
+        outcome = _conditional_outcome(
+            content_hash, success, message + note if success else message
+        )
+        if outcome is not None:
+            return outcome
+
+    if success:
+        logger.info(
+            "Successfully updated metadata for memory %s",
+            _sanitize_log_value(content_hash),
+        )
+        return [
+            types.TextContent(
+                type="text",
+                text=f"Successfully updated memory metadata. {message}{note}",
+            )
+        ]
+    logger.warning(
+        "Failed to update metadata for memory %s: %s",
+        _sanitize_log_value(content_hash),
+        _sanitize_log_value(message),
+    )
+    return [
+        types.TextContent(
+            type="text", text=f"Failed to update memory metadata: {message}"
+        )
+    ]
+
+
 async def handle_update_memory_metadata(server, arguments: dict) -> List[types.TextContent]:
     """Handle memory metadata update requests."""
     try:
@@ -2030,6 +2121,13 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             scope = {"store": claimed_store}
 
         versioned = arguments.get("versioned", False)
+
+        # Conditional update (#2269): apply only while the named metadata keys
+        # still hold the expected values. Validated before any write.
+        if_metadata = arguments.get("if_metadata")
+        invalid = _invalid_condition(if_metadata, versioned)
+        if invalid:
+            return [types.TextContent(type="text", text=f"Error: {invalid}")]
 
         if versioned:
             # Check if backend supports versioned updates
@@ -2103,27 +2201,14 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             else:
                 return [types.TextContent(type="text", text=f"Failed versioned update: {message}")]
 
-        updates, note = _drop_versioned_only_fields(updates)
-        if note and not updates:
-            return [types.TextContent(type="text", text=f"Error: {_CONTENT_NOT_CHANGED}")]
-
-        # Call the storage method
-        success, message = await storage.update_memory_metadata(
-            content_hash=content_hash,
-            updates=updates,
+        return await _update_metadata_in_place(
+            storage,
+            content_hash,
+            updates,
+            if_metadata,
             preserve_timestamps=preserve_timestamps,
             **scope,
         )
-
-        if success:
-            logger.info("Successfully updated metadata for memory %s", _sanitize_log_value(content_hash))
-            return [types.TextContent(
-                type="text",
-                text=f"Successfully updated memory metadata. {message}{note}"
-            )]
-        else:
-            logger.warning("Failed to update metadata for memory %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(message))
-            return [types.TextContent(type="text", text=f"Failed to update memory metadata: {message}")]
 
     except PermissionError:
         # A store-scope refusal must propagate as a tool error (isError), not be

@@ -2716,15 +2716,23 @@ class HybridMemoryStorage(MemoryStorage):
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """Update memory metadata in primary storage and queue for secondary sync.
 
         ``store`` confines the update in the primary. The queued operation needs
         no store: content_hash is unique across stores, so the secondary applies
         an update that the primary has already authorized to the same row.
+
+        ``if_metadata`` is evaluated by the primary. The queued operation
+        carries no precondition: the outcome was decided here, and the
+        secondary only replays it.
         """
+        # Passed only when set, so a primary without the parameter keeps working
+        # for ordinary updates and fails loudly for conditional ones.
+        condition = {} if if_metadata is None else {"if_metadata": if_metadata}
         success, message = await self.primary.update_memory_metadata(
-            content_hash, updates, preserve_timestamps, store=store
+            content_hash, updates, preserve_timestamps, store=store, **condition
         )
 
         # Skip enqueuing if sync is paused (v8.47.1 - fix consolidation hang)
