@@ -19,6 +19,7 @@ Memory export functionality for database synchronization.
 import json
 import os
 import platform
+import shutil
 import tempfile
 import logging
 from datetime import datetime
@@ -112,16 +113,21 @@ class MemoryExporter:
         }
         
         # Publish only after the temporary file has been written and closed.
-        output_file.parent.mkdir(parents=True, exist_ok=True)
+        target = output_file.resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
         temp_file = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=output_file.parent, delete=False
+            mode="w", encoding="utf-8", dir=target.parent, delete=False
         )
         temp_path = Path(temp_file.name)
         try:
             with temp_file:
                 json.dump(export_data, temp_file, indent=2, ensure_ascii=False)
             file_size = temp_path.stat().st_size
-            os.replace(temp_path, output_file)
+            if target.exists():
+                if not target.is_file():
+                    raise OSError("Export target must be a regular file")
+                shutil.copymode(target, temp_path)
+            os.replace(temp_path, target)
         finally:
             temp_path.unlink(missing_ok=True)
 

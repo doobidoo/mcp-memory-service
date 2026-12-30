@@ -49,7 +49,7 @@ async def test_export_logs_do_not_carry_newlines_from_the_output_path(exporter, 
         result = await exporter.export_to_json(output_file)
 
     assert result["exported_count"] == 0
-    replaced.assert_called_once_with(ANY, output_file)
+    replaced.assert_called_once_with(ANY, output_file.resolve())
     _assert_clean(caplog, "Starting memory export to")
     _assert_clean(caplog, "Export completed: 0 memories written to")
     _assert_clean(caplog, "File size:")

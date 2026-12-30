@@ -7,7 +7,9 @@ memories while reporting success.
 import hashlib
 import json
 import logging
+import os
 import sqlite3
+import stat
 import sys
 import time
 from contextlib import closing
@@ -199,3 +201,54 @@ async def test_failed_export_keeps_previous_file(
             assert await source.get_all_memories(store="docs") == []
 
     assert (await exporter.export_to_json(output))["exported_count"] == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file permissions")
+async def test_export_preserves_existing_file_mode(source, tmp_path):
+    output = tmp_path / "export.json"
+    exporter = MemoryExporter(source)
+    await exporter.export_to_json(output)
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+
+    output.chmod(0o664)
+    await exporter.export_to_json(output)
+    assert stat.S_IMODE(output.stat().st_mode) == 0o664
+
+
+async def test_export_updates_symlink_target(source, tmp_path):
+    target_dir = tmp_path / "synced"
+    target_dir.mkdir()
+    target = target_dir / "export.json"
+    exporter = MemoryExporter(source)
+    await exporter.export_to_json(target)
+    link = tmp_path / "export.json"
+    try:
+        link.symlink_to(target.relative_to(tmp_path))
+    except OSError as exc:
+        if os.name != "nt":
+            raise
+        pytest.skip(f"Symlinks unavailable: {exc}")
+
+    memory = _memory("Export through a symbolic link.")
+    ok, message = await source.store(memory)
+    assert ok, message
+    result = await exporter.export_to_json(link)
+    assert result["exported_count"] == 1
+    assert result["output_file"] == str(link)
+    assert link.is_symlink()
+    records = json.loads(target.read_bytes())["memories"]
+    assert [record["content_hash"] for record in records] == [memory.content_hash]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Requires POSIX FIFO")
+async def test_export_rejects_symlink_to_fifo(source, tmp_path):
+    target = tmp_path / "pipe"
+    os.mkfifo(target)
+    link = tmp_path / "export.json"
+    link.symlink_to(target)
+
+    with pytest.raises(OSError, match="regular file"):
+        await MemoryExporter(source).export_to_json(link)
+
+    assert link.is_symlink()
+    assert stat.S_ISFIFO(target.stat().st_mode)
