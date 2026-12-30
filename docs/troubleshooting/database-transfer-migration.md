@@ -95,11 +95,10 @@ memory stop && rm -f ~/.local/share/mcp-memory/sqlite_vec.db-{wal,shm} && cp sql
 
 ### Symptom
 
-After exporting memories from the Web Dashboard (http://127.0.0.1:8000/) and trying to import with `scripts/sync/import_memories.py`:
+If an export file lacks required keys, `scripts/sync/import_memories.py` reports:
 
 ```
-ERROR - Invalid export format in export.json
-Expected either CLI format (export_metadata) or Web Dashboard format (export_date)
+ERROR - Error reading export.json: Invalid export format in export.json: expected memories and either export_metadata (CLI) or export_date (Web Dashboard)
 ```
 
 ### Root Cause
