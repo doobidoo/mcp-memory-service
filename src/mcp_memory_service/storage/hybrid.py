@@ -1512,6 +1512,17 @@ class BackgroundSyncService:
         except Exception as e:
             logger.error("Error during periodic sync: %s", _sanitize_log_value(e))
 
+    async def _known_locally(self, content_hash: str) -> bool:
+        """Whether a row or a recorded delete exists here, in any store.
+
+        A pulled memory lands in the default store whichever store it was deleted from,
+        so the per-store refusal of store(recreate=False) is not enough for it. The
+        recorded delete also survives a purge of the tombstone row.
+        """
+        if await self.primary.get_sync_state_for_hash(content_hash) is not None:
+            return True
+        return self.primary._recreate_of_for(content_hash) is not None
+
     def _is_forwarded_edit_echo(self, content_hash: str, cf_updated_at: float) -> bool:
         from .sync.forwarder import forwarded_echoes
 
@@ -1583,15 +1594,13 @@ class BackgroundSyncService:
                     if not local_memory:
                         # A spoke delete can reach SQLite before the forwarder
                         # tombstones the still-live D1 copy.
-                        state = await self.primary.get_sync_state_for_hash(cf_memory.content_hash)
-                        if state is not None:
+                        if await self._known_locally(cf_memory.content_hash):
                             continue
 
                         # Memory missing locally - sync it
                         stats['drift_detected'] += 1
                         logger.debug("Memory %s missing locally, syncing...", _sanitize_log_value(cf_memory.content_hash[:8]))
                         if not dry_run:
-                            # Respect recorded deletes even after a tombstone purge.
                             success, _ = await self.primary.store(
                                 cf_memory, skip_semantic_dedup=True, recreate=False
                             )
