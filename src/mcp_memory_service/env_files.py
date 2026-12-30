@@ -22,7 +22,12 @@ import re
 from pathlib import Path
 from typing import List, Optional
 
-_OWN_SETTING = re.compile(r"^\s*(?:export\s+)?(?:MCP_|CLOUDFLARE_)", re.MULTILINE)
+# The file is untrusted: [ \t] keeps a match on one line, \s would backtrack over
+# blank lines and take quadratic time.
+_OWN_SETTING = re.compile(
+    r"^[ \t]*(?:export[ \t]+)?(?:MCP_|CLOUDFLARE_)", re.MULTILINE
+)
+_MAX_CHARS = 64 * 1024
 
 
 def dotenv_candidates() -> List[Path]:
@@ -51,7 +56,8 @@ def ignored_cwd_dotenv() -> Optional[Path]:
             return None
         if any(c.exists() and path.samefile(c) for c in dotenv_candidates()):
             return None
-        text = path.read_text(encoding="utf-8", errors="replace")
+        with path.open(encoding="utf-8", errors="replace") as f:
+            text = f.read(_MAX_CHARS)
     except OSError:
         return None
     return path if _OWN_SETTING.search(text) else None

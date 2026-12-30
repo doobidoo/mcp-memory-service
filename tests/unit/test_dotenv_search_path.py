@@ -8,6 +8,7 @@ endpoint and receive every stored text and query.
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,17 @@ def test_only_our_own_settings_are_reported(
     monkeypatch.chdir(project)
     (project / ".env").write_text(content)
     assert (env_files.ignored_cwd_dotenv() is not None) is reported
+
+
+def test_a_large_foreign_dotenv_does_not_delay_the_start(
+    monkeypatch, project, installed
+):
+    """Blank lines made the check quadratic: 40,000 of them took 11 seconds."""
+    monkeypatch.chdir(project)
+    (project / ".env").write_text("\n" * 200_000 + "MCP_API_KEY=x\n")
+    start = time.monotonic()
+    assert env_files.ignored_cwd_dotenv() is None
+    assert time.monotonic() - start < 5
 
 
 def test_a_loaded_dotenv_in_the_working_directory_is_not_reported(
