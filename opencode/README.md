@@ -180,8 +180,9 @@ typo cannot write private captures into the shared store. Invalid
 `readStores` fall back to the default list, also with a warning.
 
 Optional session harvest uses `writeStore` too. It reads transcripts on the
-server, so even a dry run requires global `write`. A key with only
-`write:<store>` cannot run a harvest. For a non-default store the hook
+server, so even a dry run requires the `admin` scope. The `MCP_API_KEY` has it.
+Keys and tokens limited to `write`, and anonymous access with its default scope,
+get HTTP 403. For a non-default store the hook
 checks `GET /api/harvest/capabilities` first. If the server does not confirm
 support, the plugin skips the harvest without retrying in `default`. With
 `output.verbose` enabled it logs a warning.

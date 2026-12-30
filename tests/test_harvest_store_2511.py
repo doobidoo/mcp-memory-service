@@ -52,7 +52,7 @@ async def server(temp_db_path, monkeypatch):
         await storage.close()
 
 
-def _client(scope="write"):
+def _client(scope="read write admin"):
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_current_user] = lambda: AuthenticationResult(
@@ -105,17 +105,18 @@ async def test_http_omitted_store_stays_in_default(server, project):
     assert "SQLite" in _rows(server, "default")[0][0]
 
 
-def test_capabilities_require_global_write():
+def test_capabilities_require_admin():
     with _client() as client:
         assert client.get("/api/harvest/capabilities").json()["store"] is True
         assert client.post("/api/harvest/scoped", json={}).status_code == 422
-    with _client("write:claude") as client:
+    with _client("read write") as client:
         assert client.get("/api/harvest/capabilities").status_code == 403
 
 
+@pytest.mark.parametrize("scope", ["write:claude", "write", "read write"])
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_store_write_does_not_grant_transcript_access(project, dry_run):
-    with _client("write:claude") as client:
+def test_write_does_not_grant_transcript_access(project, dry_run, scope):
+    with _client(scope) as client:
         for path in ("/api/harvest", "/api/harvest/scoped"):
             body = dict(project_path=project.name, store="claude", dry_run=dry_run)
             assert client.post(path, json=body).status_code == 403

@@ -39,7 +39,7 @@ from ...harvest.models import (
     valid_harvest_store,
 )
 from ...harvest.parser import claude_project_dir_name
-from ..oauth.middleware import AuthenticationResult, require_write_access
+from ..oauth.middleware import AuthenticationResult, require_admin_access
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ def _resolve_project_path(override: Optional[str]) -> Path:
 
 @router.get("/capabilities")
 async def harvest_capabilities(
-    user: AuthenticationResult = Depends(require_write_access),
+    user: AuthenticationResult = Depends(require_admin_access),
 ) -> Dict[str, bool]:
     """Advertise store support without opening a transcript."""
     return {"store": True}
@@ -159,7 +159,7 @@ async def harvest_capabilities(
 @router.post("/scoped", response_model=HarvestResponse)
 async def scoped_harvest(
     request: ScopedHarvestRequest,
-    user: AuthenticationResult = Depends(require_write_access),
+    user: AuthenticationResult = Depends(require_admin_access),
 ) -> Dict[str, Any]:
     """Use a distinct URL so an older server behind a proxy cannot ignore store."""
     return await harvest_sessions(request, user)
@@ -168,10 +168,13 @@ async def scoped_harvest(
 @router.post("", response_model=HarvestResponse)
 async def harvest_sessions(
     request: HarvestRequest,
-    user: AuthenticationResult = Depends(require_write_access),
+    user: AuthenticationResult = Depends(require_admin_access),
 ) -> Dict[str, Any]:
     """
     Extract learnings from Claude Code session transcripts.
+
+    Requires the ``admin`` scope, also for a dry run: the transcripts belong to the
+    user running the server, and no memory scope covers them.
 
     When ``dry_run`` is true (default), returns candidates without storing.
     When false, stores high-confidence candidates as memories (evolves existing

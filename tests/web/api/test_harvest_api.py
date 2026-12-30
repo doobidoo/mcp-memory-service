@@ -44,7 +44,7 @@ def project_dir(tmp_path, monkeypatch):
 
 @pytest.fixture
 def authed_client(monkeypatch):
-    """FastAPI TestClient with auth mocked to allow write access."""
+    """FastAPI TestClient with auth mocked to allow admin access."""
     monkeypatch.setenv("MCP_API_KEY", "")
     monkeypatch.setenv("MCP_OAUTH_ENABLED", "false")
     monkeypatch.setenv("MCP_ALLOW_ANONYMOUS_ACCESS", "true")
@@ -53,18 +53,23 @@ def authed_client(monkeypatch):
     from mcp_memory_service.web.oauth.middleware import (
         AuthenticationResult,
         get_current_user,
+        require_admin_access,
         require_read_access,
         require_write_access,
     )
 
     async def _user():
         return AuthenticationResult(
-            authenticated=True, client_id="test", scope="read write", auth_method="test"
+            authenticated=True,
+            client_id="test",
+            scope="read write admin",
+            auth_method="test",
         )
 
     app.dependency_overrides[get_current_user] = _user
     app.dependency_overrides[require_read_access] = _user
     app.dependency_overrides[require_write_access] = _user
+    app.dependency_overrides[require_admin_access] = _user
 
     client = TestClient(app)
     yield client
@@ -79,6 +84,7 @@ def unauth_client(monkeypatch):
     from mcp_memory_service.web.app import app
     from mcp_memory_service.web.oauth.middleware import (
         get_current_user,
+        require_admin_access,
         require_read_access,
         require_write_access,
     )
@@ -89,6 +95,7 @@ def unauth_client(monkeypatch):
     app.dependency_overrides[get_current_user] = _reject
     app.dependency_overrides[require_read_access] = _reject
     app.dependency_overrides[require_write_access] = _reject
+    app.dependency_overrides[require_admin_access] = _reject
 
     # In CI, `MCP_ALLOW_ANONYMOUS_ACCESS=true` is exported for the entire
     # pytest run, and earlier tests (e.g. `tests/web/test_middleware.py`)
