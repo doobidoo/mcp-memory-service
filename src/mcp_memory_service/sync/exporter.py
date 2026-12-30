@@ -122,10 +122,17 @@ class MemoryExporter:
         try:
             with temp_file:
                 json.dump(export_data, temp_file, indent=2, ensure_ascii=False)
-            file_size = temp_path.stat().st_size
+            temp_stat = temp_path.stat()
+            file_size = temp_stat.st_size
             if target.exists():
                 if not target.is_file():
                     raise OSError("Export target must be a regular file")
+                target_stat = target.stat()
+                if hasattr(os, "chown") and (
+                    temp_stat.st_uid, temp_stat.st_gid
+                ) != (target_stat.st_uid, target_stat.st_gid):
+                    # Preserve ownership before granting the original permissions.
+                    os.chown(temp_path, target_stat.st_uid, target_stat.st_gid)
                 shutil.copymode(target, temp_path)
             os.replace(temp_path, target)
         finally:

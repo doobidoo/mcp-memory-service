@@ -123,6 +123,11 @@ async def test_import_counts_only_what_the_storage_accepted(target, temp_db_path
     assert [m.content_hash for m in await target.get_all_memories(store="docs")] == [doc.content_hash]
 
 
+def _assert_export_unchanged(output, previous):
+    assert output.read_bytes() == previous
+    assert list(output.parent.iterdir()) == [output]
+
+
 async def test_export_preserves_previous_file_when_database_is_locked(source, tmp_path):
     exporter = MemoryExporter(source)
     output = tmp_path / "export.json"
@@ -139,18 +144,39 @@ async def test_export_preserves_previous_file_when_database_is_locked(source, tm
         locker.execute("BEGIN EXCLUSIVE")
         with pytest.raises(sqlite3.OperationalError, match="locked"):
             await exporter.export_to_json(output)
-        assert output.read_bytes() == previous
-        assert list(tmp_path.iterdir()) == [output]
+        _assert_export_unchanged(output, previous)
 
     assert len(await source.get_all_memories()) == 1
     assert (await exporter.export_to_json(output))["exported_count"] == 1
+
+
+async def _assert_cli_export_failed(source, output, patch, caplog):
+    from scripts.sync import export_memories as cli
+
+    patch.setattr(cli, "SqliteVecMemoryStorage", lambda *a, **kw: source)
+    patch.setattr(sys, "argv", [
+        "export_memories.py", "--db-path", str(source.db_path),
+        "--output", str(output),
+    ])
+    caplog.clear()
+    with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as exc:
+        await cli.main()
+    assert exc.value.code == 1
+    assert "Starting memory export to" in caplog.text
+    assert "Export failed: injected" in caplog.text
+
+
+async def _assert_read_fallback(source, failure):
+    if failure == "enumerate":
+        assert await source.get_stores() == []
+    elif failure == "second_store":
+        assert await source.get_all_memories(store="docs") == []
 
 
 @pytest.mark.parametrize("failure", ["enumerate", "second_store", "write"])
 async def test_failed_export_keeps_previous_file(
     source, tmp_path, monkeypatch, caplog, failure
 ):
-    from scripts.sync import export_memories as cli
 
     for store in ("default", "docs"):
         ok, message = await source.store(_memory(f"Memory in {store}."), store=store)
@@ -181,24 +207,9 @@ async def test_failed_export_keeps_previous_file(
         else:
             patch.setattr(source, "_execute_with_retry", fail_read)
 
-        # Exercise the exporter through the CLI over the real storage.
-        patch.setattr(cli, "SqliteVecMemoryStorage", lambda *a, **kw: source)
-        patch.setattr(sys, "argv", [
-            "export_memories.py", "--db-path", str(source.db_path),
-            "--output", str(output),
-        ])
-        caplog.clear()
-        with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as exc:
-            await cli.main()
-        assert exc.value.code == 1
-        assert "Starting memory export to" in caplog.text
-        assert "Export failed: injected" in caplog.text
-        assert output.read_bytes() == previous
-        assert list(tmp_path.iterdir()) == [output]
-        if failure == "enumerate":
-            assert await source.get_stores() == []
-        elif failure == "second_store":
-            assert await source.get_all_memories(store="docs") == []
+        await _assert_cli_export_failed(source, output, patch, caplog)
+        _assert_export_unchanged(output, previous)
+        await _assert_read_fallback(source, failure)
 
     assert (await exporter.export_to_json(output))["exported_count"] == 2
 
@@ -252,3 +263,40 @@ async def test_export_rejects_symlink_to_fifo(source, tmp_path):
 
     assert link.is_symlink()
     assert stat.S_ISFIFO(target.stat().st_mode)
+
+
+@pytest.mark.skipif(not hasattr(os, "chown"), reason="Requires POSIX ownership")
+async def test_export_preserves_group_or_keeps_previous_file(source, tmp_path, monkeypatch):
+    output = tmp_path / "export.json"
+    exporter = MemoryExporter(source)
+    await exporter.export_to_json(output)
+    other_groups = set(os.getgroups()) - {output.stat().st_gid}
+    if not other_groups:
+        pytest.skip("Requires a supplementary group distinct from the file's group")
+
+    group = min(other_groups)
+    os.chown(output, -1, group)
+    output.chmod(0o640)
+    previous_owner = output.stat().st_uid
+    chown = os.chown
+
+    def check_private_before_chown(path, uid, gid):
+        assert stat.S_IMODE(Path(path).stat().st_mode) & 0o077 == 0
+        chown(path, uid, gid)
+
+    monkeypatch.setattr(os, "chown", check_private_before_chown)
+    await exporter.export_to_json(output)
+    assert output.stat().st_uid == previous_owner
+    assert output.stat().st_gid == group
+    assert stat.S_IMODE(output.stat().st_mode) == 0o640
+
+    previous = output.read_bytes()
+
+    def deny_chown(*args):
+        raise PermissionError("injected ownership failure")
+
+    monkeypatch.setattr(os, "chown", deny_chown)
+    with pytest.raises(PermissionError, match="ownership failure"):
+        await exporter.export_to_json(output)
+    _assert_export_unchanged(output, previous)
+    assert output.stat().st_gid == group
