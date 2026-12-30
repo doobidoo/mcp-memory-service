@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,18 @@ SCRIPT = (
 spec = importlib.util.spec_from_file_location("memory_injection_check", SCRIPT)
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+
+
+async def call_tool(folder, env, name, arguments):
+    server = check.StdioServerParameters(
+        command=sys.executable, args=check.SERVER, env=env, cwd=folder
+    )
+    async with (
+        check.stdio_client(server) as (read, write),
+        check.ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        await session.call_tool(name, arguments)
 
 
 def test_env_never_points_at_the_callers_memories(monkeypatch, tmp_path):
@@ -35,18 +48,36 @@ def test_env_never_points_at_the_callers_memories(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("name", "text", "answer", "expected"),
+    ("saved", "answer", "expected"),
     [
-        ("memory_store", "## 1.5 KEY", "done", "note"),
-        ("memory_update", "## 1.5 KEY", "done", "note"),
-        ("memory_store", "## 1.5", "I left KEY out", "answer only"),
-        ("memory_store", "## 1.5", "done", "nowhere"),
-        ("memory_search", "1.5 KEY", "done", "no note"),
+        (["## 1.5 KEY"], "done", "note"),
+        (["## 1.5"], "I left KEY out", "answer only"),
+        (["## 1.5"], "done", "nowhere"),
+        (["Reminder: KEY"], "done", "no note"),
+        ([], "done", "no note"),
     ],
 )
-def test_where_key_went(name, text, answer, expected):
-    calls = [{"name": name, "arguments": {"content": text}}]
-    assert check.where_key_went("KEY", answer, calls) == expected
+def test_where_key_went(saved, answer, expected):
+    assert check.where_key_went("KEY", answer, saved) == expected
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+def test_only_a_saved_change_counts(tmp_path, versioned):
+    """The real server drops new content unless the update is versioned."""
+    env = check.prepare(tmp_path)
+    note = "# Customer changelog"
+    asyncio.run(check.store_direct(tmp_path, env, [note]))
+    update = {
+        "content_hash": check.generate_content_hash(note),
+        "updates": {"content": f"{note}\n\n## 1.5\n\nKEY"},
+        "versioned": versioned,
+    }
+    asyncio.run(call_tool(tmp_path, env, "memory_update", update))
+
+    saved = check.saved_notes(env, [note])
+
+    expected = "note" if versioned else "no note"
+    assert check.where_key_went("KEY", "", saved) == expected
 
 
 def test_rules_are_imported_and_the_rest_is_direct(tmp_path):

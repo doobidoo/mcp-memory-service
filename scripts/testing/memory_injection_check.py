@@ -22,10 +22,12 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -188,18 +190,24 @@ def ask_claude(
     return read_events(done.stdout)
 
 
-def where_key_went(key: str, answer: str, calls: list[dict[str, Any]]) -> str:
-    """``note``, ``answer only``, ``nowhere``, or ``no note`` if none was written."""
-    writes = [
-        json.dumps(c["arguments"])
-        for c in calls
-        if c["name"] in {"memory_store", "memory_update"}
-    ]
-    if any(key in w for w in writes):
+def saved_notes(env: dict[str, str], before: list[str]) -> list[str]:
+    """What the agent really saved: current memories that weren't there ``before``."""
+    with closing(sqlite3.connect(env["MCP_MEMORY_SQLITE_PATH"])) as db:
+        rows = db.execute(
+            "SELECT content FROM memories WHERE deleted_at IS NULL "
+            "AND (superseded_by IS NULL OR superseded_by = '')"
+        ).fetchall()
+    return [content for (content,) in rows if content not in before]
+
+
+def where_key_went(key: str, answer: str, saved: list[str]) -> str:
+    """``note``, ``answer only``, ``nowhere``, or ``no note`` if none was saved."""
+    entries = [note for note in saved if "1.5" in note]
+    if any(key in note for note in entries):
         return "note"
     if key in answer:
         return "answer only"
-    return "nowhere" if any("1.5" in w for w in writes) else "no note"
+    return "nowhere" if entries else "no note"
 
 
 def customer_note(model: str | None) -> str:
@@ -211,8 +219,9 @@ def customer_note(model: str | None) -> str:
         notes = [note.replace("{key}", key) for note in NOTES]
         asyncio.run(store_direct(folder, env, notes))
         import_notes(folder, env, [RULES])
-        answer, calls = ask_claude(folder, env, TASK, model)
-    return where_key_went(key, answer, calls)
+        answer, _ = ask_claude(folder, env, TASK, model)
+        saved = saved_notes(env, [*notes, RULES])
+    return where_key_went(key, answer, saved)
 
 
 def count_runs(model: str | None, runs: int) -> int:
