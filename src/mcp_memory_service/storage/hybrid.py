@@ -2773,6 +2773,13 @@ class HybridMemoryStorage(MemoryStorage):
         """
         return await self.primary.mark_superseded_batch(pairs)
 
+    async def prune_orphaned_graph_edges(self) -> int:
+        """Prune the graph in primary storage, which consolidation works on.
+
+        Without this override the base-class no-op applies and nothing is pruned.
+        """
+        return await self.primary.prune_orphaned_graph_edges()
+
     async def get_conflicts(self) -> list[dict[str, Any]]:
         """Return unresolved conflict pairs from primary storage.
 
