@@ -628,66 +628,8 @@ async def get_memory_type_distribution(
     """
     try:
         scope = resolve_store(store)
-        # Soft-deleted rows are tombstones and must not be counted, otherwise the
-        # type breakdown disagrees with the scoped listing and the overview.
-        if scope is None:
-            store_clause = " WHERE deleted_at IS NULL"
-            store_params: tuple = ()
-        else:
-            store_clause = " WHERE deleted_at IS NULL AND store = ?"
-            store_params = (scope,)
-
-        # Try to get accurate counts from storage layer if available
-        if hasattr(storage, 'get_type_counts'):
-            type_counts_data = await storage.get_type_counts(store=scope)
-            type_counts = dict(type_counts_data)
-            total_memories = sum(type_counts.values())
-        # For Hybrid storage, access underlying SQLite primary storage
-        elif hasattr(storage, 'primary') and hasattr(storage.primary, 'conn') and storage.primary.conn:
-            # Hybrid storage - access underlying SQLite storage
-            cursor = storage.primary.conn.cursor()
-            cursor.execute(f"""
-                SELECT
-                    CASE
-                        WHEN memory_type IS NULL OR memory_type = '' THEN 'untyped'
-                        ELSE memory_type
-                    END as mem_type,
-                    COUNT(*) as count
-                FROM memories{store_clause}
-                GROUP BY mem_type
-            """, store_params)
-            type_counts = {row[0]: row[1] for row in cursor.fetchall()}
-
-            cursor.execute(f"SELECT COUNT(*) FROM memories{store_clause}", store_params)
-            total_memories = cursor.fetchone()[0]
-        elif hasattr(storage, 'conn') and storage.conn:
-            # Direct SQLite storage
-            cursor = storage.conn.cursor()
-            cursor.execute(f"""
-                SELECT
-                    CASE
-                        WHEN memory_type IS NULL OR memory_type = '' THEN 'untyped'
-                        ELSE memory_type
-                    END as mem_type,
-                    COUNT(*) as count
-                FROM memories{store_clause}
-                GROUP BY mem_type
-            """, store_params)
-            type_counts = {row[0]: row[1] for row in cursor.fetchall()}
-
-            cursor.execute(f"SELECT COUNT(*) FROM memories{store_clause}", store_params)
-            total_memories = cursor.fetchone()[0]
-        else:
-            # Fallback to sampling approach (less accurate for large databases)
-            logger.warning("Using sampling approach for memory type distribution - results may not reflect entire database")
-            memories = await storage.get_all_memories(store=scope, limit=1000)
-
-            type_counts = defaultdict(int)
-            for memory in memories:
-                mem_type = memory.memory_type or "untyped"
-                type_counts[mem_type] += 1
-
-            total_memories = len(memories)
+        type_counts = await storage.get_type_counts(store=scope)
+        total_memories = sum(type_counts.values())
 
         # Convert to response format using helper
         types = aggregate_type_statistics(type_counts, total_memories)

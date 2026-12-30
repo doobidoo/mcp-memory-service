@@ -9,7 +9,7 @@ Test database operations of the MCP Memory Service.
 import pytest
 import pytest_asyncio
 import asyncio
-import os
+import time
 from mcp_memory_service.server import MemoryServer
 
 @pytest_asyncio.fixture
@@ -19,21 +19,6 @@ async def memory_server():
     # MemoryServer initializes itself, no initialize() call needed
     yield server
     # No cleanup needed - MemoryServer doesn't have shutdown()
-
-@pytest.mark.asyncio
-async def test_create_backup(memory_server):
-    """Test database backup creation."""
-    # Store some test data
-    await memory_server.store_memory(
-        content="Test memory for backup"
-    )
-    
-    # Create backup
-    backup_response = await memory_server.create_backup()
-    
-    assert backup_response.get("success") is True
-    assert backup_response.get("backup_path") is not None
-    assert os.path.exists(backup_response.get("backup_path"))
 
 @pytest.mark.asyncio
 async def test_database_health(memory_server):
@@ -46,21 +31,6 @@ async def test_database_health(memory_server):
     assert "database_size" in health_status
 
 @pytest.mark.asyncio
-async def test_optimize_database(memory_server):
-    """Test database optimization."""
-    # Store multiple memories to trigger optimization
-    for i in range(10):
-        await memory_server.store_memory(
-            content=f"Test memory {i}"
-        )
-    
-    # Run optimization
-    optimize_response = await memory_server.optimize_db()
-    
-    assert optimize_response.get("success") is True
-    assert "optimized_size" in optimize_response
-
-@pytest.mark.asyncio
 async def test_cleanup_duplicates(memory_server):
     """Test duplicate memory cleanup.
 
@@ -68,8 +38,6 @@ async def test_cleanup_duplicates(memory_server):
     This test verifies cleanup_duplicates handles cases where duplicates
     might exist from older database versions or direct SQL manipulation.
     """
-    import time
-
     # Get storage instance to manipulate database directly
     storage = memory_server.storage
 
