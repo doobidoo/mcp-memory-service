@@ -513,6 +513,7 @@ error `must default export an object with server()`, and a TUI-only module under
 | `Loaded 0` | The database may be empty, the query may not match, or configured tags may exclude the project. Check `/memory search <query>`. |
 | Widget build reports a missing Babel module | Install all explicit build dependencies in the build's config directory. |
 | V1 widget compiles but does not deploy | Create the deployment directory and `package.json` first; check for `Could not deploy`. |
+| `GET /health` 404 every 30 seconds in the memory server log | OpenCode V2's built-in vLLM discovery probes `127.0.0.1:8000`; the memory plugin is not involved. Add `"-opencode.provider.vllm"` to `plugins` in `opencode.json` and restart the OpenCode background service, or move the memory server with `MCP_HTTP_PORT` and update the plugin's `endpoint` to match. See [OpenCode #45172](https://github.com/anomalyco/opencode/issues/45172). |
 | Status JSON updates but sidebar is absent | Check the TUI plugin API, the `tui.json` registration on V1 or the package `exports["./tui"]` on V2, and a shared status-file path. |
 
 OpenCode's [local plugin loading documentation](https://opencode.ai/docs/plugins/)
