@@ -30,8 +30,12 @@ from ..storage.base import MemoryStorage
 logger = logging.getLogger(__name__)
 
 
-def load_export(json_file: Path) -> Dict[str, Any]:
-    """Read a CLI or Dashboard export and normalize its metadata in memory."""
+def load_export(
+    json_file: Path, exports: dict[Path, Dict[str, Any]] | None = None
+) -> Dict[str, Any]:
+    """Return a previously loaded export or read and normalize it in memory."""
+    if exports is not None:
+        return exports[json_file]
     with open(json_file, encoding="utf-8") as f:
         data = json.load(f)
 
@@ -121,9 +125,7 @@ class MemoryImporter:
         # Process each JSON file
         for json_file in json_files:
             try:
-                export_data = (
-                    exports[json_file] if exports is not None else load_export(json_file)
-                )
+                export_data = load_export(json_file, exports)
                 file_stats = await self._import_single_file(
                     json_file, existing_hashes, add_source_tags, dry_run, export_data
                 )
@@ -335,9 +337,7 @@ class MemoryImporter:
         
         for json_file in json_files:
             try:
-                export_data = (
-                    exports[json_file] if exports is not None else load_export(json_file)
-                )
+                export_data = load_export(json_file, exports)
                 
                 export_metadata = export_data.get("export_metadata", {})
                 memories_data = export_data.get("memories", [])
