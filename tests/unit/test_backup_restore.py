@@ -6,6 +6,7 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -205,3 +206,33 @@ async def test_copies_are_no_more_readable_than_the_database(service, db_path, l
     assert result["success"], result
     assert saved_path.stat().st_mode & 0o777 == 0o600
     assert db_path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.asyncio
+async def test_failed_backups_do_not_push_out_a_good_one(
+    service, db_path, live, monkeypatch
+):
+    monkeypatch.setattr(scheduler_module, "BACKUP_MAX_COUNT", 2)
+    now = datetime.now(timezone.utc)
+    names = iter(
+        (now + timedelta(seconds=i)).strftime("memory_backup_%Y%m%d_%H%M%S.db")
+        for i in range(4)
+    )
+    monkeypatch.setattr(service, "_generate_backup_filename", lambda: next(names))
+    good = await service.create_backup()
+    live.close()
+    content = db_path.read_bytes()
+
+    db_path.write_bytes(NOT_A_DATABASE)
+    for _ in range(2):
+        assert not (await service.create_backup())["success"]
+    assert [b["filename"] for b in service.list_backups()] == [good["filename"]]
+    assert [p.name for p in service.backups_dir.iterdir()] == [good["filename"]]
+
+    db_path.write_bytes(content)
+    latest = await service.create_backup()
+
+    assert latest["success"], latest
+    kept = [b["filename"] for b in service.list_backups()]
+    assert kept == [latest["filename"], good["filename"]]
+    assert _values(Path(good["path"])) == ["in backup"]
