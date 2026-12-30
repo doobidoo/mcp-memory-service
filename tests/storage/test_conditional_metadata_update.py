@@ -1,7 +1,7 @@
 """Conditional metadata update: ``if_metadata`` on update_memory_metadata (#2269).
 
 The update applies only while the named metadata keys still hold the expected
-values. The comparison is part of the UPDATE statement, so two callers that
+values. The check and the write happen under one write lock, so two callers that
 both expect ``job_status == "pending"`` cannot both claim the job.
 """
 
@@ -161,13 +161,26 @@ async def test_types_are_compared_strictly(storage):
 
 @pytest.mark.asyncio
 async def test_keys_with_dots_and_spaces_are_literal(storage):
-    h = await _store(storage, "Odd keys.", {"a.b": "x", "two words": "y"})
+    odd = {"a.b": "x", "two words": "y", "\u00e9tat": "z", 'quo"te': "q", "back\\slash": "b", "big": 2**70}
+    h = await _store(storage, "Odd keys.", odd)
 
-    ok, msg = await storage.update_memory_metadata(
-        h, {"metadata": {"seen": True}}, if_metadata={"a.b": "x", "two words": "y"}
-    )
+    ok, msg = await storage.update_memory_metadata(h, {"metadata": {"seen": True}}, if_metadata=odd)
+    absent, _ = await storage.update_memory_metadata(h, CLAIM, if_metadata={"\u00e9tat": None})
 
     assert ok, msg
+    assert not absent
+
+
+@pytest.mark.asyncio
+async def test_keys_stay_visible_when_the_metadata_holds_nan(storage):
+    """Python writes and reads NaN; SQLite's JSON functions reject the whole text."""
+    h = await _store(storage, "NaN score.", {"job_claimed_by": "worker-b", "score": float("nan")})
+
+    ok, msg = await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_claimed_by": None, "score": 1})
+
+    assert not ok
+    assert parse_failure(msg) == {"job_claimed_by": "worker-b", "score": "NaN"}
+    assert (await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_claimed_by": "worker-b"}))[0]
 
 
 @pytest.mark.asyncio
@@ -217,7 +230,6 @@ async def test_an_update_cannot_move_a_memory_into_another_store(storage):
         {"job_status": ["pending"]},
         {"job_status": {"eq": "pending"}},
         {"": "x"},
-        {'bad"key': "x"},
         {"ratio": float("nan")},
         {f"k{n}": n for n in range(21)},
     ],

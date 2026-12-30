@@ -21,7 +21,7 @@ from ..base import CONFLICT_CHANGED
 from ..preconditions import (
     current_values,
     failure_message,
-    precondition_sql,
+    precondition_holds,
     validate_if_metadata,
 )
 from ..shared import (
@@ -254,7 +254,9 @@ class MetadataMixin:
         store: Optional[str],
         if_metadata: Optional[Dict[str, Any]],
     ) -> Optional[str]:
-        """Apply one metadata update to the row as it is now, in the caller's SAVEPOINT.
+        """Apply one metadata update to the row as it is now.
+
+        Runs in the caller's SAVEPOINT, under the write lock.
 
         Returns None when the row was updated, otherwise the reason it was not;
         nothing is written and no sync event is logged in that case.
@@ -273,6 +275,8 @@ class MetadataMixin:
 
         current_tags, current_type, metadata_json, *timestamps = row
         current_metadata = self._safe_json_loads(metadata_json, "update_memory_metadata")
+        if if_metadata is not None and not precondition_holds(if_metadata, current_metadata):
+            return failure_message(current_values(if_metadata, current_metadata))
         new_tags = ",".join(updates["tags"]) if "tags" in updates else current_tags
         new_type = updates.get("memory_type", current_type)
         structural_change = _is_structural_change(
@@ -283,22 +287,15 @@ class MetadataMixin:
             updates, tuple(timestamps), preserve_timestamps, structural_change, now
         )
         set_sql, set_params = self._superseded_by_assignment(updates, now)
-        if_sql, if_params = ("", []) if if_metadata is None else precondition_sql(if_metadata)
-        cur = self.conn.execute(
+        self.conn.execute(
             "UPDATE memories SET tags = ?, memory_type = ?, metadata = ?, "
             "created_at = ?, created_at_iso = ?, updated_at = ?, updated_at_iso = ?" + set_sql
-            + " WHERE content_hash = ? AND deleted_at IS NULL" + store_sql + if_sql,
+            + " WHERE content_hash = ? AND deleted_at IS NULL" + store_sql,
             (
                 new_tags, new_type, json.dumps(_merge_update_into_metadata(current_metadata, updates)),
-                *new_timestamps, *set_params, content_hash, *store_params, *if_params,
+                *new_timestamps, *set_params, content_hash, *store_params,
             ),
         )
-        if cur.rowcount == 0:
-            # The row was read in this transaction, so only the precondition can
-            # have excluded it. Without one, never report success (#1875).
-            if if_metadata is None:
-                return f"Memory with hash {content_hash} not found"
-            return failure_message(current_values(if_metadata, current_metadata))
         self._log_metadata_update(content_hash, updates, new_timestamps[2])
         return None
 
@@ -354,12 +351,13 @@ class MetadataMixin:
 
         With ``if_metadata`` set, the update applies only while each named
         metadata key still equals the expected value (``None``: key absent).
-        The comparison is part of the UPDATE statement, so of two callers that
-        expect the same state only one is applied. The other gets
-        ``(False, failure_message(...))`` with the current values (#2269).
+        Of two callers that expect the same state only one is applied. The
+        other gets ``(False, failure_message(...))`` with the current values
+        (#2269).
 
-        The row is read, merged and written in one step for every caller, so an
-        ordinary update cannot write back metadata it read before a claim.
+        The row is read, checked, merged and written under one write lock for
+        every caller, so ``updates`` is always merged into the stored metadata
+        as it is now, not into a copy read before another writer committed.
         """
         try:
             if not self.conn:
@@ -373,9 +371,13 @@ class MetadataMixin:
                 # SAVEPOINT so a failure (UPDATE or event append) rolls back atomically
                 # WITHIN this serialized operation — never with a bare rollback outside the
                 # lock, which could discard another worker's transaction (greptile P1).
-                # The read is inside it too: the lock covers read and write in this
-                # process, and SQLite refuses the write as locked if another process
-                # committed in between, so the retry starts over with a new read (#2269).
+                # The read is inside it too (#2269). The write lock is taken first: a
+                # transaction that starts with a read cannot wait for another process
+                # (busy_timeout does not apply to the upgrade), it fails as locked. A
+                # retry after a locked database starts over with a new read.
+                began = not self.conn.in_transaction
+                if began:
+                    self.conn.execute("BEGIN IMMEDIATE")
                 sp = f"update_meta_{os.urandom(4).hex()}"
                 self.conn.execute(f"SAVEPOINT {sp}")
                 try:
@@ -387,7 +389,15 @@ class MetadataMixin:
                     # Fail-closed (ADR-0008): discard the UPDATE and the event together.
                     self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
                     self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+                    if began:
+                        self.conn.rollback()
                     raise
+                if refusal is not None:
+                    # Nothing was written: only give up the lock taken here, and leave
+                    # a transaction that was already open to its owner.
+                    if began:
+                        self.conn.rollback()
+                    return refusal
                 try:
                     self.conn.commit()
                 except Exception:
@@ -396,7 +406,7 @@ class MetadataMixin:
                     # does not linger pending and leak into a later write (greptile P1).
                     self.conn.rollback()
                     raise
-                return refusal
+                return None
 
             refusal = await self._execute_with_retry(_do_update)
             if refusal is not None:
