@@ -7047,14 +7047,6 @@
         "lineCount": 1
       }
     ],
-    "src/mcp_memory_service/utils/db_utils.py": [
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 23,
-        "endColumn": 37,
-        "lineCount": 1
-      }
-    ],
     "src/mcp_memory_service/utils/directory_ingestion.py": [
       {
         "rule": "not-iterable",

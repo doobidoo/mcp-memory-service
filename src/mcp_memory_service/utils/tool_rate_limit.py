@@ -24,7 +24,7 @@ from hashlib import sha256
 from threading import Lock
 
 # Reuse the canonical log-injection guard (compat imports nothing, so there
-# is no import cycle; db_utils.py, health_check.py and others already import
+# is no import cycle; health_check.py and others already import
 # from it): the tool name reaching the warnings below is client-controlled,
 # so newlines/CR/ESC must not reach the log stream (CodeQL py/log-injection).
 from ..compat import _sanitize_log_value

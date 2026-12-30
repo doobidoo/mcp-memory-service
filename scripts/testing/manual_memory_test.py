@@ -17,7 +17,6 @@ os.environ["MCP_MEMORY_USE_ONNX"] = "1"
 # Import our modules
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.models.memory import Memory
-from mcp_memory_service.utils.db_utils import validate_database, get_database_stats
 
 async def main():
     print("=== MCP Memory Service Test ===")

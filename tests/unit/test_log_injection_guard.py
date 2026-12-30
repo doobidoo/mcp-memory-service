@@ -74,7 +74,6 @@ GUARDED_MODULES = [
     "mcp_memory_service/api/operations.py",
     "mcp_memory_service/api/sync_wrapper.py",
     "mcp_memory_service/storage/mixins/store.py",
-    "mcp_memory_service/utils/db_utils.py",
     "mcp_memory_service/utils/health_check.py",
     "mcp_memory_service/utils/debug.py",
     "mcp_memory_service/utils/content_splitter.py",
@@ -229,7 +228,7 @@ EXTERNAL_NAMES = frozenset({
     # the error of an embedding delete, and the message built from a transaction error.
     "vec_err",
     "error_msg",
-    # The errors utils/db_utils.py logs while it validates, reads and repairs a backend.
+    # Errors a storage backend raises while it starts, embeds or reports its stats.
     "init_error",
     "embed_error",
     "stats_error",
@@ -773,8 +772,8 @@ def test_lazy_scan_flags_update_command_output():
 
 
 @pytest.mark.unit
-def test_lazy_scan_flags_db_utils_backend_errors():
-    """What utils/db_utils.py logs when a backend call fails."""
+def test_lazy_scan_flags_backend_errors():
+    """Names for errors a storage backend raises."""
     for name in ("init_error", "embed_error", "stats_error"):
         assert _lazy_findings(f'logger.warning("failed: %s", {name})\n')
         assert not _lazy_findings(f'logger.warning("failed: %s", _sanitize_log_value({name}))\n')

@@ -50,7 +50,7 @@ def _ten_note_lists() -> list[list[str]]:
     return [
         rankings["reworded"],
         rankings["focused_cause"],
-        rankings["focused_verify"],
+        rankings["focused_test_plan"],
     ]
 
 
@@ -58,6 +58,20 @@ def test_ten_note_fixture_shape() -> None:
     data = json.loads(TEN_NOTES.read_text())
     assert sorted(data["notes"], key=int) == [str(i) for i in range(1, 11)]
     assert data["expected"] == {"cause": "3", "test_plan": "8"}
+    assert data["questions"] == {
+        "focused": [
+            "Was the sender's change to retry_count committed?",
+            "What check is in test-plan.txt?",
+        ],
+        "original": (
+            "Why is retry_count still zero in the reviewer checkout, "
+            "and what test should I run?"
+        ),
+        "reworded": (
+            "Why is retry_count still zero in the reviewer checkout, "
+            "and how do I verify the fix?"
+        ),
+    }
     for hits in _ten_note_lists():
         assert sorted(hits, key=int) == [str(i) for i in range(1, 11)]
 
