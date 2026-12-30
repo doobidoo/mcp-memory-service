@@ -153,7 +153,7 @@ _WEEKDAYS = (
 )
 _DAY_PHRASE = re.compile(
     # "last friday of the month" is not the most recent Friday
-    rf"\blast\s+({'|'.join(_WEEKDAYS)})\b(?!\s+of\b)"
+    rf"\blast\s+({'|'.join(_WEEKDAYS)}|night)\b(?!\s+of\b)"
     r"|\bthis\s+(?=(?:morning|afternoon|evening)\b)",
     re.IGNORECASE,
 )
@@ -162,8 +162,9 @@ _DAY_PHRASE = re.compile(
 def _resolve_day_phrases(query: str) -> str:
     """Rewrite "last tuesday" as "N days ago" and "this morning" as "today morning".
 
-    The patterns for those forms already handle dayparts and range ends. "last"
-    is the most recent such weekday before today: a week ago when today is one.
+    "last night" becomes "yesterday night". The patterns for those forms already
+    handle dayparts and range ends. "last" is the most recent such weekday
+    before today: a week ago when today is one.
     Days that run backwards ("from last monday to last friday" on a Wednesday)
     leave the query as it is, because only one end would be used.
     """
@@ -173,6 +174,9 @@ def _resolve_day_phrases(query: str) -> str:
         if match.group(1) is None:
             found.append(0)
             return "today "
+        if match.group(1).lower() == "night":
+            found.append(1)
+            return "yesterday night"
         weekday = _WEEKDAYS.index(match.group(1).lower())
         found.append((date.today().weekday() - weekday - 1) % 7 + 1)
         return f"{found[-1]} days ago"

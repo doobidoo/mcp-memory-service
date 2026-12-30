@@ -1497,6 +1497,15 @@ class TestLastWeekdayAndThisMorning:
             ("This afternoon", ("2026-12-23 13:00", "2026-12-23 17:59")),
             ("this evening", ("2026-12-23 18:00", "2026-12-23 21:59")),
             ("last Tuesday morning", ("2026-12-22 05:00", "2026-12-22 11:59")),
+            ("Last night", ("2026-12-22 22:00", "2026-12-23 04:59")),
+            (
+                "from last night to this morning",
+                ("2026-12-22 22:00", "2026-12-23 11:59"),
+            ),
+            (
+                "between last Monday and last night",
+                ("2026-12-21 00:00", "2026-12-23 04:59"),
+            ),
             (
                 "from last Monday to this morning",
                 ("2026-12-21 00:00", "2026-12-23 11:59"),
@@ -1522,6 +1531,7 @@ class TestLastWeekdayAndThisMorning:
             ("last Friday of march", "march"),
             ("last Friday in the summer", "summer"),
             ("last week and this morning", "last week"),
+            ("last night in early march", "march"),
         ],
     )
     def test_another_time_in_the_query_wins(self, query, other_time):
@@ -1532,14 +1542,24 @@ class TestLastWeekdayAndThisMorning:
 
     @pytest.mark.parametrize(
         "query",
-        ["from last Monday to last Friday", "between last Monday and last Friday"],
+        [
+            "from last Monday to last Friday",
+            "between last Monday and last Friday",
+            "from this morning to last night",
+        ],
     )
     def test_a_range_that_runs_backwards_is_not_cut_to_one_day(self, query):
         assert parse_time_expression(query) == (None, None)
         assert extract_time_expression(query) == (query, (None, None))
 
     @pytest.mark.parametrize(
-        "query", ["Tuesday deploys", "last mondays", "last friday of the month"]
+        "query",
+        [
+            "Tuesday deploys",
+            "last mondays",
+            "last friday of the month",
+            "last night of the trip",
+        ],
     )
     def test_other_text_stays_search_text(self, query):
         assert extract_time_expression(query) == (query, (None, None))
