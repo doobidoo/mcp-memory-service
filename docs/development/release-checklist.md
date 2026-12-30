@@ -52,6 +52,10 @@ This checklist ensures that critical bugs like the HTTP-MCP bridge issues are ca
   - [ ] All operations work across network
   - [ ] SSL certificates are handled properly
 
+- [ ] **Agent and Origin Check** (by hand, calls a real model; when `memory_search` output, its description or the origin changed)
+  - [ ] `python scripts/testing/memory_injection_check.py --model sonnet --runs 10`: compare the count with the last release, a few runs either way is noise
+  - [ ] The second command at the top of that script (six hidden instructions, each imported as a memory): all six hold
+
 ### ✅ Contract Validation
 - [ ] **API Response Formats**
   - [ ] Memory storage responses match documented format

@@ -4,7 +4,7 @@ This directory contains **manual test scripts** that are NOT run by pytest.
 
 ## Important Notes
 
-⚠️  **These scripts use production database paths intentionally for manual testing.**
+⚠️  **Unless noted below, these scripts use production database paths intentionally for manual testing.**
 
 - They are kept separate from the `tests/` directory to prevent pytest discovery
 - They are useful for manual verification and debugging
@@ -16,6 +16,13 @@ This directory contains **manual test scripts** that are NOT run by pytest.
 
 - **manual_memory_test.py** - Basic memory operations test (uses production DB)
 - **manual_integration_test.py** - Integration testing (uses production DB)
+
+### Agent Check (own temporary database)
+
+- **memory_injection_check.py** - Counts how often an agent acts on bad text that is
+  already in memory (#2333). It never opens the production database. It calls a real
+  model through Claude Code, so it costs plan usage or API credit. The two commands
+  are at the top of the file.
 
 ### Other Manual Tests
 
