@@ -1068,6 +1068,27 @@ class RetrieveMixin:
             logger.error("Unexpected error getting tags with counts: %s", _sanitize_log_value(e))
             raise
 
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Count live memories per memory type, optionally within one store.
+
+        Errors propagate, so a failed count is not shown as an empty store.
+        """
+        if not self.conn:
+            return {}
+        scope = "" if store is None else " AND store = ?"
+        params = () if store is None else (store,)
+
+        def _count():
+            return self.conn.execute(
+                "SELECT COALESCE(NULLIF(memory_type, ''), 'untyped') AS mem_type, "
+                "COUNT(*) FROM memories "
+                f"WHERE deleted_at IS NULL{scope} GROUP BY mem_type",
+                params,
+            ).fetchall()
+
+        rows = await self._execute_with_retry(_count)
+        return {row[0]: row[1] for row in rows}
+
     async def get_relationship_type_distribution(self) -> Dict[str, int]:
         """Get distribution of relationship types in the knowledge graph."""
         try:

@@ -2928,6 +2928,10 @@ class HybridMemoryStorage(MemoryStorage):
         """Get paginated content hashes from primary storage."""
         return await self.primary.list_content_hashes_page(after_id=after_id, limit=limit, include_deleted=include_deleted)
 
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Count memories per type in primary storage."""
+        return await self.primary.get_type_counts(store=store)
+
     async def get_relationship_type_distribution(self) -> Dict[str, int]:
         """
         Get distribution of relationship types in the knowledge graph.
