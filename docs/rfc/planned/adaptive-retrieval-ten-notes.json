@@ -1,5 +1,5 @@
 {
-  "description": "Ten-note fixture for issue #2301. Note 3 is the cause of the stale checkout, note 8 is the test plan. Success requires both in the final five unique results. Note texts are verbatim from discussion #2283 (https://github.com/doobidoo/mcp-memory-service/discussions/2283#discussioncomment-20549476). The replay rankings are constructed for deterministic replay, consistent with the positions and reserve-first result reported in #2301; neither discussion comment publishes the three complete lists.",
+  "description": "Ten-note fixture for issue #2301. Note 3 is the cause of the stale checkout, note 8 is the test plan. Success requires both in the final five unique results. Note texts and questions are verbatim from discussion #2283 (https://github.com/doobidoo/mcp-memory-service/discussions/2283#discussioncomment-20549476). The replay rankings are the full handler rankings for the reworded question and the two focused queries, reproduced on 2026-12-30 with a fresh SQLite-vec database holding only the ten notes (hybrid mode, rerank off, expand_hops 0, all-MiniLM-L6-v2 ONNX, tokenizers 0.23.3, onnxruntime 1.32.0); the same run reproduced the published original, reworded, verify-alone and fused top-five lists exactly.",
   "expected": {
     "cause": "3",
     "test_plan": "8"
@@ -19,47 +19,47 @@
   "replay_rankings": {
     "focused_cause": [
       "3",
+      "1",
       "6",
-      "1",
-      "4",
-      "9",
-      "8",
-      "10",
-      "5",
       "2",
-      "7"
-    ],
-    "focused_verify": [
-      "8",
-      "2",
-      "1",
-      "3",
-      "10",
-      "5",
       "7",
+      "8",
       "4",
-      "6",
+      "10",
+      "5",
       "9"
+    ],
+    "focused_test_plan": [
+      "8",
+      "4",
+      "7",
+      "10",
+      "6",
+      "1",
+      "9",
+      "2",
+      "5",
+      "3"
     ],
     "reworded": [
       "6",
-      "4",
-      "5",
-      "9",
-      "10",
       "3",
-      "2",
+      "4",
       "1",
+      "2",
       "8",
-      "7"
+      "7",
+      "10",
+      "9",
+      "5"
     ]
   },
   "questions": {
     "focused": [
-      "Why is the checkout stale?",
-      "How do I verify the fix?"
+      "Was the sender's change to retry_count committed?",
+      "What check is in test-plan.txt?"
     ],
-    "original": "Why is the checkout stale, and what test should I run?",
-    "reworded": "Why is the checkout stale, and how do I verify the fix?"
+    "original": "Why is retry_count still zero in the reviewer checkout, and what test should I run?",
+    "reworded": "Why is retry_count still zero in the reviewer checkout, and how do I verify the fix?"
   }
 }
