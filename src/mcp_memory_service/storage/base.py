@@ -1314,10 +1314,16 @@ class MemoryStorage(ABC):
         return sorted(timestamps, reverse=True)
 
     async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
-        """Count live memories per memory type, optionally within one store.
+        """Count live memories per memory type.
 
         Memories without a type count as "untyped". This default only samples
         up to 1000 memories. Backends that can aggregate override it.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
         """
         logger.warning("Memory type counts come from a sample of up to 1000 memories")
         memories = await self.get_all_memories(store=store, limit=1000)

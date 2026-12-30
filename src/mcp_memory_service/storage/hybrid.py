@@ -2929,7 +2929,14 @@ class HybridMemoryStorage(MemoryStorage):
         return await self.primary.list_content_hashes_page(after_id=after_id, limit=limit, include_deleted=include_deleted)
 
     async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
-        """Count memories per type in primary storage."""
+        """Count live memories per memory type in primary storage.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
+        """
         return await self.primary.get_type_counts(store=store)
 
     async def get_relationship_type_distribution(self) -> Dict[str, int]:

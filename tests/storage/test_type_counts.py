@@ -1,9 +1,11 @@
 """get_type_counts on the SQLite, hybrid and fallback paths."""
 
+import sqlite3
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.base import MemoryStorage
@@ -78,6 +80,19 @@ async def test_endpoint_reports_the_storage_counts(storage):
         ("note", 2),
         ("untyped", 1),
     ]
+
+
+@pytest.mark.asyncio
+async def test_failed_count_is_an_error_and_not_an_empty_store(storage, sqlite_storage):
+    sqlite_storage.conn.execute("ALTER TABLE memories RENAME TO memories_gone")
+    sqlite_storage.conn.commit()
+
+    with pytest.raises(sqlite3.OperationalError):
+        await storage.get_type_counts()
+    with pytest.raises(HTTPException) as failure:
+        await get_memory_type_distribution(store="default", storage=storage)
+
+    assert failure.value.status_code == 500
 
 
 @pytest.mark.asyncio

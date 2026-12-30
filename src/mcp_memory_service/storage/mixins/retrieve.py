@@ -1069,9 +1069,15 @@ class RetrieveMixin:
             raise
 
     async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
-        """Count live memories per memory type, optionally within one store.
+        """Count live memories per memory type.
 
         Errors propagate, so a failed count is not shown as an empty store.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
         """
         if not self.conn:
             return {}
