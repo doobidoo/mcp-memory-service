@@ -9,9 +9,11 @@ Each test gets a fresh collection via a unique temp-file URI.
 """
 
 import asyncio
+import hashlib
 import os
 import shutil
 import tempfile
+import uuid
 
 import pytest
 
@@ -34,9 +36,10 @@ def tmp_dir():
 
 
 @pytest.fixture()
-async def graph(tmp_dir):
+async def graph(tmp_dir, make_milvus_memory_collection):
     """Provide an initialized MilvusGraphStorage backed by Milvus Lite."""
     uri = os.path.join(tmp_dir, "test.db")
+    make_milvus_memory_collection(uri, "test_mem")
     gs = MilvusGraphStorage(uri=uri, collection_name="test_mem")
     await gs.initialize()
     yield gs
@@ -392,7 +395,6 @@ class TestRealContentHashes:
 
     @staticmethod
     def _sha256(text: str) -> str:
-        import hashlib
         return hashlib.sha256(text.encode()).hexdigest()
 
     @pytest.mark.asyncio
@@ -480,12 +482,13 @@ class TestRemoteMilvusCompat:
     ``MILVUS_TEST_URI`` is not set.
 
     Run locally with:
-        MILVUS_TEST_URI=http://localhost:19530 pytest tests/test_milvus_graph.py -k Remote -v
+        MILVUS_TEST_URI=http://localhost:19530 \\
+        pytest tests/storage/test_milvus_graph.py -k Remote -v
 
     Or against Zilliz Cloud:
         MILVUS_TEST_URI=https://xxx.zillizcloud.com \\
         MILVUS_TEST_TOKEN=your_token \\
-        pytest tests/test_milvus_graph.py -k Remote -v
+        pytest tests/storage/test_milvus_graph.py -k Remote -v
     """
 
     @staticmethod
@@ -495,21 +498,22 @@ class TestRemoteMilvusCompat:
         return uri, token
 
     @pytest.fixture()
-    async def remote_graph(self):
+    async def remote_graph(self, make_milvus_memory_collection):
         """Provide a MilvusGraphStorage connected to a remote Milvus server."""
         uri, token = self._get_remote_config()
         if not uri:
             pytest.skip("MILVUS_TEST_URI not set — skipping remote Milvus test")
 
-        import uuid
         collection = f"ci_graph_test_{uuid.uuid4().hex[:8]}"
+        make_milvus_memory_collection(uri, collection, token=token or "")
         gs = MilvusGraphStorage(uri=uri, token=token, collection_name=collection)
         await gs.initialize()
         yield gs
-        # Cleanup: drop the test collection and close
+        # Cleanup: drop the test collections and close
         try:
             if gs.client is not None:
                 gs.client.drop_collection(gs.collection_name)
+                gs.client.drop_collection(collection)
         except Exception:
             pass
         await gs.close()
@@ -530,7 +534,6 @@ class TestRemoteMilvusCompat:
     @pytest.mark.asyncio
     async def test_store_and_retrieve_on_remote(self, remote_graph):
         """Full round-trip: store with real hashes, then retrieve."""
-        import hashlib
         h1 = hashlib.sha256(b"remote test source").hexdigest()
         h2 = hashlib.sha256(b"remote test target").hexdigest()
 
