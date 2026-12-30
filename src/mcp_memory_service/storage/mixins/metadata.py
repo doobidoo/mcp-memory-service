@@ -423,7 +423,8 @@ class MetadataMixin:
                         )
                         self.conn.execute(f"RELEASE SAVEPOINT {sp}")
                     except Exception:
-                        # Fail-closed (ADR-0008): discard the UPDATE and the event together.
+                        # Fail-closed (ADR-0008): discard the UPDATE and the
+                        # event together.
                         self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
                         self.conn.execute(f"RELEASE SAVEPOINT {sp}")
                         raise

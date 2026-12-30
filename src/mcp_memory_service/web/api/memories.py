@@ -1332,7 +1332,8 @@ def _requested_updates(request: MemoryUpdateRequest) -> Dict[str, Any]:
     if request.tags is not None:
         updates["tags"] = request.tags
     if request.memory_type is not None:
-        # Same ontology coercion as on store; this branch used to keep any string (GHSA-6wcg-fr6r-q2m5).
+        # Same ontology coercion as on store; this branch used to keep any string
+        # (GHSA-6wcg-fr6r-q2m5).
         updates["memory_type"] = coerce_memory_type(request.memory_type)
     if request.metadata is not None:
         updates["metadata"] = without_origin(request.metadata)
