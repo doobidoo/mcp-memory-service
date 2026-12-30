@@ -192,7 +192,7 @@ async def harvest_sessions(
     if not project_path.exists():
         raise HTTPException(
             status_code=404,
-            detail=f"Project directory not found: {project_path}",
+            detail="Project directory not found under ~/.claude/projects/",
         )
 
     config = HarvestConfig(

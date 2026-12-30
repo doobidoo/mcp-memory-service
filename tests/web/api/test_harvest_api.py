@@ -203,6 +203,8 @@ def test_harvest_missing_project_dir_returns_404(authed_client, tmp_path, monkey
         json={"dry_run": True, "project_path": "does-not-exist"},
     )
     assert response.status_code == 404
+    # The absolute path would name the host user's home directory.
+    assert str(tmp_path) not in response.text
 
 
 def test_harvest_requires_project_path(authed_client):
