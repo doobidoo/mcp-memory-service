@@ -19,6 +19,8 @@ Memory export functionality for database synchronization.
 import json
 import os
 import platform
+import shutil
+import tempfile
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +29,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
 from ..storage.base import MemoryStorage
+from ..storage.read_policy import strict_reads
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +83,8 @@ class MemoryExporter:
         logger.info("Starting memory export to %s", _sanitize_log_value(output_file))
         
         # Get all memories from storage
-        all_memories = await self._get_filtered_memories(filter_tags)
+        with strict_reads():
+            all_memories = await self._get_filtered_memories(filter_tags)
         
         # Create export metadata
         export_metadata = {
@@ -108,13 +112,33 @@ class MemoryExporter:
             "memories": exported_memories
         }
         
-        # Write to JSON file
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_file, 'w', encoding='utf-8') as f:
-            json.dump(export_data, f, indent=2, ensure_ascii=False)
-        
+        # Publish only after the temporary file has been written and closed.
+        target = output_file.resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp_file = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, delete=False
+        )
+        temp_path = Path(temp_file.name)
+        try:
+            with temp_file:
+                json.dump(export_data, temp_file, indent=2, ensure_ascii=False)
+            temp_stat = temp_path.stat()
+            file_size = temp_stat.st_size
+            if target.exists():
+                if not target.is_file():
+                    raise OSError("Export target must be a regular file")
+                target_stat = target.stat()
+                if hasattr(os, "chown") and (
+                    temp_stat.st_uid, temp_stat.st_gid
+                ) != (target_stat.st_uid, target_stat.st_gid):
+                    # Preserve ownership before granting the original permissions.
+                    os.chown(temp_path, target_stat.st_uid, target_stat.st_gid)
+                shutil.copymode(target, temp_path)
+            os.replace(temp_path, target)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
         # Log success
-        file_size = output_file.stat().st_size
         logger.info(
             "Export completed: %d memories written to %s", len(all_memories), _sanitize_log_value(output_file)
         )

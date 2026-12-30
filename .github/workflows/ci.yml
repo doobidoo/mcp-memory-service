@@ -62,7 +62,7 @@ jobs:
           if is_docs_only "$changed"; then
             code=false
           fi
-          if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -qE '^(src/mcp_memory_service/(storage|models|utils|consolidation|reasoning|config)|src/mcp_memory_service/compat\.py$|tests/storage/|tests/conftest\.py$|pyproject\.toml$|\.github/workflows/ci\.yml$)'; then
+          if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -qE '^(src/mcp_memory_service/(storage|models|utils|consolidation|reasoning|config)|src/mcp_memory_service/compat\.py$|tests/storage/|tests/quality/test_rebuild_entities\.py$|tests/conftest\.py$|pyproject\.toml$|\.github/workflows/ci\.yml$)'; then
             milvus=false
           fi
           if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -qE '^(src/|tools/docker/|scripts/|run_server\.py$|\.dockerignore$|README\.md$|pyproject(-lite)?\.toml$|uv\.lock$|\.github/workflows/(ci|release)\.yml$)'; then
@@ -383,6 +383,15 @@ jobs:
         python3 -c "import mcp_memory_service; print(mcp_memory_service.__file__)"
         python3 -m pytest --version
 
+    - name: Check delta-sync tombstones against the TLA+ model
+      timeout-minutes: 3
+      run: |
+        # The checker verifies the pinned digest before starting Java.
+        curl --fail --silent --show-error --location --retry 3 --max-time 30 \
+          https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar \
+          --output "$RUNNER_TEMP/tla2tools.jar"
+        python3 specs/delta-sync/check_delta_sync.py "$RUNNER_TEMP/tla2tools.jar"
+
     # Report-only for now. ty-baseline.json holds the findings that existed when
     # ty was added, so only new ones are reported. Drop continue-on-error once
     # this has run without false alarms.
@@ -623,6 +632,7 @@ jobs:
       # share a database file.
       run: |
         python3 -m pytest tests/storage/test_milvus*.py \
+          tests/quality/test_rebuild_entities.py \
           -m "not benchmark" \
           --timeout=120 \
           -n auto \

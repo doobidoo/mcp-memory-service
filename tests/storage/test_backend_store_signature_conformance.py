@@ -122,6 +122,7 @@ WEB_API_REQUIRED_METHODS = [
     "count_connected_memories",
     "delete",
     "delete_by_tags",
+    "dismiss_conflict",
     "get_all_memories",
     "get_all_tags_with_counts",
     "get_by_hash",
@@ -150,6 +151,7 @@ BASE_DEFAULT_ALLOWED = {
     "count_connected_memories",
     "get_conflicts",
     "resolve_conflict",
+    "dismiss_conflict",
     "get_graph_visualization_data",
     "get_relationship_type_distribution",
 }

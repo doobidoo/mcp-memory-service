@@ -32,7 +32,7 @@ import traceback
 import uuid
 from contextlib import nullcontext
 from datetime import datetime
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from mcp import types
 
@@ -54,6 +54,11 @@ logger = logging.getLogger(__name__)
 
 
 from ...compat import _sanitize_log_value, env_is_true
+from ...storage.preconditions import (
+    PRECONDITION_FAILED,
+    parse_failure,
+    validate_if_metadata,
+)
 
 def _resolve_hostname(client_hostname: Optional[str]) -> Optional[str]:
     """Resolve the hostname to stamp on a stored memory (RFC mcp-hostname-stamping).
@@ -1314,7 +1319,7 @@ def _append_unique_fallback_memories(
 
 
 async def _collect_cascading_fallback_memories(
-    storage, arguments: dict, query: str, memories: list[dict], limit: int,
+    storage, filters: dict, query: str, memories: list[dict], limit: int,
     store=None,
 ) -> list[dict]:
     """Combine exact and tag fallback results while preserving their labels.
@@ -1323,18 +1328,13 @@ async def _collect_cascading_fallback_memories(
     so the fallbacks never return another store's memories (#1876).
     """
     seen_hashes = {memory.get("content_hash") for memory in memories}
-    include_superseded = arguments.get("include_superseded", False)
-    as_of = arguments.get("as_of")
-    exact_memories = await _search_exact_fallback(
-        storage, query, limit, include_superseded, as_of, store=store
-    )
+    filters = {**filters, "store": store}
+    exact_memories = await _search_exact_fallback(storage, query, limit, filters)
     _append_unique_fallback_memories(
         memories, exact_memories, seen_hashes, "exact_fallback"
     )
     if len(memories) < limit:
-        tag_memories = await _search_tag_fallback(
-            storage, query, limit, include_superseded, as_of, store=store
-        )
+        tag_memories = await _search_tag_fallback(storage, query, limit, filters)
         _append_unique_fallback_memories(
             memories, tag_memories, seen_hashes, "tag_fallback"
         )
@@ -1346,17 +1346,14 @@ async def _collect_cascading_fallback_memories(
 
 
 async def _search_exact_fallback(
-    storage, query: str, limit: int, include_superseded: bool, as_of=None,
-    store=None,
+    storage, query: str, limit: int, filters: dict,
 ) -> list[dict]:
     """Return exact-search candidates, treating a backend error as no matches."""
     result = await storage.search_memories(
         query=query,
         mode="exact",
         limit=limit,
-        include_superseded=include_superseded,
-        as_of=as_of,
-        store=store,
+        **filters,
     )
     if "error" in result:
         return []
@@ -1364,8 +1361,7 @@ async def _search_exact_fallback(
 
 
 async def _search_tag_fallback(
-    storage, query: str, limit: int, include_superseded: bool, as_of=None,
-    store=None,
+    storage, query: str, limit: int, filters: dict,
 ) -> list[dict]:
     """Return tag-search candidates for tokens extracted from the query."""
     query_tokens = [
@@ -1375,14 +1371,15 @@ async def _search_tag_fallback(
     ]
     if not query_tokens:
         return []
+    if filters.get("tags"):
+        filters = {**filters, "fallback_tags": query_tokens}
+    else:
+        filters = {**filters, "tags": query_tokens, "tag_match": "any"}
     result = await storage.search_memories(
         query=None,
         mode="semantic",
-        tags=query_tokens,
         limit=limit,
-        include_superseded=include_superseded,
-        as_of=as_of,
-        store=store,
+        **filters,
     )
     if "error" in result:
         return []
@@ -1441,7 +1438,16 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
             return {"error": message}, None
         return await _retrieve_by_hash(storage, content_hash.strip(), store)
 
-    agent_id = arguments.get("agent_id") or None
+    filters = {
+        "time_expr": arguments.get("time_expr"),
+        "after": arguments.get("after"),
+        "before": arguments.get("before"),
+        "tags": tags,
+        "tag_match": arguments.get("tag_match", "any"),
+        "include_superseded": arguments.get("include_superseded", False),
+        "agent_id": arguments.get("agent_id") or None,
+        "as_of": arguments.get("as_of"),
+    }
 
     # Rerank stage (issue #1602): with `rerank=true` on an enabled setup the
     # candidate pool inflates to MCP_RERANK_CANDIDATES (default 40) so the
@@ -1453,19 +1459,12 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
     result = await storage.search_memories(
         query=query,
         mode=arguments.get("mode", "semantic"),
-        time_expr=arguments.get("time_expr"),
-        after=arguments.get("after"),
-        before=arguments.get("before"),
-        tags=tags,
-        tag_match=arguments.get("tag_match", "any"),
         quality_boost=arguments.get("quality_boost", 0.0),
         limit=limit,
         include_debug=arguments.get("include_debug", False),
-        include_superseded=arguments.get("include_superseded", False),
         ranking_weights=arguments.get("ranking_weights"),
         store=store,
-        agent_id=agent_id,
-        as_of=arguments.get("as_of"),
+        **filters,
     )
     if "error" in result:
         return result, None
@@ -1474,7 +1473,7 @@ async def _retrieve_search_results(storage, arguments: dict, normalize_tags):
     fallback_used = None
     if _should_use_cascading_fallback(arguments, query, memories):
         memories = await _collect_cascading_fallback_memories(
-            storage, arguments, query, memories, limit, store=store
+            storage, filters, query, memories, limit, store=store
         )
         result["memories"] = memories
         result["total"] = len(memories)
@@ -1991,6 +1990,92 @@ def _drop_versioned_only_fields(updates: dict) -> tuple[dict, str]:
     return {k: v for k, v in updates.items() if k not in ("content", "reason")}, note
 
 
+def _invalid_condition(if_metadata: Any, versioned: bool) -> Optional[str]:
+    """Why a memory_update precondition cannot be used, or None (#2269)."""
+    if if_metadata is None:
+        return None
+    invalid = validate_if_metadata(if_metadata)
+    if invalid:
+        return invalid
+    return "if_metadata cannot be combined with versioned=true." if versioned else None
+
+
+def _conditional_outcome(
+    content_hash: str, success: bool, message: str
+) -> Optional[List[types.TextContent]]:
+    """Result of a conditional update, with the outcome as JSON on the last line.
+
+    Losing the race is an expected result, not a tool error. Any other failure
+    returns None and is reported like that of an ordinary update.
+    """
+    if success:
+        logger.info(
+            "Conditional update applied for memory %s",
+            _sanitize_log_value(content_hash),
+        )
+        text, outcome = f"Successfully updated memory metadata. {message}", {
+            "applied": True
+        }
+    else:
+        current = parse_failure(message)
+        if current is None:
+            return None
+        logger.info(
+            "Conditional update not applied for memory %s: precondition failed",
+            _sanitize_log_value(content_hash),
+        )
+        text = "Update not applied: the memory no longer matches if_metadata."
+        outcome = {"applied": False, "reason": PRECONDITION_FAILED, "current": current}
+    return [types.TextContent(type="text", text=f"{text}\n{json.dumps(outcome)}")]
+
+
+async def _update_metadata_in_place(
+    storage: Any,
+    content_hash: str,
+    updates: dict,
+    if_metadata: Optional[dict],
+    **options: Any,
+) -> List[types.TextContent]:
+    """Run memory_update without a new version and phrase the result."""
+    updates, note = _drop_versioned_only_fields(updates)
+    if note and not updates:
+        return [types.TextContent(type="text", text=f"Error: {_CONTENT_NOT_CHANGED}")]
+    # Passed only when set, so the call is unchanged for ordinary updates.
+    if if_metadata is not None:
+        options["if_metadata"] = if_metadata
+    success, message = await storage.update_memory_metadata(
+        content_hash=content_hash, updates=updates, **options
+    )
+    if if_metadata is not None:
+        outcome = _conditional_outcome(
+            content_hash, success, message + note if success else message
+        )
+        if outcome is not None:
+            return outcome
+
+    if success:
+        logger.info(
+            "Successfully updated metadata for memory %s",
+            _sanitize_log_value(content_hash),
+        )
+        return [
+            types.TextContent(
+                type="text",
+                text=f"Successfully updated memory metadata. {message}{note}",
+            )
+        ]
+    logger.warning(
+        "Failed to update metadata for memory %s: %s",
+        _sanitize_log_value(content_hash),
+        _sanitize_log_value(message),
+    )
+    return [
+        types.TextContent(
+            type="text", text=f"Failed to update memory metadata: {message}"
+        )
+    ]
+
+
 async def handle_update_memory_metadata(server, arguments: dict) -> List[types.TextContent]:
     """Handle memory metadata update requests."""
     try:
@@ -2036,6 +2121,13 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             scope = {"store": claimed_store}
 
         versioned = arguments.get("versioned", False)
+
+        # Conditional update (#2269): apply only while the named metadata keys
+        # still hold the expected values. Validated before any write.
+        if_metadata = arguments.get("if_metadata")
+        invalid = _invalid_condition(if_metadata, versioned)
+        if invalid:
+            return [types.TextContent(type="text", text=f"Error: {invalid}")]
 
         if versioned:
             # Check if backend supports versioned updates
@@ -2109,27 +2201,14 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
             else:
                 return [types.TextContent(type="text", text=f"Failed versioned update: {message}")]
 
-        updates, note = _drop_versioned_only_fields(updates)
-        if note and not updates:
-            return [types.TextContent(type="text", text=f"Error: {_CONTENT_NOT_CHANGED}")]
-
-        # Call the storage method
-        success, message = await storage.update_memory_metadata(
-            content_hash=content_hash,
-            updates=updates,
+        return await _update_metadata_in_place(
+            storage,
+            content_hash,
+            updates,
+            if_metadata,
             preserve_timestamps=preserve_timestamps,
             **scope,
         )
-
-        if success:
-            logger.info("Successfully updated metadata for memory %s", _sanitize_log_value(content_hash))
-            return [types.TextContent(
-                type="text",
-                text=f"Successfully updated memory metadata. {message}{note}"
-            )]
-        else:
-            logger.warning("Failed to update metadata for memory %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(message))
-            return [types.TextContent(type="text", text=f"Failed to update memory metadata: {message}")]
 
     except PermissionError:
         # A store-scope refusal must propagate as a tool error (isError), not be

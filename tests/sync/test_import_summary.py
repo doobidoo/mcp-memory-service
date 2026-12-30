@@ -1,9 +1,12 @@
 """The import summary accounts for every record of every file."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import pytest_asyncio
 
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
@@ -70,3 +73,106 @@ async def test_records_that_cannot_be_read_count_as_errors(importer, tmp_path):
     assert stats["total_processed"] == 3
     assert stats["imported"] == 1
     assert stats["errors"] == 2
+
+
+@pytest.fixture
+def cli_exports(tmp_path):
+    record = _record("A dashboard export with café metadata.")
+    web = tmp_path / "dashboard.json"
+    web.write_text(
+        json.dumps({
+            "export_date": "2026-12-29T00:00:00Z",
+            "total_memories": 1,
+            "exported_memories": 1,
+            "memories": [record],
+        }, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    second = _record("A memory from the CLI export.")
+    cli = _export(tmp_path / "cli.json", "laptop", [record, second])
+    return web, cli, {
+        record["content_hash"]: str(web),
+        second["content_hash"]: str(cli),
+    }
+
+
+@pytest.fixture
+def run_import_cli(importer):
+    script = Path(__file__).resolve().parents[2] / "scripts/sync/import_memories.py"
+    command = [
+        sys.executable, str(script), "--db-path", str(importer.storage.db_path)
+    ]
+
+    def run(*args, response=""):
+        return subprocess.run(
+            [*command, *map(str, args)], input=response, capture_output=True,
+            text=True, timeout=60,
+        )
+
+    return run
+
+
+def _snapshot(*paths):
+    return {path: path.read_bytes() for path in paths}
+
+
+@pytest.mark.parametrize(
+    "options,response,exit_code,message",
+    [
+        (["--dry-run"], "", 0, "Unique memories: 2"),
+        ([], "n\n", 1, "Import cancelled by user"),
+    ],
+    ids=["preview", "cancel"],
+)
+async def test_cli_preserves_export_files(
+    importer, cli_exports, run_import_cli, options, response, exit_code, message
+):
+    web, cli, _ = cli_exports
+    originals = _snapshot(web, cli)
+
+    result = run_import_cli(*options, web, cli, response=response)
+
+    assert result.returncode == exit_code, result.stderr
+    assert message in result.stderr
+    assert not await importer.storage.get_all_memories()
+    assert _snapshot(web, cli) == originals
+
+
+async def test_cli_preserves_exports_if_later_file_is_invalid(
+    importer, cli_exports, run_import_cli, tmp_path
+):
+    web, cli, _ = cli_exports
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("{", encoding="utf-8")
+    originals = _snapshot(web, cli, invalid)
+
+    failed = run_import_cli(web, cli, invalid, response="y\n")
+
+    assert failed.returncode == 1
+    assert f"Error reading {invalid}" in failed.stderr
+    assert not await importer.storage.get_all_memories()
+    assert _snapshot(web, cli, invalid) == originals
+
+
+async def test_cli_imports_read_only_exports(importer, cli_exports, run_import_cli):
+    web, cli, expected_sources = cli_exports
+    originals = _snapshot(web, cli)
+    for path in originals:
+        path.chmod(0o444)
+
+    confirmed = run_import_cli(web, cli, response="y\n")
+
+    assert confirmed.returncode == 0, confirmed.stderr
+    for message in (
+        "Files processed: 2",
+        "Duplicates skipped: 1",
+        "web-dashboard-export: 1/1 imported",
+        "laptop: 1/2 imported",
+    ):
+        assert message in confirmed.stderr
+    memories = await importer.storage.get_all_memories()
+    assert {
+        memory.content_hash: memory.metadata["import_info"]["source_file"]
+        for memory in memories
+    } == expected_sources
+    assert _snapshot(web, cli) == originals

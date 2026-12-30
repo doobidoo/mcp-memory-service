@@ -58,6 +58,20 @@ def _matches_tag_filter(
     return all(found) if tag_match == "all" else any(found)
 
 
+def _filter_fallback_tags(
+    results: list[MemoryQueryResult],
+    query: Optional[str],
+    fallback_tags: Optional[list[str]],
+) -> list[MemoryQueryResult]:
+    """Intersect a tag-only fallback's results with any query-derived tag."""
+    if not query and fallback_tags:
+        return [
+            result for result in results
+            if _matches_tag_filter(result.memory.tags, fallback_tags, "any")
+        ]
+    return results
+
+
 class StorageError(RuntimeError):
     """A read could not be carried out, as opposed to finding nothing.
 
@@ -75,6 +89,10 @@ class EmbeddingModelMismatchError(RuntimeError):
         super().__init__(message)
         self.local_model = local_model
         self.remote_model = remote_model
+
+
+# What resolve_conflict(only_if_open=True) returns when the pair is no longer open.
+CONFLICT_CHANGED = "The conflict was dismissed or resolved since it was listed"
 
 
 class UntaggedCountChanged(RuntimeError):
@@ -294,9 +312,20 @@ class MemoryStorage(ABC):
         """Return unresolved conflict pairs. Default: empty (no conflict support)."""
         return []
 
-    async def resolve_conflict(self, winner_hash: str, loser_hash: str) -> Tuple[bool, str]:
-        """Resolve a conflict. Default: not supported."""
+    async def resolve_conflict(
+        self, winner_hash: str, loser_hash: str, only_if_open: bool = False
+    ) -> Tuple[bool, str]:
+        """Resolve a conflict. Default: not supported.
+
+        With only_if_open the pair must still be an open conflict; otherwise
+        nothing changes and the message is CONFLICT_CHANGED. For callers that act
+        on an earlier get_conflicts() result.
+        """
         return False, "Conflict resolution not supported by this backend"
+
+    async def dismiss_conflict(self, hash_a: str, hash_b: str) -> Tuple[bool, str]:
+        """Close a conflict that is not one. Default: not supported."""
+        return False, "Conflict dismissal not supported by this backend"
 
     async def reconcile_conflict_tags(self, dry_run: bool = True) -> Dict[str, Any]:
         """Clear conflict:unresolved from current memories with no current partner (#1840).
@@ -942,6 +971,7 @@ class MemoryStorage(ABC):
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """
         Update memory metadata without recreating the entire memory entry.
@@ -952,6 +982,13 @@ class MemoryStorage(ABC):
             preserve_timestamps: Whether to preserve original created_at timestamp
             store: Confine the update to this store; a memory in another store
                 is reported as not found. ``None`` or ``"all"`` is unscoped.
+            if_metadata: Apply the update only while each of these metadata
+                keys still equals the given value (``None`` means the key is
+                absent). When the check fails, nothing is written and the
+                message is ``preconditions.failure_message(...)``. Backends
+                that cannot evaluate the check together with the write must
+                refuse with ``preconditions.UNSUPPORTED_MESSAGE`` and never
+                apply the update unconditionally.
 
         Returns:
             Tuple of (success, message)
@@ -1444,6 +1481,7 @@ class MemoryStorage(ABC):
         store: Optional[str] = "default",
         agent_id: Optional[str] = None,
         as_of: Optional[str] = None,
+        fallback_tags: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Unified memory search with flexible modes and filters.
@@ -1459,6 +1497,7 @@ class MemoryStorage(ABC):
             after: Return memories created after this ISO date (YYYY-MM-DD)
             before: Return memories created before this ISO date (YYYY-MM-DD)
             tags: Filter to memories with any of these tags
+            fallback_tags: Additional any-match tag group for tag-only fallback
             quality_boost: Quality weight for reranking 0.0-1.0 (0.0=pure semantic, 1.0=pure quality)
             limit: Maximum number of results to return (default: 10)
             include_debug: Include debug information in response (default: False)
@@ -1825,6 +1864,8 @@ class MemoryStorage(ABC):
                         f"agent:{agent_id}" in (result.memory.tags or [])):
                         filtered_results.append(result)
                 results = filtered_results
+
+            results = _filter_fallback_tags(results, query, fallback_tags)
 
             # Limit results
             results = results[:limit]

@@ -17,6 +17,13 @@ from ...models.memory import Memory, MemoryQueryResult
 from ...models.ontology import coerce_memory_type
 from ...utils.hashing import generate_content_hash
 from ...compat import _sanitize_log_value
+from ..base import CONFLICT_CHANGED
+from ..preconditions import (
+    current_values,
+    failure_message,
+    precondition_holds,
+    validate_if_metadata,
+)
 from ..shared import (
     _access_metadata_merge_sql,
     _exclude_versioned_parent,
@@ -37,6 +44,111 @@ def _store_clause(store: Optional[str]) -> Tuple[str, Tuple[str, ...]]:
         return "", ()
     return " AND store = ?", (store,)
 
+
+# Keys of ``updates`` that are columns or handled by name, not custom metadata.
+_PROTECTED_UPDATE_FIELDS = frozenset(
+    {
+        "content",
+        "content_hash",
+        "tags",
+        "memory_type",
+        "metadata",
+        "embedding",
+        "created_at",
+        "created_at_iso",
+        "updated_at",
+        "updated_at_iso",
+        "superseded_by",
+    }
+)
+
+
+def _invalid_update(updates: Dict[str, Any]) -> Optional[str]:
+    """Why ``updates`` cannot be applied, or None if it can."""
+    if "tags" in updates and not isinstance(updates["tags"], list):
+        return "Tags must be provided as a list of strings"
+    if "metadata" in updates and not isinstance(updates["metadata"], dict):
+        return "Metadata must be provided as a dictionary"
+    return None
+
+
+def _requested_superseded_by(updates: Dict[str, Any]) -> Optional[str]:
+    """The ``superseded_by`` value to store; an empty string clears the column."""
+    requested = updates["superseded_by"]
+    return None if requested == "" else requested
+
+
+def _merge_update_into_metadata(
+    current: Dict[str, Any], updates: Dict[str, Any]
+) -> Dict[str, Any]:
+    """The stored custom metadata with the fields of ``updates`` merged in."""
+    merged = current.copy()
+    merged.update(updates.get("metadata", {}))
+    merged.update(
+        {k: v for k, v in updates.items() if k not in _PROTECTED_UPDATE_FIELDS}
+    )
+    if "superseded_by" in updates:
+        # Reconcile the legacy JSON value so an export or a JSON-reading
+        # backend does not keep hiding the memory after the column changes.
+        superseded_by = _requested_superseded_by(updates)
+        if superseded_by is None:
+            merged.pop("superseded_by", None)
+        else:
+            merged["superseded_by"] = superseded_by
+    return merged
+
+
+def _tag_set(tags: Optional[str]) -> Set[str]:
+    return set(tags.split(",") if tags else [])
+
+
+def _is_structural_change(
+    updates: Dict[str, Any], tags: Tuple[Any, Any], memory_type: Tuple[Any, Any]
+) -> bool:
+    """Whether an update changes more than custom metadata; pairs are (stored, new)."""
+    return (
+        _tag_set(tags[0]) != _tag_set(tags[1])
+        or memory_type[0] != memory_type[1]
+        or "content" in updates
+    )
+
+
+def _updated_timestamps(
+    updates: Dict[str, Any],
+    stored: Tuple[Any, Any, Any, Any],
+    preserve_timestamps: bool,
+    structural_change: bool,
+    now: float,
+) -> Tuple[Any, Any, Any, Any]:
+    """New created_at, created_at_iso, updated_at, updated_at_iso from the stored."""
+    created_at, created_at_iso, updated_at, updated_at_iso = stored
+    now_iso = datetime.utcfromtimestamp(now).isoformat() + "Z"
+    if not preserve_timestamps:
+        return (
+            updates.get("created_at", created_at),
+            updates.get("created_at_iso", created_at_iso),
+            updates.get("updated_at", now),
+            updates.get("updated_at_iso", now_iso),
+        )
+    if structural_change:
+        return created_at, created_at_iso, now, now_iso
+    return created_at, created_at_iso, updated_at or now, updated_at_iso or now_iso
+
+
+def _updated_fields_summary(updates: Dict[str, Any]) -> str:
+    """The success message: which fields an applied update changed."""
+    names = {
+        "tags": "tags",
+        "memory_type": "memory_type",
+        "metadata": "custom_metadata",
+        "superseded_by": "superseded_by",
+    }
+    fields = [label for key, label in names.items() if key in updates]
+    fields.extend(key for key in updates if key not in _PROTECTED_UPDATE_FIELDS)
+    fields.append("updated_at")
+    return f"Updated fields: {', '.join(fields)}"
+
+
 # A memory's contradicts partners, read over edges in either direction: the graph
 # can hold a pair one-way (a later INSERT OR REPLACE of another relationship type
 # overwrites one direction), and get_conflicts() reads only the source < target
@@ -56,6 +168,25 @@ _HAS_CURRENT_PARTNER_SQL = (
     "AND p.deleted_at IS NULL AND (p.superseded_by IS NULL OR p.superseded_by = '') "
     "LIMIT 1"
 )
+
+# The contradicts edges of one pair while both memories are current. A pair with a
+# superseded or deleted side is history, not a conflict. Either direction counts:
+# get_conflicts() shows a pair by its source < target edge only, but a lone edge the
+# other way keeps the conflict tag on both memories all the same.
+_OPEN_CONFLICT_EDGES_SQL = (
+    "SELECT g.source_hash, g.target_hash, g.metadata FROM memory_graph g "
+    "JOIN memories s ON s.content_hash = g.source_hash "
+    "JOIN memories t ON t.content_hash = g.target_hash "
+    "WHERE g.relationship_type = 'contradicts' "
+    "AND ((g.source_hash = :a AND g.target_hash = :b) "
+    "OR (g.source_hash = :b AND g.target_hash = :a)) "
+    "AND s.deleted_at IS NULL AND (s.superseded_by IS NULL OR s.superseded_by = '') "
+    "AND t.deleted_at IS NULL AND (t.superseded_by IS NULL OR t.superseded_by = '')"
+)
+
+
+class _ConflictChanged(Exception):
+    """Raised inside a resolve whose pair is no longer open, to roll it back."""
 
 
 class MetadataMixin:
@@ -131,171 +262,182 @@ class MetadataMixin:
                     (_merge_access_metadata_text(stored, by_hash[content_hash].metadata), content_hash),
                 )
 
+    def _read_merge_write_metadata(
+        self,
+        content_hash: str,
+        updates: Dict[str, Any],
+        preserve_timestamps: bool,
+        store: Optional[str],
+        if_metadata: Optional[Dict[str, Any]],
+    ) -> Optional[str]:
+        """Apply one metadata update to the row as it is now.
+
+        Runs in the caller's SAVEPOINT, under the write lock.
+
+        Returns None when the row was updated, otherwise the reason it was not;
+        nothing is written and no sync event is logged in that case.
+        """
+        store_sql, store_params = _store_clause(store)
+        row = self.conn.execute(
+            "SELECT tags, memory_type, metadata, "
+            "created_at, created_at_iso, updated_at, updated_at_iso "
+            "FROM memories WHERE content_hash = ? AND deleted_at IS NULL" + store_sql,
+            (content_hash, *store_params),
+        ).fetchone()
+        if not row:
+            return f"Memory with hash {content_hash} not found"
+        invalid = _invalid_update(updates)
+        if invalid:
+            return invalid
+
+        current_tags, current_type, metadata_json, *timestamps = row
+        current_metadata = self._safe_json_loads(
+            metadata_json, "update_memory_metadata"
+        )
+        if if_metadata is not None and not precondition_holds(
+            if_metadata, current_metadata
+        ):
+            return failure_message(current_values(if_metadata, current_metadata))
+        new_tags = ",".join(updates["tags"]) if "tags" in updates else current_tags
+        new_type = updates.get("memory_type", current_type)
+        structural_change = _is_structural_change(
+            updates, (current_tags, new_tags), (current_type, new_type)
+        )
+        now = time.time()
+        new_timestamps = _updated_timestamps(
+            updates, tuple(timestamps), preserve_timestamps, structural_change, now
+        )
+        set_sql, set_params = self._superseded_by_assignment(updates, now)
+        self.conn.execute(
+            "UPDATE memories SET tags = ?, memory_type = ?, metadata = ?, "
+            "created_at = ?, created_at_iso = ?, updated_at = ?, updated_at_iso = ?"
+            + set_sql
+            + " WHERE content_hash = ? AND deleted_at IS NULL"
+            + store_sql,
+            (
+                new_tags,
+                new_type,
+                json.dumps(_merge_update_into_metadata(current_metadata, updates)),
+                *new_timestamps,
+                *set_params,
+                content_hash,
+                *store_params,
+            ),
+        )
+        self._log_metadata_update(content_hash, updates, new_timestamps[2])
+        return None
+
+    @staticmethod
+    def _superseded_by_assignment(
+        updates: Dict[str, Any], now: float
+    ) -> Tuple[str, List[Any]]:
+        """SET suffix and parameters for an explicitly requested ``superseded_by``.
+
+        Fix for bug #1352. The column is touched only when the caller asks:
+        rewriting it on every unrelated update could undo a supersession.
+        """
+        if "superseded_by" not in updates:
+            return "", []
+        superseded_by = _requested_superseded_by(updates)
+        # Issue #1724 follow-up (review): superseded_at is the historical instant
+        # the row ceased being current. Stamp it only on the actual current ->
+        # superseded transition; preserve the original on retries / re-points, and
+        # clear it when superseded_by is cleared. (Column refs inside the CASE see
+        # pre-update values.)
+        return (
+            ", superseded_by = ?, superseded_at = CASE "
+            "WHEN ? IS NULL THEN NULL "
+            "WHEN superseded_by IS NULL OR superseded_by = '' THEN ? "
+            "ELSE superseded_at END"
+        ), [superseded_by, superseded_by, now]
+
+    def _log_metadata_update(
+        self, content_hash: str, updates: Dict[str, Any], updated_at: Any
+    ) -> None:
+        """Append the sync event for a row just updated, in the same SAVEPOINT."""
+        if not hasattr(self, "_append_sync_event"):
+            return
+        payload = {
+            "content_hash": content_hash,
+            "updates": updates,
+            "updated_at": updated_at,
+        }
+        if "superseded_by" in updates:
+            # Issue #1773: carry the origin's superseded_at (the CASE in the UPDATE
+            # may have kept an earlier instant) so receivers never re-stamp it.
+            payload["superseded_at"] = self._read_superseded_at(content_hash)
+        self._append_sync_event(self.conn, "update_metadata", content_hash, payload)
+
     async def update_memory_metadata(
         self,
         content_hash: str,
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """Update memory metadata without recreating the entire memory entry.
 
         With ``store`` set (other than ``"all"``), a memory in another store
         is reported as not found and left untouched (#1875).
+
+        With ``if_metadata`` set, the update applies only while each named
+        metadata key still equals the expected value (``None``: key absent).
+        Of two callers that expect the same state and change it, only one is
+        applied. The other gets ``(False, failure_message(...))`` with the
+        current values (#2269).
+
+        The row is read, checked, merged and written under one write lock for
+        every caller, so ``updates`` is always merged into the stored metadata
+        as it is now, not into a copy read before another writer committed.
         """
         try:
             if not self.conn:
                 return False, "Database not initialized"
 
-            store_sql, store_params = _store_clause(store)
-
-            def _read_current():
-                cursor = self.conn.execute(
-                    """
-                    SELECT content, tags, memory_type, metadata, created_at, created_at_iso,
-                           updated_at, updated_at_iso
-                    FROM memories WHERE content_hash = ? AND deleted_at IS NULL
-                """ + store_sql,
-                    (content_hash, *store_params),
-                )
-                return cursor.fetchone()
-
-            row = await self._execute_with_retry(_read_current)
-            if not row:
-                return False, f"Memory with hash {content_hash} not found"
-
-            content, current_tags, current_type, current_metadata_str, created_at, created_at_iso, current_updated_at, current_updated_at_iso = row
-
-            current_metadata = self._safe_json_loads(current_metadata_str, "update_memory_metadata")
-
-            new_tags = current_tags
-            new_type = current_type
-            new_metadata = current_metadata.copy()
-
-            if "tags" in updates:
-                if isinstance(updates["tags"], list):
-                    new_tags = ",".join(updates["tags"])
-                else:
-                    return False, "Tags must be provided as a list of strings"
-
-            if "memory_type" in updates:
-                new_type = updates["memory_type"]
-
-            if "metadata" in updates:
-                if isinstance(updates["metadata"], dict):
-                    new_metadata.update(updates["metadata"])
-                else:
-                    return False, "Metadata must be provided as a dictionary"
-
-            protected_fields = {
-                "content", "content_hash", "tags", "memory_type", "metadata",
-                "embedding", "created_at", "created_at_iso", "updated_at", "updated_at_iso",
-                "superseded_by"
-            }
-
-            for key, value in updates.items():
-                if key not in protected_fields:
-                    new_metadata[key] = value
-
-            # superseded_by column update (fix for bug #1352).
-            # Only touch the column when the caller explicitly asks: reading the
-            # current value and rewriting it on every unrelated update would race
-            # with mark_superseded_batch()/resolve_conflict() and silently undo a
-            # supersession recorded between our read and write (Greptile P1).
-            update_superseded_by = "superseded_by" in updates
-            if update_superseded_by:
-                new_superseded_by = updates["superseded_by"]
-                if new_superseded_by == "":          # empty string clears the column
-                    new_superseded_by = None
-                # Reconcile the legacy JSON value so an export or a JSON-reading
-                # backend does not keep hiding the memory after the column changes.
-                if new_superseded_by is None:
-                    new_metadata.pop("superseded_by", None)
-                else:
-                    new_metadata["superseded_by"] = new_superseded_by
-
-            now = time.time()
-            now_iso = datetime.utcfromtimestamp(now).isoformat() + "Z"
-
-            structural_change = (
-                set(new_tags.split(",") if new_tags else [])
-                != set(current_tags.split(",") if current_tags else [])
-                or new_type != current_type
-                or "content" in updates
-            )
-            if preserve_timestamps and not structural_change:
-                updated_at = current_updated_at if current_updated_at else now
-                updated_at_iso = current_updated_at_iso if current_updated_at_iso else now_iso
-            elif not preserve_timestamps:
-                created_at = updates.get('created_at', created_at)
-                created_at_iso = updates.get('created_at_iso', created_at_iso)
-                updated_at = updates.get('updated_at', now)
-                updated_at_iso = updates.get('updated_at_iso', now_iso)
-            else:
-                updated_at = now
-                updated_at_iso = now_iso
+            invalid = None if if_metadata is None else validate_if_metadata(if_metadata)
+            if invalid:
+                return False, invalid
 
             def _do_update():
-                set_clauses = [
-                    "tags = ?", "memory_type = ?", "metadata = ?",
-                    "updated_at = ?", "updated_at_iso = ?",
-                    "created_at = ?", "created_at_iso = ?",
-                ]
-                params = [
-                    new_tags, new_type, json.dumps(new_metadata),
-                    updated_at, updated_at_iso, created_at, created_at_iso,
-                ]
-                if update_superseded_by:
-                    set_clauses.append("superseded_by = ?")
-                    params.append(new_superseded_by)
-                    # Issue #1724 follow-up (review): superseded_at is the
-                    # historical instant the row ceased being current. Stamp it
-                    # only on the actual current -> superseded transition;
-                    # preserve the original on retries / re-points, and clear
-                    # it when superseded_by is cleared. (Column refs inside the
-                    # CASE see pre-update values.) Never overwrite it on a
-                    # plain metadata update — this branch only runs when the
-                    # caller explicitly sets superseded_by.
-                    set_clauses.append(
-                        "superseded_at = CASE "
-                        "WHEN ? IS NULL THEN NULL "
-                        "WHEN superseded_by IS NULL OR superseded_by = '' THEN ? "
-                        "ELSE superseded_at END"
-                    )
-                    params.extend([new_superseded_by, now])
-                params.append(content_hash)
-                params.extend(store_params)
                 # SAVEPOINT so a failure (UPDATE or event append) rolls back atomically
                 # WITHIN this serialized operation — never with a bare rollback outside the
                 # lock, which could discard another worker's transaction (greptile P1).
+                # The read is inside it too (#2269). The write lock is taken first: a
+                # transaction that starts with a read cannot wait for another process
+                # (busy_timeout does not apply to the upgrade), it fails as locked. A
+                # retry after a locked database starts over with a new read.
+                began = not self.conn.in_transaction
+                if began:
+                    self.conn.execute("BEGIN IMMEDIATE")
                 sp = f"update_meta_{os.urandom(4).hex()}"
-                self.conn.execute(f"SAVEPOINT {sp}")
                 try:
-                    cur = self.conn.execute(
-                        f"UPDATE memories SET {', '.join(set_clauses)} "
-                        "WHERE content_hash = ? AND deleted_at IS NULL" + store_sql,
-                        tuple(params),
-                    )
-                    # Only emit an event if a live row was actually updated — if the memory
-                    # was deleted between the existence check and here, rowcount is 0 and we
-                    # must NOT log a mutation that never happened (greptile P1).
-                    if cur.rowcount > 0 and hasattr(self, '_append_sync_event'):
-                        payload = {
-                            'content_hash': content_hash,
-                            'updates': updates,
-                            'updated_at': updated_at,
-                        }
-                        if update_superseded_by:
-                            # Issue #1773: carry the origin's superseded_at (the CASE above
-                            # may have kept an earlier instant) so receivers never re-stamp it.
-                            payload['superseded_at'] = self._read_superseded_at(content_hash)
-                        self._append_sync_event(self.conn, 'update_metadata', content_hash, payload)
-                    self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+                    self.conn.execute(f"SAVEPOINT {sp}")
+                    try:
+                        refusal = self._read_merge_write_metadata(
+                            content_hash,
+                            updates,
+                            preserve_timestamps,
+                            store,
+                            if_metadata,
+                        )
+                        self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+                    except Exception:
+                        # Fail-closed (ADR-0008): discard the UPDATE and the
+                        # event together.
+                        self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+                        self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+                        raise
                 except Exception:
-                    # Fail-closed (ADR-0008): discard the UPDATE and the event together.
-                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
-                    self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+                    if began:
+                        self.conn.rollback()
                     raise
+                if refusal is not None:
+                    # Nothing was written: only give up the lock taken here, and leave
+                    # a transaction that was already open to its owner.
+                    if began:
+                        self.conn.rollback()
+                    return refusal
                 try:
                     self.conn.commit()
                 except Exception:
@@ -304,32 +446,14 @@ class MetadataMixin:
                     # does not linger pending and leak into a later write (greptile P1).
                     self.conn.rollback()
                     raise
-                return cur.rowcount
+                return None
 
-            # Zero rows means the memory was deleted, or left the store, between
-            # the read and the write: report not found, not success (#1875).
-            if not await self._execute_with_retry(_do_update):
-                return False, f"Memory with hash {content_hash} not found"
+            refusal = await self._execute_with_retry(_do_update)
+            if refusal is not None:
+                return False, refusal
 
-            updated_fields = []
-            if "tags" in updates:
-                updated_fields.append("tags")
-            if "memory_type" in updates:
-                updated_fields.append("memory_type")
-            if "metadata" in updates:
-                updated_fields.append("custom_metadata")
-            if "superseded_by" in updates:
-                updated_fields.append("superseded_by")
-
-            for key in updates.keys():
-                if key not in protected_fields and key not in ["tags", "memory_type", "metadata", "superseded_by"]:
-                    updated_fields.append(key)
-
-            updated_fields.append("updated_at")
-
-            summary = f"Updated fields: {', '.join(updated_fields)}"
             logger.info("Successfully updated metadata for memory %s", _sanitize_log_value(content_hash))
-            return True, summary
+            return True, _updated_fields_summary(updates)
 
         except Exception as e:
             error_msg = f"Error updating memory metadata: {str(e)}"
@@ -865,8 +989,15 @@ class MetadataMixin:
             logger.error("get_conflicts error: %s", _sanitize_log_value(str(e)))
             return []
 
-    async def resolve_conflict(self, winner_hash: str, loser_hash: str) -> Tuple[bool, str]:
-        """Resolve a conflict: supersede loser, boost winner confidence."""
+    async def resolve_conflict(
+        self, winner_hash: str, loser_hash: str, only_if_open: bool = False
+    ) -> Tuple[bool, str]:
+        """Resolve a conflict: supersede loser, boost winner confidence.
+
+        With only_if_open the pair is read again in the transaction that supersedes
+        the loser. If it was dismissed, or either memory was superseded or deleted,
+        nothing changes and the message is CONFLICT_CHANGED.
+        """
         try:
             if not self.conn:
                 return False, "Database not initialized"
@@ -883,7 +1014,10 @@ class MetadataMixin:
                         return label, h
                 return None
 
-            missing = await self._execute_with_retry(_check_both_exist)
+            # With only_if_open a deleted memory is one more way to be closed.
+            missing = None if only_if_open else (
+                await self._execute_with_retry(_check_both_exist)
+            )
             if missing:
                 label, h = missing
                 return False, f"{label} memory {h} not found or deleted"
@@ -898,6 +1032,11 @@ class MetadataMixin:
                 sp = f"resolve_conflict_{os.urandom(4).hex()}"
                 self.conn.execute(f"SAVEPOINT {sp}")
                 try:
+                    # This read and the writes below share one snapshot: if another
+                    # process commits in between, SQLite refuses the first write
+                    # and _execute_with_retry() starts over with a new read.
+                    if only_if_open:
+                        self._require_open_conflict(winner_hash, loser_hash)
                     self._supersede_with_event(winner_hash, loser_hash, now)
 
                     self.conn.execute(
@@ -935,9 +1074,78 @@ class MetadataMixin:
             logger.info("Conflict resolved: %s wins over %s", _sanitize_log_value(winner_hash[:8]), _sanitize_log_value(loser_hash[:8]))
             return True, f"Conflict resolved: {winner_hash[:8]} supersedes {loser_hash[:8]}"
 
+        except _ConflictChanged:
+            return False, CONFLICT_CHANGED
         except Exception as e:
             logger.error("resolve_conflict error: %s", _sanitize_log_value(str(e)))
             return False, str(e)
+
+    def _open_conflict_edges(self, hash_a: str, hash_b: str) -> list:
+        """The pair's contradicts edges, or [] once it is no longer a conflict."""
+        return self.conn.execute(
+            _OPEN_CONFLICT_EDGES_SQL, {"a": hash_a, "b": hash_b}
+        ).fetchall()
+
+    def _require_open_conflict(self, hash_a: str, hash_b: str) -> None:
+        if not self._open_conflict_edges(hash_a, hash_b):
+            raise _ConflictChanged
+
+    async def dismiss_conflict(self, hash_a: str, hash_b: str) -> Tuple[bool, str]:
+        """Dismiss a conflict that is not one: keep both memories, close the pair.
+
+        The pair's contradicts edges become ``related`` ones that record the
+        dismissal, so get_conflicts() no longer lists it. Each memory loses
+        conflict:unresolved unless it still contradicts another current memory.
+        Content, confidence and supersession stay as they are.
+        """
+        if not self.conn:
+            return False, "Database not initialized"
+        try:
+            async with self._savepoint_lock:
+                dismissed = await self._execute_with_retry(
+                    lambda: self._dismiss_conflict_rows(hash_a, hash_b)
+                )
+        except Exception as e:
+            logger.error("dismiss_conflict error: %s", _sanitize_log_value(str(e)))
+            return False, str(e)
+        if not dismissed:
+            return False, f"No unresolved conflict between {hash_a} and {hash_b}"
+        logger.info(
+            "Conflict dismissed: %s and %s",
+            _sanitize_log_value(hash_a[:8]), _sanitize_log_value(hash_b[:8]),
+        )
+        return True, (
+            f"Conflict dismissed: {hash_a[:8]} and {hash_b[:8]} both stay current"
+        )
+
+    def _dismiss_conflict_rows(self, hash_a: str, hash_b: str) -> int:
+        """Relabel the pair's edges and clear its tags. Returns the edge count."""
+        sp = f"dismiss_conflict_{os.urandom(4).hex()}"
+        self.conn.execute(f"SAVEPOINT {sp}")
+        try:
+            edges = self._open_conflict_edges(hash_a, hash_b)
+            for source, target, raw in edges:
+                metadata = self._safe_json_loads(raw, "dismiss_conflict") if raw else {}
+                metadata.update(dismissed_from="contradicts", dismissed_at=time.time())
+                self.conn.execute(
+                    "UPDATE memory_graph "
+                    "SET relationship_type = 'related', metadata = ? "
+                    "WHERE source_hash = ? AND target_hash = ?",
+                    (json.dumps(metadata), source, target),
+                )
+            if edges:
+                self._clear_stale_conflict_tags([hash_a, hash_b])
+            self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+        except Exception:
+            self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+            self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+            raise
+        try:
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return len(edges)
 
     async def retrieve_with_staleness(
         self,

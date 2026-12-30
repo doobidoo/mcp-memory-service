@@ -65,6 +65,8 @@ async def sdk_call(server, name, args):
     ("memory_quality", "conflicts", "memory_conflicts", {}),
     ("memory_quality", "resolve", "memory_resolve",
      {"winner_hash": "a", "loser_hash": "b"}),
+    ("memory_quality", "dismiss", "memory_quality",
+     {"action": "dismiss", "hash_a": "a", "hash_b": "b"}),
     ("memory_graph", "explore", "memory_explore", {"query": "x"}),
     ("memory_graph", "ontology_get", "memory_ontology", {"action": "get"}),
     ("memory_health", "stats", "memory_stats", {}),
@@ -331,6 +333,18 @@ async def test_core_descriptions_state_outcomes_and_alternatives(monkeypatch):
     server = make_server(monkeypatch, "core")
     tools = {t.name: t.description for t in await server.list_tools()}
     for name, facts in {
+        "memory_store": ("action=session", "role", "memory_session action=commit"),
+        "memory_session": (
+            "MCP_BOOTSTRAP_ENABLED=true",
+            "action=commit", "task_summary", "memory_store action=session",
+        ),
+        "memory_quality": (
+            "action=maintain", "dry_run=true", "memory_maintain", "/api/backup/now",
+        ),
+        "memory_maintain": (
+            "MCP_CONSOLIDATION_ENABLED=true", "memory_quality action=maintain",
+        ),
+        "memory_graph": ("ontology_get", "ontology_add_type"),
         "memory_health": ("unhealthy", "action=stats", "memory_quality"),
         "memory_ingest": ("not both", "skipped", "memory_store"),
         "memory_list": ("newest first", "memory_search"),

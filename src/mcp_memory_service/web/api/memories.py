@@ -29,11 +29,24 @@ from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from ...storage.base import MemoryStorage
+from ...storage.preconditions import (
+    PRECONDITION_FAILED,
+    UNSUPPORTED_MESSAGE,
+    parse_failure,
+    validate_if_metadata,
+)
 from ...storage.mixins.base import deserialize_embedding
 from ...storage.resonance_db import ResonanceDB
 from ...models.memory import Memory
 from ...models.ontology import coerce_memory_type, get_all_types
-from ...models.origin import client_origin, without_origin
+from ...models.origin import (
+    DIRECT,
+    HARVEST,
+    ORIGIN_KEY,
+    client_origin,
+    origin_of,
+    without_origin,
+)
 from ...services.memory_service import MemoryService, _chunk_metadata
 from ...utils.hashing import generate_content_hash
 from ...utils.content_splitter import split_content
@@ -95,6 +108,15 @@ class MemoryUpdateRequest(BaseModel):
     tags: Optional[List[str]] = Field(None, description="Updated tags to categorize the memory")
     memory_type: Optional[str] = Field(None, description="Updated memory type (e.g., 'note', 'reminder', 'fact')")
     metadata: Optional[Dict[str, Any]] = Field(None, description="Updated metadata for the memory")
+    if_metadata: Optional[Dict[str, Any]] = Field(
+        None,
+        description=(
+            "Apply the update only if each of these metadata keys currently equals "
+            "the given value (string, number or boolean; null means the key is absent "
+            "or null). A failed check returns 409 and changes nothing. Not available "
+            "together with a content change."
+        ),
+    )
 
     @field_validator("content")
     @classmethod
@@ -546,8 +568,27 @@ async def delete_memory(
         raise HTTPException(status_code=500, detail="Failed to delete memory. Please try again.")
 
 
+def _content_replacement_origin(
+    existing_memory: Memory, request_metadata: Optional[Dict[str, Any]]
+) -> Optional[str]:
+    """Allow a resumed hook content replacement to re-label a direct memory as harvest."""
+    if (request_metadata or {}).get(ORIGIN_KEY) == HARVEST and origin_of(
+        {"metadata": existing_memory.metadata}
+    ) == DIRECT:
+        return HARVEST
+    return None
+
+
+def _stamp_replacement_origin(metadata: Dict[str, Any], origin: Optional[str]) -> None:
+    """Stamp ``harvest`` origin onto replacement metadata when permitted."""
+    if origin == HARVEST:
+        metadata[ORIGIN_KEY] = HARVEST
+
+
 def _build_memory_replacement(
-    existing_memory: Memory, request: MemoryUpdateRequest
+    existing_memory: Memory,
+    request: MemoryUpdateRequest,
+    origin: Optional[str] = None,
 ) -> Memory:
     """Build a replacement while retaining fields omitted by the caller."""
     inherited_metadata = dict(existing_memory.metadata or {})
@@ -556,6 +597,7 @@ def _build_memory_replacement(
     final_metadata = inherited_metadata
     if request.metadata:
         final_metadata.update(without_origin(request.metadata))
+    _stamp_replacement_origin(final_metadata, origin)
     for key in ("tags", "type"):
         final_metadata.pop(key, None)
     content_hash = generate_content_hash(request.content)
@@ -1181,6 +1223,7 @@ async def _update_memory_content(
     # content to 65,535 bytes) reject. The destructive split fallback is only
     # valid on backends without version history.
     max_length = getattr(storage, "max_content_length", None)
+    replacement_origin = _content_replacement_origin(existing_memory, request.metadata)
     if ENABLE_AUTO_SPLIT and max_length and len(request.content) > max_length:
         if hasattr(storage, "update_memory_versioned"):
             return MemoryUpdateResponse(
@@ -1192,7 +1235,9 @@ async def _update_memory_content(
                 content_hash=content_hash,
                 memory=memory_to_response(existing_memory),
             )
-        replacement = _build_memory_replacement(existing_memory, request)
+        replacement = _build_memory_replacement(
+            existing_memory, request, origin=replacement_origin
+        )
         success, message, new_hash, original_kept = await _store_unversioned_split_replacement(
             storage, memory_service, content_hash, store, replacement, max_length
         )
@@ -1208,9 +1253,12 @@ async def _update_memory_content(
             memory_type=request.memory_type,
             metadata=request.metadata,
             store=version_store,
+            origin=replacement_origin,
         )
     else:
-        replacement = _build_memory_replacement(existing_memory, request)
+        replacement = _build_memory_replacement(
+            existing_memory, request, origin=replacement_origin
+        )
         success, message, new_hash, original_kept = await _store_unversioned_replacement(
             storage, memory_service, content_hash, store, replacement
         )
@@ -1235,6 +1283,63 @@ async def _update_memory_content(
     )
 
 
+def _check_update_condition(
+    request: MemoryUpdateRequest, existing_memory: Memory
+) -> None:
+    """Raise 400 for an ``if_metadata`` that cannot be used (#2269)."""
+    if request.if_metadata is None:
+        return
+    invalid = validate_if_metadata(request.if_metadata)
+    if invalid:
+        raise HTTPException(status_code=400, detail=invalid)
+    if request.content is not None and request.content != existing_memory.content:
+        raise HTTPException(
+            status_code=400,
+            detail="if_metadata cannot be combined with a content change",
+        )
+    if (
+        request.tags is None
+        and request.memory_type is None
+        and request.metadata is None
+    ):
+        # A precondition with nothing to apply would report success without checking it.
+        raise HTTPException(
+            status_code=400,
+            detail="if_metadata requires tags, memory_type or metadata to update",
+        )
+
+
+def _raise_condition_failure(message: str) -> None:
+    """Raise the HTTP error for a refused conditional update, if it has one."""
+    current = parse_failure(message)
+    if current is not None:
+        # The memory exists but no longer matches: a conflict, not a failure (#2269).
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "applied": False,
+                "reason": PRECONDITION_FAILED,
+                "current": current,
+            },
+        )
+    if message == UNSUPPORTED_MESSAGE:
+        raise HTTPException(status_code=501, detail=message)
+
+
+def _requested_updates(request: MemoryUpdateRequest) -> Dict[str, Any]:
+    """The non-content fields a request changes."""
+    updates: Dict[str, Any] = {}
+    if request.tags is not None:
+        updates["tags"] = request.tags
+    if request.memory_type is not None:
+        # Same ontology coercion as on store; this branch used to keep any string
+        # (GHSA-6wcg-fr6r-q2m5).
+        updates["memory_type"] = coerce_memory_type(request.memory_type)
+    if request.metadata is not None:
+        updates["metadata"] = without_origin(request.metadata)
+    return updates
+
+
 async def _update_memory_metadata_fields(
     storage: MemoryStorage,
     content_hash: str,
@@ -1243,14 +1348,7 @@ async def _update_memory_metadata_fields(
     store: str,
 ) -> MemoryUpdateResponse:
     """Apply non-content fields without changing the memory hash."""
-    updates = {}
-    if request.tags is not None:
-        updates["tags"] = request.tags
-    if request.memory_type is not None:
-        # Same ontology coercion as on store; this branch used to keep any string (GHSA-6wcg-fr6r-q2m5).
-        updates["memory_type"] = coerce_memory_type(request.memory_type)
-    if request.metadata is not None:
-        updates["metadata"] = without_origin(request.metadata)
+    updates = _requested_updates(request)
     if not updates:
         return MemoryUpdateResponse(
             success=True,
@@ -1259,13 +1357,20 @@ async def _update_memory_metadata_fields(
             memory=memory_to_response(existing_memory),
         )
 
+    # Passed only when set, so the call is unchanged for ordinary updates.
+    condition = (
+        {} if request.if_metadata is None else {"if_metadata": request.if_metadata}
+    )
     success, message = await storage.update_memory_metadata(
         content_hash=content_hash,
         updates=updates,
         preserve_timestamps=True,
         store=resolve_store(store),
+        **condition,
     )
     if not success:
+        if request.if_metadata is not None:
+            _raise_condition_failure(message)
         return MemoryUpdateResponse(
             success=False,
             message=message,
@@ -1307,6 +1412,8 @@ async def update_memory(
         existing_memory = await storage.get_by_hash(content_hash, store=resolve_store(store))
         if not existing_memory:
             raise HTTPException(status_code=404, detail=f"Memory with hash {content_hash} not found")
+
+        _check_update_condition(request, existing_memory)
 
         if request.content is not None and request.content != existing_memory.content:
             return await _update_memory_content(
