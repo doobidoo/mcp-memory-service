@@ -21,6 +21,25 @@ MAX_KEYS = 20
 _FAILURE_PREFIX = "Precondition failed: "
 
 
+def _invalid_key(key: Any) -> Optional[str]:
+    if not isinstance(key, str) or not key:
+        return "if_metadata keys must be non-empty strings"
+    if '"' in key or "\\" in key:
+        return f"if_metadata key {key!r} must not contain quotes or backslashes"
+    return None
+
+
+def _invalid_value(key: str, value: Any) -> Optional[str]:
+    if value is not None and not isinstance(value, (bool, str, int, float)):
+        return (
+            f"if_metadata value for {key!r} must be a string, number, boolean or null "
+            "(null means the key is absent)"
+        )
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"if_metadata value for {key!r} must be a finite number"
+    return None
+
+
 def validate_if_metadata(if_metadata: Any) -> Optional[str]:
     """Return an error message for a malformed precondition, or None if it is usable."""
     if not isinstance(if_metadata, dict):
@@ -30,22 +49,9 @@ def validate_if_metadata(if_metadata: Any) -> Optional[str]:
     if len(if_metadata) > MAX_KEYS:
         return f"if_metadata accepts at most {MAX_KEYS} keys"
     for key, value in if_metadata.items():
-        if not isinstance(key, str) or not key:
-            return "if_metadata keys must be non-empty strings"
-        if '"' in key or "\\" in key:
-            return f"if_metadata key {key!r} must not contain quotes or backslashes"
-        if value is None or isinstance(value, (bool, str)):
-            continue
-        if isinstance(value, int):
-            continue
-        if isinstance(value, float):
-            if math.isnan(value) or math.isinf(value):
-                return f"if_metadata value for {key!r} must be a finite number"
-            continue
-        return (
-            f"if_metadata value for {key!r} must be a string, number, boolean or null "
-            "(null means the key is absent)"
-        )
+        invalid = _invalid_key(key) or _invalid_value(key, value)
+        if invalid:
+            return invalid
     return None
 
 

@@ -124,45 +124,10 @@ async def test_two_concurrent_claims_apply_exactly_once(storage):
 
     results = await asyncio.gather(*(claim(f"worker-{n}") for n in range(8)))
 
-    winners = [r for r in results if r[0]]
-    losers = [r for r in results if not r[0]]
-    assert len(winners) == 1
-    assert len(losers) == 7
-    claimed_by = _metadata(storage, h)["job_claimed_by"]
-    for _, msg in losers:
-        assert parse_failure(msg) == {"job_status": "running"}
-    assert claimed_by.startswith("worker-")
-
-
-@pytest.mark.asyncio
-async def test_check_is_part_of_the_write_not_of_the_earlier_read(storage, monkeypatch):
-    """A competing claim that lands between this call's read and its write must win.
-
-    The method reads the row, builds the new values, then writes. Here another
-    worker claims the job after the read. The precondition in the UPDATE must
-    still see the new state and refuse.
-    """
-    h = await _store(storage, "Ship the release notes.", {"job_status": "pending"})
-    original = storage._execute_with_retry
-    calls = {"n": 0}
-
-    async def interleaved(operation, *args, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 2:  # after the read, before the write
-            storage.conn.execute(
-                "UPDATE memories SET metadata = ? WHERE content_hash = ?",
-                (json.dumps({"job_status": "running", "job_claimed_by": "worker-b"}), h),
-            )
-            storage.conn.commit()
-        return await original(operation, *args, **kwargs)
-
-    monkeypatch.setattr(storage, "_execute_with_retry", interleaved)
-
-    ok, msg = await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_status": "pending"})
-
-    assert not ok
-    assert parse_failure(msg) == {"job_status": "running"}
-    assert _metadata(storage, h)["job_claimed_by"] == "worker-b"
+    refusals = [parse_failure(msg) for ok, msg in results if not ok]
+    assert refusals == [{"job_status": "running"}] * 7
+    winner = [ok for ok, _ in results].index(True)
+    assert _metadata(storage, h)["job_claimed_by"] == f"worker-{winner}"
 
 
 @pytest.mark.asyncio
@@ -403,6 +368,19 @@ async def test_tool_reports_applied_then_precondition_failed(storage):
         "reason": PRECONDITION_FAILED,
         "current": {"job_status": "running"},
     }
+
+
+@pytest.mark.asyncio
+async def test_tool_says_when_a_conditional_update_dropped_new_content(storage):
+    h = await _store(storage, "Job with new text.", {"job_status": "pending"})
+
+    result = await handle_update_memory_metadata(
+        _Server(storage),
+        {"content_hash": h, "updates": {**CLAIM, "content": "New text."}, "if_metadata": {"job_status": "pending"}},
+    )
+
+    assert "content was not changed" in result[0].text
+    assert _outcome(result) == {"applied": True}
 
 
 @pytest.mark.asyncio

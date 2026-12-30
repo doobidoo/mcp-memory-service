@@ -2178,12 +2178,8 @@ class CloudflareStorage(MemoryStorage):
                     update_fields.append("created_at_iso = ?")
                     params.append(updates["created_at_iso"])
                 # Use updated_at from updates or current time
-                if "updated_at" in updates:
-                    update_fields.append("updated_at = ?")
-                    params.append(updates["updated_at"])
-                else:
-                    update_fields.append("updated_at = ?")
-                    params.append(now)
+                update_fields.append("updated_at = ?")
+                params.append(updates.get("updated_at", now))
                 if "updated_at_iso" in updates:
                     update_fields.append("updated_at_iso = ?")
                     params.append(updates["updated_at_iso"])
