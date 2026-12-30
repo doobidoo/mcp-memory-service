@@ -202,3 +202,71 @@ def test_unknown_tag_is_no_success(client):
 
     assert body["success"] is False
     assert body["affected_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_rename_with_pending_row_rejects_stale_confirm_count(client, storage):
+    pending_hash = generate_content_hash("second note about the budget")
+    storage.conn.execute(
+        "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
+        (pending_hash,),
+    )
+    storage.conn.commit()
+    before = await _tags(storage)
+
+    response = client.put(
+        "/api/manage/tags/draft", params={"new_tag": "sketch", "confirm_count": 1}
+    )
+
+    assert response.status_code == 400
+    assert await _tags(storage) == before
+
+
+@pytest.mark.asyncio
+async def test_rename_includes_pending_memories_and_matches_stats_count(
+    client, storage
+):
+    pending_hash = generate_content_hash("second note about the budget")
+    storage.conn.execute(
+        "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
+        (pending_hash,),
+    )
+    storage.conn.commit()
+
+    stats = {
+        t["tag"]: t["count"]
+        for t in client.get("/api/manage/tags/stats").json()["tags"]
+    }
+    assert stats["draft"] == 2
+
+    response = client.put(
+        "/api/manage/tags/draft", params={"new_tag": "sketch", "confirm_count": 2}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["affected_count"] == 2
+    assert await _tags(storage) == {
+        "first": ["sketch", "garden"],
+        "second": ["sketch", "final"],
+        "third": ["Draft", "a/b"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_delete_removes_tag_from_pending_memories(client, storage):
+    content = "first note about the garden"
+    pending_hash = generate_content_hash(content)
+    storage.conn.execute(
+        "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
+        (pending_hash,),
+    )
+    storage.conn.commit()
+
+    response = client.delete("/api/manage/tags/garden")
+
+    assert response.status_code == 200
+    assert response.json()["success"] is True
+    assert response.json()["affected_count"] == 1
+    memory = await storage.get_by_hash(pending_hash)
+    assert memory is not None
+    assert (memory.content, memory.tags) == (content, ["draft"])

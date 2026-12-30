@@ -442,8 +442,14 @@ def _tag_lock() -> asyncio.Lock:
 
 
 async def _memories_with_tag(storage: MemoryStorage, tag: str) -> List[Memory]:
-    """The tag search may ignore letter case, the tag statistics do not."""
-    return [m for m in await storage.search_by_tag([tag]) if tag in m.tags]
+    """Return every live memory holding ``tag``, including ``embedding_pending`` rows.
+
+    The tag search may ignore letter case, the tag statistics do not; both
+    rename/delete and tag statistics must include pending rows so counts and
+    updates agree (#2509).
+    """
+    found = await storage.search_by_tags([tag], operation="OR", include_pending=True)
+    return [m for m in found if tag in m.tags]
 
 
 async def _refuse_used_tag(storage: MemoryStorage, tag: str) -> None:

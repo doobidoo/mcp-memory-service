@@ -20,10 +20,13 @@ eliminating code duplication between the MCP server and web interface initializa
 """
 
 import logging
-from typing import Type
+from typing import TYPE_CHECKING, Type, cast
 
 from ..compat import _sanitize_log_value
 from .base import MemoryStorage
+
+if TYPE_CHECKING:
+    from .hybrid import HybridMemoryStorage
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +84,26 @@ def get_storage_backend_class() -> Type[MemoryStorage]:
         return SqliteVecMemoryStorage
 
 
+def _create_hybrid_storage(
+    storage_class: type["HybridMemoryStorage"], sqlite_path: str
+) -> "HybridMemoryStorage":
+    """Use the same sync defaults as the CLI when hybrid is selected at runtime."""
+    from ..config import (
+        EMBEDDING_MODEL_NAME,
+        HYBRID_BATCH_SIZE,
+        HYBRID_SYNC_INTERVAL,
+        hybrid_cloudflare_config,
+    )
+
+    return storage_class(
+        sqlite_db_path=sqlite_path,
+        embedding_model=EMBEDDING_MODEL_NAME,
+        cloudflare_config=hybrid_cloudflare_config(),
+        sync_interval=HYBRID_SYNC_INTERVAL or 300,
+        batch_size=HYBRID_BATCH_SIZE or 100,
+    )
+
+
 async def create_storage_instance(sqlite_path: str, server_type: str = None) -> MemoryStorage:
     """
     Create and initialize storage backend instance based on configuration.
@@ -99,7 +122,7 @@ async def create_storage_instance(sqlite_path: str, server_type: str = None) -> 
         CLOUDFLARE_R2_BUCKET, CLOUDFLARE_EMBEDDING_MODEL,
         CLOUDFLARE_LARGE_CONTENT_THRESHOLD, CLOUDFLARE_MAX_RETRIES,
         CLOUDFLARE_BASE_DELAY,
-        HYBRID_SYNC_INTERVAL, HYBRID_BATCH_SIZE, HYBRID_SYNC_OWNER,
+        HYBRID_SYNC_OWNER,
         MILVUS_URI, MILVUS_TOKEN, MILVUS_COLLECTION_NAME
     )
 
@@ -160,28 +183,8 @@ async def create_storage_instance(sqlite_path: str, server_type: str = None) -> 
         )
 
     elif StorageClass.__name__ == "HybridMemoryStorage":
-        # Prepare Cloudflare configuration dict
-        cloudflare_config = None
-        if all([CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID]):
-            cloudflare_config = {
-                'api_token': CLOUDFLARE_API_TOKEN,
-                'account_id': CLOUDFLARE_ACCOUNT_ID,
-                'vectorize_index': CLOUDFLARE_VECTORIZE_INDEX,
-                'd1_database_id': CLOUDFLARE_D1_DATABASE_ID,
-                'r2_bucket': CLOUDFLARE_R2_BUCKET,
-                'embedding_model': CLOUDFLARE_EMBEDDING_MODEL,
-                'large_content_threshold': CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-                'max_retries': CLOUDFLARE_MAX_RETRIES,
-                'base_delay': CLOUDFLARE_BASE_DELAY
-            }
-
-        storage = StorageClass(
-            sqlite_db_path=sqlite_path,
-            embedding_model=EMBEDDING_MODEL_NAME,
-            cloudflare_config=cloudflare_config,
-            sync_interval=HYBRID_SYNC_INTERVAL,
-            batch_size=HYBRID_BATCH_SIZE
-        )
+        hybrid_class = cast("type[HybridMemoryStorage]", StorageClass)
+        storage = _create_hybrid_storage(hybrid_class, sqlite_path)
         logger.info("Initialized hybrid storage with SQLite at %s", _sanitize_log_value(sqlite_path))
 
     else:

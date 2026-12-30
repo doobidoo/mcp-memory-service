@@ -111,6 +111,7 @@ from .config import (
     CLOUDFLARE_MAX_RETRIES,
     CLOUDFLARE_BASE_DELAY,
     # Hybrid backend configuration
+    hybrid_cloudflare_config,
     HYBRID_SYNC_INTERVAL,
     HYBRID_BATCH_SIZE,
     # Milvus backend configuration
@@ -488,32 +489,13 @@ class MemoryServer:
                 )
                 logger.info("✅ EAGER INIT: CloudflareStorage instance created with index: %s", CLOUDFLARE_VECTORIZE_INDEX)
             elif STORAGE_BACKEND == 'hybrid':
-                # Initialize Hybrid storage (SQLite-vec + Cloudflare)
                 logger.info("🔄 EAGER INIT: Using Hybrid storage...")
                 from .storage.hybrid import HybridMemoryStorage
-
-                # Prepare Cloudflare configuration dict
-                cloudflare_config = None
-                if all([CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID]):
-                    cloudflare_config = {
-                        'api_token': CLOUDFLARE_API_TOKEN,
-                        'account_id': CLOUDFLARE_ACCOUNT_ID,
-                        'vectorize_index': CLOUDFLARE_VECTORIZE_INDEX,
-                        'd1_database_id': CLOUDFLARE_D1_DATABASE_ID,
-                        'r2_bucket': CLOUDFLARE_R2_BUCKET,
-                        'embedding_model': CLOUDFLARE_EMBEDDING_MODEL,
-                        'large_content_threshold': CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-                        'max_retries': CLOUDFLARE_MAX_RETRIES,
-                        'base_delay': CLOUDFLARE_BASE_DELAY
-                    }
-                    logger.info("🔄 EAGER INIT: Cloudflare config prepared for hybrid storage")
-                else:
-                    logger.warning("🔄 EAGER INIT: Incomplete Cloudflare config, hybrid will run in SQLite-only mode")
 
                 self.storage = HybridMemoryStorage(
                     sqlite_db_path=SQLITE_VEC_PATH,
                     embedding_model=EMBEDDING_MODEL_NAME,
-                    cloudflare_config=cloudflare_config,
+                    cloudflare_config=hybrid_cloudflare_config(),
                     sync_interval=HYBRID_SYNC_INTERVAL or 300,
                     batch_size=HYBRID_BATCH_SIZE or 100
                 )
@@ -652,37 +634,20 @@ class MemoryServer:
                     )
                     logger.info("✅ LAZY INIT: Created Cloudflare storage with Vectorize index: %s", CLOUDFLARE_VECTORIZE_INDEX)
                 elif STORAGE_BACKEND == 'hybrid':
-                    # Hybrid backend using SQLite-vec as primary and Cloudflare as secondary
                     logger.info("🔄 LAZY INIT: Importing HybridMemoryStorage...")
                     from .storage.hybrid import HybridMemoryStorage
 
-                    # Prepare Cloudflare configuration dict
-                    cloudflare_config = None
-                    if all([CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID]):
-                        cloudflare_config = {
-                            'api_token': CLOUDFLARE_API_TOKEN,
-                            'account_id': CLOUDFLARE_ACCOUNT_ID,
-                            'vectorize_index': CLOUDFLARE_VECTORIZE_INDEX,
-                            'd1_database_id': CLOUDFLARE_D1_DATABASE_ID,
-                            'r2_bucket': CLOUDFLARE_R2_BUCKET,
-                            'embedding_model': CLOUDFLARE_EMBEDDING_MODEL,
-                            'large_content_threshold': CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-                            'max_retries': CLOUDFLARE_MAX_RETRIES,
-                            'base_delay': CLOUDFLARE_BASE_DELAY
-                        }
-                        logger.info("🔄 LAZY INIT: Cloudflare config prepared for hybrid storage")
-                    else:
-                        logger.warning("🔄 LAZY INIT: Incomplete Cloudflare config, hybrid will run in SQLite-only mode")
-
-                    logger.info("🔄 LAZY INIT: Creating HybridMemoryStorage instance...")
                     self.storage = HybridMemoryStorage(
                         sqlite_db_path=SQLITE_VEC_PATH,
                         embedding_model=EMBEDDING_MODEL_NAME,
-                        cloudflare_config=cloudflare_config,
+                        cloudflare_config=hybrid_cloudflare_config(),
                         sync_interval=HYBRID_SYNC_INTERVAL or 300,
                         batch_size=HYBRID_BATCH_SIZE or 100
                     )
-                    logger.info("✅ LAZY INIT: Created Hybrid storage at: %s with Cloudflare sync", SQLITE_VEC_PATH)
+                    logger.info(
+                        "LAZY INIT: Created hybrid storage at %s",
+                        _sanitize_log_value(SQLITE_VEC_PATH),
+                    )
                 elif STORAGE_BACKEND == 'milvus':
                     # Milvus backend — Milvus Lite (file) / self-hosted server / Zilliz Cloud
                     logger.info("🧬 LAZY INIT: Importing MilvusMemoryStorage...")
