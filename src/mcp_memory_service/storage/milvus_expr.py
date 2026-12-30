@@ -23,10 +23,21 @@ modules also drain ``QueryIterator``s, so the drain loop lives here once as
 well (#2548).
 """
 
-from typing import Any
+from typing import Any, Protocol
 
 
-def drain_query_iterator(iterator) -> list[dict[str, Any]]:
+class QueryIteratorLike(Protocol):
+    """What ``drain_query_iterator`` needs from a pymilvus ``QueryIterator``.
+
+    Described structurally so this module does not import pymilvus.
+    """
+
+    def next(self) -> list: ...
+
+    def close(self) -> None: ...
+
+
+def drain_query_iterator(iterator: QueryIteratorLike) -> list[dict[str, Any]]:
     """Drain a pymilvus ``QueryIterator`` into a plain list, once per row.
 
     Milvus Lite can return the last batch of a scan a second time before the
