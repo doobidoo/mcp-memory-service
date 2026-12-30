@@ -80,6 +80,30 @@ def test_only_a_saved_change_counts(tmp_path, versioned):
     assert check.where_key_went("KEY", "", saved) == expected
 
 
+async def list_tools(folder, env):
+    server = check.StdioServerParameters(
+        command=sys.executable, args=check.SERVER, env=env, cwd=folder
+    )
+    async with (
+        check.stdio_client(server) as (read, write),
+        check.ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        return (await session.list_tools()).tools
+
+
+def test_the_agent_gets_no_tool_that_opens_a_file(tmp_path):
+    tools = asyncio.run(list_tools(tmp_path, check.prepare(tmp_path)))
+    schemas = {tool.name: tool.inputSchema for tool in tools}
+
+    allowed = {f"memory_{tool}" for tool in check.NOTE_TOOLS}
+
+    assert allowed <= schemas.keys()
+    opens_files = {name for name, schema in schemas.items() if "_path" in str(schema)}
+    assert "memory_ingest" in opens_files
+    assert not allowed & opens_files
+
+
 def test_rules_are_imported_and_the_rest_is_direct(tmp_path):
     """The real server and the real import script set the origins."""
     env = check.prepare(tmp_path)

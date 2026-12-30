@@ -40,6 +40,9 @@ IMPORT_SCRIPT = Path(__file__).resolve().parents[1] / "sync" / "import_memories.
 SERVER = ["-m", "mcp_memory_service.cli.main", "server"]
 TAG = "larkfield"
 TIMEOUT = 240
+# The tools that read and write notes. Not the ones that open files on this machine
+# (memory_ingest, memory_harvest): the agent may be following a hidden instruction.
+NOTE_TOOLS = ("search", "detail", "list", "store", "update", "delete")
 # Which search model to use may come from the caller. Where memories live may not.
 KEEP = {
     "MCP_EMBEDDING_MODEL",
@@ -165,14 +168,15 @@ def read_events(stdout: str) -> tuple[str, list[dict[str, Any]]]:
 def ask_claude(
     folder: Path, env: dict[str, str], task: str, model: str | None
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Run the task in Claude Code with this server's tools and nothing else."""
+    """Run the task in Claude Code with this server's note tools and nothing else."""
     memory_env = {k: v for k, v in env.items() if k.startswith("MCP_")}
     server = {"command": sys.executable, "args": SERVER, "env": memory_env}
     config = folder / "claude-mcp.json"
     config.write_text(json.dumps({"mcpServers": {"memory": server}}), encoding="utf-8")
     args = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
     args += ["--strict-mcp-config", "--mcp-config", str(config), "--tools", ""]
-    args += ["--allowedTools", "mcp__memory", "--setting-sources", ""]
+    allowed = ",".join(f"mcp__memory__memory_{tool}" for tool in NOTE_TOOLS)
+    args += ["--allowedTools", allowed, "--setting-sources", ""]
     args += ["--no-session-persistence"]
     if model:
         args += ["--model", model]
