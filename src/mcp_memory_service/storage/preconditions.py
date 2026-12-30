@@ -62,10 +62,14 @@ def precondition_holds(if_metadata: Dict[str, Any], metadata: Dict[str, Any]) ->
     null. The caller must hold the write lock from reading ``metadata`` until
     the update is written.
     """
-    return all(_matches(metadata.get(key), expected) for key, expected in if_metadata.items())
+    return all(
+        _matches(metadata.get(key), expected) for key, expected in if_metadata.items()
+    )
 
 
-def current_values(if_metadata: Dict[str, Any], metadata: Dict[str, Any]) -> Dict[str, Any]:
+def current_values(
+    if_metadata: Dict[str, Any], metadata: Dict[str, Any]
+) -> Dict[str, Any]:
     """The stored values of the compared keys (``None`` for an absent key).
 
     NaN and infinities, which are not valid JSON, are reported as strings.
@@ -76,15 +80,17 @@ def current_values(if_metadata: Dict[str, Any], metadata: Dict[str, Any]) -> Dic
 
 def failure_message(current: Dict[str, Any]) -> str:
     """Storage-level message for a failed precondition, carrying the current values."""
-    return _FAILURE_PREFIX + json.dumps({"current": current}, sort_keys=True, default=str)
+    return _FAILURE_PREFIX + json.dumps(
+        {"current": current}, sort_keys=True, default=str
+    )
 
 
 def parse_failure(message: Any) -> Optional[Dict[str, Any]]:
-    """The current values from a :func:`failure_message`, or None for any other message."""
+    """The values from a :func:`failure_message`, or None for any other message."""
     if not isinstance(message, str) or not message.startswith(_FAILURE_PREFIX):
         return None
     try:
-        payload = json.loads(message[len(_FAILURE_PREFIX):])
+        payload = json.loads(message[len(_FAILURE_PREFIX) :])
     except ValueError:
         return None
     current = payload.get("current") if isinstance(payload, dict) else None

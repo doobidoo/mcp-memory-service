@@ -46,11 +46,21 @@ def _store_clause(store: Optional[str]) -> Tuple[str, Tuple[str, ...]]:
 
 
 # Keys of ``updates`` that are columns or handled by name, not custom metadata.
-_PROTECTED_UPDATE_FIELDS = frozenset({
-    "content", "content_hash", "tags", "memory_type", "metadata",
-    "embedding", "created_at", "created_at_iso", "updated_at", "updated_at_iso",
-    "superseded_by"
-})
+_PROTECTED_UPDATE_FIELDS = frozenset(
+    {
+        "content",
+        "content_hash",
+        "tags",
+        "memory_type",
+        "metadata",
+        "embedding",
+        "created_at",
+        "created_at_iso",
+        "updated_at",
+        "updated_at_iso",
+        "superseded_by",
+    }
+)
 
 
 def _invalid_update(updates: Dict[str, Any]) -> Optional[str]:
@@ -68,11 +78,15 @@ def _requested_superseded_by(updates: Dict[str, Any]) -> Optional[str]:
     return None if requested == "" else requested
 
 
-def _merge_update_into_metadata(current: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:
+def _merge_update_into_metadata(
+    current: Dict[str, Any], updates: Dict[str, Any]
+) -> Dict[str, Any]:
     """The stored custom metadata with the fields of ``updates`` merged in."""
     merged = current.copy()
     merged.update(updates.get("metadata", {}))
-    merged.update({k: v for k, v in updates.items() if k not in _PROTECTED_UPDATE_FIELDS})
+    merged.update(
+        {k: v for k, v in updates.items() if k not in _PROTECTED_UPDATE_FIELDS}
+    )
     if "superseded_by" in updates:
         # Reconcile the legacy JSON value so an export or a JSON-reading
         # backend does not keep hiding the memory after the column changes.
@@ -106,7 +120,7 @@ def _updated_timestamps(
     structural_change: bool,
     now: float,
 ) -> Tuple[Any, Any, Any, Any]:
-    """New ``(created_at, created_at_iso, updated_at, updated_at_iso)`` from the stored ones."""
+    """New created_at, created_at_iso, updated_at, updated_at_iso from the stored."""
     created_at, created_at_iso, updated_at, updated_at_iso = stored
     now_iso = datetime.utcfromtimestamp(now).isoformat() + "Z"
     if not preserve_timestamps:
@@ -124,8 +138,10 @@ def _updated_timestamps(
 def _updated_fields_summary(updates: Dict[str, Any]) -> str:
     """The success message: which fields an applied update changed."""
     names = {
-        "tags": "tags", "memory_type": "memory_type",
-        "metadata": "custom_metadata", "superseded_by": "superseded_by",
+        "tags": "tags",
+        "memory_type": "memory_type",
+        "metadata": "custom_metadata",
+        "superseded_by": "superseded_by",
     }
     fields = [label for key, label in names.items() if key in updates]
     fields.extend(key for key in updates if key not in _PROTECTED_UPDATE_FIELDS)
@@ -263,7 +279,8 @@ class MetadataMixin:
         """
         store_sql, store_params = _store_clause(store)
         row = self.conn.execute(
-            "SELECT tags, memory_type, metadata, created_at, created_at_iso, updated_at, updated_at_iso "
+            "SELECT tags, memory_type, metadata, "
+            "created_at, created_at_iso, updated_at, updated_at_iso "
             "FROM memories WHERE content_hash = ? AND deleted_at IS NULL" + store_sql,
             (content_hash, *store_params),
         ).fetchone()
@@ -274,8 +291,12 @@ class MetadataMixin:
             return invalid
 
         current_tags, current_type, metadata_json, *timestamps = row
-        current_metadata = self._safe_json_loads(metadata_json, "update_memory_metadata")
-        if if_metadata is not None and not precondition_holds(if_metadata, current_metadata):
+        current_metadata = self._safe_json_loads(
+            metadata_json, "update_memory_metadata"
+        )
+        if if_metadata is not None and not precondition_holds(
+            if_metadata, current_metadata
+        ):
             return failure_message(current_values(if_metadata, current_metadata))
         new_tags = ",".join(updates["tags"]) if "tags" in updates else current_tags
         new_type = updates.get("memory_type", current_type)
@@ -289,18 +310,27 @@ class MetadataMixin:
         set_sql, set_params = self._superseded_by_assignment(updates, now)
         self.conn.execute(
             "UPDATE memories SET tags = ?, memory_type = ?, metadata = ?, "
-            "created_at = ?, created_at_iso = ?, updated_at = ?, updated_at_iso = ?" + set_sql
-            + " WHERE content_hash = ? AND deleted_at IS NULL" + store_sql,
+            "created_at = ?, created_at_iso = ?, updated_at = ?, updated_at_iso = ?"
+            + set_sql
+            + " WHERE content_hash = ? AND deleted_at IS NULL"
+            + store_sql,
             (
-                new_tags, new_type, json.dumps(_merge_update_into_metadata(current_metadata, updates)),
-                *new_timestamps, *set_params, content_hash, *store_params,
+                new_tags,
+                new_type,
+                json.dumps(_merge_update_into_metadata(current_metadata, updates)),
+                *new_timestamps,
+                *set_params,
+                content_hash,
+                *store_params,
             ),
         )
         self._log_metadata_update(content_hash, updates, new_timestamps[2])
         return None
 
     @staticmethod
-    def _superseded_by_assignment(updates: Dict[str, Any], now: float) -> Tuple[str, List[Any]]:
+    def _superseded_by_assignment(
+        updates: Dict[str, Any], now: float
+    ) -> Tuple[str, List[Any]]:
         """SET suffix and parameters for an explicitly requested ``superseded_by``.
 
         Fix for bug #1352. The column is touched only when the caller asks:
@@ -321,20 +351,22 @@ class MetadataMixin:
             "ELSE superseded_at END"
         ), [superseded_by, superseded_by, now]
 
-    def _log_metadata_update(self, content_hash: str, updates: Dict[str, Any], updated_at: Any) -> None:
-        """Append the sync event for a row that was just updated, in the same SAVEPOINT."""
-        if not hasattr(self, '_append_sync_event'):
+    def _log_metadata_update(
+        self, content_hash: str, updates: Dict[str, Any], updated_at: Any
+    ) -> None:
+        """Append the sync event for a row just updated, in the same SAVEPOINT."""
+        if not hasattr(self, "_append_sync_event"):
             return
         payload = {
-            'content_hash': content_hash,
-            'updates': updates,
-            'updated_at': updated_at,
+            "content_hash": content_hash,
+            "updates": updates,
+            "updated_at": updated_at,
         }
         if "superseded_by" in updates:
             # Issue #1773: carry the origin's superseded_at (the CASE in the UPDATE
             # may have kept an earlier instant) so receivers never re-stamp it.
-            payload['superseded_at'] = self._read_superseded_at(content_hash)
-        self._append_sync_event(self.conn, 'update_metadata', content_hash, payload)
+            payload["superseded_at"] = self._read_superseded_at(content_hash)
+        self._append_sync_event(self.conn, "update_metadata", content_hash, payload)
 
     async def update_memory_metadata(
         self,
@@ -383,7 +415,11 @@ class MetadataMixin:
                     self.conn.execute(f"SAVEPOINT {sp}")
                     try:
                         refusal = self._read_merge_write_metadata(
-                            content_hash, updates, preserve_timestamps, store, if_metadata
+                            content_hash,
+                            updates,
+                            preserve_timestamps,
+                            store,
+                            if_metadata,
                         )
                         self.conn.execute(f"RELEASE SAVEPOINT {sp}")
                     except Exception:

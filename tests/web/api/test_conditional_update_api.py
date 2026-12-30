@@ -48,7 +48,10 @@ def client(storage, monkeypatch):
 
     async def user():
         return AuthenticationResult(
-            authenticated=True, client_id="test-client", scope="read write", auth_method="test"
+            authenticated=True,
+            client_id="test-client",
+            scope="read write",
+            auth_method="test",
         )
 
     app.dependency_overrides[get_current_user] = user
@@ -110,7 +113,10 @@ async def test_precondition_with_content_change_is_refused(client, storage):
 
     response = client.put(
         f"/api/memories/{h}",
-        json={"content": "Run the monthly export.", "if_metadata": {"job_status": "pending"}},
+        json={
+            "content": "Run the monthly export.",
+            "if_metadata": {"job_status": "pending"},
+        },
     )
 
     assert response.status_code == 400
@@ -122,7 +128,9 @@ async def test_precondition_with_content_change_is_refused(client, storage):
 async def test_precondition_without_updates_is_refused(client, storage):
     h = await _job(storage)
 
-    response = client.put(f"/api/memories/{h}", json={"if_metadata": {"job_status": "done"}})
+    response = client.put(
+        f"/api/memories/{h}", json={"if_metadata": {"job_status": "done"}}
+    )
 
     # Reporting success here would hide that the check never ran.
     assert response.status_code == 400

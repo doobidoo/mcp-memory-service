@@ -16,7 +16,6 @@ from mcp_memory_service.consolidation.decay import ExponentialDecayCalculator, R
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
 
-
 # ---------------------------------------------------------------------------
 # #603 — invalid memory_type "learning_note" should not exist
 # ---------------------------------------------------------------------------
@@ -127,22 +126,35 @@ class TestIssue605PreserveTimestamps:
         assert "preserve_timestamps" in sig.parameters
 
     @pytest.mark.asyncio
-    async def test_update_memory_metadata_preserves_on_pure_metadata_change(self, temp_db_path):
-        """With preserve_timestamps=True only a structural change advances updated_at."""
+    async def test_update_memory_metadata_preserves_on_pure_metadata_change(
+        self, temp_db_path
+    ):
+        """preserve_timestamps=True: only a structural change advances updated_at."""
         storage = SqliteVecMemoryStorage(f"{temp_db_path}/test.db")
         await storage.initialize()
         try:
-            memory = Memory(content="issue 605", content_hash=generate_content_hash("issue 605"), tags=["a"])
+            memory = Memory(
+                content="issue 605",
+                content_hash=generate_content_hash("issue 605"),
+                tags=["a"],
+            )
             assert (await storage.store(memory))[0]
             storage.conn.execute("UPDATE memories SET updated_at = 1000.0")
             storage.conn.commit()
 
             async def updated_at_after(updates):
-                ok, message = await storage.update_memory_metadata(memory.content_hash, updates)
+                ok, message = await storage.update_memory_metadata(
+                    memory.content_hash, updates
+                )
                 assert ok, message
-                return storage.conn.execute("SELECT updated_at FROM memories").fetchone()[0]
+                return storage.conn.execute(
+                    "SELECT updated_at FROM memories"
+                ).fetchone()[0]
 
-            assert await updated_at_after({"metadata": {"note": "x"}, "tags": ["a"]}) == 1000.0
+            assert (
+                await updated_at_after({"metadata": {"note": "x"}, "tags": ["a"]})
+                == 1000.0
+            )
             assert await updated_at_after({"tags": ["b"]}) > 1000.0
         finally:
             await storage.close()

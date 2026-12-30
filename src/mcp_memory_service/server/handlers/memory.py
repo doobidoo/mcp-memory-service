@@ -54,7 +54,11 @@ logger = logging.getLogger(__name__)
 
 
 from ...compat import _sanitize_log_value, env_is_true
-from ...storage.preconditions import PRECONDITION_FAILED, parse_failure, validate_if_metadata
+from ...storage.preconditions import (
+    PRECONDITION_FAILED,
+    parse_failure,
+    validate_if_metadata,
+)
 
 def _resolve_hostname(client_hostname: Optional[str]) -> Optional[str]:
     """Resolve the hostname to stamp on a stored memory (RFC mcp-hostname-stamping).
@@ -1996,20 +2000,30 @@ def _invalid_condition(if_metadata: Any, versioned: bool) -> Optional[str]:
     return "if_metadata cannot be combined with versioned=true." if versioned else None
 
 
-def _conditional_outcome(content_hash: str, success: bool, message: str) -> Optional[List[types.TextContent]]:
+def _conditional_outcome(
+    content_hash: str, success: bool, message: str
+) -> Optional[List[types.TextContent]]:
     """Result of a conditional update, with the outcome as JSON on the last line.
 
     Losing the race is an expected result, not a tool error. Any other failure
     returns None and is reported like that of an ordinary update.
     """
     if success:
-        logger.info("Conditional update applied for memory %s", _sanitize_log_value(content_hash))
-        text, outcome = f"Successfully updated memory metadata. {message}", {"applied": True}
+        logger.info(
+            "Conditional update applied for memory %s",
+            _sanitize_log_value(content_hash),
+        )
+        text, outcome = f"Successfully updated memory metadata. {message}", {
+            "applied": True
+        }
     else:
         current = parse_failure(message)
         if current is None:
             return None
-        logger.info("Conditional update not applied for memory %s: precondition failed", _sanitize_log_value(content_hash))
+        logger.info(
+            "Conditional update not applied for memory %s: precondition failed",
+            _sanitize_log_value(content_hash),
+        )
         text = "Update not applied: the memory no longer matches if_metadata."
         outcome = {"applied": False, "reason": PRECONDITION_FAILED, "current": current}
     return [types.TextContent(type="text", text=f"{text}\n{json.dumps(outcome)}")]
@@ -2033,18 +2047,33 @@ async def _update_metadata_in_place(
         content_hash=content_hash, updates=updates, **options
     )
     if if_metadata is not None:
-        outcome = _conditional_outcome(content_hash, success, message + note if success else message)
+        outcome = _conditional_outcome(
+            content_hash, success, message + note if success else message
+        )
         if outcome is not None:
             return outcome
 
     if success:
-        logger.info("Successfully updated metadata for memory %s", _sanitize_log_value(content_hash))
-        return [types.TextContent(
-            type="text",
-            text=f"Successfully updated memory metadata. {message}{note}"
-        )]
-    logger.warning("Failed to update metadata for memory %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(message))
-    return [types.TextContent(type="text", text=f"Failed to update memory metadata: {message}")]
+        logger.info(
+            "Successfully updated metadata for memory %s",
+            _sanitize_log_value(content_hash),
+        )
+        return [
+            types.TextContent(
+                type="text",
+                text=f"Successfully updated memory metadata. {message}{note}",
+            )
+        ]
+    logger.warning(
+        "Failed to update metadata for memory %s: %s",
+        _sanitize_log_value(content_hash),
+        _sanitize_log_value(message),
+    )
+    return [
+        types.TextContent(
+            type="text", text=f"Failed to update memory metadata: {message}"
+        )
+    ]
 
 
 async def handle_update_memory_metadata(server, arguments: dict) -> List[types.TextContent]:
@@ -2173,8 +2202,12 @@ async def handle_update_memory_metadata(server, arguments: dict) -> List[types.T
                 return [types.TextContent(type="text", text=f"Failed versioned update: {message}")]
 
         return await _update_metadata_in_place(
-            storage, content_hash, updates, if_metadata,
-            preserve_timestamps=preserve_timestamps, **scope,
+            storage,
+            content_hash,
+            updates,
+            if_metadata,
+            preserve_timestamps=preserve_timestamps,
+            **scope,
         )
 
     except PermissionError:

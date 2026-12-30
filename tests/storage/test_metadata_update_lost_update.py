@@ -57,7 +57,8 @@ def _metadata(storage, content_hash):
 
 def _update_events(storage, content_hash):
     return storage.conn.execute(
-        "SELECT COUNT(*) FROM sync_events WHERE op = 'update_metadata' AND content_hash = ?",
+        "SELECT COUNT(*) FROM sync_events "
+        "WHERE op = 'update_metadata' AND content_hash = ?",
         (content_hash,),
     ).fetchone()[0]
 
@@ -96,18 +97,24 @@ async def test_ordinary_update_does_not_undo_a_claim(storage, monkeypatch):
 
     assert claimed, message
     assert _metadata(storage, h) == {
-        "job_status": "running", "job_claimed_by": "worker-a", "quality_score": 0.7,
+        "job_status": "running",
+        "job_claimed_by": "worker-a",
+        "quality_score": 0.7,
     }
 
 
 @pytest.mark.asyncio
-async def test_second_claim_is_refused_after_an_overlapping_score_update(storage, monkeypatch):
+async def test_second_claim_is_refused_after_an_overlapping_score_update(
+    storage, monkeypatch
+):
     from mcp_memory_service.storage.preconditions import parse_failure
 
     h = await _store_job(storage)
 
     async def claim(worker="worker-a"):
-        return await storage.update_memory_metadata(h, _claim_by(worker), if_metadata=PENDING)
+        return await storage.update_memory_metadata(
+            h, _claim_by(worker), if_metadata=PENDING
+        )
 
     first, message = await _score_while(storage, monkeypatch, h, claim)
     second, refusal = await claim("worker-b")
@@ -116,7 +123,9 @@ async def test_second_claim_is_refused_after_an_overlapping_score_update(storage
     assert not second
     assert parse_failure(refusal) == {"job_status": "running"}
     assert _metadata(storage, h) == {
-        "job_status": "running", "job_claimed_by": "worker-a", "quality_score": 0.7,
+        "job_status": "running",
+        "job_claimed_by": "worker-a",
+        "quality_score": 0.7,
     }
 
 
@@ -128,7 +137,9 @@ def _claim_through(connection, content_hash):
 
 
 @pytest.mark.asyncio
-async def test_another_process_cannot_claim_between_the_read_and_the_write(storage, monkeypatch):
+async def test_another_process_cannot_claim_between_the_read_and_the_write(
+    storage, monkeypatch
+):
     """The write lock is held from the read on, for other connections as well."""
     h = await _store_job(storage)
     other = sqlite3.connect(storage.db_path, timeout=0, check_same_thread=False)
@@ -155,7 +166,7 @@ async def test_another_process_cannot_claim_between_the_read_and_the_write(stora
 
 
 def _claim_commits_once_the_update_is_locked_out(storage, monkeypatch, content_hash):
-    """Another process has claimed the job but commits only after the update hit its lock."""
+    """Another process claimed the job but commits once the update hit its lock."""
     storage.conn.execute("PRAGMA busy_timeout = 0")
     other = sqlite3.connect(storage.db_path, check_same_thread=False)
     _claim_through(other, content_hash)
@@ -177,7 +188,9 @@ def _claim_commits_once_the_update_is_locked_out(storage, monkeypatch, content_h
 
 
 @pytest.mark.asyncio
-async def test_a_retry_after_a_locked_database_reads_the_row_again(storage, monkeypatch):
+async def test_a_retry_after_a_locked_database_reads_the_row_again(
+    storage, monkeypatch
+):
     h = await _store_job(storage)
     events_before = _update_events(storage, h)
     locked = _claim_commits_once_the_update_is_locked_out(storage, monkeypatch, h)
@@ -187,7 +200,9 @@ async def test_a_retry_after_a_locked_database_reads_the_row_again(storage, monk
     assert ok, message
     assert locked == ["database is locked"]
     assert _metadata(storage, h) == {
-        "job_status": "running", "job_claimed_by": "worker-a", "quality_score": 0.7,
+        "job_status": "running",
+        "job_claimed_by": "worker-a",
+        "quality_score": 0.7,
     }
     assert _update_events(storage, h) == events_before + 1
 
@@ -200,7 +215,9 @@ async def test_a_retried_claim_is_refused_with_the_current_values(storage, monke
     events_before = _update_events(storage, h)
     locked = _claim_commits_once_the_update_is_locked_out(storage, monkeypatch, h)
 
-    ok, message = await storage.update_memory_metadata(h, _claim_by("worker-b"), if_metadata=PENDING)
+    ok, message = await storage.update_memory_metadata(
+        h, _claim_by("worker-b"), if_metadata=PENDING
+    )
 
     assert not ok
     assert locked == ["database is locked"]
@@ -247,11 +264,16 @@ async def test_an_update_waits_for_the_lock_of_another_process(storage, monkeypa
         ({"metadata": ["x"]}, "Metadata must be provided as a dictionary"),
     ],
 )
-async def test_refused_updates_write_nothing_and_leave_no_transaction(storage, updates, expected):
+async def test_refused_updates_write_nothing_and_leave_no_transaction(
+    storage, updates, expected
+):
     h = await _store_job(storage)
     events_before = _update_events(storage, h)
 
-    assert await storage.update_memory_metadata(h, {**SCORE, **updates}) == (False, expected)
+    assert await storage.update_memory_metadata(h, {**SCORE, **updates}) == (
+        False,
+        expected,
+    )
     missing = await storage.update_memory_metadata("0" * 64, updates)
 
     assert missing == (False, f"Memory with hash {'0' * 64} not found")
@@ -265,7 +287,9 @@ async def test_a_refused_update_leaves_an_open_transaction_to_its_owner(storage)
     """``store()`` keeps a transaction open across database steps on this connection."""
     h = await _store_job(storage)
     storage.conn.execute("BEGIN")
-    storage.conn.execute("UPDATE memories SET tags = 'uncommitted' WHERE content_hash = ?", (h,))
+    storage.conn.execute(
+        "UPDATE memories SET tags = 'uncommitted' WHERE content_hash = ?", (h,)
+    )
 
     ok, _ = await storage.update_memory_metadata(h, {"tags": "job"})
 

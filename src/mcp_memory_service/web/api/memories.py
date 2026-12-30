@@ -111,9 +111,10 @@ class MemoryUpdateRequest(BaseModel):
     if_metadata: Optional[Dict[str, Any]] = Field(
         None,
         description=(
-            "Apply the update only if each of these metadata keys currently equals the given value "
-            "(string, number or boolean; null means the key is absent). A failed check returns 409 "
-            "and changes nothing. Not available together with a content change."
+            "Apply the update only if each of these metadata keys currently equals "
+            "the given value (string, number or boolean; null means the key is absent "
+            "or null). A failed check returns 409 and changes nothing. Not available "
+            "together with a content change."
         ),
     )
 
@@ -1282,28 +1283,44 @@ async def _update_memory_content(
     )
 
 
-def _check_update_condition(request: MemoryUpdateRequest, existing_memory: Memory) -> None:
-    """Raise 400 for an ``if_metadata`` that is malformed or cannot be honoured (#2269)."""
+def _check_update_condition(
+    request: MemoryUpdateRequest, existing_memory: Memory
+) -> None:
+    """Raise 400 for an ``if_metadata`` that cannot be used (#2269)."""
     if request.if_metadata is None:
         return
     invalid = validate_if_metadata(request.if_metadata)
     if invalid:
         raise HTTPException(status_code=400, detail=invalid)
     if request.content is not None and request.content != existing_memory.content:
-        raise HTTPException(status_code=400, detail="if_metadata cannot be combined with a content change")
-    if request.tags is None and request.memory_type is None and request.metadata is None:
+        raise HTTPException(
+            status_code=400,
+            detail="if_metadata cannot be combined with a content change",
+        )
+    if (
+        request.tags is None
+        and request.memory_type is None
+        and request.metadata is None
+    ):
         # A precondition with nothing to apply would report success without checking it.
-        raise HTTPException(status_code=400, detail="if_metadata requires tags, memory_type or metadata to update")
+        raise HTTPException(
+            status_code=400,
+            detail="if_metadata requires tags, memory_type or metadata to update",
+        )
 
 
 def _raise_condition_failure(message: str) -> None:
-    """Raise the HTTP error for a conditional update that was not applied, if it has one."""
+    """Raise the HTTP error for a refused conditional update, if it has one."""
     current = parse_failure(message)
     if current is not None:
         # The memory exists but no longer matches: a conflict, not a failure (#2269).
         raise HTTPException(
             status_code=409,
-            detail={"applied": False, "reason": PRECONDITION_FAILED, "current": current},
+            detail={
+                "applied": False,
+                "reason": PRECONDITION_FAILED,
+                "current": current,
+            },
         )
     if message == UNSUPPORTED_MESSAGE:
         raise HTTPException(status_code=501, detail=message)
@@ -1340,7 +1357,9 @@ async def _update_memory_metadata_fields(
         )
 
     # Passed only when set, so the call is unchanged for ordinary updates.
-    condition = {} if request.if_metadata is None else {"if_metadata": request.if_metadata}
+    condition = (
+        {} if request.if_metadata is None else {"if_metadata": request.if_metadata}
+    )
     success, message = await storage.update_memory_metadata(
         content_hash=content_hash,
         updates=updates,

@@ -65,7 +65,8 @@ def _metadata(storage, content_hash):
 
 def _update_events(storage, content_hash):
     return storage.conn.execute(
-        "SELECT COUNT(*) FROM sync_events WHERE op = 'update_metadata' AND content_hash = ?",
+        "SELECT COUNT(*) FROM sync_events "
+        "WHERE op = 'update_metadata' AND content_hash = ?",
         (content_hash,),
     ).fetchone()[0]
 
@@ -77,7 +78,9 @@ CLAIM = {"metadata": {"job_status": "running", "job_claimed_by": "worker-a"}}
 async def test_applies_when_the_state_matches(storage):
     h = await _store(storage, "Build the nightly report.", {"job_status": "pending"})
 
-    ok, msg = await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_status": "pending"})
+    ok, msg = await storage.update_memory_metadata(
+        h, CLAIM, if_metadata={"job_status": "pending"}
+    )
 
     assert ok, msg
     assert _metadata(storage, h)["job_status"] == "running"
@@ -86,7 +89,11 @@ async def test_applies_when_the_state_matches(storage):
 
 @pytest.mark.asyncio
 async def test_failed_precondition_changes_nothing_and_reports_current_values(storage):
-    h = await _store(storage, "Rotate the logs.", {"job_status": "running", "job_claimed_by": "worker-b"})
+    h = await _store(
+        storage,
+        "Rotate the logs.",
+        {"job_status": "running", "job_claimed_by": "worker-b"},
+    )
     events_before = _update_events(storage, h)
 
     ok, msg = await storage.update_memory_metadata(
@@ -105,7 +112,9 @@ async def test_an_applied_update_is_logged_once(storage):
     h = await _store(storage, "Sweep the cache.", {"job_status": "pending"})
     events_before = _update_events(storage, h)
 
-    ok, _ = await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_status": "pending"})
+    ok, _ = await storage.update_memory_metadata(
+        h, CLAIM, if_metadata={"job_status": "pending"}
+    )
 
     assert ok
     assert _update_events(storage, h) == events_before + 1
@@ -133,10 +142,18 @@ async def test_two_concurrent_claims_apply_exactly_once(storage):
 @pytest.mark.asyncio
 async def test_null_matches_an_absent_key_only(storage):
     absent = await _store(storage, "No claim yet.", {"job_status": "pending"})
-    present = await _store(storage, "Already claimed.", {"job_status": "pending", "job_claimed_by": "worker-b"})
+    present = await _store(
+        storage,
+        "Already claimed.",
+        {"job_status": "pending", "job_claimed_by": "worker-b"},
+    )
 
-    ok_absent, _ = await storage.update_memory_metadata(absent, CLAIM, if_metadata={"job_claimed_by": None})
-    ok_present, msg = await storage.update_memory_metadata(present, CLAIM, if_metadata={"job_claimed_by": None})
+    ok_absent, _ = await storage.update_memory_metadata(
+        absent, CLAIM, if_metadata={"job_claimed_by": None}
+    )
+    ok_present, msg = await storage.update_memory_metadata(
+        present, CLAIM, if_metadata={"job_claimed_by": None}
+    )
 
     assert ok_absent
     assert not ok_present
@@ -145,10 +162,16 @@ async def test_null_matches_an_absent_key_only(storage):
 
 @pytest.mark.asyncio
 async def test_types_are_compared_strictly(storage):
-    h = await _store(storage, "Typed fields.", {"attempts": 1, "urgent": True, "label": "1", "ratio": 0.5})
+    h = await _store(
+        storage,
+        "Typed fields.",
+        {"attempts": 1, "urgent": True, "label": "1", "ratio": 0.5},
+    )
 
     async def attempt(condition):
-        ok, _ = await storage.update_memory_metadata(h, {"metadata": {"touched": True}}, if_metadata=condition)
+        ok, _ = await storage.update_memory_metadata(
+            h, {"metadata": {"touched": True}}, if_metadata=condition
+        )
         return ok
 
     assert not await attempt({"attempts": "1"})
@@ -161,11 +184,22 @@ async def test_types_are_compared_strictly(storage):
 
 @pytest.mark.asyncio
 async def test_keys_with_dots_and_spaces_are_literal(storage):
-    odd = {"a.b": "x", "two words": "y", "\u00e9tat": "z", 'quo"te': "q", "back\\slash": "b", "big": 2**70}
+    odd = {
+        "a.b": "x",
+        "two words": "y",
+        "\u00e9tat": "z",
+        'quo"te': "q",
+        "back\\slash": "b",
+        "big": 2**70,
+    }
     h = await _store(storage, "Odd keys.", odd)
 
-    ok, msg = await storage.update_memory_metadata(h, {"metadata": {"seen": True}}, if_metadata=odd)
-    absent, _ = await storage.update_memory_metadata(h, CLAIM, if_metadata={"\u00e9tat": None})
+    ok, msg = await storage.update_memory_metadata(
+        h, {"metadata": {"seen": True}}, if_metadata=odd
+    )
+    absent, _ = await storage.update_memory_metadata(
+        h, CLAIM, if_metadata={"\u00e9tat": None}
+    )
 
     assert ok, msg
     assert not absent
@@ -174,13 +208,21 @@ async def test_keys_with_dots_and_spaces_are_literal(storage):
 @pytest.mark.asyncio
 async def test_keys_stay_visible_when_the_metadata_holds_nan(storage):
     """Python writes and reads NaN; SQLite's JSON functions reject the whole text."""
-    h = await _store(storage, "NaN score.", {"job_claimed_by": "worker-b", "score": float("nan")})
+    h = await _store(
+        storage, "NaN score.", {"job_claimed_by": "worker-b", "score": float("nan")}
+    )
 
-    ok, msg = await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_claimed_by": None, "score": 1})
+    ok, msg = await storage.update_memory_metadata(
+        h, CLAIM, if_metadata={"job_claimed_by": None, "score": 1}
+    )
 
     assert not ok
     assert parse_failure(msg) == {"job_claimed_by": "worker-b", "score": "NaN"}
-    assert (await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_claimed_by": "worker-b"}))[0]
+    assert (
+        await storage.update_memory_metadata(
+            h, CLAIM, if_metadata={"job_claimed_by": "worker-b"}
+        )
+    )[0]
 
 
 @pytest.mark.asyncio
@@ -211,13 +253,22 @@ async def test_store_confinement_still_holds_with_a_precondition(storage):
 
 @pytest.mark.asyncio
 async def test_an_update_cannot_move_a_memory_into_another_store(storage):
-    """Trust in a job comes from the store it is in, so ``store`` must not be writable through updates."""
-    h = await _store(storage, "A note in store a.", {"job_status": "pending"}, store="a")
+    """Trust in a job comes from its store, so updates must not write ``store``."""
+    h = await _store(
+        storage, "A note in store a.", {"job_status": "pending"}, store="a"
+    )
 
-    ok, _ = await storage.update_memory_metadata(h, {"store": "jobs", "metadata": {"store": "jobs"}}, store="a")
+    ok, _ = await storage.update_memory_metadata(
+        h, {"store": "jobs", "metadata": {"store": "jobs"}}, store="a"
+    )
 
     assert ok
-    assert storage.conn.execute("SELECT store FROM memories WHERE content_hash = ?", (h,)).fetchone()[0] == "a"
+    assert (
+        storage.conn.execute(
+            "SELECT store FROM memories WHERE content_hash = ?", (h,)
+        ).fetchone()[0]
+        == "a"
+    )
 
 
 @pytest.mark.asyncio
@@ -248,14 +299,20 @@ async def test_malformed_preconditions_are_refused_before_any_write(storage, con
 @pytest.mark.asyncio
 async def test_unreadable_stored_metadata_counts_as_no_keys(storage):
     h = await _store(storage, "Damaged metadata.", {"job_status": "pending"})
-    storage.conn.execute("UPDATE memories SET metadata = ? WHERE content_hash = ?", ("{not json", h))
+    storage.conn.execute(
+        "UPDATE memories SET metadata = ? WHERE content_hash = ?", ("{not json", h)
+    )
     storage.conn.commit()
 
-    ok_value, msg = await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_status": "pending"})
+    ok_value, msg = await storage.update_memory_metadata(
+        h, CLAIM, if_metadata={"job_status": "pending"}
+    )
     assert not ok_value
     assert parse_failure(msg) == {"job_status": None}
 
-    ok_absent, _ = await storage.update_memory_metadata(h, CLAIM, if_metadata={"job_status": None})
+    ok_absent, _ = await storage.update_memory_metadata(
+        h, CLAIM, if_metadata={"job_status": None}
+    )
     assert ok_absent
 
 
@@ -299,8 +356,12 @@ async def test_hybrid_decides_in_the_primary_and_queues_only_applied_updates(sto
     h = await _store(storage, "Hybrid job.", {"job_status": "pending"})
     hybrid = _hybrid(storage)
 
-    won = await hybrid.update_memory_metadata(h, CLAIM, if_metadata={"job_status": "pending"})
-    lost = await hybrid.update_memory_metadata(h, CLAIM, if_metadata={"job_status": "pending"})
+    won = await hybrid.update_memory_metadata(
+        h, CLAIM, if_metadata={"job_status": "pending"}
+    )
+    lost = await hybrid.update_memory_metadata(
+        h, CLAIM, if_metadata={"job_status": "pending"}
+    )
 
     assert won[0]
     assert not lost[0]
@@ -319,7 +380,9 @@ async def test_cloudflare_refuses_instead_of_updating_unconditionally():
 
     backend = CloudflareStorage.__new__(CloudflareStorage)
 
-    ok, msg = await backend.update_memory_metadata("abc", CLAIM, if_metadata={"job_status": "pending"})
+    ok, msg = await backend.update_memory_metadata(
+        "abc", CLAIM, if_metadata={"job_status": "pending"}
+    )
 
     assert (ok, msg) == (False, UNSUPPORTED_MESSAGE)
 
@@ -331,7 +394,9 @@ async def test_remote_http_refuses_instead_of_updating_unconditionally():
     backend = RemoteHTTPStorage.__new__(RemoteHTTPStorage)
     backend._refuses_store = lambda store, operation: False
 
-    ok, msg = await backend.update_memory_metadata("abc", CLAIM, if_metadata={"job_status": "pending"})
+    ok, msg = await backend.update_memory_metadata(
+        "abc", CLAIM, if_metadata={"job_status": "pending"}
+    )
 
     assert (ok, msg) == (False, UNSUPPORTED_MESSAGE)
 
@@ -343,7 +408,9 @@ async def test_milvus_refuses_instead_of_updating_unconditionally():
 
     backend = MilvusMemoryStorage.__new__(MilvusMemoryStorage)
 
-    ok, msg = await backend.update_memory_metadata("abc", CLAIM, if_metadata={"job_status": "pending"})
+    ok, msg = await backend.update_memory_metadata(
+        "abc", CLAIM, if_metadata={"job_status": "pending"}
+    )
 
     assert (ok, msg) == (False, UNSUPPORTED_MESSAGE)
 
@@ -367,7 +434,11 @@ def _outcome(result):
 @pytest.mark.asyncio
 async def test_tool_reports_applied_then_precondition_failed(storage):
     h = await _store(storage, "Tool job.", {"job_status": "pending"})
-    arguments = {"content_hash": h, "updates": CLAIM, "if_metadata": {"job_status": "pending"}}
+    arguments = {
+        "content_hash": h,
+        "updates": CLAIM,
+        "if_metadata": {"job_status": "pending"},
+    }
 
     first = await handle_update_memory_metadata(_Server(storage), dict(arguments))
     second = await handle_update_memory_metadata(_Server(storage), dict(arguments))
@@ -388,7 +459,11 @@ async def test_tool_says_when_a_conditional_update_dropped_new_content(storage):
 
     result = await handle_update_memory_metadata(
         _Server(storage),
-        {"content_hash": h, "updates": {**CLAIM, "content": "New text."}, "if_metadata": {"job_status": "pending"}},
+        {
+            "content_hash": h,
+            "updates": {**CLAIM, "content": "New text."},
+            "if_metadata": {"job_status": "pending"},
+        },
     )
 
     assert "content was not changed" in result[0].text
@@ -418,7 +493,12 @@ async def test_tool_rejects_malformed_precondition(storage):
     h = await _store(storage, "Malformed.", {"job_status": "pending"})
 
     result = await handle_update_memory_metadata(
-        _Server(storage), {"content_hash": h, "updates": CLAIM, "if_metadata": {"job_status": ["pending"]}}
+        _Server(storage),
+        {
+            "content_hash": h,
+            "updates": CLAIM,
+            "if_metadata": {"job_status": ["pending"]},
+        },
     )
 
     assert result[0].text.startswith("Error: if_metadata value")
@@ -434,7 +514,11 @@ async def test_tool_reports_unsupported_backend_without_an_outcome_line():
 
     result = await handle_update_memory_metadata(
         _Server(_Refusing()),
-        {"content_hash": "abc", "updates": CLAIM, "if_metadata": {"job_status": "pending"}},
+        {
+            "content_hash": "abc",
+            "updates": CLAIM,
+            "if_metadata": {"job_status": "pending"},
+        },
     )
 
     assert result[0].text == f"Failed to update memory metadata: {UNSUPPORTED_MESSAGE}"
@@ -445,7 +529,9 @@ async def test_tool_does_not_pass_the_argument_for_ordinary_updates():
     class _Legacy:
         """A backend written before if_metadata existed."""
 
-        async def update_memory_metadata(self, content_hash, updates, preserve_timestamps=True):
+        async def update_memory_metadata(
+            self, content_hash, updates, preserve_timestamps=True
+        ):
             return True, "updated"
 
     result = await handle_update_memory_metadata(
