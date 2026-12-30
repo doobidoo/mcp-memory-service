@@ -9,6 +9,7 @@ Each test gets a fresh collection via a unique temp-file URI.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import os
 import shutil
@@ -505,18 +506,19 @@ class TestRemoteMilvusCompat:
             pytest.skip("MILVUS_TEST_URI not set — skipping remote Milvus test")
 
         collection = f"ci_graph_test_{uuid.uuid4().hex[:8]}"
-        make_milvus_memory_collection(uri, collection, token=token or "")
         gs = MilvusGraphStorage(uri=uri, token=token, collection_name=collection)
-        await gs.initialize()
-        yield gs
-        # Cleanup: drop the test collections and close
+        # Its own client, because gs.client is unset when initialize() fails.
+        client = pymilvus.MilvusClient(uri=uri, token=token or "")
         try:
-            if gs.client is not None:
-                gs.client.drop_collection(gs.collection_name)
-                gs.client.drop_collection(collection)
-        except Exception:
-            pass
-        await gs.close()
+            make_milvus_memory_collection(uri, collection, token=token or "")
+            await gs.initialize()
+            yield gs
+        finally:
+            for name in (gs.collection_name, collection):
+                with contextlib.suppress(Exception):
+                    client.drop_collection(name)
+            client.close()
+            await gs.close()
 
     @pytest.mark.asyncio
     async def test_initialize_creates_collection_on_remote(self, remote_graph):
