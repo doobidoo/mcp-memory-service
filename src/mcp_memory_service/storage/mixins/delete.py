@@ -392,6 +392,37 @@ class DeleteMixin:
             logger.error("Failed to purge deleted memories: %s", _sanitize_log_value(e))
             return 0
 
+    async def prune_orphaned_graph_edges(self) -> int:
+        """Delete graph edges whose memory is deleted or missing (#632).
+
+        The target of a has_entity edge is an entity name, not a content hash,
+        so only its source is checked. Errors propagate to the caller.
+        """
+        if not self.conn:
+            return 0
+
+        def _prune():
+            cursor = self.conn.execute("""
+                DELETE FROM memory_graph
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM memories m
+                    WHERE m.content_hash = memory_graph.source_hash
+                    AND m.deleted_at IS NULL
+                )
+                OR (
+                    memory_graph.relationship_type != 'has_entity'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM memories m
+                        WHERE m.content_hash = memory_graph.target_hash
+                        AND m.deleted_at IS NULL
+                    )
+                )
+            """)
+            self.conn.commit()
+            return cursor.rowcount
+
+        return await self._execute_with_retry(lambda: self._guard_delete(_prune))
+
     async def delete_by_tag(self, tag: str) -> Tuple[int, str]:
         """Soft-delete memories by tag (exact match only)."""
         try:
