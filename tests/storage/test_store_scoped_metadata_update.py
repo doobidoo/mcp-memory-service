@@ -9,6 +9,7 @@ store cannot change a memory in another, whoever the caller is.
 
 import os
 import shutil
+import sqlite3
 import tempfile
 
 import pytest
@@ -109,22 +110,27 @@ def _move_to_store(storage, content_hash, store):
 async def test_metadata_update_reports_not_found_when_row_leaves_store_mid_update(
     storage, monkeypatch
 ):
-    """The row moves to another store between the read and the UPDATE (sync can
-    do that). The write matches nothing, so the call must not report success."""
+    """Another process moves the row to another store between the read and the
+    UPDATE. The write must not reach it, and the call must not report success."""
     h = await _store(storage, "Store B owns the pager schedule.", "b")
-    original = storage._execute_with_retry
-    calls = []
+    parse = storage._safe_json_loads
+    moved = []
 
-    async def move_before_write(fn, *args, **kwargs):
-        calls.append(fn)
-        if len(calls) == 2:  # 1st: read, 2nd: write
-            _move_to_store(storage, h, "c")
-        return await original(fn, *args, **kwargs)
+    def move_after_read(raw, context=""):
+        # Parsing the stored metadata is the first thing done with the row read.
+        if not moved:
+            other = sqlite3.connect(storage.db_path)
+            other.execute("UPDATE memories SET store = 'c' WHERE content_hash = ?", (h,))
+            other.commit()
+            other.close()
+            moved.append(h)
+        return parse(raw, context)
 
-    monkeypatch.setattr(storage, "_execute_with_retry", move_before_write)
+    monkeypatch.setattr(storage, "_safe_json_loads", move_after_read)
 
     ok, msg = await storage.update_memory_metadata(h, {"tags": ["hijacked"]}, store="b")
 
+    assert moved
     assert not ok
     assert "not found" in msg
     assert _tags_of(storage, h) == "orig"
