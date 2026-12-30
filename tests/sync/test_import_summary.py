@@ -1,6 +1,8 @@
 """The import summary accounts for every record of every file."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -70,3 +72,68 @@ async def test_records_that_cannot_be_read_count_as_errors(importer, tmp_path):
     assert stats["total_processed"] == 3
     assert stats["imported"] == 1
     assert stats["errors"] == 2
+
+
+async def test_cli_preserves_export_files(importer, tmp_path):
+    record = _record("A dashboard export with café metadata.")
+    web = tmp_path / "dashboard.json"
+    web.write_text(
+        json.dumps({
+            "export_date": "2026-12-29T00:00:00Z",
+            "total_memories": 1,
+            "exported_memories": 1,
+            "memories": [record],
+        }, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    cancel_web = tmp_path / "cancel.json"
+    cancel_web.write_bytes(web.read_bytes())
+    second = _record("A memory from the CLI export.")
+    cli = _export(tmp_path / "cli.json", "laptop", [record, second])
+    originals = {path: path.read_bytes() for path in (web, cancel_web, cli)}
+    script = Path(__file__).resolve().parents[2] / "scripts/sync/import_memories.py"
+    command = [
+        sys.executable, str(script), "--db-path", str(importer.storage.db_path)
+    ]
+
+    def run(*args, response=""):
+        return subprocess.run(
+            [*command, *map(str, args)], input=response, capture_output=True,
+            text=True, timeout=60,
+        )
+
+    preview = run("--dry-run", web, cli)
+    assert preview.returncode == 0, preview.stderr
+    assert "Unique memories: 2" in preview.stderr
+    assert not await importer.storage.get_all_memories()
+    cancelled = run(cancel_web, cli, response="n\n")
+    assert cancelled.returncode == 1
+    assert "Import cancelled by user" in cancelled.stderr
+    assert not await importer.storage.get_all_memories()
+    assert {path: path.read_bytes() for path in originals} == originals
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("{", encoding="utf-8")
+    failed = run(web, cli, invalid, response="y\n")
+    assert failed.returncode == 1
+    assert f"Error reading {invalid}" in failed.stderr
+    assert not await importer.storage.get_all_memories()
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert invalid.read_bytes() == b"{"
+
+    for path in originals:
+        path.chmod(0o444)
+    confirmed = run(web, cli, response="y\n")
+    assert confirmed.returncode == 0, confirmed.stderr
+    assert "Files processed: 2" in confirmed.stderr
+    assert "Duplicates skipped: 1" in confirmed.stderr
+    assert "web-dashboard-export: 1/1 imported" in confirmed.stderr
+    assert "laptop: 1/2 imported" in confirmed.stderr
+    memories = await importer.storage.get_all_memories()
+    assert {
+        memory.content_hash: memory.metadata["import_info"]["source_file"]
+        for memory in memories
+    } == {
+        record["content_hash"]: str(web), second["content_hash"]: str(cli),
+    }
+    assert {path: path.read_bytes() for path in originals} == originals
