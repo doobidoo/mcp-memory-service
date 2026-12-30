@@ -503,6 +503,35 @@ class MemoryService:
         max_length = self.storage.max_content_length
         return bool(ENABLE_AUTO_SPLIT and max_length and len(content) > max_length)
 
+    def _split_content(self, content: str) -> List[str]:
+        """Use the same chunk boundaries for writing and confirming a write."""
+        return split_content(
+            content,
+            max_length=self.storage.max_content_length,
+            preserve_boundaries=CONTENT_PRESERVE_BOUNDARIES,
+            overlap=CONTENT_SPLIT_OVERLAP,
+        )
+
+    async def has_stored_content(self, content: str, store: str = "default") -> bool:
+        """Check whether the content, or all of its expected chunks, exists.
+
+        Args:
+            content: The complete text passed to store_memory.
+            store: The store in which the write was attempted.
+        """
+        if await self.storage.get_by_hash(generate_content_hash(content), store=store):
+            return True
+        if not self._needs_split(content):
+            return False
+        try:
+            chunks = self._split_content(content)
+        except ValueError:
+            return False
+        for chunk in chunks:
+            if not await self.storage.get_by_hash(generate_content_hash(chunk), store=store):
+                return False
+        return bool(chunks)
+
     async def _store_split_content(
         self,
         content: str,
@@ -516,12 +545,7 @@ class MemoryService:
         keyword arguments for ``storage.store()``.
         """
         content_hash = generate_content_hash(content)
-        chunks = split_content(
-            content,
-            max_length=self.storage.max_content_length,
-            preserve_boundaries=CONTENT_PRESERVE_BOUNDARIES,
-            overlap=CONTENT_SPLIT_OVERLAP
-        )
+        chunks = self._split_content(content)
         stored_memories = []
         failures = []
         dedup_decisions = []
