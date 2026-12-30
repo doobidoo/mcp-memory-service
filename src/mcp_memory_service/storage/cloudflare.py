@@ -34,6 +34,7 @@ from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
 from ..quality.metadata_codec import PACKED_FIELDS
 from .base import _ASCII_LOWER_TABLE, MemoryStorage, _matches_tag_filter
+from .preconditions import UNSUPPORTED_MESSAGE
 from .shared import (
     _access_metadata_merge_sql,
     _safe_json_loads,
@@ -2132,6 +2133,7 @@ class CloudflareStorage(MemoryStorage):
         preserve_timestamps: bool = True,
         store: Optional[str] = None,
         replace_metadata: bool = False,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """Update memory metadata without recreating the entry.
 
@@ -2142,6 +2144,9 @@ class CloudflareStorage(MemoryStorage):
         ``store`` confines the UPDATE to that store; a memory in another store
         is reported as not found and left unchanged (#1878).
         """
+        if if_metadata is not None:
+            # Never apply a conditional update unconditionally (#2269).
+            return False, UNSUPPORTED_MESSAGE
         try:
             # Build update SQL
             update_fields, params = _metadata_assignment(updates, replace_metadata)
@@ -2173,12 +2178,8 @@ class CloudflareStorage(MemoryStorage):
                     update_fields.append("created_at_iso = ?")
                     params.append(updates["created_at_iso"])
                 # Use updated_at from updates or current time
-                if "updated_at" in updates:
-                    update_fields.append("updated_at = ?")
-                    params.append(updates["updated_at"])
-                else:
-                    update_fields.append("updated_at = ?")
-                    params.append(now)
+                update_fields.append("updated_at = ?")
+                params.append(updates.get("updated_at", now))
                 if "updated_at_iso" in updates:
                     update_fields.append("updated_at_iso = ?")
                     params.append(updates["updated_at_iso"])

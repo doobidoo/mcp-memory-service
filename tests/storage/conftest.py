@@ -36,6 +36,45 @@ def _short_pymilvus_poll_interval():
 
 
 @pytest.fixture
+def make_milvus_memory_collection():
+    """Return a function that creates the memory collection a Milvus graph needs.
+
+    MilvusGraphStorage looks up the store of both memories before it writes an edge,
+    and refuses the edge when that collection does not exist (#2119). A hash without a
+    row belongs to the default store, so most tests can leave the collection empty.
+    """
+    from pymilvus import DataType, MilvusClient
+
+    def make(uri, name, rows=(), token=""):
+        client = MilvusClient(uri=uri, token=token)
+        try:
+            schema = client.create_schema(auto_id=False, enable_dynamic_field=False)
+            schema.add_field(
+                field_name="id", datatype=DataType.VARCHAR, is_primary=True, max_length=64
+            )
+            schema.add_field(
+                field_name="store", datatype=DataType.VARCHAR, max_length=64,
+                default_value="default",
+            )
+            schema.add_field(field_name="_vec", datatype=DataType.FLOAT_VECTOR, dim=1)
+            index_params = client.prepare_index_params()
+            index_params.add_index(
+                field_name="_vec", index_type="AUTOINDEX", metric_type="L2"
+            )
+            client.create_collection(
+                collection_name=name, schema=schema, index_params=index_params
+            )
+            if rows:
+                client.insert(
+                    collection_name=name, data=[{"_vec": [0.0], **row} for row in rows]
+                )
+        finally:
+            client.close()
+
+    return make
+
+
+@pytest.fixture
 def temp_graph_db():
     """Create a temporary database with graph table for testing.
 
