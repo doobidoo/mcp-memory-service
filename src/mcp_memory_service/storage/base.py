@@ -1074,6 +1074,15 @@ class MemoryStorage(ABC):
         # Default: no-op. Concrete backends override with real implementation.
         return 0
 
+    async def prune_orphaned_graph_edges(self) -> int:
+        """Delete graph edges whose memory is deleted or missing.
+
+        Returns:
+            Number of edges deleted. The default is 0, for backends that do
+            not prune their graph.
+        """
+        return 0
+
     async def get_stats(self) -> Dict[str, Any]:
         """Get storage statistics. Override for specific implementations."""
         return {
