@@ -218,13 +218,16 @@ async def test_an_update_waits_for_the_lock_of_another_process(storage, monkeypa
     other = sqlite3.connect(storage.db_path, check_same_thread=False)
     _claim_through(other, h)
     run = storage._run_in_thread
-    attempts = []
+    locked = []
 
-    async def count(operation, *args):
-        attempts.append(operation)
-        return await run(operation, *args)
+    async def note_lock_errors(operation, *args):
+        try:
+            return await run(operation, *args)
+        except sqlite3.OperationalError as e:
+            locked.append(str(e))
+            raise
 
-    monkeypatch.setattr(storage, "_run_in_thread", count)
+    monkeypatch.setattr(storage, "_run_in_thread", note_lock_errors)
     release = threading.Timer(0.3, other.commit)
     release.start()
     ok, message = await storage.update_memory_metadata(h, dict(SCORE))
@@ -232,7 +235,7 @@ async def test_an_update_waits_for_the_lock_of_another_process(storage, monkeypa
     other.close()
 
     assert ok, message
-    assert len(attempts) == 1
+    assert locked == []
     assert _metadata(storage, h)["job_claimed_by"] == "worker-a"
 
 
