@@ -22,6 +22,7 @@ import logging
 import string
 import time
 from abc import ABC, abstractmethod
+from collections import Counter
 from typing import List, Optional, Dict, Any, Sequence, Tuple, Set
 from datetime import datetime, timezone, timedelta, date
 from ..compat import _sanitize_log_value
@@ -1074,6 +1075,15 @@ class MemoryStorage(ABC):
         # Default: no-op. Concrete backends override with real implementation.
         return 0
 
+    async def prune_orphaned_graph_edges(self) -> int:
+        """Delete graph edges whose memory is deleted or missing.
+
+        Returns:
+            Number of edges deleted. The default is 0, for backends that do
+            not prune their graph.
+        """
+        return 0
+
     async def get_stats(self) -> Dict[str, Any]:
         """Get storage statistics. Override for specific implementations."""
         return {
@@ -1311,6 +1321,22 @@ class MemoryStorage(ABC):
             timestamps = [ts for ts in timestamps if ts >= cutoff_timestamp]
 
         return sorted(timestamps, reverse=True)
+
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Count live memories per memory type.
+
+        Memories without a type count as "untyped". This default only samples
+        up to 1000 memories. Backends that can aggregate override it.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
+        """
+        logger.warning("Memory type counts come from a sample of up to 1000 memories")
+        memories = await self.get_all_memories(store=store, limit=1000)
+        return dict(Counter(memory.memory_type or "untyped" for memory in memories))
 
     async def get_relationship_type_distribution(self) -> Dict[str, int]:
         """

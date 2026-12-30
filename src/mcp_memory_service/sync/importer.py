@@ -39,12 +39,17 @@ def load_export(
     with open(json_file, encoding="utf-8") as f:
         data = json.load(f)
 
+    invalid_format = (
+        f"Invalid export format in {json_file}: "
+        "expected memories and either export_metadata (CLI) or "
+        "export_date (Web Dashboard)"
+    )
     if not isinstance(data, dict) or "memories" not in data:
-        raise ValueError(f"Invalid export format in {json_file}")
+        raise ValueError(invalid_format)
     if "export_metadata" in data:
         return data
     if "export_date" not in data:
-        raise ValueError(f"Invalid export format in {json_file}")
+        raise ValueError(invalid_format)
 
     data["export_metadata"] = {
         "export_timestamp": data["export_date"],

@@ -2773,6 +2773,13 @@ class HybridMemoryStorage(MemoryStorage):
         """
         return await self.primary.mark_superseded_batch(pairs)
 
+    async def prune_orphaned_graph_edges(self) -> int:
+        """Prune the graph in primary storage, which consolidation works on.
+
+        Without this override the base-class no-op applies and nothing is pruned.
+        """
+        return await self.primary.prune_orphaned_graph_edges()
+
     async def get_conflicts(self) -> list[dict[str, Any]]:
         """Return unresolved conflict pairs from primary storage.
 
@@ -2927,6 +2934,17 @@ class HybridMemoryStorage(MemoryStorage):
     async def list_content_hashes_page(self, after_id: int = 0, limit: int = 1000, include_deleted: bool = False) -> "List[Tuple[int, str]]":
         """Get paginated content hashes from primary storage."""
         return await self.primary.list_content_hashes_page(after_id=after_id, limit=limit, include_deleted=include_deleted)
+
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Count live memories per memory type in primary storage.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
+        """
+        return await self.primary.get_type_counts(store=store)
 
     async def get_relationship_type_distribution(self) -> Dict[str, int]:
         """

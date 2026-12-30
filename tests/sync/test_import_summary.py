@@ -176,3 +176,25 @@ async def test_cli_imports_read_only_exports(importer, cli_exports, run_import_c
         for memory in memories
     } == expected_sources
     assert _snapshot(web, cli) == originals
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"memories": []}, {"export_metadata": {}}],
+    ids=["missing-metadata", "missing-memories"],
+)
+async def test_cli_reports_expected_export_formats(importer, run_import_cli, tmp_path, data):
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(json.dumps(data), encoding="utf-8")
+    original = invalid.read_bytes()
+
+    result = run_import_cli(invalid, response="y\n")
+
+    assert result.returncode == 1, result.stderr
+    assert f"Invalid export format in {invalid}" in result.stderr
+    assert not await importer.storage.get_all_memories()
+    assert invalid.read_bytes() == original
+    assert (
+        "expected memories and either export_metadata (CLI) or "
+        "export_date (Web Dashboard)" in result.stderr
+    )

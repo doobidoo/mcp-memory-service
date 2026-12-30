@@ -109,8 +109,9 @@ INCLUDE_SUPERSEDED_CONTRACT_METHODS = [
 #   - get_sync_status / force_sync / pause_sync / resume_sync (web/api/sync.py
 #     returns early when the attribute is absent — hybrid-only by design)
 #   - cleanup_duplicates, count_memories_by_tag, count_untagged_memories,
-#     delete_by_tag, get_type_counts, get_initial_sync_status (hasattr blocks in
-#     manage.py / analytics.py / health.py)
+#     delete_by_tag, get_initial_sync_status (hasattr blocks in manage.py /
+#     health.py)
+#   - get_type_counts: Cloudflare uses the sampling default of MemoryStorage
 # Add an entry here whenever a new unguarded storage call enters web/api/.
 #
 # Every entry must be declared on MemoryStorage, and every backend must override
@@ -157,12 +158,11 @@ BASE_DEFAULT_ALLOWED = {
 }
 
 # Milvus parity methods (issue #1201). These are not guaranteed on every
-# backend: older backends may intentionally inherit a base fallback, and the
-# web layer still has a SQLite-only compatibility path for type counts (the
-# untagged one went to the storage layer in #1870). Milvus, however, is expected to implement all of them, and the
-# calls below mirror every shape used by web/api and the MCP handlers. Keeping
-# the call shapes here prevents a rebase from silently changing a keyword name
-# or dropping a parameter that production callers pass.
+# backend: older backends may intentionally inherit a base fallback. Milvus,
+# however, is expected to implement all of them, and the calls below mirror
+# every shape used by web/api and the MCP handlers. Keeping the call shapes
+# here prevents a rebase from silently changing a keyword name or dropping a
+# parameter that production callers pass.
 MILVUS_PARITY_CALL_SHAPES = {
     "count_untagged_memories": [
         ((), {}),

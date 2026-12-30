@@ -192,6 +192,9 @@ class StorageProtocol(Protocol):
     async def mark_superseded_batch(self, pairs: List[Tuple[str, str]]) -> int:
         pass
 
+    async def prune_orphaned_graph_edges(self) -> int:
+        pass
+
     async def get_stats(self) -> Dict[str, Any]:
         pass
 
@@ -1502,39 +1505,10 @@ class DreamInspiredConsolidator:
     async def _prune_orphaned_graph_edges(self) -> int:
         """Remove graph edges referencing deleted or non-existent memories (#632).
 
-        Note: has_entity edges use target_hash for entity *names* (not content
-        hashes), so the target-existence check must exclude them. Source-orphan
-        pruning still applies to has_entity (if the memory is deleted, its
-        entity links should go too).
+        A failure is logged and must not abort the consolidation run.
         """
         try:
-            conn = getattr(self.storage, 'conn', None)
-            # For hybrid backend, access the primary (sqlite) storage
-            if conn is None:
-                primary = getattr(self.storage, 'primary_storage', None)
-                if primary:
-                    conn = getattr(primary, 'conn', None)
-            if conn is None:
-                return 0
-
-            cursor = conn.execute("""
-                DELETE FROM memory_graph
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM memories m
-                    WHERE m.content_hash = memory_graph.source_hash
-                    AND m.deleted_at IS NULL
-                )
-                OR (
-                    memory_graph.relationship_type != 'has_entity'
-                    AND NOT EXISTS (
-                        SELECT 1 FROM memories m
-                        WHERE m.content_hash = memory_graph.target_hash
-                        AND m.deleted_at IS NULL
-                    )
-                )
-            """)
-            conn.commit()
-            return cursor.rowcount
+            return await self.storage.prune_orphaned_graph_edges()
         except Exception as e:
             self.logger.warning("Failed to prune orphaned graph edges: %s", _sanitize_log_value(e))
             return 0
