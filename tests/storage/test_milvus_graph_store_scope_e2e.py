@@ -28,8 +28,6 @@ import pytest
 
 pymilvus = pytest.importorskip("pymilvus", reason="pymilvus required for the Milvus graph e2e")
 
-from pymilvus import DataType, MilvusClient
-
 from mcp_memory_service.storage.milvus_graph import MilvusGraphStorage
 
 STORE_A = "alpha"
@@ -40,41 +38,6 @@ HASH_A2 = "a2" * 32
 HASH_B1 = "b1" * 32
 
 MEMORY_COLLECTION = "e2e_memories"
-_DUMMY_VEC = [0.0]
-
-
-def _create_memory_collection(uri: str) -> None:
-    """The smallest memory collection the graph needs: id, store, one vector."""
-    client = MilvusClient(uri=uri)
-    try:
-        schema = client.create_schema(auto_id=False, enable_dynamic_field=False)
-        schema.add_field(
-            field_name="id", datatype=DataType.VARCHAR, is_primary=True, max_length=64
-        )
-        schema.add_field(
-            field_name="store", datatype=DataType.VARCHAR, max_length=64,
-            default_value="default",
-        )
-        schema.add_field(field_name="_vec", datatype=DataType.FLOAT_VECTOR, dim=1)
-        index_params = client.prepare_index_params()
-        index_params.add_index(
-            field_name="_vec", index_type="AUTOINDEX", metric_type="L2"
-        )
-        client.create_collection(
-            collection_name=MEMORY_COLLECTION,
-            schema=schema,
-            index_params=index_params,
-        )
-        client.insert(
-            collection_name=MEMORY_COLLECTION,
-            data=[
-                {"id": HASH_A1, "store": STORE_A, "_vec": _DUMMY_VEC},
-                {"id": HASH_A2, "store": STORE_A, "_vec": _DUMMY_VEC},
-                {"id": HASH_B1, "store": STORE_B, "_vec": _DUMMY_VEC},
-            ],
-        )
-    finally:
-        client.close()
 
 
 @pytest.fixture()
@@ -85,9 +48,13 @@ def tmp_dir():
 
 
 @pytest.fixture()
-async def graph(tmp_dir):
+async def graph(tmp_dir, make_milvus_memory_collection):
     uri = os.path.join(tmp_dir, "test.db")
-    _create_memory_collection(uri)
+    make_milvus_memory_collection(uri, MEMORY_COLLECTION, rows=[
+        {"id": HASH_A1, "store": STORE_A},
+        {"id": HASH_A2, "store": STORE_A},
+        {"id": HASH_B1, "store": STORE_B},
+    ])
     gs = MilvusGraphStorage(uri=uri, collection_name=MEMORY_COLLECTION)
     await gs.initialize()
     yield gs
