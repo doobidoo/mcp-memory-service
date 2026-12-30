@@ -2682,16 +2682,11 @@ class MemoryServer:
         """Periodic: check for unresolved memory conflicts and log warnings."""
         try:
             await self._ensure_storage_initialized()
-            result = await self.handle_memory_conflicts({})
-            if result and hasattr(result[0], 'text'):
-                import json as _json
-                data = _json.loads(result[0].text)
-                conflicts = data.get("conflicts", [])
-                unresolved = [c for c in conflicts if c.get("status") != "resolved"]
-                if unresolved:
-                    logger.warning(
-                        "Contradiction check: %s unresolved conflict(s)", len(unresolved)
-                    )
+            conflicts = await self.storage.get_conflicts()
+            if conflicts:
+                logger.warning(
+                    "Contradiction check: %s unresolved conflict(s)", len(conflicts)
+                )
         except Exception as e:
             logger.warning("Scheduled contradiction_check failed (non-fatal): %s", _sanitize_log_value(e))
 
