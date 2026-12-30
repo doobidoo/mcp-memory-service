@@ -98,6 +98,15 @@ class TestTimeParser:
         assert start_dt.day == 1
         assert (end_dt + timedelta(days=1)).day == 1  # Next day is first of next month
     
+    @pytest.mark.parametrize(
+        "expression", ["2024/05/10", "2024/2/29", "from 2024/5/9 to 2024/5/10"]
+    )
+    def test_year_first_slash_dates(self, expression):
+        expected = parse_time_expression(expression.replace("/", "-"))
+        assert expected[0] is not None
+        assert parse_time_expression(expression) == expected
+        assert extract_time_expression(f"notes {expression}") == ("notes", expected)
+
     def test_specific_dates(self):
         """Test parsing specific date formats"""
         # Test MM/DD/YYYY format with unambiguous date
