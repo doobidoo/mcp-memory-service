@@ -17,6 +17,7 @@ from ...models.memory import Memory, MemoryQueryResult
 from ...models.ontology import coerce_memory_type
 from ...utils.hashing import generate_content_hash
 from ...compat import _sanitize_log_value
+from ..base import CONFLICT_CHANGED
 from ..shared import (
     _access_metadata_merge_sql,
     _exclude_versioned_parent,
@@ -56,6 +57,25 @@ _HAS_CURRENT_PARTNER_SQL = (
     "AND p.deleted_at IS NULL AND (p.superseded_by IS NULL OR p.superseded_by = '') "
     "LIMIT 1"
 )
+
+# The contradicts edges of one pair while both memories are current. A pair with a
+# superseded or deleted side is history, not a conflict. Either direction counts:
+# get_conflicts() shows a pair by its source < target edge only, but a lone edge the
+# other way keeps the conflict tag on both memories all the same.
+_OPEN_CONFLICT_EDGES_SQL = (
+    "SELECT g.source_hash, g.target_hash, g.metadata FROM memory_graph g "
+    "JOIN memories s ON s.content_hash = g.source_hash "
+    "JOIN memories t ON t.content_hash = g.target_hash "
+    "WHERE g.relationship_type = 'contradicts' "
+    "AND ((g.source_hash = :a AND g.target_hash = :b) "
+    "OR (g.source_hash = :b AND g.target_hash = :a)) "
+    "AND s.deleted_at IS NULL AND (s.superseded_by IS NULL OR s.superseded_by = '') "
+    "AND t.deleted_at IS NULL AND (t.superseded_by IS NULL OR t.superseded_by = '')"
+)
+
+
+class _ConflictChanged(Exception):
+    """Raised inside a resolve whose pair is no longer open, to roll it back."""
 
 
 class MetadataMixin:
@@ -865,8 +885,15 @@ class MetadataMixin:
             logger.error("get_conflicts error: %s", _sanitize_log_value(str(e)))
             return []
 
-    async def resolve_conflict(self, winner_hash: str, loser_hash: str) -> Tuple[bool, str]:
-        """Resolve a conflict: supersede loser, boost winner confidence."""
+    async def resolve_conflict(
+        self, winner_hash: str, loser_hash: str, only_if_open: bool = False
+    ) -> Tuple[bool, str]:
+        """Resolve a conflict: supersede loser, boost winner confidence.
+
+        With only_if_open the pair is read again in the transaction that supersedes
+        the loser. If it was dismissed, or either memory was superseded or deleted,
+        nothing changes and the message is CONFLICT_CHANGED.
+        """
         try:
             if not self.conn:
                 return False, "Database not initialized"
@@ -883,7 +910,10 @@ class MetadataMixin:
                         return label, h
                 return None
 
-            missing = await self._execute_with_retry(_check_both_exist)
+            # With only_if_open a deleted memory is one more way to be closed.
+            missing = None if only_if_open else (
+                await self._execute_with_retry(_check_both_exist)
+            )
             if missing:
                 label, h = missing
                 return False, f"{label} memory {h} not found or deleted"
@@ -898,6 +928,11 @@ class MetadataMixin:
                 sp = f"resolve_conflict_{os.urandom(4).hex()}"
                 self.conn.execute(f"SAVEPOINT {sp}")
                 try:
+                    # This read and the writes below share one snapshot: if another
+                    # process commits in between, SQLite refuses the first write
+                    # and _execute_with_retry() starts over with a new read.
+                    if only_if_open:
+                        self._require_open_conflict(winner_hash, loser_hash)
                     self._supersede_with_event(winner_hash, loser_hash, now)
 
                     self.conn.execute(
@@ -935,9 +970,78 @@ class MetadataMixin:
             logger.info("Conflict resolved: %s wins over %s", _sanitize_log_value(winner_hash[:8]), _sanitize_log_value(loser_hash[:8]))
             return True, f"Conflict resolved: {winner_hash[:8]} supersedes {loser_hash[:8]}"
 
+        except _ConflictChanged:
+            return False, CONFLICT_CHANGED
         except Exception as e:
             logger.error("resolve_conflict error: %s", _sanitize_log_value(str(e)))
             return False, str(e)
+
+    def _open_conflict_edges(self, hash_a: str, hash_b: str) -> list:
+        """The pair's contradicts edges, or [] once it is no longer a conflict."""
+        return self.conn.execute(
+            _OPEN_CONFLICT_EDGES_SQL, {"a": hash_a, "b": hash_b}
+        ).fetchall()
+
+    def _require_open_conflict(self, hash_a: str, hash_b: str) -> None:
+        if not self._open_conflict_edges(hash_a, hash_b):
+            raise _ConflictChanged
+
+    async def dismiss_conflict(self, hash_a: str, hash_b: str) -> Tuple[bool, str]:
+        """Dismiss a conflict that is not one: keep both memories, close the pair.
+
+        The pair's contradicts edges become ``related`` ones that record the
+        dismissal, so get_conflicts() no longer lists it. Each memory loses
+        conflict:unresolved unless it still contradicts another current memory.
+        Content, confidence and supersession stay as they are.
+        """
+        if not self.conn:
+            return False, "Database not initialized"
+        try:
+            async with self._savepoint_lock:
+                dismissed = await self._execute_with_retry(
+                    lambda: self._dismiss_conflict_rows(hash_a, hash_b)
+                )
+        except Exception as e:
+            logger.error("dismiss_conflict error: %s", _sanitize_log_value(str(e)))
+            return False, str(e)
+        if not dismissed:
+            return False, f"No unresolved conflict between {hash_a} and {hash_b}"
+        logger.info(
+            "Conflict dismissed: %s and %s",
+            _sanitize_log_value(hash_a[:8]), _sanitize_log_value(hash_b[:8]),
+        )
+        return True, (
+            f"Conflict dismissed: {hash_a[:8]} and {hash_b[:8]} both stay current"
+        )
+
+    def _dismiss_conflict_rows(self, hash_a: str, hash_b: str) -> int:
+        """Relabel the pair's edges and clear its tags. Returns the edge count."""
+        sp = f"dismiss_conflict_{os.urandom(4).hex()}"
+        self.conn.execute(f"SAVEPOINT {sp}")
+        try:
+            edges = self._open_conflict_edges(hash_a, hash_b)
+            for source, target, raw in edges:
+                metadata = self._safe_json_loads(raw, "dismiss_conflict") if raw else {}
+                metadata.update(dismissed_from="contradicts", dismissed_at=time.time())
+                self.conn.execute(
+                    "UPDATE memory_graph "
+                    "SET relationship_type = 'related', metadata = ? "
+                    "WHERE source_hash = ? AND target_hash = ?",
+                    (json.dumps(metadata), source, target),
+                )
+            if edges:
+                self._clear_stale_conflict_tags([hash_a, hash_b])
+            self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+        except Exception:
+            self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+            self.conn.execute(f"RELEASE SAVEPOINT {sp}")
+            raise
+        try:
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return len(edges)
 
     async def retrieve_with_staleness(
         self,

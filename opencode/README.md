@@ -177,10 +177,14 @@ key, set `writeStore` to a store the key may write (for example
 An invalid `writeStore` (including `"all"`, which is not a supported store)
 skips capture with a warning instead of falling back to `"default"`, so a
 typo cannot write private captures into the shared store. Invalid
-`readStores` fall back to the default list, also with a warning. Known
-limitation: the optional
-harvest endpoint does not accept a store parameter yet, so the harvest is
-skipped with a warning when `writeStore` is not `"default"`.
+`readStores` fall back to the default list, also with a warning.
+
+Optional session harvest uses `writeStore` too. It reads transcripts on the
+server, so even a dry run requires global `write`. A key with only
+`write:<store>` cannot run a harvest. For a non-default store the hook
+checks `GET /api/harvest/capabilities` first. If the server does not confirm
+support, the plugin skips the harvest without retrying in `default`. With
+`output.verbose` enabled it logs a warning.
 
 Environment-only example:
 
@@ -215,7 +219,7 @@ On `message.part.updated` (every text part), the plugin:
 On `session.idle` (after each assistant turn), the plugin:
 - analyzes buffered messages for topics, decisions, insights, code changes, next steps
 - stores a fresh session summary memory; deletes the previous one for this session via `DELETE /api/memories/<hash>` to avoid DB pollution
-- optionally triggers pattern harvest via `POST /api/harvest` (opt-in, dry-run first-use safety)
+- optionally triggers pattern harvest via `POST /api/harvest` for `default` or `POST /api/harvest/scoped` for other stores (opt-in, dry-run first-use safety)
 
 `session.deleted` is also handled when received but tends to fire after the plugin's event subscribers have already been torn down, so it cannot be relied on as the only end-of-session trigger.
 
@@ -509,6 +513,7 @@ error `must default export an object with server()`, and a TUI-only module under
 | `Loaded 0` | The database may be empty, the query may not match, or configured tags may exclude the project. Check `/memory search <query>`. |
 | Widget build reports a missing Babel module | Install all explicit build dependencies in the build's config directory. |
 | V1 widget compiles but does not deploy | Create the deployment directory and `package.json` first; check for `Could not deploy`. |
+| `GET /health` 404 every 30 seconds in the memory server log | OpenCode V2's built-in vLLM discovery probes `127.0.0.1:8000`; the memory plugin is not involved. Add `"-opencode.provider.vllm"` to `plugins` in `opencode.json` and restart the OpenCode background service, or move the memory server with `MCP_HTTP_PORT` and update the plugin's `endpoint` to match. See [OpenCode #45172](https://github.com/anomalyco/opencode/issues/45172). |
 | Status JSON updates but sidebar is absent | Check the TUI plugin API, the `tui.json` registration on V1 or the package `exports["./tui"]` on V2, and a shared status-file path. |
 
 OpenCode's [local plugin loading documentation](https://opencode.ai/docs/plugins/)

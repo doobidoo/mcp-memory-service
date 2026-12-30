@@ -148,6 +148,59 @@ PATTERNS["from_to"] = re.compile(
 )
 
 
+_WEEKDAYS = (
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
+)
+_DAY_PHRASE = re.compile(
+    # "last friday of the month" is not the most recent Friday
+    rf"\blast\s+({'|'.join(_WEEKDAYS)})\b(?!\s+of\b)"
+    r"|\bthis\s+(?=(?:morning|afternoon|evening)\b)",
+    re.IGNORECASE,
+)
+
+
+def _resolve_day_phrases(query: str) -> str:
+    """Rewrite "last tuesday" as "N days ago" and "this morning" as "today morning".
+
+    The patterns for those forms already handle dayparts and range ends. "last"
+    is the most recent such weekday before today: a week ago when today is one.
+    Days that run backwards ("from last monday to last friday" on a Wednesday)
+    leave the query as it is, because only one end would be used.
+    """
+    found: list[int] = []
+
+    def relative_day(match: re.Match[str]) -> str:
+        if match.group(1) is None:
+            found.append(0)
+            return "today "
+        weekday = _WEEKDAYS.index(match.group(1).lower())
+        found.append((date.today().weekday() - weekday - 1) % 7 + 1)
+        return f"{found[-1]} days ago"
+
+    resolved = _DAY_PHRASE.sub(relative_day, query)
+    return resolved if found == sorted(found, reverse=True) else query
+
+
+def _parse_day_phrases(
+    query: str, base_year: Optional[int]
+) -> Tuple[Optional[float], Optional[float]]:
+    """Parse "last tuesday" and "this morning" when nothing else was a time."""
+    resolved = _resolve_day_phrases(query)
+    if resolved == query:
+        return None, None
+    return parse_time_expression(resolved, base_year)
+
+
+def _extract_day_phrases(
+    query: str, cleaned: str, window: Tuple[Optional[float], Optional[float]]
+) -> Tuple[str, Tuple[Optional[float], Optional[float]]]:
+    """Extract "last tuesday" and "this morning" when nothing else was a time."""
+    resolved = _resolve_day_phrases(query)
+    if window != (None, None) or resolved == query:
+        return cleaned, window
+    return extract_time_expression(resolved)
+
+
 def _explicit_date_in(query: str) -> Optional[Tuple[str, Optional[str], str]]:
     """Month, day, and year of the first explicit calendar date in ``query``.
 
@@ -705,8 +758,8 @@ def parse_time_expression(
             start_dt = end_dt - timedelta(days=7)
             return start_dt.timestamp(), end_dt.timestamp()
             
-        # If no time expression is found, return None for both timestamps
-        return None, None
+        # No other time expression: "last tuesday", "this morning", or nothing
+        return _parse_day_phrases(query, base_year)
         
     except Exception as e:
         logger.error("Error parsing time expression: %s", _sanitize_log_value(e))
@@ -1132,7 +1185,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     # Find all matches
     matches = list(combined_regex.finditer(query))
     if not matches:
-        return query, (None, None)
+        return _extract_day_phrases(query, query, (None, None))
     
     # Extract the time expressions. A bare month or season name ("spring",
     # "march") is a date only with a time word right before it ("in spring",
@@ -1165,7 +1218,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         previous_end = end
 
     if not time_expressions:
-        return query, (None, None)
+        return _extract_day_phrases(query, query, (None, None))
     
     # Parse time expressions to get timestamps
     full_time_expression = ' '.join(time_expressions)
@@ -1183,7 +1236,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
     # Clean up multiple spaces
     cleaned_query = re.sub(r'\s+', ' ', cleaned_query).strip()
     
-    return cleaned_query, (start_ts, end_ts)
+    return _extract_day_phrases(query, cleaned_query, (start_ts, end_ts))
 
 def parse_boundary(value: str) -> float:
     """Epoch for an ``after=``/``before=`` filter string.

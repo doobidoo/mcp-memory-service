@@ -27,7 +27,7 @@ import traceback
 import json
 import platform
 import logging
-from collections import deque
+from collections import Counter, deque
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 
@@ -111,6 +111,7 @@ from .config import (
     CLOUDFLARE_MAX_RETRIES,
     CLOUDFLARE_BASE_DELAY,
     # Hybrid backend configuration
+    hybrid_cloudflare_config,
     HYBRID_SYNC_INTERVAL,
     HYBRID_BATCH_SIZE,
     # Milvus backend configuration
@@ -488,32 +489,13 @@ class MemoryServer:
                 )
                 logger.info("✅ EAGER INIT: CloudflareStorage instance created with index: %s", CLOUDFLARE_VECTORIZE_INDEX)
             elif STORAGE_BACKEND == 'hybrid':
-                # Initialize Hybrid storage (SQLite-vec + Cloudflare)
                 logger.info("🔄 EAGER INIT: Using Hybrid storage...")
                 from .storage.hybrid import HybridMemoryStorage
-
-                # Prepare Cloudflare configuration dict
-                cloudflare_config = None
-                if all([CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID]):
-                    cloudflare_config = {
-                        'api_token': CLOUDFLARE_API_TOKEN,
-                        'account_id': CLOUDFLARE_ACCOUNT_ID,
-                        'vectorize_index': CLOUDFLARE_VECTORIZE_INDEX,
-                        'd1_database_id': CLOUDFLARE_D1_DATABASE_ID,
-                        'r2_bucket': CLOUDFLARE_R2_BUCKET,
-                        'embedding_model': CLOUDFLARE_EMBEDDING_MODEL,
-                        'large_content_threshold': CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-                        'max_retries': CLOUDFLARE_MAX_RETRIES,
-                        'base_delay': CLOUDFLARE_BASE_DELAY
-                    }
-                    logger.info("🔄 EAGER INIT: Cloudflare config prepared for hybrid storage")
-                else:
-                    logger.warning("🔄 EAGER INIT: Incomplete Cloudflare config, hybrid will run in SQLite-only mode")
 
                 self.storage = HybridMemoryStorage(
                     sqlite_db_path=SQLITE_VEC_PATH,
                     embedding_model=EMBEDDING_MODEL_NAME,
-                    cloudflare_config=cloudflare_config,
+                    cloudflare_config=hybrid_cloudflare_config(),
                     sync_interval=HYBRID_SYNC_INTERVAL or 300,
                     batch_size=HYBRID_BATCH_SIZE or 100
                 )
@@ -652,37 +634,20 @@ class MemoryServer:
                     )
                     logger.info("✅ LAZY INIT: Created Cloudflare storage with Vectorize index: %s", CLOUDFLARE_VECTORIZE_INDEX)
                 elif STORAGE_BACKEND == 'hybrid':
-                    # Hybrid backend using SQLite-vec as primary and Cloudflare as secondary
                     logger.info("🔄 LAZY INIT: Importing HybridMemoryStorage...")
                     from .storage.hybrid import HybridMemoryStorage
 
-                    # Prepare Cloudflare configuration dict
-                    cloudflare_config = None
-                    if all([CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID]):
-                        cloudflare_config = {
-                            'api_token': CLOUDFLARE_API_TOKEN,
-                            'account_id': CLOUDFLARE_ACCOUNT_ID,
-                            'vectorize_index': CLOUDFLARE_VECTORIZE_INDEX,
-                            'd1_database_id': CLOUDFLARE_D1_DATABASE_ID,
-                            'r2_bucket': CLOUDFLARE_R2_BUCKET,
-                            'embedding_model': CLOUDFLARE_EMBEDDING_MODEL,
-                            'large_content_threshold': CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-                            'max_retries': CLOUDFLARE_MAX_RETRIES,
-                            'base_delay': CLOUDFLARE_BASE_DELAY
-                        }
-                        logger.info("🔄 LAZY INIT: Cloudflare config prepared for hybrid storage")
-                    else:
-                        logger.warning("🔄 LAZY INIT: Incomplete Cloudflare config, hybrid will run in SQLite-only mode")
-
-                    logger.info("🔄 LAZY INIT: Creating HybridMemoryStorage instance...")
                     self.storage = HybridMemoryStorage(
                         sqlite_db_path=SQLITE_VEC_PATH,
                         embedding_model=EMBEDDING_MODEL_NAME,
-                        cloudflare_config=cloudflare_config,
+                        cloudflare_config=hybrid_cloudflare_config(),
                         sync_interval=HYBRID_SYNC_INTERVAL or 300,
                         batch_size=HYBRID_BATCH_SIZE or 100
                     )
-                    logger.info("✅ LAZY INIT: Created Hybrid storage at: %s with Cloudflare sync", SQLITE_VEC_PATH)
+                    logger.info(
+                        "LAZY INIT: Created hybrid storage at %s",
+                        _sanitize_log_value(SQLITE_VEC_PATH),
+                    )
                 elif STORAGE_BACKEND == 'milvus':
                     # Milvus backend — Milvus Lite (file) / self-hosted server / Zilliz Cloud
                     logger.info("🧬 LAZY INIT: Importing MilvusMemoryStorage...")
@@ -2065,13 +2030,75 @@ class MemoryServer:
         from .server.handlers import documents as document_handlers
         return await document_handlers.handle_memory_ingest(self, arguments)
 
+    @staticmethod
+    def _tracker_prefix(store: str) -> str:
+        # Content hashes are unique across stores. Identical session lists need
+        # distinct tracker content, retaining the original format for default.
+        if store == "default":
+            return "harvested_sessions:"
+        return f"harvested_sessions[{store}]:"
+
+    async def _harvest_tracker(self, store: str) -> tuple[set[str], Optional[str]]:
+        """Read one store's session IDs and the hash needed to replace its tracker."""
+        tracker = await self.memory_service.list_memories(
+            page=1, page_size=1, tags=["harvest-tracker"], store=store,
+        )
+        prefix = self._tracker_prefix(store)
+        for mem in tracker.get("memories", []):
+            content = mem.get("content", "")
+            if content.startswith(prefix):
+                ids = content.removeprefix(prefix).split(",")
+                return set(filter(None, ids)), mem.get("content_hash")
+        return set(), None
+
+    async def _track_harvest(self, store: str, new_ids: set[str]) -> None:
+        """Merge completed sessions with the latest tracker, including explicit IDs."""
+        async with self._harvest_lock:
+            try:
+                previous, old_hash = await self._harvest_tracker(store)
+                if new_ids <= previous:
+                    return
+                ids = previous | new_ids
+                if old_hash:
+                    await self.memory_service.storage.delete(old_hash, store=store)
+                await self.memory_service.store_memory(
+                    content=self._tracker_prefix(store) + ",".join(sorted(ids)),
+                    store=store,
+                    tags=["harvest-tracker"],
+                    memory_type="observation",
+                    metadata={"count": len(ids)},
+                    origin=HARVEST,
+                    skip_semantic_dedup=True,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to update harvest tracker: %s", _sanitize_log_value(exc)
+                )
+
     async def handle_memory_harvest(self, arguments: dict) -> List[types.TextContent]:
         """Handle memory_harvest tool calls — extract learnings from session transcripts."""
         import os  # inline import: only needed on this branch
         from pathlib import Path as _Path
         from .harvest.harvester import SessionHarvester
-        from .harvest.models import HarvestConfig, MAX_CANDIDATE_PREVIEW_LENGTH
+        from .harvest.models import (
+            MAX_CANDIDATE_PREVIEW_LENGTH,
+            HarvestConfig,
+            valid_harvest_store,
+        )
         from .harvest.parser import claude_project_dir_name
+
+        store = arguments.get("store", "default")
+        if not valid_harvest_store(store):
+            return [types.TextContent(
+                type="text",
+                text=json.dumps({"error": "Expected a single writable store"}),
+            )]
+        # The legacy commit bridge writes observations and counters globally.
+        if store != "default" and arguments.get("auto_commit"):
+            return [types.TextContent(
+                type="text",
+                text=json.dumps({"error": "auto_commit requires the default store"}),
+            )]
 
         # Resolve project directory
         project_path = arguments.get("project_path")
@@ -2101,6 +2128,7 @@ class MemoryServer:
             )]
 
         config = HarvestConfig(
+            store=store,
             sessions=arguments.get("sessions", 1),
             session_ids=arguments.get("session_ids"),
             types=arguments.get("types", ["decision", "bug", "convention", "learning", "context"]),
@@ -2116,22 +2144,15 @@ class MemoryServer:
             await self._ensure_storage_initialized()
             memory_service = self.memory_service
 
-        # T1 Fix: Filter out already-harvested sessions to prevent cross-run duplicates
         already_harvested = set()
         if not config.dry_run and not config.session_ids:
             async with self._harvest_lock:
                 try:
-                    tracker = await self.memory_service.list_memories(
-                        page=1, page_size=1, tags=["harvest-tracker"],
+                    already_harvested, _ = await self._harvest_tracker(store)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to read harvest tracker: %s", _sanitize_log_value(exc)
                     )
-                    for mem in tracker.get("memories", []):
-                        content = mem.get("content", "")
-                        if content.startswith("harvested_sessions:"):
-                            ids_str = content.split(":", 1)[1]
-                            already_harvested = {s for s in ids_str.split(",") if s}
-                            break
-                except Exception:
-                    pass  # First run or tracker not found — proceed normally
 
         harvester = SessionHarvester(
             project_dir=project_path,
@@ -2164,28 +2185,9 @@ class MemoryServer:
 
             results = await harvester.harvest_and_store(config)
 
-            # Track newly harvested sessions
-            if results:
-                new_ids = {r.session_id for r in results if r.session_id}
-                if new_ids:
-                    all_harvested = already_harvested | new_ids
-                    tracker_content = f"harvested_sessions:{','.join(sorted(all_harvested))}"
-                    # Upsert tracker (delete old + store new)
-                    try:
-                        old_tracker = await self.memory_service.list_memories(
-                            page=1, page_size=1, tags=["harvest-tracker"],
-                        )
-                        for mem in old_tracker.get("memories", []):
-                            await self.memory_service.storage.delete(mem["content_hash"])
-                        await self.memory_service.store_memory(
-                            content=tracker_content,
-                            tags=["harvest-tracker"],
-                            memory_type="observation",
-                            metadata={"count": len(all_harvested)},
-                            origin=HARVEST,
-                        )
-                    except Exception as e:
-                        logger.warning("Failed to update harvest tracker: %s", _sanitize_log_value(e))
+            new_ids = {r.session_id for r in results if r.session_id}
+            if new_ids:
+                await self._track_harvest(store, new_ids)
 
         output = {
             "dry_run": config.dry_run,
@@ -2371,55 +2373,77 @@ class MemoryServer:
 
         # Batch rewrite via LLM
         from .harvest.rewriter import HarvestRewriter
-        from pathlib import Path as _Path
         rewriter = HarvestRewriter()
 
         items = [{"content": m["content"][:800], "memory_type": m["memory_type"]} for m in candidates]
         batch_results = await rewriter.rewrite_batch(items)
 
-        stored = []
-        skipped = 0
+        counts = Counter()
+        insights = []
+        errors = []
         distilled_at = datetime.now(timezone.utc).isoformat()
         for mem, result in zip(candidates, batch_results):
             if not result:
-                skipped += 1
+                counts["skipped"] += 1
                 continue
             # Note: no meta-filter here — LLM already decides what's actionable.
             # Meta-filter is for harvest (raw conversations), not distill (curated memories).
-            # Store insight
-            original_tags = mem.get("tags", "")
-            if isinstance(original_tags, list):
-                original_tags = ",".join(original_tags)
-            new_tags = f"memory-distill,consolidado,{original_tags}".rstrip(",")
-            # #2312: the rewrite says what the source said, so it keeps the source's
-            # date; the time of this run goes into the metadata.
-            await self.memory_service.store_memory(
-                content=result.content,
-                tags=new_tags,
-                memory_type=result.memory_type,
-                metadata={"source_hash": mem["content_hash"], "distilled_at": distilled_at},
-                created_at=mem.get("created_at"),
-                origin=CONSOLIDATION,
+            status, error = await self._store_distilled_insight(
+                mem, result.content, result.memory_type, distilled_at
             )
-            # Mark original as processed
-            if isinstance(original_tags, list):
-                tag_list = [t.strip() for t in original_tags if t.strip()]
-            else:
-                tag_list = [t.strip() for t in original_tags.split(",") if t.strip()]
-            tag_list.append("memory-distilled")
-            await self.memory_service.storage.update_memory_metadata(
-                mem["content_hash"], {"tags": tag_list}
-            )
-            stored.append({"hash": mem["content_hash"], "insight": result.content[:100], "type": result.memory_type})
+            counts[status] += 1
+            if status == "stored":
+                insights.append({
+                    "hash": mem["content_hash"],
+                    "insight": result.content[:100],
+                    "type": result.memory_type,
+                })
+            if error is not None:
+                errors.append({
+                    "hash": mem["content_hash"],
+                    "stage": "store" if status == "rejected" else "mark",
+                    "error": error,
+                })
 
         output = {
             "dry_run": False,
             "processed": len(candidates),
-            "stored": len(stored),
-            "skipped": skipped,
-            "insights": stored,
+            "stored": counts["stored"],
+            "existing": counts["existing"],
+            "rejected": counts["rejected"],
+            "skipped": counts["skipped"],
+            "mark_failed": sum(error["stage"] == "mark" for error in errors),
+            "insights": insights,
+            "errors": errors,
         }
         return [types.TextContent(type="text", text=_json.dumps(output, indent=2))]
+
+    async def _store_distilled_insight(
+        self, mem: dict, content: str, memory_type: str, distilled_at: str
+    ) -> tuple[str, str | None]:
+        """Return the write status and any storage or source-marking error."""
+        source_hash = mem["content_hash"]
+        tag_list = [tag.strip() for tag in mem["tags"] if tag.strip()]
+        # #2312: keep the source's date; record the run time in metadata.
+        write = await self.memory_service.store_memory(
+            content=content,
+            tags=["memory-distill", "consolidado", *tag_list],
+            memory_type=memory_type,
+            metadata={"source_hash": source_hash, "distilled_at": distilled_at},
+            created_at=mem.get("created_at"),
+            origin=CONSOLIDATION,
+        )
+        complete = write["success"] and not write.get("failed_chunks")
+        # An exact match (including every chunk) also permits retrying a
+        # failed source mark or completing an earlier partial write.
+        if not complete and not await self.memory_service.has_stored_content(content):
+            return "rejected", write.get("error", "Incomplete insight write")
+        status = "stored" if write["success"] else "existing"
+
+        marked, message = await self.memory_service.storage.update_memory_metadata(
+            source_hash, {"tags": [*tag_list, "memory-distilled"]}, store="default"
+        )
+        return status, None if marked else message
 
     async def handle_get_quarantined_memories(self, arguments: dict) -> List[types.TextContent]:
         """List quarantined memories."""
