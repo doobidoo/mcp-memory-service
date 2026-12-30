@@ -227,7 +227,8 @@ Visit [http://localhost:8000](http://localhost:8000) in your browser.
 
 ### 3. (Optional) Secure with an API key
 
-Add to your `.env` file (create it in the project root if it doesn't exist):
+Add to `~/.mcp-memory/.env` (create it if it doesn't exist). In a source checkout, use
+the `.env` in the project root instead:
 
 ```bash
 MCP_API_KEY=your-secure-key-here
