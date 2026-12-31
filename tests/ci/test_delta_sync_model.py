@@ -1,6 +1,7 @@
 """Failure modes of the delta-sync model check, without Java or downloads."""
 
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -60,6 +61,18 @@ def test_control_requires_the_specific_failure(tmp_path, monkeypatch, code, outp
     monkeypatch.setattr(checker.subprocess, "run", run)
     with pytest.raises(RuntimeError, match="Unexpected TLC result for StaleDelete"):
         checker._run_tlc(tmp_path, "StaleDelete")
+
+
+def test_ci_readme_and_checker_name_the_same_release():
+    """The pinned digest belongs to one release; all three places must load that one."""
+    root = SCRIPT.parents[2]
+    download = r"tlaplus/releases/download/(v[\d.]+)/tla2tools\.jar"
+    found = {
+        *re.findall(download, (root / ".github/workflows/ci.yml").read_text("utf-8")),
+        *re.findall(download, (SCRIPT.parent / "README.md").read_text("utf-8")),
+        *re.findall(r"tla2tools\.jar \((v[\d.]+)\)", SCRIPT.read_text("utf-8")),
+    }
+    assert found == {"v1.7.4"}
 
 
 def test_bad_checksum_stops_before_java(tmp_path, monkeypatch):

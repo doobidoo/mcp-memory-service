@@ -172,7 +172,6 @@ An ordinary metadata update merges into the row as it is at that moment, so it c
 put an old `job_status` back. Code that writes a whole copy of the metadata it read
 earlier still can, if a claim lands in between:
 
-- `POST /api/quality/memories/{hash}/rate`. Do not rate jobs.
 - Consolidation, which works on the `default` store. This is another reason to keep jobs
   in a store of their own.
 - The drift check of a hybrid server with Cloudflare, which copies tags and metadata
