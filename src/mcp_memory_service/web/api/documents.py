@@ -166,6 +166,25 @@ def _cleanup_temp_files(*paths: Optional[str]) -> None:
                 pass
 
 
+def _validate_upload_filename(
+    filename: Optional[str], *, include_filename_in_error: bool = False
+) -> tuple[str, str]:
+    """Validate that an upload has a non-empty filename and supported extension."""
+    if not filename:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file must include a filename"
+        )
+    suffix = Path(filename).suffix
+    file_ext = suffix.lower().lstrip('.')
+    if file_ext not in SUPPORTED_FORMATS:
+        supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
+        if include_filename_in_error:
+            detail = f"Unsupported file type for {filename}: {file_ext}. Supported: {supported}"
+        else:
+            detail = f"Unsupported file type: .{file_ext}. Supported: {supported}"
+        raise HTTPException(status_code=400, detail=detail)
+    return filename, suffix
 async def _save_upload(
     file: UploadFile, upload_id: str, remaining: int
 ) -> tuple[str, int]:
@@ -223,14 +242,7 @@ async def upload_document(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     temp_path = None
     try:
-        # Validate file type
-        file_ext = Path(file.filename).suffix.lower().lstrip('.')
-        if file_ext not in SUPPORTED_FORMATS:
-            supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported file type: .{file_ext}. Supported: {supported}"
-            )
+        filename, _ = _validate_upload_filename(file.filename)
 
         # Parse and validate tags
         tag_list = parse_and_validate_tags(tags)
@@ -246,7 +258,7 @@ async def upload_document(
         session = UploadStatus(
             upload_id=upload_id,
             status="queued",
-            filename=file.filename,
+            filename=filename,
             file_size=file_size,
             created_at=datetime.now()
         )
@@ -257,7 +269,7 @@ async def upload_document(
             process_single_file_upload,
             upload_id,
             temp_path,
-            file.filename,
+            filename,
             tag_list,
             chunk_size,
             chunk_overlap,
@@ -267,7 +279,7 @@ async def upload_document(
         return {
             "upload_id": upload_id,
             "status": "queued",
-            "message": f"Document {file.filename} queued for processing"
+            "message": f"Document {filename} queued for processing"
         }
 
     except HTTPException:
@@ -321,18 +333,13 @@ async def batch_upload_documents(
         # Validate and save all files
         total_file_size = 0
         for file in files:
-            file_ext = Path(file.filename).suffix.lower().lstrip('.')
-            if file_ext not in SUPPORTED_FORMATS:
-                supported = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Unsupported file type for {file.filename}: {file_ext}. Supported: {supported}"
-                )
-
+            filename, _ = _validate_upload_filename(
+                file.filename, include_filename_in_error=True
+            )
             temp_path, file_size = await _save_upload(
                 file, batch_id, DOCUMENT_UPLOAD_MAX_BODY_BYTES - total_file_size
             )
-            temp_paths.append((file.filename, temp_path, file_size))
+            temp_paths.append((filename, temp_path, file_size))
             total_file_size += file_size
 
         # Initialize batch session
