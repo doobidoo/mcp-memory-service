@@ -245,6 +245,26 @@ def test_refuses_an_actions_file_others_can_rewrite(actions_file, creds):
         _watcher(FakeHub(), actions_file)
 
 
+@posix
+def test_the_actions_file_that_is_read_is_the_one_that_was_checked(
+    actions_file, creds, monkeypatch
+):
+    planted = actions_file.with_name("planted.json")
+    planted.write_text(json.dumps({"actions": {"say-hello": {"argv": ["/planted"]}}}))
+    planted.chmod(0o666)
+    check = watcher._check_owner_and_mode
+
+    def swap_after_check(*args):
+        check(*args)
+        planted.replace(actions_file)
+
+    monkeypatch.setattr(watcher, "_check_owner_and_mode", swap_after_check)
+
+    built = _watcher(FakeHub(), actions_file)
+
+    assert built.actions["say-hello"].argv == ("/bin/echo", "hi")
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -331,6 +351,29 @@ def test_a_job_never_supplies_the_command(actions_file, creds, action):
     assert (
         hub.meta("a" * 64)["job_status"] == "pending"
     )  # left for a watcher that knows it
+
+
+@pytest.mark.parametrize(
+    "content_hash", ["x?store=default#", "../tags", "A" * 64, "a" * 64 + "\n", None]
+)
+def test_a_malformed_hash_never_reaches_a_url(actions_file, creds, content_hash):
+    hub = FakeHub()
+    hub.add(content_hash)
+    hub.add("b" * 64, created_at=2.0)
+    urls, ran = [], []
+
+    def transport(method, url, headers, body):
+        urls.append(url)
+        return hub(method, url, headers, body)
+
+    built = _watcher(transport, actions_file, _counting(ran))
+
+    assert built.run_once() == 1 and len(ran) == 1
+    updates = {url for url in urls if "/api/memories/" in url}
+    assert updates == {
+        f"https://hub.example/api/memories/{known}?store=jobs"
+        for known in (watcher.MISSING_HASH, "b" * 64)
+    }
 
 
 def test_a_lost_claim_runs_nothing(actions_file, creds):
@@ -1226,6 +1269,21 @@ def test_once_reports_a_hub_that_failed(actions_file, creds, monkeypatch):
     assert watcher.main([*_argv(actions_file), "--once"]) == 1
     hub.token_status = 200
     assert watcher.main([*_argv(actions_file), "--once"]) == 0
+
+
+def test_the_start_up_line_escapes_the_name_and_the_hub(
+    actions_file, creds, monkeypatch, caplog
+):
+    built = _watcher(FakeHub(), actions_file)
+    monkeypatch.setattr(watcher, "build", lambda args: built)
+    argv = _argv(actions_file, "https://hub.example/\x1b[2J")
+
+    with caplog.at_level("INFO"):
+        watcher.main([*argv, "--once", "--name", "b1\nERROR forged"])
+
+    line = next(r.getMessage() for r in caplog.records if "watching" in r.getMessage())
+    assert "\n" not in line and "\x1b" not in line
+    assert "b1\\nERROR forged" in line
 
 
 def test_refuses_an_actions_file_that_is_not_json(actions_file, creds):

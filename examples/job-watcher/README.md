@@ -31,6 +31,8 @@ curl -X POST $HUB/api/memories \
 - The job supplies the **name** only. It cannot supply a command, arguments, a working
   directory or environment variables. The memory's `content` is a note for people and is
   never executed or parsed.
+- A job whose content hash is not 64 hex digits is skipped, because the hash becomes part
+  of a URL.
 - Commands run without a shell, with no stdin, under the timeout from the file.
 - A job whose action is not in the file is left `pending` and logged once, so another
   watcher on the same queue can take it.

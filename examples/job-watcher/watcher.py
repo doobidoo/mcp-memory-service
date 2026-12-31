@@ -57,6 +57,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 log = logging.getLogger("job-watcher")
 
 STORE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+CONTENT_HASH = re.compile(r"[0-9a-f]{64}")
 ACTION_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 SHARED_STORES = {"default", "all", "docs"}
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -174,28 +175,27 @@ def _check_action(name: str, spec: Any) -> Action:
     return Action(argv, timeout, cwd)
 
 
-def _check_owner_and_mode(path: str) -> None:
-    info = os.stat(path)
+def _check_owner_and_mode(path: str, info: os.stat_result) -> None:
     if info.st_uid not in (0, os.geteuid()):
-        raise Refusal(f"{path} belongs to another user")
+        raise Refusal(f"{path!r} belongs to another user")
     if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise Refusal(f"{path} is writable by group or others; chmod go-w it")
+        raise Refusal(f"{path!r} is writable by group or others; chmod go-w it")
 
 
 def load_actions(path: str) -> Dict[str, Action]:
     """Read the actions file. It decides what this machine will run, so it is
     refused if it belongs to another user (root is accepted) or if its mode lets
     group or others write. The directory it is in is not checked."""
-    if os.name == "posix":
-        _check_owner_and_mode(path)
     with open(path, encoding="utf-8") as handle:
+        if os.name == "posix":  # the open file, not whatever the path names by now
+            _check_owner_and_mode(path, os.fstat(handle.fileno()))
         try:
             raw = json.load(handle)
         except ValueError as error:
-            raise Refusal(f"{path} is not valid JSON: {error}") from None
+            raise Refusal(f"{path!r} is not valid JSON: {error}") from None
     entries = raw.get("actions") if isinstance(raw, dict) else None
     if not isinstance(entries, dict) or not entries:
-        raise Refusal(f"{path} must contain a non-empty 'actions' object")
+        raise Refusal(f"{path!r} must contain a non-empty 'actions' object")
     return {name: _check_action(name, spec) for name, spec in entries.items()}
 
 
@@ -498,13 +498,13 @@ class Watcher:
         content_hash = job.get("content_hash")
         action_name = _field(job, "job_action")
         action = self.actions.get(action_name) if isinstance(action_name, str) else None
-        if not isinstance(content_hash, str) or action is None:
+        # The hash becomes part of a URL, and a sync peer can store any string there.
+        if not CONTENT_HASH.fullmatch(str(content_hash)):
+            self._skip(content_hash, "its hash is malformed")
+            return False
+        if action is None:
             # Left pending: another watcher on this queue may know the action.
-            if content_hash not in self._skipped:
-                self._skipped.add(content_hash)
-                log.warning(
-                    "skipping job %s: no local action for it", str(content_hash)[:12]
-                )
+            self._skip(content_hash, "no local action for it")
             return False
         self.hub.check_conditions(content_hash)
         # New for every claim, so an earlier attempt of this same worker whose job
@@ -526,6 +526,12 @@ class Watcher:
         )
         self._finish(content_hash, held, succeeded, summary, output)
         return True
+
+    def _skip(self, content_hash: Any, reason: str) -> None:
+        key = str(content_hash)
+        if key not in self._skipped:
+            self._skipped.add(key)
+            log.warning("skipping job %r: %s", key[:12], reason)
 
     def _claim(self, content_hash: str, claim: dict, expected: dict) -> bool:
         """True only if the hub confirmed that this attempt holds the job.
@@ -677,7 +683,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         watcher = build(args)
         log.info(
-            "watching store %s on %s as %s; actions: %s",
+            "watching store %s on %r as %r; actions: %s",
             args.store,
             args.hub,
             args.name,
