@@ -118,21 +118,14 @@ async def rate_memory(
         if not memory:
             raise HTTPException(status_code=404, detail=f"Memory not found: {content_hash}")
 
-        # Update metadata with user rating
-        memory.metadata['user_rating'] = request.rating
-        memory.metadata['user_feedback'] = request.feedback
-        memory.metadata['user_rating_timestamp'] = time.time()
-
         # Quality model split (#1312): keep computed_quality (machine) separate from
         # user_rating (human), preserve computed_quality, materialize effective score.
         from ...quality.config import effective_quality
         computed = memory.metadata.get('computed_quality')
         if computed is None:
             computed = memory.metadata.get('quality_score', 0.5)
-            memory.metadata['computed_quality'] = computed
         old_score = memory.metadata.get('quality_score', 0.5)
         new_quality_score = effective_quality(computed=computed, user_rating=request.rating)
-        memory.metadata['quality_score'] = new_quality_score
 
         # Track historical ratings
         rating_history = memory.metadata.get('rating_history', [])
@@ -143,14 +136,26 @@ async def rate_memory(
             'old_score': old_score,
             'new_score': new_quality_score
         })
-        memory.metadata['rating_history'] = rating_history[-10:]  # Keep last 10 ratings
 
-        # Update memory in storage
-        await storage.update_memory_metadata(
+        # Send only the rating fields. The rest of memory.metadata is a copy from
+        # the read above and would undo what others wrote since, such as a job
+        # claim (#2269).
+        success, message = await storage.update_memory_metadata(
             content_hash=content_hash,
-            updates=memory.metadata,
+            updates={'metadata': {
+                'quality_score': new_quality_score,
+                'computed_quality': computed,
+                'user_rating': request.rating,
+                'user_feedback': request.feedback,
+                'user_rating_timestamp': time.time(),
+                'rating_history': rating_history[-10:],  # Keep last 10 ratings
+            }},
             preserve_timestamps=True
         )
+        if not success:
+            raise HTTPException(
+                status_code=500, detail=f"Error rating memory: {message}"
+            )
 
         rating_text = {-1: "thumbs down", 0: "neutral", 1: "thumbs up"}[request.rating]
 

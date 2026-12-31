@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 from mcp_memory_service.storage.sync import apply
 
 HERE = Path(__file__).resolve().parent
-TLC_SHA256 = "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8"
+# Not v1.8.0: upstream rebuilds that release's JAR, so its digest changes.
+TLC_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 # Each deliberate fault must produce the expected violation, not a generic error.
 CONTROLS = {
     "EmptyIsLegacy": "CorrectStatus",
@@ -49,7 +50,7 @@ def _run_tlc(work: Path, fault: str = "None") -> None:
     )
     args = [
         "java", "-Xmx512m", "-XX:+UseParallelGC", f"-Duser.home={work}",
-        "-jar", "tla2tools.jar", "-workers", "1", "-noGenerateSpecTE",
+        "-jar", "tla2tools.jar", "-workers", "1",
     ]
     if fault == "None":
         args.extend(["-dump", "snapshot"])
@@ -102,7 +103,7 @@ def _compare(path: Path) -> None:
 def main() -> None:
     """Verify the TLC release, the resolver and the model's negative controls."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("jar", type=Path, help="tla2tools.jar from release v1.8.0")
+    parser.add_argument("jar", type=Path, help="tla2tools.jar from release v1.7.4")
     args = parser.parse_args()
     source = HERE.parents[1] / "src/mcp_memory_service/storage/sync/apply.py"
     if Path(apply.__file__).resolve() != source:
@@ -112,7 +113,7 @@ def main() -> None:
         jar = work / "tla2tools.jar"
         shutil.copyfile(args.jar, jar)
         if hashlib.sha256(jar.read_bytes()).hexdigest() != TLC_SHA256:
-            raise ValueError("Unexpected SHA-256 for tla2tools.jar (v1.8.0)")
+            raise ValueError("Unexpected SHA-256 for tla2tools.jar (v1.7.4)")
         shutil.copyfile(HERE / "Delta.tla", work / "Delta.tla")
         _run_tlc(work)
         _compare(work / "snapshot.dump")
