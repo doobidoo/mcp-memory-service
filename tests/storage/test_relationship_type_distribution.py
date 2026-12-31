@@ -133,7 +133,7 @@ async def test_endpoint_matches_storage_for_sqlite_and_hybrid(storage, query_sto
 @pytest.mark.asyncio
 async def test_http_endpoint_via_testclient_for_sqlite_and_hybrid(storage, monkeypatch):
     from mcp_memory_service.web.app import app
-    from mcp_memory_service.web.dependencies import set_storage
+    from mcp_memory_service.web.dependencies import get_storage
     from mcp_memory_service.web.oauth.middleware import (
         AuthenticationResult,
         get_current_user,
@@ -153,7 +153,8 @@ async def test_http_endpoint_via_testclient_for_sqlite_and_hybrid(storage, monke
             auth_method="test",
         )
 
-    set_storage(storage)
+    previous_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_current_user] = _mock_auth
     app.dependency_overrides[require_read_access] = _mock_auth
     app.dependency_overrides[require_store_read] = _mock_auth
@@ -164,6 +165,7 @@ async def test_http_endpoint_via_testclient_for_sqlite_and_hybrid(storage, monke
         res_all = client.get("/api/analytics/relationship-types", params={"store": "all"})
     finally:
         app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous_overrides)
 
     assert res_default.status_code == 200
     assert res_default.json() == {"related": 2, "causes": 1, "untyped": 1}

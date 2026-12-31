@@ -5992,6 +5992,47 @@ class MilvusMemoryStorage(MemoryStorage):
             )
             return []
 
+    async def _graph_edge_store_scope(
+        self, store: Optional[str]
+    ) -> Optional[Tuple[Optional[str], str]]:
+        """Resolve ``store`` for a graph-collection scan, or None if refused."""
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return None
+        if confine_to is None:
+            return (None, "")
+        if not await self._graph_collection_has_store():
+            return None
+        return (confine_to, self._store_filter(confine_to) or "")
+
+    @staticmethod
+    def _collect_edge_endpoints(rows: List[Dict[str, Any]]) -> List[str]:
+        """Collect sorted distinct non-empty source/target hashes from graph rows."""
+        endpoints: set[str] = set()
+        for row in rows:
+            for key in ("source_hash", "target_hash"):
+                value = row.get(key)
+                if value:
+                    endpoints.add(value)
+        return sorted(endpoints)
+
+    @staticmethod
+    def _count_live_edge_types(
+        rows: List[Dict[str, Any]], live_hashes: set[str]
+    ) -> Dict[str, int]:
+        """Count edge relationship types whose endpoints are both in ``live_hashes``."""
+        distribution: Dict[str, int] = {}
+        for row in rows:
+            if (
+                row.get("source_hash") in live_hashes
+                and row.get("target_hash") in live_hashes
+            ):
+                rel_type = row.get("relationship_type") or "untyped"
+                distribution[rel_type] = distribution.get(rel_type, 0) + 1
+        return dict(
+            sorted(distribution.items(), key=lambda kv: (-kv[1], kv[0]))
+        )
+
     async def get_relationship_type_distribution(
         self, store: Optional[str] = None
     ) -> Dict[str, int]:
@@ -6009,14 +6050,10 @@ class MilvusMemoryStorage(MemoryStorage):
             Dictionary mapping relationship type names to counts, ordered by
             count descending and type name ascending.
         """
-        refused, confine_to = self._store_scope(store)
-        if refused:
+        resolved = await self._graph_edge_store_scope(store)
+        if resolved is None:
             return {}
-        edge_filter = ""
-        if confine_to is not None:
-            if not await self._graph_collection_has_store():
-                return {}
-            edge_filter = self._store_filter(confine_to) or ""
+        confine_to, edge_filter = resolved
 
         rows = await self._drain_all_graph_edges(
             "get_relationship_type_distribution",
@@ -6026,33 +6063,13 @@ class MilvusMemoryStorage(MemoryStorage):
         if not rows:
             return {}
 
-        endpoints = sorted(
-            {
-                h
-                for row in rows
-                for h in (row.get("source_hash"), row.get("target_hash"))
-                if h
-            }
-        )
+        endpoints = self._collect_edge_endpoints(rows)
         live_hashes = (
             await self._fetch_live_hashes(endpoints, store=confine_to)
             if endpoints
             else set()
         )
-
-        distribution: Dict[str, int] = {}
-        for row in rows:
-            src = row.get("source_hash")
-            tgt = row.get("target_hash")
-            if not src or not tgt or src not in live_hashes or tgt not in live_hashes:
-                continue
-            rel_type = row.get("relationship_type") or "untyped"
-            distribution[rel_type] = distribution.get(rel_type, 0) + 1
-
-        # Match SQLite's ORDER BY count DESC, rel_type ASC.
-        return dict(
-            sorted(distribution.items(), key=lambda kv: (-kv[1], kv[0]))
-        )
+        return self._count_live_edge_types(rows, live_hashes)
 
     _GET_BY_ID_CHUNK = 500
 
