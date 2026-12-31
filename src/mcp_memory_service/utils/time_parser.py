@@ -95,7 +95,9 @@ _RANGE_DAYPART_ENDPOINT = re.compile(
     rf"(?:{PATTERNS['time_of_day'].pattern})\s+(?:day\s+before\s+yesterday|yesterday|today)"
 )
 _RANGE_ENDPOINT = "|".join(
-    f"(?:{PATTERNS[name].pattern})" for name in _RANGE_ENDPOINT_PATTERNS
+    [f"(?:{PATTERNS[name].pattern})" for name in _RANGE_ENDPOINT_PATTERNS]
+    # the same phrase as in _DAY_PHRASE
+    + [r"last\s+night\b(?!\s+of\b)"]
 )
 _BARE_MONTH = re.compile(PATTERNS["month_name"].pattern)
 # Full names before abbreviations, so "january" is not cut down to "jan".
@@ -153,7 +155,7 @@ _WEEKDAYS = (
 )
 _DAY_PHRASE = re.compile(
     # "last friday of the month" is not the most recent Friday
-    rf"\blast\s+({'|'.join(_WEEKDAYS)})\b(?!\s+of\b)"
+    rf"\blast\s+({'|'.join(_WEEKDAYS)}|night)\b(?!\s+of\b)"
     r"|\bthis\s+(?=(?:morning|afternoon|evening)\b)",
     re.IGNORECASE,
 )
@@ -162,8 +164,9 @@ _DAY_PHRASE = re.compile(
 def _resolve_day_phrases(query: str) -> str:
     """Rewrite "last tuesday" as "N days ago" and "this morning" as "today morning".
 
-    The patterns for those forms already handle dayparts and range ends. "last"
-    is the most recent such weekday before today: a week ago when today is one.
+    "last night" becomes "yesterday night". The patterns for those forms already
+    handle dayparts and range ends. "last" is the most recent such weekday
+    before today: a week ago when today is one.
     Days that run backwards ("from last monday to last friday" on a Wednesday)
     leave the query as it is, because only one end would be used.
     """
@@ -173,6 +176,9 @@ def _resolve_day_phrases(query: str) -> str:
         if match.group(1) is None:
             found.append(0)
             return "today "
+        if match.group(1).lower() == "night":
+            found.append(1)
+            return "yesterday night"
         weekday = _WEEKDAYS.index(match.group(1).lower())
         found.append((date.today().weekday() - weekday - 1) % 7 + 1)
         return f"{found[-1]} days ago"
@@ -195,9 +201,12 @@ def _extract_day_phrases(
     query: str, cleaned: str, window: Tuple[Optional[float], Optional[float]]
 ) -> Tuple[str, Tuple[Optional[float], Optional[float]]]:
     """Extract "last tuesday" and "this morning" when nothing else was a time."""
-    resolved = _resolve_day_phrases(query)
-    if window != (None, None) or resolved == query:
+    if window != (None, None) or not _DAY_PHRASE.search(query):
         return cleaned, window
+    resolved = _resolve_day_phrases(query)
+    if resolved == query:
+        # Days that run backwards are not a window, so they stay search text.
+        return query, window
     return extract_time_expression(resolved)
 
 
