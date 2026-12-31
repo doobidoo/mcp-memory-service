@@ -16,19 +16,19 @@
 Keeps the log-injection backlog from growing back.
 
 Check 6.5 of ``scripts/pr/pre_pr_check.sh`` flags f-string logger calls that do
-not wrap their values in ``_sanitize_log_value()``. It scans whole files rather
-than diffs, so a file carrying old unsanitised calls blocks every PR that
-touches it -- three files had 163 between them and were effectively unpatchable.
-See issue #1119.
+not wrap their values in ``_sanitize_log_value()``. It used to scan whole files
+rather than diffs, so a file carrying old unsanitised calls blocked every PR that
+touched it -- three files had 163 between them and were effectively unpatchable.
+See issue #1119. The gate now looks at added lines only; these tests keep the
+cleaned files clean as a whole.
 
 The modules listed in ``GUARDED_MODULES`` have been cleaned: values that come
 from outside are sanitised, and internal scalars use ``%``-style lazy formatting,
 which carries no interpolation for an attacker to reach. These scans run over each
 of them:
 
-- the line scan the shell gate performs, so a regression here is exactly what
-  would fail somebody else's PR;
-- an AST scan, which also sees the multi-line calls the line-based gate misses;
+- a line scan for one-line f-string calls;
+- an AST scan, which also sees multi-line calls;
 - a scan of the `%`-style arguments for names that hold outside data.
 
 One more scan covers all of ``src/``: no logger call may write a traceback unescaped.
@@ -328,7 +328,7 @@ GATE_PATTERN = re.compile(r'logger\.(?:' + "|".join(GUARDED_LEVELS) + r')\(f"')
 
 
 def _gate_findings(source: str) -> list[str]:
-    """Lines the shell gate would report, as `lineno: text`."""
+    """One-line f-string calls without the sanitizer, as `lineno: text`."""
     return [
         f"{number}: {line.strip()}"
         for number, line in enumerate(source.splitlines(), start=1)
@@ -468,10 +468,10 @@ def _read(module: str) -> str:
 @pytest.mark.unit
 @pytest.mark.parametrize("module", GUARDED_MODULES)
 def test_gate_reports_no_unsanitised_log_calls(module):
-    """The shell gate must pass on these files, or it blocks unrelated PRs."""
+    """No one-line f-string call in these files logs an unwrapped value."""
     findings = _gate_findings(_read(module))
     assert not findings, (
-        f"{module}: {len(findings)} f-string logger calls check 6.5 would flag\n  "
+        f"{module}: {len(findings)} unsanitised one-line f-string logger calls\n  "
         + "\n  ".join(findings[:15])
     )
 
@@ -479,7 +479,7 @@ def test_gate_reports_no_unsanitised_log_calls(module):
 @pytest.mark.unit
 @pytest.mark.parametrize("module", GUARDED_MODULES)
 def test_no_unsanitised_interpolation_into_logs(module):
-    """Structural pass, which also covers the multi-line calls the gate misses."""
+    """Structural pass, which also covers multi-line calls."""
     findings = _ast_findings(_read(module))
     assert not findings, (
         f"{module}: {len(findings)} unsanitised interpolations into logger calls\n  "

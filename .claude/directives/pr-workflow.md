@@ -22,14 +22,13 @@ bash scripts/pr/pre_pr_check.sh
 Open the PR through the forge web UI or its REST API. `pre_pr_check.sh` prints a
 ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 
-### Two traps in pre_pr_check.sh that cost real time
+### Traps in pre_pr_check.sh that cost real time
 
 - **It reads the index only.** Run it *staged* and *before* committing. Running it after
   a commit checks an empty index and passes vacuously.
-- **Checks 5 and 6.5 scan the whole staged file, not your diff.** Touching one line in an
-  old file inherits every pre-existing finding in that file, and both checks block.
-  Budget for it. Check 5 wants `# inline import` as a *trailing* comment on the import
-  line — a block comment above it does not satisfy the check.
+- **Check 5 wants `# inline import` as a trailing comment** on the import line. A block
+  comment above it does not satisfy the check. Checks 5, 6 and 6.5 count only findings
+  with a line added since `origin/main`, so old ones in a touched file do not block.
 - A `PASS` summary can hide `SKIP`ped checks that were never evaluated (missing optional
   tooling). Read the per-check lines, not just the total.
 
@@ -37,13 +36,11 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 
 1. `quality_gate.sh --staged --with-pyscn` — Radon budget, security scan, PEP 8
 2. Test suite
-3. Import ordering
-4. Debug-code detection (stray prints, breakpoints)
-5. Inline-import markers
-6. Docstring coverage
-7. Log-injection check — user-provided values in f-string `logger.*` calls must be
+3. Inline imports — an added `import x` inside a function needs `# inline import`
+4. Debug code — added `breakpoint()`, `pdb` imports, and `print()` in `src/`
+5. Log-injection check — values in added f-string `logger.*` calls must be
    wrapped with `_sanitize_log_value()`
-8. Line length — Python lines added since `origin/main` stay within 88 characters
+6. Line length — Python lines added since `origin/main` stay within 88 characters
 
 Blocking conditions: any security finding, or a health score below 50.
 
@@ -194,6 +191,10 @@ against what will actually land — every release commit rewrites the same lines
   (check 6.9 of `pre_pr_check.sh`, and `links.yml` on every PR, docs-only ones included). External links
   are checked only weekly by the same workflow; there, only 404, 410 and connection
   failures count, and archived documents and the frozen Codeberg archive are skipped.
+- **Added Python code**: `scripts/ci/check_added_python.py` runs checks 5, 6 and 6.5 of
+  `pre_pr_check.sh` (not in CI). It does not report `from x import y` inside a function,
+  which this code uses to defer imports. `tests/ci/test_check_added_python.py` holds good
+  and bad examples for every rule: add both before you add or change one.
 - **Line length**: `scripts/ci/check_line_length.py` reports added Python lines over 88
   characters (check 6.13 of `pre_pr_check.sh`, not in CI). Older long lines, moved ones
   and lines ending in `# noqa: E501` do not count.
