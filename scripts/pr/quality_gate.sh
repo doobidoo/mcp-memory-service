@@ -325,16 +325,22 @@ $breaking_result"
         fi
         # Acknowledged findings are recorded too, so they can be judged as well.
         if [ "$MODE" = "pr" ]; then
-            change=$(gh pr view "$PR_NUMBER" --json headRefName --jq .headRefName 2>/dev/null) \
-                || change="pr-$PR_NUMBER"
+            # Forks reuse branch names, so theirs become "owner//branch".
+            change=$(gh pr view "$PR_NUMBER" --json headRefName,headRepositoryOwner,isCrossRepository \
+                --jq '(if .isCrossRepository then .headRepositoryOwner.login + "//" else "" end) + .headRefName' \
+                2>/dev/null) || change="pr-$PR_NUMBER"
         else
             change=$(git branch --show-current)
             change="${change:-detached-$(git rev-parse --short HEAD)}"
         fi
         seen="$LLM_BACKEND saw at most 200 of $(echo "$api_changes" | wc -l | tr -d ' ') diff lines"
-        record="$SHADOW_DIR/${change//\//_}"
+        # No branch name can contain "~", so two branches never share a file. Write aside
+        # and rename, as for the cache: an interrupted write must not damage a record.
+        record="$SHADOW_DIR/$(printf '%s' "$change" | tr / '~')"
+        aside="$SHADOW_DIR/../tmp.$$"
         if mkdir -p "$SHADOW_DIR" && printf '%s %s: %s\n%s\n\n%s\n\n%s\n' "$(date +%F)" "$change" \
-            "$breaking_summary" "$seen" "$breaking_result" "$api_changes" > "$record"; then
+            "$breaking_summary" "$seen" "$breaking_result" "$api_changes" > "$aside" \
+            && mv -f "$aside" "$record"; then
             echo "Recorded in $record ($(find "$SHADOW_DIR" -type f | wc -l | tr -d ' ') so far)"
         else
             echo "WARNING: finding not recorded in $record"

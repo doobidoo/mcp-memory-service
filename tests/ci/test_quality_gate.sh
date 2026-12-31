@@ -146,16 +146,17 @@ PY
     || { echo "   the finding is not printed"; ok=1; }
   [[ "$out" == *"- Breaking changes: would have blocked"* ]] \
     || { echo "   the summary does not report the finding"; ok=1; }
-  grep -q "Removed a field." "$records/feat_one" && grep -q "^+def health" "$records/feat_one" \
+  grep -q "Removed a field." "$records/feat~one" && grep -q "^+def health" "$records/feat~one" \
     || { echo "   the record lacks the finding or the diff"; ok=1; }
 
-  # A rerun on the same branch replaces its record; another branch adds one.
+  # A rerun on the same branch replaces its record; another branch adds one, even if
+  # its name differs only in the slash.
   echo "# second try" >> "$work/repo/$api"
   (cd "$work/repo" && git add src)
   gate
   [ "$(ls "$records" | wc -l)" -eq 1 ] || { echo "   one branch has several records"; ok=1; }
-  grep -q "^+# second try" "$records/feat_one" || { echo "   the record is stale"; ok=1; }
-  (cd "$work/repo" && git checkout -q -b feat/two)
+  grep -q "^+# second try" "$records/feat~one" || { echo "   the record is stale"; ok=1; }
+  (cd "$work/repo" && git checkout -q -b feat_one)
   gate
   [ "$(ls "$records" | wc -l)" -eq 2 ] || { echo "   the second branch has no record"; ok=1; }
 
@@ -164,6 +165,8 @@ PY
   (cd "$work/repo" && git add src)
   gate
   [ "$code" -eq 2 ] || { echo "   security finding: expected exit 2, got $code"; ok=1; }
+  [ -z "$(find "$work/repo/.git/quality-gate-shadow" -name 'tmp.*')" ] \
+    || { echo "   a temporary record is left behind"; ok=1; }
 
   (cd "$work/repo" && git checkout -q -b feat/three && sed -i.bak '/EVIL/d' "$api" && rm "$api.bak" && git add src)
   out=$(cd "$work/repo" && MCP_QUALITY_LLM_URL="http://127.0.0.1:$port/v1" \
@@ -179,7 +182,7 @@ PY
     || { echo "   the summary does not report the acknowledged breaking change"; ok=1; }
   [[ "$out" != *"WOULD HAVE BLOCKED"* ]] \
     || { echo "   an acknowledged change is still called a shadow finding"; ok=1; }
-  grep -q "acknowledged (the field leaked data)" "$records/feat_three" \
+  grep -q "acknowledged (the field leaked data)" "$records/feat~three" \
     || { echo "   the record does not say that the change was acknowledged"; ok=1; }
 
   # PR mode: the comment carries the finding whatever the other checks say.
@@ -188,7 +191,7 @@ PY
 #!/bin/bash
 case "$*" in
   *baseRefOid*) printf '%s\t%s\n' "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" ;;
-  *headRefName*) echo feat/from-pr ;;
+  *headRefName*) echo forker//patch-1 ;;
   *"--name-only"*) git diff --name-only HEAD^ HEAD ;;
   "pr diff"*) git diff HEAD^ HEAD ;;
   "pr comment"*) printf '%s\n' "$*" > "$GH_COMMENT" ;;
@@ -217,7 +220,7 @@ none 0 PASSED
 MUTE 3 SKIPPED
 EVIL 2 CRITICAL
 CASES
-  [ -s "$records/feat_from-pr" ] || { echo "   PR mode does not record under the PR's branch"; ok=1; }
+  [ -s "$records/forker~~patch-1" ] || { echo "   PR mode does not record under the fork and its branch"; ok=1; }
 
   kill "$stub_pid" 2>/dev/null
   rm -rf "$work"
