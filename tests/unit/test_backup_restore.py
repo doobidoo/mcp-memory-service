@@ -23,6 +23,13 @@ def _values(db_path: Path) -> list[str]:
         return [row[0] for row in connection.execute("SELECT v FROM t ORDER BY rowid")]
 
 
+def _backup_files(service: BackupService) -> list[str]:
+    """Everything in the backup folder, oldest first, after checking all of it is listed."""
+    files = sorted(path.name for path in service.backups_dir.iterdir())
+    assert files == sorted(backup["filename"] for backup in service.list_backups())
+    return files
+
+
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
     return tmp_path / "memory.db"
@@ -224,15 +231,13 @@ async def test_failed_backups_do_not_push_out_a_good_one(
     content = db_path.read_bytes()
 
     db_path.write_bytes(NOT_A_DATABASE)
-    for _ in range(2):
-        assert not (await service.create_backup())["success"]
-    assert [b["filename"] for b in service.list_backups()] == [good["filename"]]
-    assert [p.name for p in service.backups_dir.iterdir()] == [good["filename"]]
+    succeeded = [(await service.create_backup())["success"] for _ in range(2)]
+    assert succeeded == [False, False]
+    assert _backup_files(service) == [good["filename"]]
 
     db_path.write_bytes(content)
     latest = await service.create_backup()
 
     assert latest["success"], latest
-    kept = [b["filename"] for b in service.list_backups()]
-    assert kept == [latest["filename"], good["filename"]]
+    assert _backup_files(service) == [good["filename"], latest["filename"]]
     assert _values(Path(good["path"])) == ["in backup"]
