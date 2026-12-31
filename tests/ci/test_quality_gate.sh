@@ -75,11 +75,12 @@ test_breaking_change_needs_marker() {
     || { echo "   the old pattern remains and matches \"No breaking changes found\""; return 1; }
 }
 
-# --- Test: an acknowledged breaking change is reported without blocking (#1311) ---
+# --- Test: a breaking change is reported and recorded without blocking ---
 # Runs the gate on a throwaway repository with a staged API change, against a stub
-# model that reports every API change as breaking.
-test_breaking_change_can_be_acknowledged() {
-  local work stub_pid port out code ok=0
+# model that reports every API change as breaking and the word EVIL as a vulnerability.
+# An acknowledged change (#1311) is printed and recorded with its reason.
+test_breaking_change_runs_in_shadow() {
+  local work stub_pid port out code expected ok=0 records api=src/mcp_memory_service/web/api/health.py
   work=$(mktemp -d)
   mkdir -p "$work/repo/scripts/pr/lib" "$work/repo/src/mcp_memory_service/web/api" "$work/repo/tests"
   cp "$GATE" "$work/repo/scripts/pr/"
@@ -109,7 +110,9 @@ class Handler(BaseHTTPRequestHandler):
         if "Analyze for breaking changes" in prompt:
             answer = "BREAKING_CHANGE_DETECTED: HIGH\nRemoved a field."
         elif "Security audit" in prompt:
-            answer = "SECURITY_CLEAN"
+            answer = "VULNERABILITY_DETECTED: x" if "EVIL" in prompt else "SECURITY_CLEAN"
+            if "MUTE" in prompt and "EVIL" not in prompt:
+                answer = ""
         else:
             answer = "READY"
         self.reply({"choices": [{"message": {"role": "assistant", "content": answer}}]})
@@ -129,13 +132,43 @@ PY
     git add src tests
   )
 
-  out=$(cd "$work/repo" && MCP_QUALITY_LLM_URL="http://127.0.0.1:$port/v1" \
-    bash scripts/pr/quality_gate.sh --staged 2>&1)
-  code=$?
-  if [ "$code" -ne 1 ]; then
-    echo "   without an acknowledgement: expected exit 1, got $code"; ok=1
-  fi
+  gate() {
+    out=$(cd "$work/repo" && MCP_QUALITY_LLM_URL="http://127.0.0.1:$port/v1" \
+      bash scripts/pr/quality_gate.sh --staged 2>&1)
+    code=$?
+  }
+  records="$work/repo/.git/quality-gate-shadow/breaking-change"
 
+  (cd "$work/repo" && git checkout -q -b feat/one)
+  gate
+  [ "$code" -eq 0 ] || { echo "   shadow finding: expected exit 0, got $code"; ok=1; }
+  [[ "$out" == *$'\nWOULD HAVE BLOCKED'*"Removed a field."* ]] \
+    || { echo "   the finding is not printed"; ok=1; }
+  [[ "$out" == *"- Breaking changes: would have blocked"* ]] \
+    || { echo "   the summary does not report the finding"; ok=1; }
+  grep -q "Removed a field." "$records/feat~one" && grep -q "^+def health" "$records/feat~one" \
+    || { echo "   the record lacks the finding or the diff"; ok=1; }
+
+  # A rerun on the same branch replaces its record; another branch adds one, even if
+  # its name differs only in the slash.
+  echo "# second try" >> "$work/repo/$api"
+  (cd "$work/repo" && git add src)
+  gate
+  [ "$(ls "$records" | wc -l)" -eq 1 ] || { echo "   one branch has several records"; ok=1; }
+  grep -q "^+# second try" "$records/feat~one" || { echo "   the record is stale"; ok=1; }
+  (cd "$work/repo" && git checkout -q -b feat_one)
+  gate
+  [ "$(ls "$records" | wc -l)" -eq 2 ] || { echo "   the second branch has no record"; ok=1; }
+
+  # The security scan still blocks, also next to a shadow finding.
+  echo "# EVIL" >> "$work/repo/$api"
+  (cd "$work/repo" && git add src)
+  gate
+  [ "$code" -eq 2 ] || { echo "   security finding: expected exit 2, got $code"; ok=1; }
+  [ -z "$(find "$work/repo/.git/quality-gate-shadow" -name 'tmp.*')" ] \
+    || { echo "   a temporary record is left behind"; ok=1; }
+
+  (cd "$work/repo" && git checkout -q -b feat/three && sed -i.bak '/EVIL/d' "$api" && rm "$api.bak" && git add src)
   out=$(cd "$work/repo" && MCP_QUALITY_LLM_URL="http://127.0.0.1:$port/v1" \
     BREAKING_CHANGE_ACKNOWLEDGED="the field leaked data" \
     bash scripts/pr/quality_gate.sh --staged 2>&1)
@@ -147,6 +180,47 @@ PY
     || { echo "   the acknowledgement and its reason are not printed"; ok=1; }
   [[ "$out" == *"- Breaking changes: acknowledged (the field leaked data)"* ]] \
     || { echo "   the summary does not report the acknowledged breaking change"; ok=1; }
+  [[ "$out" != *"WOULD HAVE BLOCKED"* ]] \
+    || { echo "   an acknowledged change is still called a shadow finding"; ok=1; }
+  grep -q "acknowledged (the field leaked data)" "$records/feat~three" \
+    || { echo "   the record does not say that the change was acknowledged"; ok=1; }
+
+  # PR mode: the comment carries the finding whatever the other checks say.
+  mkdir "$work/bin"
+  cat > "$work/bin/gh" <<'GH'
+#!/bin/bash
+case "$*" in
+  *baseRefOid*) printf '%s\t%s\n' "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" ;;
+  *headRefName*) echo forker//patch-1 ;;
+  *"--name-only"*) git diff --name-only HEAD^ HEAD ;;
+  "pr diff"*) git diff HEAD^ HEAD ;;
+  "pr comment"*) printf '%s\n' "$*" > "$GH_COMMENT" ;;
+esac
+GH
+  chmod +x "$work/bin/gh"
+  (
+    cd "$work/repo" && git rm -rq --cached . && git commit -q --allow-empty -m base &&
+    git add src tests && git commit -q -m change
+  )
+  local add want
+  while read -r add expected want; do
+    if [ "$add" != none ]; then
+      echo "# $add" >> "$work/repo/$api"
+      (cd "$work/repo" && git commit -q --amend -am change)
+    fi
+    out=$(cd "$work/repo" && PATH="$work/bin:$PATH" GH_COMMENT="$work/comment" \
+      MCP_QUALITY_LLM_URL="http://127.0.0.1:$port/v1" bash scripts/pr/quality_gate.sh 7 2>&1)
+    code=$?
+    [ "$code" -eq "$expected" ] || { echo "   PR mode, $add: expected exit $expected, got $code"; ok=1; }
+    grep -q "$want" "$work/comment" && grep -q "Removed a field." "$work/comment" \
+      || { echo "   PR mode, $add: the comment lacks '$want' or the finding"; ok=1; }
+    rm -f "$work/comment"
+  done <<'CASES'
+none 0 PASSED
+MUTE 3 SKIPPED
+EVIL 2 CRITICAL
+CASES
+  [ -s "$records/forker~~patch-1" ] || { echo "   PR mode does not record under the fork and its branch"; ok=1; }
 
   kill "$stub_pid" 2>/dev/null
   rm -rf "$work"
@@ -186,7 +260,7 @@ run_test "file counts rely on grep's own output" test_file_counts_use_grep_exit_
 run_test "helper exits 3 when the endpoint is unusable" test_helper_signals_no_backend
 run_test "skipped pyscn is not summarised as OK" test_pyscn_skip_not_reported_as_ok
 run_test "breaking-change check needs a marker" test_breaking_change_needs_marker
-run_test "breaking change can be acknowledged" test_breaking_change_can_be_acknowledged
+run_test "breaking change is reported and recorded, not blocking" test_breaking_change_runs_in_shadow
 run_test "blocking findings are labelled blocking" test_blocking_findings_are_labelled_blocking
 
 echo ""

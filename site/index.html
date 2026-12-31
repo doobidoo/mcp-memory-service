@@ -161,7 +161,13 @@
 
 /* Watch */
 .watch{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem}
-.watch figure video{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r-lg);border:1px solid var(--line);background:#000;box-shadow:var(--shadow-1)}
+.watch figure :is(video,.map){display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r-lg);border:1px solid var(--line);background:#000;box-shadow:var(--shadow-1)}
+/* Same surface as the graph in the recall console, on a faint grid */
+.watch figure .map{font-family:var(--mono);border-color:var(--console-line);background:radial-gradient(60% 90% at 50% 40%,rgba(25,194,218,.07),transparent 70%),linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px) 0 0/100% 2rem,linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px) 0 0/2rem 100%,var(--console)}
+.watch .wide{grid-column:1/-1}
+/* One switch for the map and the loop; not needed when reduced motion already keeps them still */
+.motion{justify-self:end;margin-top:-1rem;background:none;border:1px solid var(--line);color:var(--muted);padding:.35rem .8rem;border-radius:var(--r-pill);font:.8rem var(--mono);cursor:pointer}
+.motion:hover{border-color:var(--cyan);color:var(--ink)}
 .watch figcaption{color:var(--muted);font-size:1rem;margin-top:.7rem;max-width:48ch}
 
 /* Releases */
@@ -279,12 +285,13 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
 }
 @media(prefers-reduced-motion:reduce){
   .caret{animation:none}
+  .motion{display:none}
   .c-res mark,.graph .rel,.graph .n .core,.graph .n .halo{transition:none}
   .tile:hover{transform:none}
 }
 </style>
 <!-- Without script the graph and the example chips are not drawn; the first example below stays readable as plain HTML. -->
-<noscript><style>.graph,.c-chips,.caret{display:none}</style></noscript>
+<noscript><style>.graph,.c-chips,.caret,.motion,figure:has(.map){display:none}figure:has(.map)+figure{grid-column:1/-1}</style></noscript>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -383,14 +390,19 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
     </ol>
     <div class="watch">
       <figure>
+        <canvas id="map" class="map" role="img" aria-label="Map of stored memories grouped by topic: a question moves to the topic it is about and links to its five nearest memories"></canvas>
+        <figcaption>Memories with similar meaning sit close together. A question finds its nearest neighbours, even when the wording differs.</figcaption>
+      </figure>
+      <figure>
         <video loop muted playsinline preload="none" width="1280" height="720" poster="/assets/images/memory-network-poster.webp" data-loop
-               aria-label="Animated memory network: nodes linked by pulsing edges">
+               aria-label="Animated knowledge graph: memories as nodes, linked by pulsing edges">
           <source src="/assets/videos/memory-network.webm" type="video/webm">
           <source src="/assets/videos/memory-network.mp4" type="video/mp4">
         </video>
-        <figcaption>Every memory is a node, every relationship an edge. Recall works by meaning, not keywords.</figcaption>
+        <figcaption>Every memory is a node, every relationship an edge.</figcaption>
       </figure>
-      <figure>
+      <button class="motion wide" id="motion" type="button">Pause animations</button>
+      <figure class="wide">
         <video controls preload="none" playsinline width="1920" height="1080" poster="/assets/images/explainer-poster.webp"
                aria-label="Explainer video: an agent forgets between sessions, mcp-memory-service stores tagged memories, retrieves them by meaning, links them in a graph and consolidates old ones">
           <source src="/assets/videos/explainer.mp4" type="video/mp4">
@@ -785,22 +797,118 @@ document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('cl
   btn.timer = setTimeout(() => { delete btn.dataset.state; hint.textContent = 'copy'; copyStatus.textContent = ''; }, 2000);
 }));
 
-// ---- Decorative loop: loads and plays only while it is on screen, and stays still for reduced motion ----
-const loops = document.querySelectorAll('video[data-loop]');
-const onScreen = new WeakSet();
-const sync = v => (onScreen.has(v) && !reduce ? v.play().catch(() => {}) : v.pause());
-if ('IntersectionObserver' in window) {
-  const io = new IntersectionObserver(entries => entries.forEach(e => {
-    if (e.isIntersecting) onScreen.add(e.target); else onScreen.delete(e.target);
-    sync(e.target);
-  }), { rootMargin: '200px' });
-  loops.forEach(v => io.observe(v));
-}
-// The setting can change while the page is open: stop or resume the loop, and show() reads the new value.
-reduceMq.addEventListener('change', e => {
-  reduce = e.matches;
-  loops.forEach(sync);
+// ---- Knowledge graph loop: loads and plays only near the screen, and stays still for reduced motion ----
+const loop = document.querySelector('video[data-loop]'), motionBtn = document.getElementById('motion');
+let loopNear = false, paused = false; // paused: the visitor stopped the loop and the map with the button
+const syncLoop = () => (loopNear && !reduce && !paused ? loop.play().catch(() => {}) : loop.pause());
+new IntersectionObserver(es => { loopNear = es.at(-1).isIntersecting; syncLoop(); }, { rootMargin: '200px' }).observe(loop);
+reduceMq.addEventListener('change', e => { reduce = e.matches; syncLoop(); });
+motionBtn.addEventListener('click', () => {
+  paused = !paused;
+  motionBtn.textContent = paused ? 'Play animations' : 'Pause animations';
+  syncLoop();
 });
+
+// ---- Semantic map: a question travels to the topic it is about and lights up its nearest memories ----
+// Dots and distances scale with the canvas, the labels stay readable. Runs only while it is on screen;
+// reduced motion gets one still frame.
+{
+  const map = document.getElementById('map'), ctx = map.getContext('2d'), css = getComputedStyle(map);
+  const [CYAN, MUTED, TEXT] = ['--cyan', '--console-muted', '--console-text'].map(v => css.getPropertyValue(v).trim());
+  const LEG = 4.6, HITS = 5, TAU = Math.PI * 2; // seconds per question, memories per answer
+  // x and y are fractions of the canvas; at is where the question lands relative to the topic, in canvas heights.
+  // The landing points are picked so that a clear gap separates the fifth memory from the sixth.
+  const TOPICS = [
+    { name: 'debugging', x: .3, y: .33, at: [-.035, -.04], q: 'why did the sync hang?' },
+    { name: 'performance', x: .85, y: .72, at: [.005, -.045], q: 'what made recall faster?' },
+    { name: 'integrations', x: .15, y: .72, at: [.05, -.02], q: 'how does claude.ai sign in?' },
+    { name: 'architecture', x: .7, y: .33, at: [-.015, -.07], q: 'why did we pick SQLite?' },
+    { name: 'configuration', x: .5, y: .72, at: [.005, .015], q: 'which port do we use?' }
+  ];
+  // A sunflower spiral spreads the memories of a topic evenly; the seeded jitter keeps it from looking drawn with a ruler.
+  const memories = TOPICS.flatMap((topic, k) => Array.from({ length: 12 }, (_, i) => {
+    const a = i * 2.4 + k, d = .145 * Math.sqrt((i + .6) / 12);
+    return { topic, dx: Math.cos(a) * d + (rnd() - .5) * .03, dy: Math.sin(a) * d + (rnd() - .5) * .03, r: [2.2, 3, 3.8][i % 3], phase: rnd() * TAU };
+  }));
+  const ease = v => { const t = Math.min(1, Math.max(0, v)); return t * t * (3 - 2 * t); };
+  let w = 0, h = 0, clock = LEG * .7, last = 0, raf = 0, visible = false;
+
+  const spot = topic => [topic.x * w + topic.at[0] * h, topic.y * h + topic.at[1] * h];
+  function disc(x, y, r, color, alpha, stroke) {
+    ctx.globalAlpha = alpha;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    if (stroke) { ctx.strokeStyle = color; ctx.lineWidth = stroke; ctx.stroke(); }
+    else { ctx.fillStyle = color; ctx.fill(); }
+  }
+  function label(text, x, y, color, alpha) { ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.fillText(text, x, y); }
+
+  function draw() {
+    const leg = Math.floor(clock / LEG), u = clock / LEG - leg;
+    const topic = TOPICS[leg % TOPICS.length], [x1, y1] = spot(topic), [x0, y0] = spot(TOPICS[(leg + TOPICS.length - 1) % TOPICS.length]);
+    const go = ease(u / .3), focus = ease((u - .28) / .14) * (1 - ease((u - .93) / .07));
+    const qx = x0 + (x1 - x0) * go, qy = y0 + (y1 - y0) * go;
+    const size = h / 293; // the dot sizes below are for a canvas 293px high
+    const pts = memories.map(m => {
+      const x = m.topic.x * w + m.dx * h, y = m.topic.y * h + m.dy * h;
+      return { r: m.r * size, far: Math.hypot(x - x1, y - y1), x: x + Math.sin(clock * .8 + m.phase) * size, y: y + Math.cos(clock * .6 + m.phase) * size };
+    }).sort((a, b) => a.far - b.far);
+    const hits = pts.slice(0, HITS);
+
+    ctx.clearRect(0, 0, w, h);
+    pts.forEach(p => disc(p.x, p.y, p.r, MUTED, .5));
+    ctx.font = Math.min(12, Math.max(10, w / 30)) + 'px ' + css.fontFamily;
+    ctx.textAlign = 'center';
+    TOPICS.forEach(t => {
+      const x = t.x * w, y = (t.y + .18) * h + 9;
+      label(t.name, x, y, MUTED, .85);
+      if (t === topic) label(t.name, x, y, TEXT, focus);
+    });
+
+    // The ring runs between the edges of the last hit and the first miss, so what is inside it is the answer
+    const ring = (hits[HITS - 1].far + hits[HITS - 1].r + size + pts[HITS].far - pts[HITS].r) / 2 * (.6 + .4 * focus);
+    disc(qx, qy, ring, CYAN, .1 * focus);
+    disc(qx, qy, ring, CYAN, .5 * focus, 1);
+    hits.forEach((p, i) => {
+      ctx.globalAlpha = .75 * focus; ctx.strokeStyle = CYAN; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(qx, qy); ctx.lineTo(qx + (p.x - qx) * focus, qy + (p.y - qy) * focus); ctx.stroke();
+      disc(p.x, p.y, p.r + size * focus, CYAN, focus);
+      const back = 1 - (clock * .6 + i / HITS) % 1; // the memory comes back to the question
+      disc(qx + (p.x - qx) * back, qy + (p.y - qy) * back, 1.6 * size, TEXT, focus * .9);
+    });
+    disc(qx, qy, 9 * size, TEXT, .16);
+    disc(qx, qy, 4.5 * size, TEXT, 1);
+
+    ctx.font = '600 13px ' + css.fontFamily;
+    ctx.textAlign = 'left';
+    label('>', 16, 26, CYAN, 1);
+    label(topic.q.slice(0, Math.ceil(topic.q.length * u / .3)), 32, 26, TEXT, 1);
+    ctx.globalAlpha = 1;
+  }
+
+  function frame(now) {
+    clock += Math.min(now - last, 50) / 1000; last = now;
+    draw();
+    raf = requestAnimationFrame(frame);
+  }
+  function sync() {
+    cancelAnimationFrame(raf);
+    if (visible && !reduce && !paused) { last = performance.now(); raf = requestAnimationFrame(frame); }
+    else { if (reduce) clock = LEG * .7; draw(); }
+  }
+
+  new ResizeObserver(() => {
+    const dpr = devicePixelRatio || 1;
+    w = map.clientWidth; h = map.clientHeight;
+    map.width = Math.round(w * dpr); map.height = Math.round(h * dpr);
+    ctx.scale(dpr, dpr);
+    draw();
+  }).observe(map);
+  new IntersectionObserver(es => { visible = es.at(-1).isIntersecting; sync(); }).observe(map);
+  document.fonts.ready.then(draw);
+  motionBtn.addEventListener('click', sync); // runs after the listener above has flipped paused
+  // The setting can change while the page is open: stop or resume the map, and show() reads the new value.
+  reduceMq.addEventListener('change', e => { reduce = e.matches; sync(); });
+}
 </script>
 <!-- Cloudflare Web Analytics: injected automatically at the proxy (zone-level automatic setup) — do not add a manual beacon here, it would double-count. -->
 </body>

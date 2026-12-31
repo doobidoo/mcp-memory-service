@@ -1,9 +1,9 @@
 """Log-injection guard for the delta-sync orchestrator (#1146).
 
-Check 6.5 in ``scripts/pr/pre_pr_check.sh`` is a syntax gate: it flags any
+Check 6.5 in ``scripts/pr/pre_pr_check.sh`` is a syntax gate: it flagged any
 ``logger.<level>(f"...")`` line in a staged file. That made the whole file
-unusable for pull requests, because the gate scans the file rather than the
-diff.
+unusable for pull requests, because the gate scanned the file rather than the
+diff. It looks at added lines only now.
 
 The gate cannot tell an interpolated counter from an interpolated peer id, so
 this test states the intent from #1119 explicitly:
@@ -75,7 +75,7 @@ def _module() -> ast.Module:
 
 
 def test_logger_calls_are_not_fstrings() -> None:
-    """No logger call may use an f-string; the check 6.5 gate scans the file."""
+    """No logger call may use an f-string, not even on lines check 6.5 skips."""
     offenders = [
         call.lineno
         for call in _logger_calls(_module())

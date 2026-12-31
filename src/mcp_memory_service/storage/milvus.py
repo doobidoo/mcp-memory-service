@@ -105,7 +105,7 @@ from .semantic_dedup import (
     supersede_rollback_result,
     verdict_for_match,
 )
-from .milvus_expr import escape_expr_value
+from .milvus_expr import drain_query_iterator, escape_expr_value
 from .read_policy import should_raise_read_error
 from .shared import (
     _embedding_cache_get, _embedding_cache_put,
@@ -2201,26 +2201,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=list(fields),
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        seen_ids: set = set()
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                for row in batch:
-                    row_id = row.get("id")
-                    if row_id is not None:
-                        if row_id in seen_ids:
-                            continue
-                        seen_ids.add(row_id)
-                    rows.append(row)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001 — teardown must not raise
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     @staticmethod
     def _row_cosine(row: Dict[str, Any], embedding: List[float], norm_embedding: float) -> Optional[float]:
@@ -4773,26 +4754,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=fields,
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        seen_ids: set = set()
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                for row in batch:
-                    row_id = row.get("id")
-                    if row_id is not None:
-                        if row_id in seen_ids:
-                            continue
-                        seen_ids.add(row_id)
-                    rows.append(row)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     async def _drain_rows(
         self,
@@ -5849,19 +5811,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=["id", "last_accessed"],
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                rows.extend(batch)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     def _drain_main_ids_and_created_at(
         self, filter_expr: str, include_metadata: bool = False,
@@ -5876,19 +5826,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=fields,
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                rows.extend(batch)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     def _drain_active_hashes(self, threshold: float) -> List[Dict[str, Any]]:
         """Sync helper that drains active (recently accessed) hashes from _access collection."""
@@ -5899,19 +5837,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=["id"],
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                rows.extend(batch)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     async def get_memory_connections(self) -> Dict[str, int]:
         """Return connection counts per memory hash from the graph collection.
@@ -6333,7 +6259,7 @@ class MilvusMemoryStorage(MemoryStorage):
         """Sync helper that drains all edges from the graph collection.
 
         Deduplicates by primary-key ``id`` to defend against the same Milvus
-        Lite double-batch bug handled in :meth:`_drain_query_iterator`.
+        Lite double-batch bug handled in :func:`drain_query_iterator`.
         """
         assert self.client is not None
         iterator = self.client.query_iterator(
@@ -6342,26 +6268,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=output_fields or ["id", "source_hash", "target_hash"],
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        seen_ids: set = set()
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                for row in batch:
-                    row_id = row.get("id")
-                    if row_id is not None:
-                        if row_id in seen_ids:
-                            continue
-                        seen_ids.add(row_id)
-                    rows.append(row)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     _QUERY_ITER_BATCH = 1000
     # Milvus filter expressions are strings; chunk candidate-id drains so a large
@@ -6532,26 +6439,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=list(fields),
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        seen_ids: set = set()
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                for row in batch:
-                    row_id = row.get("id")
-                    if row_id is not None:
-                        if row_id in seen_ids:
-                            continue
-                        seen_ids.add(row_id)
-                    rows.append(row)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001 — teardown must not raise
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     # -- Teardown ------------------------------------------------------------
 

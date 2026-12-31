@@ -76,6 +76,39 @@ test_quality_gate_skip_uses_exit_3() {
   [[ "$out" == *"Skipped, NOT passed"* ]] || { echo "   skip message missing"; return 1; }
 }
 
+# --- Test: a shadow finding shows up in the gate summary and does not fail it ---
+# Runs check 2 and the summary from the gate against a stand-in quality_gate.sh.
+test_gate_summary_names_shadow_findings() {
+  local work out code line status expected
+  work=$(mktemp -d) || return 1
+  mkdir -p "$work/scripts/pr"
+  {
+    echo 'set -e; RED= GREEN= YELLOW= BLUE= NC= FIX_MODE=false'
+    sed -n '/^FAILED_CHECKS=0/,/^# Check 1:/p; /^# Check 2:/,/^# True when/p; /^# Summary/,$p' "$GATE"
+  } > "$work/part.sh"
+  while read -r status expected line; do
+    printf 'echo "%s"\nexit %s\n' "$line" "$status" > "$work/scripts/pr/quality_gate.sh"
+    out=$(cd "$work" && bash part.sh 2>&1)
+    code=$?
+    [ "$code" -eq "$expected" ] \
+      || { echo "   quality gate exit $status: expected $expected, got $code"; rm -rf "$work"; return 1; }
+    if [[ "$line" == WOULD* ]]; then
+      [[ "$out" == *"Quality Gate Summary"*"would have blocked"* ]] \
+        || { echo "   the summary hides the finding (exit $status)"; rm -rf "$work"; return 1; }
+    else
+      [[ "$out" != *"would have blocked"* ]] \
+        || { echo "   the summary invents a finding"; rm -rf "$work"; return 1; }
+    fi
+  done <<'CASES'
+0 0 clean
+0 0 WOULD HAVE BLOCKED
+3 0 WOULD HAVE BLOCKED
+1 1 WOULD HAVE BLOCKED
+2 1 clean
+CASES
+  rm -rf "$work"
+}
+
 # --- Test: the gate maps exit 3 to SKIP rather than PASS ---
 test_gate_maps_exit_3_to_skip() {
   grep -q 'status -eq 3' "$GATE" || { echo "   check_status has no skip branch"; return 1; }
@@ -379,9 +412,46 @@ test_link_check_is_wired() {
   return 0
 }
 
+# --- Test: checks 5, 6 and 6.5 pass only on exit 0 of check_added_python.py ---
+# The rules have their examples in test_check_added_python.py. This one runs the
+# gate's own wrapper under set -e, with a fake interpreter that sets the exit code.
+test_gate_maps_added_python_results() {
+  local rule code expected out
+  for rule in imports debug logging; do
+    grep -q "^if ! check_added_python $rule " "$GATE" \
+      || { echo "   gate does not run the $rule rule"; return 1; }
+  done
+  while read -r code expected; do
+    out=$(
+      set -e
+      YELLOW="" NC="" PYTHON_BIN=fake_python
+      fake_python() { echo "BAD src/x.py:1: from $2"; return "$code"; }
+      check_status() { echo "STATUS $1 = $2"; }
+      eval "$(awk '/^check_added_python\(\) \{/,/^\}/' "$GATE")"
+      if ! check_added_python debug "No debug code"; then echo "hint"; fi
+      echo "went on"
+    )
+    [[ "$out" == *"STATUS No debug code = $expected"* && "$out" == *"went on"* ]] \
+      || { echo "   exit $code: expected status $expected, got: $out"; return 1; }
+    if [ "$expected" -ne 0 ]; then
+      [[ "$out" == *"BAD src/x.py:1: from debug"* && "$out" == *"hint"* ]] \
+        || { echo "   finding or hint missing: $out"; return 1; }
+    else
+      [[ "$out" == *"hint"* ]] && { echo "   exit $code must not print the hint"; return 1; }
+    fi
+  done <<'CASES'
+0 0
+1 1
+2 1
+3 1
+CASES
+  return 0
+}
+
 run_test "failing command substitution does not abort the script" test_failing_command_substitution_does_not_abort
 run_test "gate guards the coverage run with set +e" test_gate_guards_the_coverage_run
 run_test "quality_gate.sh exits 3 when it skips" test_quality_gate_skip_uses_exit_3
+run_test "gate summary names shadow findings" test_gate_summary_names_shadow_findings
 run_test "gate maps exit 3 to SKIP, not PASS" test_gate_maps_exit_3_to_skip
 run_test "local test selection matches CI" test_selection_matches_ci
 run_test "docs-only detection matches ci.yml paths-ignore" test_docs_only_matches_ci_paths_ignore
@@ -395,6 +465,7 @@ run_test "gate runs the selected tests, full suite on request" test_gate_wires_t
 run_test "gate runs long suites in parallel" test_gate_runs_long_suites_in_parallel
 run_test "a failing selected harness shows its output" test_gate_shows_failing_harness_output
 run_test "link check runs in the gate and on every PR" test_link_check_is_wired
+run_test "gate maps the results of check_added_python.py" test_gate_maps_added_python_results
 
 echo ""
 echo "passed: $PASS, failed: $FAIL"
