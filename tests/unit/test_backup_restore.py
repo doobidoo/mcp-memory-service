@@ -24,7 +24,7 @@ def _values(db_path: Path) -> list[str]:
 
 
 def _backup_files(service: BackupService) -> list[str]:
-    """Everything in the backup folder, oldest first, after checking all of it is listed."""
+    """Return all backup files oldest first, checking that every file is listed."""
     files = sorted(path.name for path in service.backups_dir.iterdir())
     assert files == sorted(backup["filename"] for backup in service.list_backups())
     return files
