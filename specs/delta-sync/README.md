@@ -8,12 +8,13 @@ from the editable install in this checkout.
 ## Run locally
 
 From the repository root, use the project virtualenv and Java 17 on PATH.
-Download the [TLA+ tools v1.8.0 release](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
-once. The checker verifies the JAR's SHA-256 before running Java.
+Download the [TLA+ tools v1.7.4 release](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
+once. The checker verifies the JAR's SHA-256 before running Java. Do not switch to
+v1.8.0: upstream rebuilds the JAR of that release, so a pinned SHA-256 stops matching.
 
 ```sh
 tools_dir=$(mktemp -d)
-curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar \
+curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
   -o "$tools_dir/tla2tools.jar"
 .venv/bin/python specs/delta-sync/check_delta_sync.py "$tools_dir/tla2tools.jar"
 ```
