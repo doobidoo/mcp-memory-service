@@ -252,12 +252,26 @@ def _multipart_body(boundary: str, parts: list[tuple[str, str | None, bytes]]) -
     return b"".join(chunks)
 
 
-@pytest.mark.parametrize("filename", [None, ""])
-def test_upload_document_http_missing_or_empty_filename_returns_4xx(filename):
-    """Request-level check: multipart upload omitting filename or passing '' returns 400."""
+def test_upload_document_http_missing_filename_returns_422():
+    """Request-level check: multipart upload omitting filename is rejected by FastAPI with 422."""
     client = _make_documents_test_client()
     boundary = "----testboundary"
-    body = _multipart_body(boundary, [("file", filename, b"sample text")])
+    body = _multipart_body(boundary, [("file", None, b"sample text")])
+
+    response = client.post(
+        "/api/documents/upload",
+        content=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_upload_document_http_empty_filename_returns_400():
+    """Request-level check: multipart upload with filename='' returns 400 with clear message."""
+    client = _make_documents_test_client()
+    boundary = "----testboundary"
+    body = _multipart_body(boundary, [("file", "", b"sample text")])
 
     response = client.post(
         "/api/documents/upload",
@@ -266,14 +280,29 @@ def test_upload_document_http_missing_or_empty_filename_returns_4xx(filename):
     )
 
     assert response.status_code == 400
+    assert response.json()["detail"] == "Uploaded file must include a filename"
 
 
-@pytest.mark.parametrize("filename", [None, ""])
-def test_batch_upload_http_missing_or_empty_filename_returns_4xx(filename):
-    """Request-level check: batch multipart upload omitting filename or passing '' returns 400."""
+def test_batch_upload_http_missing_filename_returns_422():
+    """Request-level check: batch multipart upload omitting filename is rejected by FastAPI with 422."""
     client = _make_documents_test_client()
     boundary = "----testboundary"
-    body = _multipart_body(boundary, [("files", filename, b"sample text")])
+    body = _multipart_body(boundary, [("files", None, b"sample text")])
+
+    response = client.post(
+        "/api/documents/batch-upload",
+        content=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_batch_upload_http_empty_filename_returns_400():
+    """Request-level check: batch multipart upload with filename='' returns 400 with clear message."""
+    client = _make_documents_test_client()
+    boundary = "----testboundary"
+    body = _multipart_body(boundary, [("files", "", b"sample text")])
 
     response = client.post(
         "/api/documents/batch-upload",
@@ -282,3 +311,31 @@ def test_batch_upload_http_missing_or_empty_filename_returns_4xx(filename):
     )
 
     assert response.status_code == 400
+    assert response.json()["detail"] == "Uploaded file must include a filename"
+
+
+def test_upload_endpoints_preserve_binary_file_openapi_schema():
+    """OpenAPI schema preserves required binary upload fields for Swagger UI file pickers."""
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(documents.router, prefix="/api/documents")
+    schema = app.openapi()
+
+    def _resolve_body_schema(path: str) -> dict:
+        ref = schema["paths"][path]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
+        name = ref.rsplit("/", 1)[-1]
+        return schema["components"]["schemas"][name]
+
+    single_schema = _resolve_body_schema("/api/documents/upload")
+    assert "file" in single_schema.get("required", [])
+    assert single_schema["properties"]["file"].get("contentMediaType") == "application/octet-stream" or (
+        single_schema["properties"]["file"].get("format") == "binary"
+    )
+
+    batch_schema = _resolve_body_schema("/api/documents/batch-upload")
+    assert "files" in batch_schema.get("required", [])
+    files_items = batch_schema["properties"]["files"]["items"]
+    assert files_items.get("contentMediaType") == "application/octet-stream" or (
+        files_items.get("format") == "binary"
+    )

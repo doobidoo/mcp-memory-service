@@ -211,7 +211,7 @@ async def _save_upload(
 @router.post("/upload", response_model=Dict[str, Any])
 async def upload_document(
     background_tasks: BackgroundTasks,
-    file: Optional[Any] = File(None),
+    file: UploadFile = File(...),
     tags: str = Form(""),
     chunk_size: Annotated[Optional[int], Form()] = None,
     chunk_overlap: Annotated[Optional[int], Form()] = None,
@@ -234,11 +234,6 @@ async def upload_document(
     Uses FastAPI BackgroundTasks for proper async processing.
     """
     logger.info("Document upload endpoint called")
-    if file is None or not hasattr(file, "filename"):
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded file must include a filename",
-        )
     try:
         chunk_size, chunk_overlap = resolve_document_chunk_settings(
             chunk_size, chunk_overlap
@@ -298,7 +293,7 @@ async def upload_document(
 @router.post("/batch-upload", response_model=Dict[str, Any])
 async def batch_upload_documents(
     background_tasks: BackgroundTasks,
-    files: Optional[List[Any]] = File(None),
+    files: List[UploadFile] = File(...),
     tags: str = Form(""),
     chunk_size: Annotated[Optional[int], Form()] = None,
     chunk_overlap: Annotated[Optional[int], Form()] = None,
@@ -338,18 +333,13 @@ async def batch_upload_documents(
         # Validate and save all files
         total_file_size = 0
         for file in files:
-            if not hasattr(file, "filename"):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Uploaded file must include a filename",
-                )
             filename, _ = _validate_upload_filename(
                 file.filename, include_filename_in_error=True
             )
             temp_path, file_size = await _save_upload(
                 file, batch_id, DOCUMENT_UPLOAD_MAX_BODY_BYTES - total_file_size
             )
-            temp_paths.append((file.filename, temp_path, file_size))
+            temp_paths.append((filename, temp_path, file_size))
             total_file_size += file_size
 
         # Initialize batch session
