@@ -165,6 +165,9 @@
 /* Same surface as the graph in the recall console, on a faint grid */
 .watch figure .map{font-family:var(--mono);border-color:var(--console-line);background:radial-gradient(60% 90% at 50% 40%,rgba(25,194,218,.07),transparent 70%),linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px) 0 0/100% 2rem,linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px) 0 0/2rem 100%,var(--console)}
 .watch .wide{grid-column:1/-1}
+/* One switch for the map and the loop; not needed when reduced motion already keeps them still */
+.motion{justify-self:end;margin-top:-1rem;background:none;border:1px solid var(--line);color:var(--muted);padding:.35rem .8rem;border-radius:var(--r-pill);font:.8rem var(--mono);cursor:pointer}
+.motion:hover{border-color:var(--cyan);color:var(--ink)}
 .watch figcaption{color:var(--muted);font-size:1rem;margin-top:.7rem;max-width:48ch}
 
 /* Releases */
@@ -282,12 +285,13 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
 }
 @media(prefers-reduced-motion:reduce){
   .caret{animation:none}
+  .motion{display:none}
   .c-res mark,.graph .rel,.graph .n .core,.graph .n .halo{transition:none}
   .tile:hover{transform:none}
 }
 </style>
 <!-- Without script the graph and the example chips are not drawn; the first example below stays readable as plain HTML. -->
-<noscript><style>.graph,.c-chips,.caret,figure:has(.map){display:none}figure:has(.map)+figure{grid-column:1/-1}</style></noscript>
+<noscript><style>.graph,.c-chips,.caret,.motion,figure:has(.map){display:none}figure:has(.map)+figure{grid-column:1/-1}</style></noscript>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -397,6 +401,7 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
         </video>
         <figcaption>Every memory is a node, every relationship an edge.</figcaption>
       </figure>
+      <button class="motion wide" id="motion" type="button">Pause animations</button>
       <figure class="wide">
         <video controls preload="none" playsinline width="1920" height="1080" poster="/assets/images/explainer-poster.webp"
                aria-label="Explainer video: an agent forgets between sessions, mcp-memory-service stores tagged memories, retrieves them by meaning, links them in a graph and consolidates old ones">
@@ -793,11 +798,16 @@ document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('cl
 }));
 
 // ---- Knowledge graph loop: loads and plays only near the screen, and stays still for reduced motion ----
-const loop = document.querySelector('video[data-loop]');
-let loopNear = false;
-const syncLoop = () => (loopNear && !reduce ? loop.play().catch(() => {}) : loop.pause());
+const loop = document.querySelector('video[data-loop]'), motionBtn = document.getElementById('motion');
+let loopNear = false, paused = false; // paused: the visitor stopped the loop and the map with the button
+const syncLoop = () => (loopNear && !reduce && !paused ? loop.play().catch(() => {}) : loop.pause());
 new IntersectionObserver(es => { loopNear = es.at(-1).isIntersecting; syncLoop(); }, { rootMargin: '200px' }).observe(loop);
 reduceMq.addEventListener('change', e => { reduce = e.matches; syncLoop(); });
+motionBtn.addEventListener('click', () => {
+  paused = !paused;
+  motionBtn.textContent = paused ? 'Play animations' : 'Pause animations';
+  syncLoop();
+});
 
 // ---- Semantic map: a question travels to the topic it is about and lights up its nearest memories ----
 // Dots and distances scale with the canvas, the labels stay readable. Runs only while it is on screen;
@@ -882,7 +892,7 @@ reduceMq.addEventListener('change', e => { reduce = e.matches; syncLoop(); });
   }
   function sync() {
     cancelAnimationFrame(raf);
-    if (visible && !reduce) { last = performance.now(); raf = requestAnimationFrame(frame); }
+    if (visible && !reduce && !paused) { last = performance.now(); raf = requestAnimationFrame(frame); }
     else { if (reduce) clock = LEG * .7; draw(); }
   }
 
@@ -895,6 +905,7 @@ reduceMq.addEventListener('change', e => { reduce = e.matches; syncLoop(); });
   }).observe(map);
   new IntersectionObserver(es => { visible = es.at(-1).isIntersecting; sync(); }).observe(map);
   document.fonts.ready.then(draw);
+  motionBtn.addEventListener('click', sync); // runs after the listener above has flipped paused
   // The setting can change while the page is open: stop or resume the map, and show() reads the new value.
   reduceMq.addEventListener('change', e => { reduce = e.matches; sync(); });
 }
