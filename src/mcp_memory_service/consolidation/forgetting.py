@@ -343,24 +343,15 @@ class ControlledForgettingEngine(ConsolidationBase):
         words = (word.lstrip("\"'(").rstrip(".,;:!?\"')") for word in text.lower().split())
         return " " + " ".join(word for word in words if word) + " "
 
-    def _covers(self, kept: Memory, other: Memory) -> bool:
-        """Whether ``other`` may go because ``kept``, which stays, says all of it.
-
-        Two texts can share most words and still state different facts: one port,
-        limit or "not" is enough. So the words of ``other`` must all stand in
-        ``kept``, one after the other.
-        """
-        return self._words(other.content) in self._words(
-            kept.content
-        ) and self._is_near_duplicate_of(kept, other)
-
     def _find_redundant_copies(
         self, memories: List[Memory], score_lookup: Dict[str, "RelevanceScore"]
     ) -> Set[str]:
         """Hashes of the memories that a memory which stays already covers.
 
-        Each memory is compared only with the ones already chosen to stay,
-        never with one that goes itself.
+        Two texts can share most words and still state different facts: one port,
+        limit or "not" is enough. So all words of a memory that goes must stand,
+        one after the other, in one that stays. Each memory is compared only with
+        the ones already chosen to stay, never with one that goes itself.
         Texts contained in a longer one come last, which lets the longer one
         stay. Otherwise the best-ranked copy does.
         """
@@ -371,14 +362,17 @@ class ControlledForgettingEngine(ConsolidationBase):
             contained = any(len(t) > len(text) and text in t for t in texts)
             return (contained, self._keep_rank(memories[index], score_lookup))
 
-        kept: List[Memory] = []
+        kept: List[int] = []
         redundant = set()
         for index in sorted(range(len(memories)), key=order):
             memory = memories[index]
-            if any(self._covers(other, memory) for other in kept):
+            if any(
+                texts[index] in texts[k] and self._is_near_duplicate_of(memories[k], memory)
+                for k in kept
+            ):
                 redundant.add(memory.content_hash)
             else:
-                kept.append(memory)
+                kept.append(index)
         return redundant
 
     @staticmethod
