@@ -25,7 +25,8 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 ### Traps in pre_pr_check.sh that cost real time
 
 - **It needs staged files.** Run it *staged* and *before* committing. With an empty index
-  it stops with exit 2, and most checks do not see what is committed but not staged.
+  it stops with exit 2. The quality gate (check 2) and the path-case check (6.10) read
+  only what is staged, so they miss work you already committed.
 - **Check 5 wants `# inline import` as a trailing comment** on the import line. A block
   comment above it does not satisfy the check. Checks 5, 6 and 6.5 count only findings
   with a line added since `origin/main`, committed or staged. Old ones in a touched file

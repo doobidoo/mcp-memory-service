@@ -3,7 +3,8 @@
 
 A finding counts only if one of its lines was added since the merge base with
 origin/main, committed or staged. Older findings in a touched file do not block.
-The syntax tree decides, so text in strings and line breaks do not matter.
+The syntax tree decides, so code inside strings is ignored and a call may span
+lines. The allowing comments are searched as plain text on the finding's lines.
 
 Rules:
   imports  "import x" inside a function. "# inline import" on its line allows it.
