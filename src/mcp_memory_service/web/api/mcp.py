@@ -13,10 +13,15 @@ from typing import Any, Dict, Optional, Union
 from fastapi import APIRouter, Depends, Response, Request
 from fastapi.responses import JSONResponse
 import mcp.types as types
+from mcp import McpError
 from pydantic import BaseModel, ConfigDict
 
 from ..._version import __version__
 from ...compat import _sanitize_log_value
+from ...utils.agent_context import (
+    reset_current_agent_id,
+    set_current_agent_id,
+)
 from ...utils.tool_rate_limit import resolve_caller_identity
 from ..oauth.middleware import require_read_access, get_current_user, AuthenticationResult
 
@@ -144,16 +149,27 @@ def _get_memory_server():
             consolidator=cons,
             consolidation_scheduler=sched,
         )
+        _memory_server.remote_transport = True
     return _memory_server
 
 
 def _tool_to_dict(tool) -> Dict[str, Any]:
     """Convert an `mcp.types.Tool` to the wire shape MCP-over-HTTP returns."""
-    return {
+    out: Dict[str, Any] = {
         "name": tool.name,
         "description": tool.description,
         "inputSchema": tool.inputSchema,
     }
+    # The stdio transport serializes annotations through the SDK; this shim
+    # used to drop them, so remote clients never saw readOnlyHint /
+    # destructiveHint and could not pre-classify write tools the way stdio
+    # clients can.
+    if tool.annotations is not None:
+        if hasattr(tool.annotations, "model_dump"):
+            out["annotations"] = tool.annotations.model_dump(exclude_none=True)
+        else:
+            out["annotations"] = dict(tool.annotations)
+    return out
 
 
 def _wrap_tool_result(result, is_error: bool = False) -> Dict[str, Any]:
@@ -182,6 +198,86 @@ def _wrap_tool_result(result, is_error: bool = False) -> Dict[str, Any]:
     return payload
 
 
+def _call_error(
+    request: MCPRequest, code: int, message: str, status: int = 200,
+) -> JSONResponse:
+    response = MCPResponse(id=request.id, error={"code": code, "message": message})
+    return JSONResponse(content=response.model_dump(exclude_none=True), status_code=status)
+
+
+async def _handle_tool_call(
+    server: Any, request: MCPRequest, http_request: Request, user: AuthenticationResult,
+) -> JSONResponse:
+    """Authorize the same operation that the SDK dispatcher will execute."""
+    from ...tools.profiles import resolve_call
+
+    params = request.params or {}
+    name = params.get("name")
+    arguments = params.get("arguments", {})
+    if not isinstance(name, str) or not name:
+        return _call_error(
+            request, -32602, "Invalid params: 'name' is required for tools/call", 400,
+        )
+    if not isinstance(arguments, dict):
+        return _call_error(request, -32602, "Expected an arguments object", 400)
+
+    try:
+        target, native_args = resolve_call(server.tool_profile, name, arguments)
+    except ValueError as exc:
+        return _call_error(request, -32602, str(exc))
+
+    if _is_local_only(server, target):
+        return _call_error(request, -32601, f"Method not found: {name}")
+    refusal = await _scope_refusal(server, user, request.id, target, native_args)
+    if refusal is not None:
+        return refusal
+
+    return await _invoke_tool(server, request, http_request, name, arguments)
+
+
+async def _invoke_tool(
+    server: Any, request: MCPRequest, http_request: Request, tool_name: str,
+    arguments: dict,
+) -> JSONResponse:
+    """Run an authorized call with the caller's identity and agent context."""
+    # The rate limiter reads transport identity, never tool arguments.
+    caller_identity = resolve_caller_identity(
+        http_request.headers.get("X-Agent-ID"),
+        http_request.client.host if http_request.client else None,
+    )
+    header_agent_id = http_request.headers.get("X-Agent-ID")
+    agent_id = header_agent_id.strip() if header_agent_id else None
+    agent_context_token = set_current_agent_id(agent_id)
+
+    # This path bypasses the SDK wrapper, so a tool exception would surface
+    # as JSON-RPC -32603 (a request error) instead of the tool result with
+    # isError=true that MCP promises. Convert it here (#1601).
+    try:
+        text_contents = await server.call_tool(
+            tool_name, arguments, caller_identity=caller_identity
+        )
+    except Exception as tool_error:
+        logger.warning(
+            "Tool %s failed: %s",
+            _sanitize_log_value(tool_name),
+            _sanitize_log_value(tool_error),
+        )
+        text_contents = [types.TextContent(type="text", text=str(tool_error))]
+        response = MCPResponse(
+            id=request.id,
+            result=_wrap_tool_result(text_contents, is_error=True),
+        )
+        return JSONResponse(content=response.model_dump(exclude_none=True))
+    finally:
+        reset_current_agent_id(agent_context_token)
+
+    response = MCPResponse(
+        id=request.id,
+        result=_wrap_tool_result(text_contents),
+    )
+    return JSONResponse(content=response.model_dump(exclude_none=True))
+
+
 @router.post("/")
 @router.post("")
 async def mcp_endpoint(
@@ -205,6 +301,10 @@ async def mcp_endpoint(
 
         server = _get_memory_server()
 
+        # MemoryServer only creates this handler when the operator explicitly
+        # enables MCP_MEMORY_ENABLE_SKILLS. Keep the tools-only handshake and
+        # method-not-found responses unchanged for every other deployment.
+        skills = getattr(server, "skills", None)
         if request.method == "initialize":
             response = MCPResponse(
                 id=request.id,
@@ -217,6 +317,29 @@ async def mcp_endpoint(
                     },
                 },
             )
+            if skills is not None:
+                from ...server.skills import EXTENSION
+
+                response.result["capabilities"].update(
+                    resources={}, extensions={EXTENSION: {}},
+                )
+            return JSONResponse(content=response.model_dump(exclude_none=True))
+
+        elif skills is not None and request.method in {
+            "skills/list", "skills/get", "resources/list", "resources/read",
+        }:
+            # This shim serves only static resources. Memory reads still go
+            # through the existing scope-checked tool path.
+            try:
+                result = skills.response(request.method, request.params or {})
+                response = MCPResponse(id=request.id, result=result)
+            except McpError as exc:
+                response = MCPResponse(id=request.id, error=exc.error.model_dump())
+            return JSONResponse(content=response.model_dump(exclude_none=True))
+
+        elif request.method == "ping":
+            # MCP liveness check: the spec requires an empty result object.
+            response = MCPResponse(id=request.id, result={})
             return JSONResponse(content=response.model_dump(exclude_none=True))
 
         elif request.method == "tools/list":
@@ -229,86 +352,7 @@ async def mcp_endpoint(
             return JSONResponse(content=response.model_dump(exclude_none=True))
 
         elif request.method == "tools/call":
-            tool_name = request.params.get("name") if request.params else None
-            arguments = request.params.get("arguments", {}) if request.params else {}
-
-            # A `tools/call` without a `name` is a malformed request — reject
-            # it before any other dispatch. Without this guard a missing
-            # name reaches `call_tool(None, {})` which raises ValueError; the
-            # outer catch returns HTTP 200 with an internal-error string,
-            # and (worse) the write-scope check would have already
-            # short-circuited on a falsy name.
-            if not tool_name:
-                response = MCPResponse(
-                    id=request.id,
-                    error={
-                        "code": -32602,
-                        "message": "Invalid params: 'name' is required for tools/call",
-                    },
-                )
-                return JSONResponse(
-                    content=response.model_dump(exclude_none=True),
-                    status_code=400,
-                )
-
-            # Local-only tools (e.g. memory_harvest, memory_ingest) read
-            # caller-supplied filesystem paths and must not reach a remote
-            # caller. Return method-not-found so the tool looks nonexistent
-            # to the HTTP client — matches what `tools/list` reports.
-            if _is_local_only(server, tool_name):
-                response = MCPResponse(
-                    id=request.id,
-                    error={
-                        "code": -32601,
-                        "message": f"Method not found: {tool_name}",
-                    },
-                )
-                return JSONResponse(content=response.model_dump(exclude_none=True))
-
-            refusal = await _scope_refusal(server, user, request.id, tool_name, arguments)
-            if refusal is not None:
-                return refusal
-
-            # Resolve the rate-limit identity from the transport BEFORE the
-            # arguments rewrite below: the shim copies X-Agent-ID into
-            # arguments["agent_id"] when the call has none, and the limiter
-            # must never read tool arguments (#1096).
-            caller_identity = resolve_caller_identity(
-                http_request.headers.get("X-Agent-ID"),
-                http_request.client.host if http_request.client else None,
-            )
-
-            # Inject X-Agent-ID header if agent_id argument not explicitly provided
-            if not arguments.get("agent_id"):
-                header_agent_id = http_request.headers.get("X-Agent-ID")
-                if header_agent_id:
-                    arguments["agent_id"] = header_agent_id.strip()
-
-            # This path bypasses the SDK wrapper, so a tool exception would surface
-            # as JSON-RPC -32603 (a request error) instead of the tool result with
-            # isError=true that MCP promises. Convert it here (#1601).
-            try:
-                text_contents = await server.call_tool(
-                    tool_name, arguments, caller_identity=caller_identity
-                )
-            except Exception as tool_error:
-                logger.warning(
-                    "Tool %s failed: %s",
-                    _sanitize_log_value(tool_name),
-                    _sanitize_log_value(tool_error),
-                )
-                text_contents = [types.TextContent(type="text", text=str(tool_error))]
-                response = MCPResponse(
-                    id=request.id,
-                    result=_wrap_tool_result(text_contents, is_error=True),
-                )
-                return JSONResponse(content=response.model_dump(exclude_none=True))
-
-            response = MCPResponse(
-                id=request.id,
-                result=_wrap_tool_result(text_contents),
-            )
-            return JSONResponse(content=response.model_dump(exclude_none=True))
+            return await _handle_tool_call(server, request, http_request, user)
 
         else:
             response = MCPResponse(

@@ -4,9 +4,11 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 
 ## Quick Start
 
-- **New Users**: Start with the [Setup Guide](setup-guide.md)
-- **Multi-Client Setup**: See [Multi-Client Integration](integration/multi-client.md)
+- **New Users**: Start with the [Setup Guide](setup-guide.md) and [check your first run](first-time-setup.md)
+- **Multi-Client Setup**: See [Multi-Client Integration](integrations/multi-client.md)
+- **iPhone and iPad** · [Connect SecondBrain Pro to your server](integrations/secondbrain-pro.md) (requires Premium) · [App Store](https://apps.apple.com/app/secondbrain-pro/id6757423935) · [Setup prompts in English and German](https://secondbrain-pro.netlify.app/memory-service#prompts)
 - **Docker Users**: Check out [Docker Deployment](deployment/docker.md)
+- **Settings**: Every environment variable is in the [Configuration Guide](mastery/configuration-guide.md)
 - **Troubleshooting**: Visit [General Troubleshooting](troubleshooting/general.md)
 
 ## Documentation Structure
@@ -14,21 +16,17 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 ### 📦 Installation & Setup
 
 - **[Setup Guide](setup-guide.md)** - Comprehensive installation instructions for all platforms
+- **[Configuration Guide](mastery/configuration-guide.md)** - Every environment variable with its default
 
 ### 🔗 Integration & Connectivity
 
-- **[Multi-Client Setup](integration/multi-client.md)** - Share memory across multiple applications
-- **[Homebrew Integration](integration/homebrew.md)** - Use system-installed PyTorch via Homebrew
+- **[Integrations](integrations.md)** - Connect MCP clients, agent frameworks, Home Assistant, and mobile apps
 - **[IDE Compatibility](ide-compatability.md)** - VS Code, Continue, and other IDE integrations
-- **[Gemini Integration](integrations/gemini.md)** - Use MCP Memory Service with Google Gemini
-- **[Groq Bridge](integrations/groq-bridge.md)** · **[Groq Integration Summary](integrations/groq-integration-summary.md)** · **[Groq Model Comparison](integrations/groq-model-comparison.md)** - Groq LLM integration for quality scoring
 
 ### 🚀 Deployment
 
 - **[Docker Deployment](deployment/docker.md)** - Containerized deployment with various configurations
-- **[Cloud Deployment](glama-deployment.md)** - Cloud platform deployment guides
 - **[Production Guide](deployment/production-guide.md)** - Single-process production deployment
-- **[Dual-Service Deployment](deployment/dual-service.md)** - FastMCP + HTTP two-service architecture
 - **[External Embeddings](deployment/external-embeddings.md)** - Use vLLM, Ollama, TEI or OpenAI-compatible embedding APIs
 - **[systemd Service](deployment/systemd-service.md)** - Linux systemd service unit setup
 
@@ -36,39 +34,27 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 
 - **[MCP Protocol Enhancements](guides/mcp-enhancements.md)** - Resources, Prompts, and Progress Tracking (v4.1.0)
 - **[Storage Backends](guides/STORAGE_BACKENDS.md)** - SQLite-vec / Cloudflare / Hybrid comparison and configuration
-- **[Migration Guide](guides/migration.md)** - Migrate between storage backends and versions
+- **[Migration Guides](migration/README.md)** - Update client tools, switch storage backends, or migrate graph data
 - **[Scripts Reference](guides/scripts.md)** - Available utility scripts
 
 ### 🎯 Natural Memory Triggers
 
 - **[Installation Guide](natural-memory-triggers/installation-guide.md)** - Set up automatic memory triggers in Claude Code
-- **[CLI Reference](natural-memory-triggers/cli-reference.md)** - Trigger CLI command reference
-- **[Performance Optimization](natural-memory-triggers/performance-optimization.md)** - Tune trigger sensitivity and latency
 
 ### 🏛️ Architecture & Design
 
 - **[Graph Database Design](architecture/graph-database-design.md)** - Memory graph schema and relationships
-- **[Search Enhancement Spec](architecture/search-enhancement-spec.md)** - Hybrid search architecture
-- **[Search Examples](architecture/search-examples.md)** - Worked examples of search modes
-
-### 🎯 Tutorials & Examples
-
-- **[Data Analysis Examples](tutorials/data-analysis.md)** - Advanced data analysis with memory service
-- **[Advanced Techniques](tutorials/advanced-techniques.md)** - Power user techniques and patterns
-- **[Demo Session Walkthrough](tutorials/demo-session-walkthrough.md)** - Step-by-step usage examples
 
 ### 🔧 Maintenance & Administration
 
 - **[Memory Maintenance](maintenance/memory-maintenance.md)** - Database cleanup, optimization, and backup
-- **[Health Checks](implementation/health_checks.md)** - Monitoring and diagnostics
-- **[Performance Tuning](implementation/performance.md)** - Optimization techniques
 
 ### 📖 API Reference
 
 - **[Memory Metadata API](api/memory-metadata-api.md)** - Advanced metadata operations
 - **[Tag Standardization](api/tag-standardization.md)** - Tag schema and conventions
 - **[Token-Efficient Retrieval](guides/token-efficient-retrieval.md)** - Keep retrieval cheap in long sessions
-- **[Memory Type Ontology](memory-ontology.md)** - Built-in taxonomy and the `MCP_CUSTOM_MEMORY_TYPES` env var
+- **[Memory Type Ontology](memory-ontology.md)** - Built-in taxonomy, the runtime overlay (`memory ontology add`, `POST /api/ontology/memory-types`) and the `MCP_CUSTOM_MEMORY_TYPES` env var
 - **[Team Setup](setup-guide.md#path-4-full-stack)** - Full-stack path for shared deployments
 - **[Wiki](https://github.com/doobidoo/mcp-memory-service/wiki)** - Programmatic usage and long-form guides
 
@@ -80,10 +66,8 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 
 ### 🛠️ Development & Technical
 
-- **[Development Guide](technical/development.md)** - Contributing and development setup
-- **[Technical Implementation](technical/)** - Deep dive into technical details
-  - [Memory Migration](technical/memory-migration.md)
-  - [Tag Storage](technical/tag-storage.md)
+- **[Contributing](../CONTRIBUTING.md)** - Development setup, tests and pull requests
+- **[Archive](archive/)** - Documents that are no longer maintained
 
 ### 🔍 Troubleshooting
 
@@ -105,9 +89,15 @@ MCP Memory Service enables persistent, semantic memory for AI applications throu
 ### Key Features
 
 - ✅ **Semantic Memory Storage**: Store and retrieve memories using natural language
-- ✅ **Multi-Client Access**: Share memories across Claude Desktop, VS Code, and other MCP clients
+- ✅ **Multi-Client Access**: Share memories across Claude Desktop, VS Code, Kiro CLI, and other MCP clients
 - ✅ **Flexible Storage**: Choose SQLite-vec (local/dev), Cloudflare (cloud/edge), or Hybrid (production)
-- ✅ **Cross-Platform**: Native support for macOS (Intel & Apple Silicon), Windows, and Linux
+- ✅ **NLI Cascade**: Advanced contradiction resolution using cascade reasoning (`MCP_NLI_BACKEND=cascade`)
+- ✅ **Semantic Deduplication**: Automatic vector similarity deduplication (`MCP_SEMANTIC_DEDUP_ENABLED=true`). `MCP_SEMANTIC_DEDUP_MODE=supersede` stores an updated fact and retires the match; the default `reject` is unchanged.
+- ✅ **Entity Tag Control**: Filter entity tags with include/exclude patterns (`MCP_ENTITY_TAG_INCLUDE` / `MCP_ENTITY_TAG_EXCLUDE`)
+- ✅ **Autonomous Session Harvesting**: Automatic session discovery and harvesting (`MCP_HARVEST_SCHEDULE`)
+- ✅ **Decay & Retention Policies**: Dynamic memory lifecycle management and custom retention (`MCP_DECAY_ENABLED`)
+- ✅ **Multi-Language Web GUI**: Full localization across multiple languages with dark/light themes and real-time delta-sync status
+- ✅ **Cross-Platform**: Native support for macOS (Intel & Apple Silicon), Windows, and Linux (Python 3.11+)
 - ✅ **Docker Ready**: Complete containerization support with multiple deployment options
 - ✅ **Hardware Optimized**: Automatic detection and optimization for available hardware (CUDA, MPS, DirectML)
 - ✅ **Production Ready**: HTTP/SSE API, authentication, monitoring, and scaling features
@@ -122,9 +112,8 @@ Every release is in [CHANGELOG.md](../CHANGELOG.md); older entries live in
 ### Quick Links
 
 - **Installation Issues**: Check the [Setup Guide](setup-guide.md) and platform-specific guides
-- **Configuration Problems**: See [Troubleshooting](troubleshooting/general.md)
-- **Multi-Client Setup**: Follow the [Multi-Client Guide](integration/multi-client.md)
-- **Performance Issues**: Review [Performance Tuning](implementation/performance.md)
+- **Configuration Problems**: See the [Configuration Guide](mastery/configuration-guide.md) and [Troubleshooting](troubleshooting/general.md)
+- **Multi-Client Setup**: Follow the [Multi-Client Guide](integrations/multi-client.md)
 
 ### Support Resources
 
@@ -134,7 +123,7 @@ Every release is in [CHANGELOG.md](../CHANGELOG.md); older entries live in
 
 ### Contributing
 
-We welcome contributions! See the [Development Guide](technical/development.md) for information on:
+We welcome contributions! See the [Development Guide](../CONTRIBUTING.md) for information on:
 
 - Setting up a development environment
 - Running tests

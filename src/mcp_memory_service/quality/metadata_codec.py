@@ -22,6 +22,8 @@ Used for Cloudflare sync to stay under 10KB D1 metadata limit.
 from typing import Dict, Any
 import logging
 
+from ..compat import _sanitize_log_value
+
 logger = logging.getLogger(__name__)
 
 # Provider code mapping (70% size reduction)
@@ -51,6 +53,19 @@ DECISION_CODES = {
 
 DECISION_DECODE = {v: k for k, v in DECISION_CODES.items()}
 
+# Fields that compress_metadata_for_sync() packs into '_q'
+QUALITY_FIELDS = (
+    'quality_score', 'quality_provider', 'ai_scores',
+    'relevance_score', 'relevance_calculated_at',
+    'decay_factor', 'connection_boost', 'access_boost',
+    'quality_boost_applied', 'quality_boost_date',
+    'quality_boost_reason', 'quality_boost_connection_count',
+    'original_quality_before_boost'
+)
+
+# Everything a '_q' value stands for
+PACKED_FIELDS = (*QUALITY_FIELDS, 'quality_components')
+
 
 def encode_quality_metadata(metadata: Dict[str, Any]) -> str:
     """
@@ -59,8 +74,8 @@ def encode_quality_metadata(metadata: Dict[str, Any]) -> str:
     Format: qs,qp,as_scores,rs,rca,df,cb,ab,qba,qbd,qbr,qbcc,oqbb,dec,dbs,mms
 
     Fields:
-        qs   - quality_score
-        qp   - quality_provider (encoded)
+        qs   - quality_score, empty when absent
+        qp   - quality_provider (encoded), empty when absent
         as   - ai_scores (last 3)
         rs   - relevance_score
         rca  - relevance_calculated_at
@@ -88,12 +103,12 @@ def encode_quality_metadata(metadata: Dict[str, Any]) -> str:
     """
     parts = []
 
-    # Quality score (required)
-    parts.append(str(metadata.get('quality_score', 0.5)))
+    # Absent fields stay empty: a made-up score would overwrite the real one
+    parts.append(str(metadata.get('quality_score', '')))
 
     # Quality provider (encode to short code)
-    provider = metadata.get('quality_provider', 'im')
-    parts.append(PROVIDER_CODES.get(provider, 'im'))
+    codes = {None: '', **PROVIDER_CODES}
+    parts.append(codes.get(metadata.get('quality_provider'), 'im'))
 
     # AI scores history (keep last 3 instead of 10)
     ai_scores = metadata.get('ai_scores', [])
@@ -185,7 +200,7 @@ def decode_quality_metadata(csv_string: str) -> Dict[str, Any]:
     parts = csv_string.split(',')
     # Support both old format (13 parts) and new format (16 parts)
     if len(parts) < 13:
-        logger.warning(f"Invalid CSV metadata format: expected at least 13 parts, got {len(parts)}")
+        logger.warning("Invalid CSV metadata format: expected at least 13 parts, got %d", len(parts))
         return {}
 
     metadata = {}
@@ -269,7 +284,7 @@ def decode_quality_metadata(csv_string: str) -> Dict[str, Any]:
                 metadata['quality_components'] = components
 
     except (ValueError, IndexError) as e:
-        logger.error(f"Error decoding CSV metadata: {e}")
+        logger.error("Error decoding CSV metadata: %s", _sanitize_log_value(e))
         return {}
 
     return metadata
@@ -294,18 +309,8 @@ def compress_metadata_for_sync(metadata: Dict[str, Any]) -> Dict[str, Any]:
     # Remove debug-only fields (not needed in Cloudflare)
     compressed.pop('quality_components', None)
 
-    # Extract quality/consolidation fields
-    quality_fields = [
-        'quality_score', 'quality_provider', 'ai_scores',
-        'relevance_score', 'relevance_calculated_at',
-        'decay_factor', 'connection_boost', 'access_boost',
-        'quality_boost_applied', 'quality_boost_date',
-        'quality_boost_reason', 'quality_boost_connection_count',
-        'original_quality_before_boost'
-    ]
-
     # Check if any quality fields exist
-    has_quality_data = any(field in metadata for field in quality_fields)
+    has_quality_data = any(field in metadata for field in QUALITY_FIELDS)
 
     if has_quality_data:
         # Encode to CSV
@@ -313,7 +318,7 @@ def compress_metadata_for_sync(metadata: Dict[str, Any]) -> Dict[str, Any]:
         compressed['_q'] = csv_encoded
 
         # Remove original verbose fields
-        for field in quality_fields:
+        for field in QUALITY_FIELDS:
             compressed.pop(field, None)
 
     return compressed
@@ -340,7 +345,7 @@ def decompress_metadata_from_sync(metadata: Dict[str, Any]) -> Dict[str, Any]:
     # Check for compressed quality data
     if '_q' in decompressed:
         csv_data = decompressed.pop('_q')
-        quality_fields = decode_quality_metadata(csv_data)
-        decompressed.update(quality_fields)
+        # A field next to '_q' was written after it, so it wins
+        decompressed = {**decode_quality_metadata(csv_data), **decompressed}
 
     return decompressed

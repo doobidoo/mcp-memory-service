@@ -86,10 +86,10 @@ print(result)
 export GROQ_API_KEY="your-key"
 
 # Get response and save to file
-python groq_agent_bridge.py "Write a haiku about code" --temperature 0.9 > response.txt
+python scripts/utils/groq_agent_bridge.py "Write a haiku about code" --temperature 0.9 > response.txt
 
 # JSON output for parsing
-json_response=$(python groq_agent_bridge.py "Explain REST APIs" --json)
+json_response=$(python scripts/utils/groq_agent_bridge.py "Explain REST APIs" --json)
 # Parse with jq or other tools
 ```
 

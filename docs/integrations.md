@@ -1,7 +1,7 @@
 # MCP Memory Service Integrations
 
-This document catalogs the clients that talk to the MCP Memory Service, plus tools and
-utilities that extend it.
+To share memories across applications or devices, follow the
+[multi-client setup guide](integrations/multi-client.md).
 
 ## Supported Clients
 
@@ -21,13 +21,15 @@ framework at `http://localhost:8000`. Framework-specific guides live in
 
 ### CLI and terminal (MCP)
 
-Claude Code · Gemini CLI · Gemini Code Assist · OpenCode · Codex CLI · Goose · Aider ·
-GitHub Copilot CLI · Amp · Continue · Zed · Cody
+Claude Code · Gemini CLI · Gemini Code Assist · OpenCode · Codex CLI · DeepSeek Harness ·
+Goose · Aider · GitHub Copilot CLI · Amp · Continue · Zed · Cody
 
 Automatic lifecycle integrations are also available for
 [Claude Code](../claude-hooks/README.md), [OpenCode](../opencode/README.md), and
 [Codex](../codex/README.md). The Codex adapter uses the HTTP API to retrieve
-project context, capture learnings, and checkpoint session outcomes.
+project context, capture learnings, and checkpoint session outcomes. DeepSeek Harness
+connects over MCP and ships a Cordis bundle in [`dsh/`](../dsh/README.md) for
+project context and turn capture.
 
 Hermes has an installer that registers the server and verifies a round trip:
 [`agents/hermes/README.md`](../agents/hermes/README.md).
@@ -43,16 +45,24 @@ ChatGPT (Developer Mode) and claude.ai (Remote MCP over HTTPS) both connect over
 HTTPS endpoint — see [Remote MCP Setup](remote-mcp-setup.md).
 
 Clients without OAuth support, Home Assistant among them, can use anonymous access on the
-LAN without patching anything: [Home Assistant setup](integration/home-assistant.md).
+LAN without patching anything: [Home Assistant setup](integrations/home-assistant.md).
 
 ### Mobile (REST API)
+
+[SecondBrain Pro](integrations/secondbrain-pro.md) supports capture and search
+on iPhone and iPad with your own server. The guide includes setup prompts for
+your AI agent.
 
 iPhone and iPad can save text and links from the share sheet with a four-action Apple
 Shortcut: [iOS Shortcut setup](integrations/ios-shortcut.md).
 
 ## Official Integrations
 
-### [MCP Memory Dashboard](https://github.com/doobidoo/mcp-memory-dashboard)(This is still wip!)
+### [Groq Agent Bridge](integrations/groq-bridge.md)
+
+Call Groq models from a Python agent or a shell script.
+
+### [MCP Memory Dashboard](https://github.com/doobidoo/mcp-memory-service/wiki/Web-Dashboard-Guide)
 
 A web-based dashboard for viewing, searching, and managing your MCP Memory Service data. The dashboard allows you to:
 - Browse and search memories

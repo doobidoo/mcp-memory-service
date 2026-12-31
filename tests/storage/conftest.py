@@ -6,10 +6,72 @@ import tempfile
 import shutil
 import os
 import sqlite3
+import sys
+import time
+from types import SimpleNamespace
 from typing import Dict, Any
 from datetime import datetime
 
 from mcp_memory_service.storage.graph import GraphStorage
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _short_pymilvus_poll_interval():
+    """Let pymilvus poll every 10 ms instead of every 500 ms.
+
+    It sleeps before the first look at an index, and every new storage builds
+    three of them. Milvus Lite has them ready at once, so that was 1.5 s of
+    waiting per test. The polling itself is unchanged. Only a test module that
+    needs pymilvus imports it, so without one there is nothing to patch.
+    """
+    grpc_handler = sys.modules.get("pymilvus.client.grpc_handler")
+    if grpc_handler is None:
+        yield
+        return
+    fast_time = SimpleNamespace(**vars(time))
+    fast_time.sleep = lambda seconds: time.sleep(min(seconds, 0.01))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(grpc_handler, "time", fast_time)
+        yield
+
+
+@pytest.fixture
+def make_milvus_memory_collection():
+    """Return a function that creates the memory collection a Milvus graph needs.
+
+    MilvusGraphStorage looks up the store of both memories before it writes an edge,
+    and refuses the edge when that collection does not exist (#2119). A hash without a
+    row belongs to the default store, so most tests can leave the collection empty.
+    """
+    from pymilvus import DataType, MilvusClient
+
+    def make(uri, name, rows=(), token=""):
+        client = MilvusClient(uri=uri, token=token)
+        try:
+            schema = client.create_schema(auto_id=False, enable_dynamic_field=False)
+            schema.add_field(
+                field_name="id", datatype=DataType.VARCHAR, is_primary=True, max_length=64
+            )
+            schema.add_field(
+                field_name="store", datatype=DataType.VARCHAR, max_length=64,
+                default_value="default",
+            )
+            schema.add_field(field_name="_vec", datatype=DataType.FLOAT_VECTOR, dim=1)
+            index_params = client.prepare_index_params()
+            index_params.add_index(
+                field_name="_vec", index_type="AUTOINDEX", metric_type="L2"
+            )
+            client.create_collection(
+                collection_name=name, schema=schema, index_params=index_params
+            )
+            if rows:
+                client.insert(
+                    collection_name=name, data=[{"_vec": [0.0], **row} for row in rows]
+                )
+        finally:
+            client.close()
+
+    return make
 
 
 @pytest.fixture

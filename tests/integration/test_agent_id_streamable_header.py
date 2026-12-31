@@ -32,13 +32,16 @@ Estado esperado em ``main`` (antes da correção): RED.
 """
 
 import asyncio
+import logging
 import os
 import socket
 import sys
 import time
 from pathlib import Path
 
+import httpx
 import pytest
+import pytest_asyncio
 
 pytestmark = pytest.mark.asyncio
 
@@ -48,7 +51,9 @@ pytestmark = pytest.mark.asyncio
 from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
+from mcp_memory_service.models.memory import Memory  # noqa: E402
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage  # noqa: E402
+from mcp_memory_service.utils.hashing import generate_content_hash  # noqa: E402
 
 REPO_SRC = str(Path(__file__).resolve().parents[2] / "src")
 ENV_AGENT = "zero"  # MCP_AGENT_ID do serviço (espelha a prova medida na spec §1)
@@ -63,8 +68,6 @@ def _free_port() -> int:
 
 async def _wait_health(url: str, timeout: float = 30.0) -> None:
     """Aguarda o endpoint /health do serviço responder."""
-    import httpx
-
     deadline = time.time() + timeout
     last_err: Exception | None = None
     async with httpx.AsyncClient() as client:
@@ -120,8 +123,9 @@ class StreamableService:
             "-m",
             "mcp_memory_service.server_impl",
             env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
+            # Nobody reads the output: a pipe would fill up and block the service.
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
         )
         try:
             await _wait_health(self.health_url)
@@ -161,9 +165,11 @@ async def _store_via_header(mcp_url: str, agent_header: str, content: str) -> No
             )
 
 
-@pytest.fixture
-async def service(tmp_path):
-    db_path = str(tmp_path / "streamable_agent_id.db")
+# One service per module: starting it costs seconds, and each test reads back only
+# the content it wrote itself.
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def service(tmp_path_factory):
+    db_path = str(tmp_path_factory.mktemp("service") / "streamable_agent_id.db")
     svc = StreamableService(db_path)
     await svc.start()
     try:
@@ -344,6 +350,43 @@ async def test_ca4_evolve_header_sets_author(service):
         await storage.close()
 
 
+async def test_header_does_not_filter_native_reads(service):
+    """Native Streamable HTTP uses X-Agent-ID for writes, not read filters."""
+    contents = [
+        "native read visibility alfa",
+        "native read visibility beta",
+        "native read visibility unattributed",
+    ]
+    await _store_via_header(service.mcp_url, "alfa", contents[0])
+    await _store_via_header(service.mcp_url, "beta", contents[1])
+    storage = SqliteVecMemoryStorage(service.db_path)
+    await storage.initialize()
+    try:
+        ok, _ = await storage.store(Memory(
+            content=contents[2],
+            content_hash=generate_content_hash(contents[2]),
+        ))
+        assert ok
+    finally:
+        await storage.close()
+
+    headers = {"X-Agent-ID": "alfa"}
+    async with streamablehttp_client(service.mcp_url, headers=headers) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            search = await session.call_tool(
+                "memory_search",
+                {"query": "native read visibility", "mode": "exact"},
+            )
+            listing = await session.call_tool("memory_list", {"page_size": 50})
+
+    search_text = "\n".join(item.text for item in search.content)
+    list_text = "\n".join(item.text for item in listing.content)
+    for content in contents:
+        assert content in search_text
+        assert content in list_text
+
+
 # --------------------------------------------------------------------------- #
 # R5 — log DEBUG com a ORIGEM da resolução (sem o valor do header em produção)
 # --------------------------------------------------------------------------- #
@@ -356,8 +399,6 @@ async def test_r5_debug_log_reports_origin(caplog):
     Não depende do transporte: exercita o ponto único ``resolve_agent_id`` +
     ``log_agent_id_resolution`` que os três caminhos de escrita chamam.
     """
-    import logging
-
     from mcp_memory_service.utils import agent_context
     from mcp_memory_service.utils.agent_context import (
         log_agent_id_resolution,
@@ -386,8 +427,6 @@ async def test_r5_debug_log_reports_origin(caplog):
     caplog.clear()
 
     # Caso 2: sem header, MCP_AGENT_ID setado → origin=env.
-    import os
-
     prev = os.environ.get("MCP_AGENT_ID")
     os.environ["MCP_AGENT_ID"] = "envbot"
     try:

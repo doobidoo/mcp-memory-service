@@ -23,20 +23,24 @@ This implementation provides the best of both worlds:
 """
 
 import asyncio
+import inspect
+import json
 import logging
 import math
 import os
 import threading
 import time
 import weakref
-from typing import List, Dict, Any, Sequence, Tuple, Optional
+from typing import List, Dict, Any, Sequence, Set, Tuple, Optional
 from collections import deque
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from .base import MemoryStorage, recreate_kwargs
 from .sqlite_vec import SqliteVecMemoryStorage
+from .sync.forwarder import record_drift_edit
 from ..models.memory import Memory, MemoryQueryResult
+from ..quality.metadata_codec import PACKED_FIELDS
 from ..compat import _sanitize_log_value
 
 # Import CloudflareStorage for backwards compatibility (tests need to patch it)
@@ -86,9 +90,6 @@ HYBRID_MAX_CONTENT_LENGTH = _max_len if _max_len is not None else 800
 
 _max_empty = getattr(app_config, 'HYBRID_MAX_EMPTY_BATCHES', 20)
 HYBRID_MAX_EMPTY_BATCHES = _max_empty if _max_empty is not None else 20
-
-_min_check = getattr(app_config, 'HYBRID_MIN_CHECK_COUNT', 1000)
-HYBRID_MIN_CHECK_COUNT = _min_check if _min_check is not None else 1000
 
 logger = logging.getLogger(__name__)
 
@@ -142,10 +143,67 @@ class SyncOperation:
     # #1560: an explicit restore (``store(recreate=True)``) is carried to the secondary
     # so a remote that deleted the same content restores it too instead of answering 409.
     recreate: Optional[bool] = None
+    # #1915: the store a queued 'store' operation was written to on the primary, so the
+    # secondary files it there too. None (an operation built without one) keeps the
+    # previous call, which lands in the secondary's default store.
+    store: Optional[str] = None
+    track_drift_edit: bool = False
+    # The update carries the memory's complete metadata, so fields it lacks are gone.
+    replace_metadata: bool = False
 
     def __post_init__(self):
         if self.timestamp is None:
             self.timestamp = time.time()
+
+    def metadata_options(self, secondary: MemoryStorage) -> Dict[str, bool]:
+        """Extra argument for an update, for secondaries that know it."""
+        known = getattr(secondary, 'requires_metadata_normalization', False)
+        return {'replace_metadata': True} if self.replace_metadata and known else {}
+
+
+# Secondary types already warned about a store they cannot take (#1915), so the
+# warning is logged once per type instead of once per queued memory.
+_STORE_NOT_FORWARDED_WARNED: Set[type] = set()
+
+
+def _takes_store(method: Any) -> bool:
+    """Whether ``method`` accepts a ``store`` keyword, by name or through ``**kwargs``.
+
+    A positional-only ``store`` does not count: it cannot be passed as ``store=``.
+    """
+    try:
+        parameters = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+    named = parameters.get("store")
+    if named is not None and named.kind is not inspect.Parameter.POSITIONAL_ONLY:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
+
+def _store_kwargs(storage: Any, store: Optional[str]) -> Dict[str, str]:
+    """Keyword arguments that forward a queued operation's ``store`` to ``storage.store()`` (#1915).
+
+    Only a store other than ``"default"`` is forwarded. Every backend's ``store()``
+    defaults to ``"default"``, so leaving it out there changes nothing. A secondary
+    whose ``store()`` has no ``store`` parameter (a backend or test double written
+    before it existed) keeps receiving the call it received before, as with
+    ``recreate_kwargs``; the memory then lands in that secondary's default store,
+    which is logged once per type.
+    """
+    if store is None or store == "default":
+        return {}
+    if _takes_store(storage.store):
+        return {"store": store}
+    kind = type(storage)
+    if kind not in _STORE_NOT_FORWARDED_WARNED:
+        _STORE_NOT_FORWARDED_WARNED.add(kind)
+        logger.warning(
+            "Secondary %s.store() takes no store parameter; memories in named stores "
+            "are synced to its default store",
+            _sanitize_log_value(kind.__name__),
+        )
+    return {}
 
 
 def _normalize_metadata_for_cloudflare(updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -164,29 +222,23 @@ def _normalize_metadata_for_cloudflare(updates: Dict[str, Any]) -> Dict[str, Any
         Normalized and compressed updates dict suitable for Cloudflare
     """
     # Protected top-level keys that Cloudflare recognizes
-    cloudflare_keys = {"metadata", "memory_type", "tags", "created_at",
+    cloudflare_keys = {"memory_type", "tags", "created_at",
                        "created_at_iso", "updated_at", "updated_at_iso"}
 
-    # If updates already has 'metadata' key, apply compression
-    if "metadata" in updates:
-        from ..quality.metadata_codec import compress_metadata_for_sync
-        compressed = updates.copy()
-        compressed["metadata"] = compress_metadata_for_sync(updates["metadata"])
-        return compressed
-
-    # Separate Cloudflare-recognized keys from metadata fields
+    # Separate Cloudflare-recognized keys from metadata fields. An update can carry
+    # fields in 'metadata' and at the top level at once.
     wrapped_updates = {}
-    metadata_fields = {}
+    metadata_fields = dict(updates.get("metadata") or {})
 
     for key, value in updates.items():
         if key in cloudflare_keys:
             wrapped_updates[key] = value
-        else:
+        elif key != "metadata":
             # These are metadata fields that need wrapping
             metadata_fields[key] = value
 
     # Only add metadata wrapper if there are fields to wrap
-    if metadata_fields:
+    if metadata_fields or "metadata" in updates:
         from ..quality.metadata_codec import compress_metadata_for_sync
         wrapped_updates["metadata"] = compress_metadata_for_sync(metadata_fields)
 
@@ -309,10 +361,31 @@ async def _fetch_secondary_sync_state(secondary) -> Optional[Dict[str, Any]]:
     return {"live_hashes": live_hashes, "tombstones": tombstones}
 
 
+def _without_forwarded_echoes(primary, secondary, tombstones: Dict[str, float]) -> Dict[str, float]:
+    """Drop the tombstones a hybrid hub wrote on its secondary by forwarding a delete (#1506).
+
+    D1 stamps a forwarded delete with the time of the forward, which can be later than a
+    re-create the hub applied since; applying that tombstone would delete the live row.
+    """
+    from .sync.forwarder import forwarded_echoes
+
+    echoes = forwarded_echoes(primary, secondary, tombstones, "delete")
+    if not echoes:
+        return tombstones
+    logger.debug("Skipping %s tombstones the hub forwarded itself", len(echoes))
+    return {h: t for h, t in tombstones.items() if h not in echoes}
+
+
 async def _reconcile_remote_tombstones(
-    primary, tombstones: Dict[str, float]
+    primary,
+    tombstones: Dict[str, float],
+    conflicts: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
-    """Apply remote deletes without overwriting a newer local edit."""
+    """Apply remote deletes without overwriting a newer local edit.
+
+    ``tombstone_conflict_hashes`` is capped for reporting. A caller that has to act
+    on every conflict passes ``conflicts`` and gets the full set there.
+    """
     counts = {
         "tombstones_applied": 0,
         "tombstone_conflicts": 0,
@@ -343,11 +416,35 @@ async def _reconcile_remote_tombstones(
             counts["tombstones_applied"] += 1
         elif outcome == "conflict":
             counts["tombstone_conflicts"] += 1
+            if conflicts is not None:
+                conflicts.add(content_hash)
             if len(counts["tombstone_conflict_hashes"]) < 100:
                 counts["tombstone_conflict_hashes"].append(content_hash)
         elif outcome not in ("missing", "already_deleted"):
             counts["tombstone_failures"] += 1
     return counts
+
+
+def _select_undelivered_restores(
+    memories: List[Memory], tombstones: Dict[str, float], conflicts: Set[str]
+) -> List[Memory]:
+    """Return the conflicting rows that were stored after the remote delete (#1890).
+
+    A restore is a purge and a fresh insert, so its ``created_at`` is later than the
+    tombstone. A local edit keeps its ``created_at``, so it stays a conflict for
+    ``resolve_tombstone_conflict`` to settle. The row is read rather than the
+    ``recreate_of`` stamp in ``sync_events`` because that log is off by default.
+
+    Clocks are compared as in ``delete_if_not_updated_after``: wall clock against
+    wall clock, strictly, so an equal timestamp leaves the delete standing.
+    """
+    return [
+        memory
+        for memory in memories
+        if memory.content_hash in conflicts
+        and memory.created_at is not None
+        and memory.created_at > tombstones[memory.content_hash]
+    ]
 
 
 async def _secondary_hash_set(secondary) -> Optional[set]:
@@ -396,6 +493,9 @@ class BackgroundSyncService:
     - Graceful degradation when cloud is unavailable
     """
 
+    _SHUTDOWN_TIMEOUT = 5.0
+    _ENQUEUE_TIMEOUT = 5.0
+
     def __init__(self,
                  primary_storage: SqliteVecMemoryStorage,
                  secondary_storage: MemoryStorage,
@@ -423,7 +523,13 @@ class BackgroundSyncService:
         # Sync queues and state
         self.operation_queue = asyncio.Queue(maxsize=self.max_queue_size)
         self.failed_operations = deque(maxlen=100)  # Keep track of failed operations
-        self.is_running = False
+        self._started = False
+        self._cycle_lock = asyncio.Lock()
+        self._pause_owners: set[object] = set()
+        self._active_fallbacks = 0
+        self._fallbacks_idle = asyncio.Event()
+        self._wake = asyncio.Event()
+        self._pending: deque[SyncOperation] = deque()
         self.sync_task = None
         self.last_sync_time = 0
 
@@ -467,63 +573,99 @@ class BackgroundSyncService:
             'limit_warnings': []
         }
 
-    async def start(self):
+    @property
+    def is_running(self) -> bool:
+        """Whether the worker is active and allowed to sync."""
+        return self._started and not self._pause_owners
+
+    @property
+    def pending_count(self) -> int:
+        """Include uploads already taken off the queue by the worker."""
+        return self.operation_queue.qsize() + len(self._pending)
+
+    async def pause(self, owner: object) -> None:
+        """Acquire a pause between cycles, leaving no state if the wait is cancelled."""
+        async with self._cycle_lock:
+            # A producer may already be uploading outside the full queue.
+            while self._started and self._active_fallbacks:
+                self._fallbacks_idle.clear()
+                await self._fallbacks_idle.wait()
+            if not self._started:
+                raise RuntimeError("Background sync stopped while waiting to pause")
+            self._pause_owners.add(owner)
+
+    def resume(self, owner: object) -> bool:
+        """Release this owner's pause and return whether any other pause remains."""
+        self._pause_owners.discard(owner)
+        if self._pause_owners:
+            return True
+        self._wake.set()
+        return False
+
+    async def start(self) -> None:
         """Start the background sync service."""
-        if self.is_running:
+        if self.sync_task and not self.sync_task.done():
             logger.warning("Background sync service is already running")
             return
 
-        self.is_running = True
+        self._started = True
+        self._wake.clear()
         self.sync_task = asyncio.create_task(self._sync_loop())
         logger.info("Background sync service started with %ss interval", self.sync_interval)
 
-    async def stop(self):
-        """Stop the background sync service and process remaining operations."""
-        if not self.is_running:
+    async def stop(self) -> None:
+        """Give the single worker a bounded interval to finish outstanding work."""
+        if not self.sync_task or self.sync_task.done():
             return
 
-        self.is_running = False
-
-        # Process remaining operations in queue
-        remaining_operations = []
-        while not self.operation_queue.empty():
-            try:
-                operation = self.operation_queue.get_nowait()
-                remaining_operations.append(operation)
-            except asyncio.QueueEmpty:
-                break
-
-        if remaining_operations:
-            logger.info("Processing %s remaining operations before shutdown", len(remaining_operations))
-            await self._process_operations_batch(remaining_operations)
-
-        # Cancel the sync task
-        if self.sync_task:
-            self.sync_task.cancel()
-            try:
+        self._started = False
+        self._fallbacks_idle.set()
+        self._wake.set()
+        try:
+            async with asyncio.timeout(self._SHUTDOWN_TIMEOUT):
                 await self.sync_task
-            except asyncio.CancelledError:
-                pass  # Expected when task is cancelled during shutdown
-
+        except TimeoutError:
+            logger.warning("Sync shutdown timed out, %s pending", self.pending_count)
         logger.info("Background sync service stopped")
 
-    async def enqueue_operation(self, operation: SyncOperation):
+    def _defer_if_paused(self, operation: SyncOperation) -> bool:
+        """Keep writes ordered when a paused worker cannot free queue space."""
+        if not self._pause_owners:
+            return False
+        if self.operation_queue.full():
+            # The normal full-queue fallback would upload during maintenance.
+            # Prefetch at most one batch, then wait for capacity as usual.
+            if len(self._pending) >= self.batch_size:
+                return False
+            self._pending.append(self.operation_queue.get_nowait())
+        self.operation_queue.put_nowait(operation)
+        return True
+
+    async def enqueue_operation(self, operation: SyncOperation) -> None:
         """Enqueue a sync operation for background processing."""
+        if self._defer_if_paused(operation):
+            return
         try:
             # Add 5-second timeout to prevent indefinite blocking (v8.47.1)
             await asyncio.wait_for(
                 self.operation_queue.put(operation),
-                timeout=5.0
+                timeout=self._ENQUEUE_TIMEOUT
             )
             logger.debug("Enqueued %s operation", _sanitize_log_value(operation.operation))
-        except asyncio.TimeoutError:
-            # Queue full and can't add within timeout - fallback to immediate sync
-            logger.warning("Sync queue full (timeout), processing operation immediately")
-            await self._process_single_operation(operation)
-        except asyncio.QueueFull:
-            # If queue is full, process immediately to avoid blocking
+        except (TimeoutError, asyncio.QueueFull):
+            # A pause may have started while waiting for queue capacity.
+            if self._defer_if_paused(operation):
+                return
+            if self._pause_owners:
+                raise TimeoutError("Sync queue full while paused") from None
             logger.warning("Sync queue full, processing operation immediately")
-            await self._process_single_operation(operation)
+            self._active_fallbacks += 1
+            try:
+                await self._process_single_operation(operation)
+            finally:
+                self._active_fallbacks -= 1
+                if not self._active_fallbacks:
+                    self._fallbacks_idle.set()
 
     async def _fetch_secondary_hashes(self) -> Optional[set]:
         """
@@ -570,13 +712,16 @@ class BackgroundSyncService:
             synced_count, failed_count = await self._sync_force_sync_memories(
                 new_memories
             )
+            restored_count, restore_failures = await self._push_undelivered_restores(
+                state
+            )
             return self._force_sync_result(
                 primary_memories,
                 state,
-                synced_count,
-                failed_count,
+                synced_count + restored_count,
+                failed_count + restore_failures,
                 skipped_count,
-                skipped_tombstones,
+                skipped_tombstones - restored_count,
                 sync_start_time,
             )
 
@@ -609,6 +754,7 @@ class BackgroundSyncService:
             }
 
         remote_tombstones: Dict[str, float] = {}
+        undelivered_restores: List[Memory] = []
         if _has_cloudflare_d1(self.secondary):
             sync_state = await _fetch_secondary_sync_state(self.secondary)
             if sync_state is None:
@@ -632,8 +778,14 @@ class BackgroundSyncService:
                     ),
                 }
             remote_tombstones = sync_state['tombstones']
+            conflicts: Set[str] = set()
             tombstone_counts = await _reconcile_remote_tombstones(
-                self.primary, remote_tombstones
+                self.primary,
+                _without_forwarded_echoes(self.primary, self.secondary, remote_tombstones),
+                conflicts,
+            )
+            undelivered_restores = _select_undelivered_restores(
+                primary_memories, remote_tombstones, conflicts
             )
             secondary_hashes = sync_state['live_hashes']
         else:
@@ -650,6 +802,7 @@ class BackgroundSyncService:
             'remote_tombstones': remote_tombstones,
             'secondary_hashes': secondary_hashes,
             'tombstone_counts': tombstone_counts,
+            'undelivered_restores': undelivered_restores,
         }, None
 
     @staticmethod
@@ -685,6 +838,75 @@ class BackgroundSyncService:
             len(new_memories),
         )
         return new_memories, skipped_count, skipped_tombstones
+
+    async def _push_undelivered_restores(
+        self, state: Dict[str, Any]
+    ) -> Tuple[int, int]:
+        """Deliver restores the sync queue gave up on (#1890).
+
+        A pushed restore replaces the tombstone, so it stops being a conflict. A
+        tombstone that changed after the scan is left alone and stays one. So does
+        a row that could not be read again, which is reported as a failure.
+        """
+        restored_count = 0
+        failed_count = 0
+        tombstone_counts = state['tombstone_counts']
+        for memory in state['undelivered_restores']:
+            content_hash = memory.content_hash
+            try:
+                outcome, message = await self._push_one_restore(
+                    memory, state['remote_tombstones'][content_hash]
+                )
+            except Exception as e:
+                outcome, message = 'failed', str(e)
+            if outcome in ('restored', 'deleted'):
+                tombstone_counts['tombstone_conflicts'] -= 1
+                if content_hash in tombstone_counts['tombstone_conflict_hashes']:
+                    tombstone_counts['tombstone_conflict_hashes'].remove(content_hash)
+            if outcome == 'restored':
+                restored_count += 1
+            elif outcome == 'failed':
+                failed_count += 1
+                logger.warning(
+                    "Could not push restored memory %s: %s",
+                    _sanitize_log_value(content_hash[:8]),
+                    _sanitize_log_value(message),
+                )
+        return restored_count, failed_count
+
+    async def _push_one_restore(
+        self, memory: Memory, expected_deleted_at: float
+    ) -> Tuple[str, str]:
+        """Upload one restore unless its row was deleted during this run.
+
+        The row is read again first, because a local delete does not wait for
+        force_sync. That leaves the upload itself: a delete landing while it is in
+        flight meets the old tombstone, changes nothing on Cloudflare and reports
+        success, so the upload would bring the row back. Checking the row afterwards
+        closes that gap. A delete committed before the check is sent again here, and
+        one committed after it is queued behind the upload and finds a live row.
+
+        Returns ``(outcome, message)``, where outcome is ``restored``, ``deleted``
+        (the row is gone locally, so there is no conflict left), ``changed`` (the
+        tombstone moved) or ``failed``.
+        """
+        current = await self._get_current_queued_store_memory(memory)
+        if current is None:
+            return 'deleted', 'The primary row is no longer live'
+        success, message = await self.secondary.store_if_tombstone_matches(
+            current, expected_deleted_at
+        )
+        if success is None:
+            return 'changed', message
+        if not success:
+            return 'failed', message
+        sync_state = await self.primary.get_sync_state_for_hash(current.content_hash)
+        if sync_state is None or sync_state[1] is not None:
+            await self.enqueue_operation(
+                SyncOperation(operation='delete', content_hash=current.content_hash)
+            )
+            return 'deleted', 'The primary row was deleted during the upload'
+        return 'restored', message
 
     async def _sync_one_force_sync_memory(
         self, memory: Memory
@@ -775,7 +997,7 @@ class BackgroundSyncService:
 
     async def get_sync_status(self) -> Dict[str, Any]:
         """Get current sync service status and statistics."""
-        queue_size = self.operation_queue.qsize()
+        queue_size = self.pending_count
 
         status = {
             'is_running': self.is_running,
@@ -810,7 +1032,6 @@ class BackgroundSyncService:
         """
         # Check metadata size
         if memory.metadata:
-            import json
             metadata_json = json.dumps(memory.metadata)
             metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
 
@@ -880,53 +1101,66 @@ class BackgroundSyncService:
                 'warnings': []
             }
 
-    async def _sync_loop(self):
+    async def _sync_loop(self) -> None:
         """Main background sync loop."""
         logger.info("Background sync loop started")
 
-        while self.is_running:
+        while self._started:
+            delay = 5
             try:
-                # Process queued operations
-                await self._process_operation_queue()
-
-                # Periodic full sync if enough time has passed
-                current_time = time.time()
-                if current_time - self.last_sync_time >= self.sync_interval:
-                    await self._periodic_sync()
-                    self.last_sync_time = current_time
-
-                # Daily tombstone purge (v8.64.0+)
-                if current_time - self.last_purge_time >= self.purge_interval:
-                    await self._purge_old_tombstones()
-                    self.last_purge_time = current_time
-
-                # Sleep before next iteration
-                await asyncio.sleep(5)  # Check every 5 seconds
-
+                async with self._cycle_lock:
+                    if self.is_running:
+                        await self._sync_cycle()
             except Exception as e:
                 logger.error("Error in sync loop: %s", _sanitize_log_value(e))
                 self.consecutive_failures += 1
 
                 if self.consecutive_failures >= self.max_consecutive_failures:
                     logger.warning("Too many consecutive sync failures (%s), backing off for %ss", self.consecutive_failures, self.backoff_time)
-                    await asyncio.sleep(self.backoff_time)
+                    delay = self.backoff_time
                     self.backoff_time = min(self.backoff_time * 2, 1800)  # Max 30 minutes
                 else:
-                    await asyncio.sleep(1)
+                    delay = 1
 
-    async def _process_operation_queue(self):
+            try:
+                async with asyncio.timeout(delay):
+                    await self._wake.wait()
+            except TimeoutError:
+                # The polling interval elapsed without an early wake-up.
+                pass
+            self._wake.clear()
+
+        # Only the worker consumes the queue, including during shutdown.
+        if not self._pause_owners:
+            await self._process_operation_queue(drain=True)
+
+    async def _sync_cycle(self) -> None:
+        await self._process_operation_queue()
+        if not self._started:
+            return
+        current_time = time.time()
+        if current_time - self.last_sync_time >= self.sync_interval:
+            await self._periodic_sync()
+            self.last_sync_time = current_time
+
+        if current_time - self.last_purge_time >= self.purge_interval:
+            await self._purge_old_tombstones()
+            self.last_purge_time = current_time
+
+    async def _process_operation_queue(self, *, drain: bool = False) -> None:
         """Process operations from the queue in batches."""
         operations = []
 
         # Collect up to batch_size operations
-        for _ in range(self.batch_size):
+        limit = self.operation_queue.qsize() if drain else self.batch_size
+        for _ in range(limit):
             try:
                 operation = self.operation_queue.get_nowait()
                 operations.append(operation)
             except asyncio.QueueEmpty:
                 break
 
-        if operations:
+        if operations or self._pending:
             await self._process_operations_batch(operations)
 
     async def _purge_old_tombstones(self):
@@ -952,17 +1186,22 @@ class BackgroundSyncService:
             except Exception as e:
                 logger.error("Error purging old %s tombstones: %s", label, _sanitize_log_value(e))
 
-    async def _process_operations_batch(self, operations: List[SyncOperation]):
+    async def _process_operations_batch(self, operations: List[SyncOperation]) -> None:
         """Process a batch of sync operations."""
         logger.debug("Processing batch of %s sync operations", len(operations))
 
-        for operation in operations:
+        # Keep the unacknowledged suffix ahead of newer uploads even if cancellation
+        # interrupts a store or its retry handler while producers refill the queue.
+        self._pending.extend(operations)
+        while self._pending:
+            operation = self._pending[0]
             try:
                 await self._process_single_operation(operation)
                 self.sync_stats['operations_processed'] += 1
 
             except Exception as e:
                 await self._handle_sync_error(e, operation)
+            self._pending.popleft()
 
     async def _handle_sync_error(self, error: Exception, operation: SyncOperation):
         """
@@ -1078,6 +1317,24 @@ class BackgroundSyncService:
             return current_memory
         return memory
 
+    async def _with_all_quality_fields(
+        self, operation: SyncOperation
+    ) -> Dict[str, Any]:
+        """Complete an update that sets some quality fields from the primary.
+
+        They are packed into one value that replaces the secondary's, so a field
+        missing here would be lost there.
+        """
+        updates = operation.updates
+        incoming = {**(updates.get('metadata') or {}), **updates}
+        if not any(field in incoming for field in PACKED_FIELDS):
+            return updates
+        current = await self.primary.get_by_hash(operation.content_hash)
+        if current is None:
+            return updates
+        stored = {k: v for k, v in current.metadata.items() if k in PACKED_FIELDS}
+        return {**updates, **stored}
+
     async def _process_single_operation(self, operation: SyncOperation):
         """Process a single sync operation to secondary storage."""
         try:
@@ -1101,7 +1358,9 @@ class BackgroundSyncService:
                             raise RuntimeError(validation_error)
 
                     success, message = await self.secondary.store(
-                        memory_to_sync, **recreate_kwargs(self.secondary, operation.recreate)
+                        memory_to_sync,
+                        **_store_kwargs(self.secondary, operation.store),
+                        **recreate_kwargs(self.secondary, operation.recreate),
                     )
                     if not success:
                         raise RuntimeError(f"Store operation failed: {message}")
@@ -1112,28 +1371,38 @@ class BackgroundSyncService:
                     raise Exception(f"Delete operation failed: {message}")
 
             elif operation.operation == 'update' and operation.content_hash and operation.updates:
-                # Validate metadata size before syncing to Cloudflare (only for backends that require it)
+                normalized_updates = operation.updates
+                # Pack the metadata, then check its size, for backends that require it
                 if getattr(self.secondary, 'requires_metadata_normalization', False):
-                    if 'metadata' in operation.updates:
-                        import json
-                        metadata_json = json.dumps(operation.updates['metadata'])
-                        metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
+                    normalized_updates = _normalize_metadata_for_cloudflare(
+                        await self._with_all_quality_fields(operation)
+                    )
+                    metadata_json = json.dumps(normalized_updates.get('metadata', {}))
+                    metadata_size_kb = len(metadata_json.encode('utf-8')) / 1024
+                    if metadata_size_kb > 9.5:  # 9.5KB safety margin (Cloudflare limit is 10KB)
+                        logger.warning("Skipping Cloudflare sync for %s: metadata too large (%.2fKB > 9.5KB limit)", _sanitize_log_value(operation.content_hash[:16]), metadata_size_kb)
+                        self.sync_stats['operations_failed'] += 1
+                        return  # Skip this update permanently (too large for Cloudflare)
 
-                        if metadata_size_kb > 9.5:  # 9.5KB safety margin (Cloudflare limit is 10KB)
-                            logger.warning("Skipping Cloudflare sync for %s: metadata too large (%.2fKB > 9.5KB limit)", _sanitize_log_value(operation.content_hash[:16]), metadata_size_kb)
-                            self.sync_stats['operations_failed'] += 1
-                            return  # Skip this update permanently (too large for Cloudflare)
-
-                # Normalize metadata for Cloudflare backend (only for backends that require it)
-                if getattr(self.secondary, 'requires_metadata_normalization', False):
-                    normalized_updates = _normalize_metadata_for_cloudflare(operation.updates)
-                else:
-                    normalized_updates = operation.updates
-
+                preserve_timestamps = operation.preserve_timestamps
+                if operation.track_drift_edit:
+                    # Give D1 a fresh arrival timestamp and record that exact value
+                    # before sending it, even if the acknowledgement is lost.
+                    stamp = time.time()
+                    record_drift_edit(
+                        self.primary, self.secondary, operation.content_hash, stamp
+                    )
+                    normalized_updates = {
+                        **normalized_updates,
+                        'updated_at': stamp,
+                        'updated_at_iso': datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                    }
+                    preserve_timestamps = False
                 success, message = await self.secondary.update_memory_metadata(
                     operation.content_hash,
                     normalized_updates,
-                    preserve_timestamps=operation.preserve_timestamps
+                    preserve_timestamps=preserve_timestamps,
+                    **operation.metadata_options(self.secondary),
                 )
                 if not success:
                     raise Exception(f"Update operation failed: {message}")
@@ -1243,6 +1512,13 @@ class BackgroundSyncService:
         except Exception as e:
             logger.error("Error during periodic sync: %s", _sanitize_log_value(e))
 
+    def _is_forwarded_edit_echo(self, content_hash: str, cf_updated_at: float) -> bool:
+        from .sync.forwarder import forwarded_echoes
+
+        return bool(forwarded_echoes(
+            self.primary, self.secondary, {content_hash: cf_updated_at}, "edit"
+        ))
+
     async def _detect_and_sync_drift(self, dry_run: bool = False) -> Dict[str, int]:
         """
         Detect and sync memories with divergent metadata between backends.
@@ -1305,11 +1581,20 @@ class BackgroundSyncService:
                     local_memory = await self.primary.get_by_hash(cf_memory.content_hash)
 
                     if not local_memory:
+                        # A spoke delete can reach SQLite before the forwarder
+                        # tombstones the still-live D1 copy.
+                        state = await self.primary.get_sync_state_for_hash(cf_memory.content_hash)
+                        if state is not None:
+                            continue
+
                         # Memory missing locally - sync it
                         stats['drift_detected'] += 1
                         logger.debug("Memory %s missing locally, syncing...", _sanitize_log_value(cf_memory.content_hash[:8]))
                         if not dry_run:
-                            success, _ = await self.primary.store(cf_memory, skip_semantic_dedup=True)
+                            # Respect recorded deletes even after a tombstone purge.
+                            success, _ = await self.primary.store(
+                                cf_memory, skip_semantic_dedup=True, recreate=False
+                            )
                             if success:
                                 stats['synced'] += 1
                         else:
@@ -1322,6 +1607,13 @@ class BackgroundSyncService:
                     local_updated_at = local_memory.updated_at or 0
 
                     # Allow 1 second tolerance for timestamp precision
+                    if cf_updated_at - local_updated_at > 1.0 and self._is_forwarded_edit_echo(
+                        cf_memory.content_hash, cf_updated_at
+                    ):
+                        # D1 stamped the hub's own forwarded edit later than the hub's
+                        # row (#1506): not a remote change, nothing to pull.
+                        continue
+
                     if abs(cf_updated_at - local_updated_at) > 1.0:
                         stats['drift_detected'] += 1
                         logger.debug("Drift detected for %s: Cloudflare=%.2f, Local=%.2f", _sanitize_log_value(cf_memory.content_hash[:8]), cf_updated_at, local_updated_at)
@@ -1352,7 +1644,7 @@ class BackgroundSyncService:
                                 logger.info("[DRY RUN] Would sync metadata from Cloudflare → local: %s", _sanitize_log_value(cf_memory.content_hash[:8]))
                                 stats['synced'] += 1
                         else:
-                            # Local is newer - update Cloudflare
+                            # Track the D1 write without hiding its arrival from peers.
                             if not dry_run:
                                 operation = SyncOperation(
                                     operation='update',
@@ -1361,7 +1653,8 @@ class BackgroundSyncService:
                                         'tags': local_memory.tags,
                                         'memory_type': local_memory.memory_type,
                                         'metadata': local_memory.metadata,
-                                    }
+                                    },
+                                    track_drift_edit=True,
                                 )
                                 await self.enqueue_operation(operation)
                                 stats['synced'] += 1
@@ -1418,12 +1711,34 @@ class HybridMemoryStorage(MemoryStorage):
         """Hybrid backend supports content chunking with metadata linking."""
         return True
 
+    async def count_memories_by_tag(self, tags: List[str]) -> int:
+        """Count memories matching any of ``tags`` in primary storage."""
+        return await self.primary.count_memories_by_tag(tags)
+
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count memories before a date in primary storage."""
+        return await self.primary.count_memories_before_date(before_date)
+
+    async def count_untagged_memories(self) -> int:
+        """Count untagged memories in primary storage."""
+        return await self.primary.count_untagged_memories()
+
+    async def delete_untagged_memories(self, expected_count: Optional[int] = None) -> Tuple[int, str]:
+        """Delegate guarded deletion; primary storage records tombstones and sync events."""
+        return await self.primary.delete_untagged_memories(expected_count=expected_count)
+
+    async def get_db_embedding_dimension(self) -> Optional[int]:
+        """Get the embedding dimension from primary storage."""
+        if hasattr(self.primary, 'get_db_embedding_dimension'):
+            return await self.primary.get_db_embedding_dimension()
+        return None
+
     def __init__(self,
                  sqlite_db_path: str,
                  embedding_model: str = "all-MiniLM-L6-v2",
-                 cloudflare_config: Dict[str, Any] = None,
+                 cloudflare_config: Optional[Dict[str, Any]] = None,
                  sync_interval: int = 300,
-                 batch_size: int = 50,
+                 batch_size: int = 100,
                  secondary_backend: Optional[str] = None,
                  secondary_url: Optional[str] = None,
                  secondary_api_key: Optional[str] = None,
@@ -1436,9 +1751,9 @@ class HybridMemoryStorage(MemoryStorage):
         Args:
             sqlite_db_path: Path to SQLite-vec database file
             embedding_model: Embedding model name for SQLite-vec
-            cloudflare_config: Cloudflare configuration dict
+            cloudflare_config: Cloudflare settings, or None for an HTTP secondary.
             sync_interval: Background sync interval in seconds (default: 5 minutes)
-            batch_size: Batch size for sync operations (default: 50)
+            batch_size: Batch size for sync operations (default: 100)
             secondary_backend: Optional secondary backend type ('http' or 'cloudflare')
             secondary_url: Optional URL for HTTP secondary backend
             secondary_api_key: Optional API key for HTTP secondary backend
@@ -1635,7 +1950,10 @@ class HybridMemoryStorage(MemoryStorage):
                     )
                 else:
                     tombstone_counts = await _reconcile_remote_tombstones(
-                        self.primary, sync_state['tombstones']
+                        self.primary,
+                        _without_forwarded_echoes(
+                            self.primary, self.secondary, sync_state['tombstones']
+                        ),
                     )
 
             # Get memory count from both storages to compare
@@ -2195,12 +2513,13 @@ class HybridMemoryStorage(MemoryStorage):
             operation = SyncOperation(
                 operation='store', memory=memory,
                 recreate=True if recreate is True else None,
+                store=store,
             )
             await self.sync_service.enqueue_operation(operation)
 
         return success, message
 
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories from primary storage (fast)."""
         return await self.primary.retrieve(
             query,
@@ -2212,6 +2531,7 @@ class HybridMemoryStorage(MemoryStorage):
             end_time=end_time,
             store=store,
             as_of=as_of,
+            memory_type=memory_type,
         )
 
     async def retrieve_hybrid(
@@ -2223,6 +2543,7 @@ class HybridMemoryStorage(MemoryStorage):
         include_superseded: bool = False,
         store: Optional[str] = "default",
         as_of: Optional[float] = None,
+        tags: Optional[List[str]] = None,
     ) -> List[MemoryQueryResult]:
         """BM25 + vector search on primary storage (#1576).
 
@@ -2238,6 +2559,7 @@ class HybridMemoryStorage(MemoryStorage):
             include_superseded=include_superseded,
             store=store,
             as_of=as_of,
+            tags=tags,
         )
 
     async def search(self, query: str, n_results: int = 5, min_similarity: float = 0.0) -> List[MemoryQueryResult]:
@@ -2290,7 +2612,10 @@ class HybridMemoryStorage(MemoryStorage):
         success, message = await self.primary.delete(content_hash, store=store)
 
         if success and self.sync_service:
-            # Queue for background sync to secondary
+            # Queue for background sync to secondary. Unscoped on purpose (#1915):
+            # content_hash is unique across stores on both sides and the primary has
+            # already confined the delete, while D1 rows synced before #1915 all carry
+            # "default", so a delete scoped to the real store would miss them.
             operation = SyncOperation(operation='delete', content_hash=content_hash)
             await self.sync_service.enqueue_operation(operation)
 
@@ -2385,9 +2710,30 @@ class HybridMemoryStorage(MemoryStorage):
         # Only cleanup primary, secondary will sync naturally
         return await self.primary.cleanup_duplicates()
 
-    async def update_memory_metadata(self, content_hash: str, updates: Dict[str, Any], preserve_timestamps: bool = True) -> Tuple[bool, str]:
-        """Update memory metadata in primary storage and queue for secondary sync."""
-        success, message = await self.primary.update_memory_metadata(content_hash, updates, preserve_timestamps)
+    async def update_memory_metadata(
+        self,
+        content_hash: str,
+        updates: Dict[str, Any],
+        preserve_timestamps: bool = True,
+        store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        """Update memory metadata in primary storage and queue for secondary sync.
+
+        ``store`` confines the update in the primary. The queued operation needs
+        no store: content_hash is unique across stores, so the secondary applies
+        an update that the primary has already authorized to the same row.
+
+        ``if_metadata`` is evaluated by the primary. The queued operation
+        carries no precondition: the outcome was decided here, and the
+        secondary only replays it.
+        """
+        # Passed only when set, so a primary without the parameter keeps working
+        # for ordinary updates and fails loudly for conditional ones.
+        condition = {} if if_metadata is None else {"if_metadata": if_metadata}
+        success, message = await self.primary.update_memory_metadata(
+            content_hash, updates, preserve_timestamps, store=store, **condition
+        )
 
         # Skip enqueuing if sync is paused (v8.47.1 - fix consolidation hang)
         # Operations will be synced when sync resumes
@@ -2403,6 +2749,22 @@ class HybridMemoryStorage(MemoryStorage):
 
         return success, message
 
+    async def reference_candidates(self, prefix: str, store: str) -> list[str]:
+        """Resolve replacements against the primary store."""
+        return await self.primary.reference_candidates(prefix, store)
+
+    async def apply_reference(
+        self, old: str, new: str, store: str, reference: dict
+    ) -> bool:
+        """Like conflict resolution, link on the primary only."""
+        return await self.primary.apply_reference(old, new, store, reference)
+
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Read correction hints from the primary graph."""
+        return await self.primary.partial_references(hashes, store)
+
     async def mark_superseded_batch(self, pairs: list[tuple[str, str]]) -> int:
         """Mark memories as superseded in primary storage.
 
@@ -2410,6 +2772,50 @@ class HybridMemoryStorage(MemoryStorage):
         Not queued for secondary sync: Cloudflare has no supersession field.
         """
         return await self.primary.mark_superseded_batch(pairs)
+
+    async def prune_orphaned_graph_edges(self) -> int:
+        """Prune the graph in primary storage, which consolidation works on.
+
+        Without this override the base-class no-op applies and nothing is pruned.
+        """
+        return await self.primary.prune_orphaned_graph_edges()
+
+    async def get_conflicts(self) -> list[dict[str, Any]]:
+        """Return unresolved conflict pairs from primary storage.
+
+        Conflicts are detected when store() writes to the primary, so they are
+        listed there too. Without this override the base default returns [].
+        """
+        return await self.primary.get_conflicts()
+
+    async def resolve_conflict(
+        self, winner_hash: str, loser_hash: str, only_if_open: bool = False
+    ) -> tuple[bool, str]:
+        """Resolve a conflict in primary storage.
+
+        Not queued for secondary sync, like mark_superseded_batch(): the
+        supersede is logged as a sync event by the primary itself.
+        """
+        return await self.primary.resolve_conflict(
+            winner_hash, loser_hash, only_if_open=only_if_open
+        )
+
+    async def dismiss_conflict(self, hash_a: str, hash_b: str) -> tuple[bool, str]:
+        """Dismiss a conflict in primary storage.
+
+        Not queued for secondary sync, like resolve_conflict(): the edges live
+        only in the primary. A tag that an earlier sync pushed to the secondary
+        can come back with a later pull; reconcile_conflict_tags() clears it.
+        """
+        return await self.primary.dismiss_conflict(hash_a, hash_b)
+
+    async def reconcile_conflict_tags(self, dry_run: bool = True) -> dict[str, Any]:
+        """Clear stale conflict:unresolved tags in primary storage (#1840).
+
+        Conflict tags are written in the primary only; a later sync of a memory's
+        tags can carry them along.
+        """
+        return await self.primary.reconcile_conflict_tags(dry_run=dry_run)
 
     async def update_memories_batch(self, memories: List[Memory], preserve_timestamps: bool = False) -> List[bool]:
         """
@@ -2529,6 +2935,17 @@ class HybridMemoryStorage(MemoryStorage):
         """Get paginated content hashes from primary storage."""
         return await self.primary.list_content_hashes_page(after_id=after_id, limit=limit, include_deleted=include_deleted)
 
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Count live memories per memory type in primary storage.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
+        """
+        return await self.primary.get_type_counts(store=store)
+
     async def get_relationship_type_distribution(self) -> Dict[str, int]:
         """
         Get distribution of relationship types in the knowledge graph.
@@ -2539,6 +2956,10 @@ class HybridMemoryStorage(MemoryStorage):
             Dictionary mapping relationship type names to counts.
         """
         return await self.primary.get_relationship_type_distribution()
+
+    async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
+        """Delegates to primary storage (SQLite-vec) for graph queries."""
+        return await self.primary.count_connected_memories(store=store)
 
     async def get_graph_visualization_data(
         self,
@@ -2909,75 +3330,30 @@ class HybridMemoryStorage(MemoryStorage):
 
         return await self.sync_service.get_sync_status()
 
-    async def pause_sync(self) -> Dict[str, Any]:
-        """Pause background sync operations for safe database operations."""
+    async def pause_sync(self, *, owner: object = None) -> Dict[str, Any]:
+        """Pause between cycles. Ownerless calls share a maintenance pause."""
         if not self.sync_service:
-            return {
-                'success': False,
-                'message': 'Sync service not available'
-            }
+            return {"success": False, "message": "Sync service not available"}
 
-        try:
-            if not self.sync_service.is_running:
-                self._sync_paused = True  # Ensure flag is set even if already paused
-                return {
-                    'success': True,
-                    'message': 'Sync already paused'
-                }
+        await self.sync_service.pause(owner)
+        self._sync_paused = True
+        return {"success": True, "message": "Sync paused successfully"}
 
-            # Set pause flag before stopping sync (v8.47.1 - fix consolidation hang)
-            self._sync_paused = True
-
-            # Stop the sync service
-            await self.sync_service.stop()
-            logger.info("Background sync paused")
-
-            return {
-                'success': True,
-                'message': 'Sync paused successfully'
-            }
-
-        except Exception as e:
-            logger.error("Failed to pause sync: %s", _sanitize_log_value(e))
-            return {
-                'success': False,
-                'message': f'Failed to pause sync: {str(e)}'
-            }
-
-    async def resume_sync(self) -> Dict[str, Any]:
-        """Resume background sync operations after pause."""
+    async def resume_sync(self, *, owner: object = None) -> Dict[str, Any]:
+        """Release only the caller's pause, without starting a stopped worker."""
         if not self.sync_service:
-            return {
-                'success': False,
-                'message': 'Sync service not available'
-            }
+            return {"success": False, "message": "Sync service not available"}
 
-        try:
-            if self.sync_service.is_running:
-                self._sync_paused = False  # Ensure flag is cleared even if already running
-                return {
-                    'success': True,
-                    'message': 'Sync already running'
-                }
-
-            # Clear pause flag before starting sync (v8.47.1 - fix consolidation hang)
-            self._sync_paused = False
-
-            # Start the sync service
-            await self.sync_service.start()
-            logger.info("Background sync resumed")
-
-            return {
-                'success': True,
-                'message': 'Sync resumed successfully'
-            }
-
-        except Exception as e:
-            logger.error("Failed to resume sync: %s", _sanitize_log_value(e))
-            return {
-                'success': False,
-                'message': f'Failed to resume sync: {str(e)}'
-            }
+        self._sync_paused = self.sync_service.resume(owner)
+        return {
+            "success": True,
+            "is_paused": self._sync_paused,
+            "message": (
+                "Sync remains paused"
+                if self._sync_paused
+                else "Sync resumed successfully"
+            ),
+        }
 
     async def wait_for_sync_completion(self, timeout: int = 600) -> Dict[str, Any]:
         """Wait for sync queue to drain after bulk operations.
@@ -3011,7 +3387,7 @@ class HybridMemoryStorage(MemoryStorage):
         initial_failed = self.sync_service.sync_stats.get('operations_failed', 0)
 
         while time.time() - start < timeout:
-            queue_size = self.sync_service.operation_queue.qsize()
+            queue_size = self.sync_service.pending_count
 
             if queue_size == 0:
                 # Queue drained, calculate stats
@@ -3031,7 +3407,7 @@ class HybridMemoryStorage(MemoryStorage):
         # Timeout reached - return partial stats
         final_processed = self.sync_service.sync_stats.get('operations_processed', 0)
         final_failed = self.sync_service.sync_stats.get('operations_failed', 0)
-        queue_size = self.sync_service.operation_queue.qsize()
+        queue_size = self.sync_service.pending_count
 
         raise TimeoutError(
             f"Sync queue did not drain within {timeout}s. "

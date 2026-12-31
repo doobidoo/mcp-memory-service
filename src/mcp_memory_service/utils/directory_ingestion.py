@@ -20,8 +20,11 @@ handle_ingest_directory complexity.
 """
 
 import logging
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import List, Set, Any
+
+from ..compat import _sanitize_log_value
 
 logger = logging.getLogger(__name__)
 
@@ -54,16 +57,19 @@ class DirectoryFileDiscovery:
         """
         from ..ingestion import is_supported_file
 
-        all_files = []
+        # List files once and match extensions ignoring case, as the loaders do
+        # (glob's case_sensitive parameter needs Python 3.12)
+        entries = self.directory_path.rglob("*") if self.recursive else self.directory_path.glob("*")
+        patterns = [f"*.{ext.lstrip('.')}".lower() for ext in self.file_extensions]
 
-        # Find files by extension
-        for ext in self.file_extensions:
-            ext_pattern = f"*.{ext.lstrip('.')}"
-            if self.recursive:
-                files = list(self.directory_path.rglob(ext_pattern))
-            else:
-                files = list(self.directory_path.glob(ext_pattern))
-            all_files.extend(files)
+        # Keep only matches, one list per extension to preserve their order
+        matches: List[List[Path]] = [[] for _ in patterns]
+        for path in entries:
+            name = path.name.lower()
+            for pattern, found in zip(patterns, matches):
+                if fnmatchcase(name, pattern):
+                    found.append(path)
+        all_files = [path for found in matches for path in found]
 
         # Remove duplicates and filter supported files
         unique_files = []
@@ -80,7 +86,15 @@ class DirectoryFileDiscovery:
 class FileIngestionProcessor:
     """Process individual files for directory ingestion."""
 
-    def __init__(self, storage: Any, chunk_size: int, base_tags: List[str], store: str = "default"):
+    def __init__(
+        self,
+        storage: Any,
+        chunk_size: int,
+        base_tags: List[str],
+        chunk_overlap: int = 200,
+        memory_type: str = "document",
+        store: str = "default",
+    ):
         """
         Initialize file ingestion processor.
 
@@ -88,11 +102,15 @@ class FileIngestionProcessor:
             storage: Storage backend instance
             chunk_size: Size of text chunks for processing
             base_tags: Base tags to apply to all memories
+            chunk_overlap: Characters to overlap between chunks
+            memory_type: Type label for created memories
             store: Target store partition
         """
         self.storage = storage
         self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
         self.base_tags = base_tags
+        self.memory_type = memory_type
         self.store = store
         self.logger = logging.getLogger(__name__)
 
@@ -118,17 +136,23 @@ class FileIngestionProcessor:
         from .document_processing import _process_and_store_chunk
 
         try:
-            self.logger.info(f"Processing file {file_index}/{total_files}: {file_path.name}")
+            self.logger.info(
+                "Processing file %d/%d: %s",
+                file_index,
+                total_files,
+                _sanitize_log_value(file_path.name),
+            )
 
             # Get appropriate document loader
-            loader = get_loader_for_file(file_path)
+            loader = get_loader_for_file(
+                file_path,
+                chunk_size=self.chunk_size,
+                chunk_overlap=self.chunk_overlap,
+            )
             if loader is None:
                 self.all_errors.append(f"{file_path.name}: Unsupported format")
                 self.files_failed += 1
                 return
-
-            # Configure loader
-            loader.chunk_size = self.chunk_size
 
             file_chunks_processed = 0
             file_chunks_stored = 0
@@ -148,6 +172,7 @@ class FileIngestionProcessor:
                         "source_dir": directory_name,
                         "file_type": file_path.suffix.lstrip('.')
                     },
+                    memory_type=self.memory_type,
                     store=self.store,
                 )
 

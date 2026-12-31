@@ -37,6 +37,7 @@ try:
     from .. import __version__
 except (ImportError, AttributeError):
     __version__ = "0.0.0.dev0"
+from ..config.transport import reject_invalid_api_keys, reject_placeholder_api_key
 from ..config import (
     HTTP_PORT,
     HTTP_HOST,
@@ -68,16 +69,17 @@ from .api.server import router as server_router
 from .api.configuration import router as configuration_router
 from .api.oauth_status import router as oauth_status_router
 from .api.conflicts import router as conflicts_router
+from .api.ontology import router as ontology_router
 from .api.harvest import router as harvest_router
 from .api.sync_events import router as sync_events_router
-from .sse import sse_manager
+from .sse import broadcast_consolidation_event, sse_manager
 
 logger = logging.getLogger(__name__)
 
 _DASHBOARD_CSP = (
     "default-src 'self'; "
     "script-src 'self' https://cdn.jsdelivr.net https://esm.sh "
-    "'sha256-rj3g3b9Kizq/pPLcsAR/BhFPUOl+9Wd0O8u2HGzfgnY='; "
+    "'sha256-+9dJjjHd5V3OuLS4ZtFtbrWm8oLQHO5xVJLfAzAGoAg='; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self'; "
     "font-src 'self'; "
@@ -114,6 +116,7 @@ class RootPathStaticFiles(StaticFiles):
                 response.headers["Content-Security-Policy"] = _DASHBOARD_CSP
             elif path == "sse_test.html":
                 response.headers["Content-Security-Policy"] = _SAME_ORIGIN_DASHBOARD_CSP
+        response.headers["Cache-Control"] = "no-cache"
         return response
 
 # Global storage instance
@@ -170,7 +173,7 @@ async def oauth_cleanup_background_task():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan management."""
-    global storage, mdns_advertiser, oauth_cleanup_task, consolidation_scheduler, backup_scheduler
+    global storage, mdns_advertiser, oauth_cleanup_task, consolidation_scheduler, backup_scheduler, document_cleanup_task
 
     # Startup
     logger.info("Starting MCP Memory Service HTTP interface...")
@@ -197,8 +200,11 @@ async def lifespan(app: FastAPI):
                 # Create consolidation config
                 config = ConsolidationConfig(**CONSOLIDATION_CONFIG)
 
-                # Initialize consolidator with storage
-                consolidator = DreamInspiredConsolidator(storage, config)
+                # Initialize consolidator with storage; its lifecycle events
+                # (start, phase, end) reach the dashboard over SSE (#2011).
+                consolidator = DreamInspiredConsolidator(
+                    storage, config, notifier=broadcast_consolidation_event
+                )
                 logger.info("Dream-inspired consolidator initialized")
 
                 # Set global consolidator for API access
@@ -291,6 +297,15 @@ async def lifespan(app: FastAPI):
         else:
             logger.info("Backup scheduler disabled")
 
+        # Start document upload session cleanup task
+        try:
+            from .api.documents import cleanup_sessions_loop
+            document_cleanup_task = asyncio.create_task(cleanup_sessions_loop())
+            logger.info("Document session cleanup task started")
+        except Exception as e:
+            logger.error("Error starting document session cleanup: %s", _sanitize_log_value(e))
+            document_cleanup_task = None
+
     except Exception as e:
         logger.error("Failed to initialize storage: %s", _sanitize_log_value(e))
         raise
@@ -335,6 +350,17 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.error("Error stopping OAuth cleanup task: %s", _sanitize_log_value(e))
 
+    # Stop document session cleanup task
+    if document_cleanup_task:
+        try:
+            document_cleanup_task.cancel()
+            await document_cleanup_task
+            logger.info("Document session cleanup task stopped")
+        except asyncio.CancelledError:
+            logger.info("Document session cleanup task cancelled successfully")
+        except Exception as e:
+            logger.error("Error stopping document session cleanup task: %s", _sanitize_log_value(e))
+
     # Stop SSE manager
     await sse_manager.stop()
     logger.info("SSE Manager stopped")
@@ -371,8 +397,8 @@ def create_app() -> FastAPI:
     )
 
     # Request body-size cap (disk/memory exhaustion + buffer-overflow guard).
-    # Global cap for all routes, tighter cap for /oauth/*, document ingestion
-    # exempt. Added last so it runs first (outermost) on the inbound path.
+    # Global cap with separate limits for OAuth and document uploads.
+    # Added last so it runs first (outermost) on the inbound path.
     from .body_limit import BodySizeLimitMiddleware
     app.add_middleware(BodySizeLimitMiddleware)
 
@@ -402,7 +428,7 @@ def create_app() -> FastAPI:
     except Exception as e:
         logger.error("✗ Failed to include documents router: %s", _sanitize_log_value(e))
         import traceback  # inline import: only reached on this router-import failure
-        logger.error(traceback.format_exc())
+        logger.error("%s", _sanitize_log_value(traceback.format_exc()))
 
     # Include consolidation router
     app.include_router(consolidation_router, tags=["consolidation"])
@@ -423,6 +449,10 @@ def create_app() -> FastAPI:
     # Include conflicts router (P3 conflict detection)
     app.include_router(conflicts_router, prefix="/api", tags=["conflicts"])
     logger.info("✓ Included conflicts router with %s routes", _sanitize_log_value(len(conflicts_router.routes)))
+
+    # Include ontology overlay router (#1897)
+    app.include_router(ontology_router, prefix="/api", tags=["ontology"])
+    logger.info("✓ Included ontology router with %s routes", _sanitize_log_value(len(ontology_router.routes)))
 
     # Include session harvest router (Issue #630)
     app.include_router(harvest_router, tags=["harvest"])
@@ -496,15 +526,17 @@ def create_app() -> FastAPI:
                 )
                 return HTMLResponse(
                     content=dashboard_html,
-                    headers={"Content-Security-Policy": _DASHBOARD_CSP},
+                    headers={"Content-Security-Policy": _DASHBOARD_CSP, "Cache-Control": "no-cache"},
                 )
-            else:
-                # Fallback to original template if dashboard not found
-                return html_template
+            logger.warning("Dashboard file not found: %s", dashboard_path)
         except Exception as e:
-            # Error fallback to original template
             logger.warning("Error loading migrated dashboard: %s", _sanitize_log_value(e))
-            return html_template
+        # The API keeps working without the static files; say so instead of a 500 (#1926).
+        return HTMLResponse(
+            content="<!doctype html><title>Dashboard unavailable</title>"
+            "<p>Dashboard files not found. The REST API is still available under /api.</p>",
+            status_code=503,
+        )
 
     @app.get("/api/languages")
     async def get_available_languages():
@@ -540,6 +572,11 @@ def create_app() -> FastAPI:
 
 
 # Create the app instance
+# Refuse to build the HTTP app around a key that is printed in the docs,
+# or around an MCP_API_KEYS value in which nothing parsed.
+reject_placeholder_api_key()
+reject_invalid_api_keys()
+
 app = create_app()
 
 

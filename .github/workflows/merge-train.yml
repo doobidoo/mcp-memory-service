@@ -1,0 +1,114 @@
+# Keeps the auto-merge queue moving: brings the oldest PR with auto-merge
+# enabled up to date with main, one at a time. GitHub merges it once it is
+# green, approved and has no open threads. Logic: scripts/ci/merge_train.py.
+#
+# The branch update has to come from a GitHub App token. A push made with
+# GITHUB_TOKEN starts no workflows, so CI would never run on the updated branch.
+# Setup: repository variable MERGE_TRAIN_CLIENT_ID (the App's client ID) and
+# secret MERGE_TRAIN_PRIVATE_KEY. Notices use the workflow token independently.
+# MAINTAINER_MERGE_MODE is unset (off), preview or enabled. Only the last
+# setting permits a conditional squash of a freshly approved, clean head.
+#
+# The second step tells PR authors what blocks their PR (open review threads, a
+# conflict with main, a red changelog or tests-prove-fix check). It rides on this
+# job so that it adds no runs of its own, and because scheduled workflows are
+# throttled here: push to main is the trigger that fires reliably. It posts with
+# GITHUB_TOKEN, as github-actions[bot]. Logic: scripts/maintenance/github_pr_notice.py.
+name: Merge Train
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+  # Run trusted main code after CI or a later approval. Never fetch PR artifacts.
+  workflow_run:
+    workflows: [CI, Maintainer Approval]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Skipped CI events must not displace pending queue work.
+  group: ${{ github.event_name == 'workflow_run' && 'merge-ready' || 'merge-train' }}
+  cancel-in-progress: false
+
+jobs:
+  train:
+    if: >-
+      github.repository == 'doobidoo/mcp-memory-service' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       ((github.event.workflow_run.event == 'pull_request' ||
+         (github.event.workflow_run.event == 'pull_request_review' &&
+          (github.event.workflow_run.actor.login == 'doobidoo' ||
+           (vars.MAINTAINER_MERGE_MODE == 'preview' && github.event.workflow_run.actor.id == 165735046)))) &&
+        github.event.workflow_run.conclusion == 'success' &&
+        (vars.MAINTAINER_MERGE_MODE == 'preview' || vars.MAINTAINER_MERGE_MODE == 'enabled')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write   # PR notices, posted as github-actions[bot]
+      checks: read           # check runs on the PR head
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      if: vars.MERGE_TRAIN_CLIENT_ID != ''
+      id: app-token
+      with:
+        client-id: ${{ vars.MERGE_TRAIN_CLIENT_ID }}
+        private-key: ${{ secrets.MERGE_TRAIN_PRIVATE_KEY }}
+        permission-contents: write
+        permission-pull-requests: write
+        permission-checks: read     # statusCheckRollup / CheckRun in the queue query
+        permission-statuses: read   # StatusContext in the same query
+
+    - name: Move the queue
+      if: github.event_name != 'workflow_run' && steps.app-token.outcome == 'success'
+      env:
+        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+      run: python3 scripts/ci/merge_train.py
+
+    - name: Check maintainer approvals and optionally preview Greptile decisions
+      if: >-
+        steps.app-token.outcome == 'success' &&
+        (vars.MAINTAINER_MERGE_MODE == 'preview' || vars.MAINTAINER_MERGE_MODE == 'enabled')
+      env:
+        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        APPLY: ${{ vars.MAINTAINER_MERGE_MODE == 'enabled' }}
+      shell: bash
+      run: |
+        args=()
+        if [[ "$APPLY" == true ]]; then args+=(--apply); fi
+        python3 scripts/ci/merge_ready.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Tell authors what blocks their PR
+      id: notices
+      # Runs even when the queue step failed, and never fails the job.
+      if: ${{ !cancelled() && github.event_name != 'workflow_run' }}
+      continue-on-error: true
+      timeout-minutes: 2
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 scripts/maintenance/github_pr_notice.py --post >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Report incomplete maintenance
+      if: ${{ !cancelled() }}
+      env:
+        NOTICE_FAILED: ${{ steps.notices.outcome == 'failure' }}
+        APP_MISSING: ${{ vars.MERGE_TRAIN_CLIENT_ID == '' }}
+      run: |
+        if [[ "$NOTICE_FAILED" == true ]]; then
+          echo "::warning::PR notices failed. Check the notice step."
+          echo "PR notices incomplete" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        if [[ "$APP_MISSING" == true ]]; then
+          echo "::error::Missing MERGE_TRAIN_CLIENT_ID"
+          exit 1
+        fi

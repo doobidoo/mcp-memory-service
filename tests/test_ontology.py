@@ -134,7 +134,8 @@ class TestBurst13RelationshipTypes:
     """Tests for Burst 1.3: Relationship Types Definition"""
 
     def test_relationship_types_defined(self):
-        """Should include core Burst 1.3 types plus derived_from (auto-capture / insights)."""
+        """Should include core Burst 1.3 types plus derived_from (auto-capture / insights)
+        and has_entity (entity links, a proper entry since #1897)."""
         expected_types = {
             "causes",
             "fixes",
@@ -144,6 +145,8 @@ class TestBurst13RelationshipTypes:
             "related",
             "derived_from",
             "shares_entity",
+            "has_entity",
+            "partially_superseded_by",
         }
         actual_types = set(RELATIONSHIPS.keys())
         assert actual_types == expected_types
@@ -455,7 +458,46 @@ class TestBurst20NewProjectManagementTypes:
         src/mcp_memory_service/models/ontology.py gains or loses a type.
         """
         all_types = get_all_types()
-        assert len(all_types) == 81, f"Expected 81 types, got {len(all_types)}"
+        assert len(all_types) == 88, f"Expected 88 types, got {len(all_types)}"
+
+
+@pytest.mark.parametrize("subtype,parent", [
+    ("discovery", "learning"),
+    ("context", "observation"),
+    ("test", "observation"),
+    ("task", "planning"),
+    ("project", "planning"),
+    ("resolution", "decision"),
+])
+def test_secondbrain_subtypes_have_expected_parent(subtype, parent):
+    assert subtype in TAXONOMY[parent]
+    assert get_parent_type(subtype) == parent
+    assert ontology.coerce_memory_type(subtype) == subtype
+
+
+def test_builtin_parent_wins_over_custom_type_of_same_name(monkeypatch):
+    monkeypatch.setenv("MCP_CUSTOM_MEMORY_TYPES", '{"milestone": ["task"]}')
+    ontology.clear_ontology_caches()
+    try:
+        assert get_parent_type("task") == "planning"
+        assert "task" not in ontology._get_merged_taxonomy()["milestone"]
+    finally:
+        monkeypatch.delenv("MCP_CUSTOM_MEMORY_TYPES")
+        ontology.clear_ontology_caches()
+
+
+def test_builtin_parent_wins_over_custom_new_base_of_same_name(monkeypatch):
+    monkeypatch.setenv("MCP_CUSTOM_MEMORY_TYPES", '{"newbase": ["task", "fresh_one"]}')
+    ontology.clear_ontology_caches()
+    try:
+        merged = ontology._get_merged_taxonomy()
+        assert get_parent_type("task") == "planning"
+        assert "newbase" in merged
+        assert "task" not in merged["newbase"]
+        assert get_parent_type("fresh_one") == "newbase"
+    finally:
+        monkeypatch.delenv("MCP_CUSTOM_MEMORY_TYPES")
+        ontology.clear_ontology_caches()
 
 
 class TestBurst21CustomMemoryTypeConfiguration:
@@ -470,6 +512,24 @@ class TestBurst21CustomMemoryTypeConfiguration:
         """Clear caches and environment after each test."""        # Remove any custom types from environment
         os.environ.pop('MCP_CUSTOM_MEMORY_TYPES', None)
         ontology.clear_ontology_caches()
+
+    def test_custom_subtypes_do_not_leak_into_builtin_taxonomy(self, monkeypatch):
+        """Merging custom subtypes must not extend the TAXONOMY lists in place.
+
+        A shallow dict copy shared the subtype lists, so a custom subtype stayed
+        valid after the env var was removed and the caches were cleared.
+        """
+        snapshot = {base: list(subtypes) for base, subtypes in ontology.TAXONOMY.items()}
+
+        monkeypatch.setenv('MCP_CUSTOM_MEMORY_TYPES', json.dumps({"observation": ["leaky_subtype"]}))
+        ontology.clear_ontology_caches()
+        assert ontology.validate_memory_type("leaky_subtype")
+
+        monkeypatch.delenv('MCP_CUSTOM_MEMORY_TYPES')
+        ontology.clear_ontology_caches()
+
+        assert ontology.TAXONOMY == snapshot
+        assert not ontology.validate_memory_type("leaky_subtype")
 
     def test_load_custom_types_json(self, monkeypatch):
         """Test loading custom types from JSON environment variable."""

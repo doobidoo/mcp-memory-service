@@ -11,9 +11,9 @@ feature-branches → main (development)
                       ↓
               release/vX.Y.Z (preparation)
                       ↓
-                  tag vX.Y.Z
-                      ↓
               merge back to main
+                      ↓
+                  tag vX.Y.Z
 ```
 
 ### Workflow Steps:
@@ -30,9 +30,25 @@ feature-branches → main (development)
    The **push** is what triggers `.github/workflows/release.yml` (PyPI main + lite,
    Docker Hub). Never create the tag through the forge API or the web UI — see the
    rule below.
-6. **Verify the artifacts**, not just the run (see below)
+6. Wait for **Verify published artifacts** to pass for that tag and commit.
 7. **Release notes**: Publish a release object from the tag
-8. **Sync**: Release branch deleted, main stays current
+
+   For a security fix, check whether the advisory is public. If disclosure is
+   pending, keep private details out of the notes and track the follow-up in
+   the private advisory. Leave the communication check open until publication.
+
+   Once the advisory is public, put a **Security** section first in the GitHub
+   release notes. Update the existing release if it shipped earlier. Preserve
+   the other notes and the tag. Include the impact, published severity and
+   score if available, affected packages and versions, fixed version, upgrade
+   instructions, advisory link and any public reporter credit.
+
+   Read back the published notes with `gh release view vX.Y.Z --json body,url`.
+   Verify the link opens publicly and compare the package names and version
+   ranges with the advisory before marking the security follow-up complete.
+
+8. **Plugin mirror**: `plugin-mirror.yml` syncs it when the release object is published; check that run (see below)
+9. **Sync**: Release branch deleted, main stays current
 
 ### The tag must be pushed with git
 
@@ -50,8 +66,15 @@ remember is the release PR's `ci.yml`, not `release.yml`.
 
 ### Verify the artifact, not the run
 
-A release is done when it is installable, not when the tag exists. After the tag push,
-check the publish endpoints directly:
+Before publishing, `release.yml` checks that the tag points at the pushed commit,
+that it belongs to `main`, and that the package versions and destinations match.
+The lite build takes its version from the validated tag. After both PyPI and
+Docker succeed, the **Verify published artifacts** job runs the command below.
+Check that job for the tag and commit before publishing the GitHub Release.
+A failed or skipped verification leaves the release on hold. Track any failure
+of **Publish MCP Registry entry** separately as described below.
+
+To repeat the read-only check locally, run
 
 ```bash
 bash scripts/release/verify_artifacts.sh X.Y.Z
@@ -72,6 +95,53 @@ checks retry instead of concluding on a single probe.
 Exit 0 means every artifact is present and consistent. Exit 1 prints each unmet check
 with what was actually observed — do not create the release object until it is 0.
 
+The Docker job checks merged stable tags again after acquiring its publication
+slot. For a version older than the highest merged stable tag, it skips all image
+pushes. Verification uses `bash scripts/release/verify_artifacts.sh X.Y.Z --historical`
+to check both version-specific PyPI endpoints and the exact Docker tags
+`X.Y.Z` and `X.Y.Z-slim`. Never use that flag to clear a failed current release.
+
+### Sync the plugin mirror
+
+The Claude plugin directory validates the whole repository a plugin is submitted from.
+This repository cannot pass: its root `.gitattributes` carries Git LFS `filter` rules,
+which stop that validation, and its archive is close to the 50 MiB limit. The plugin is
+therefore submitted from `doobidoo/mcp-memory-service-claude-plugin`, a mirror that holds
+`claude-hooks/` at its root and nothing else. It takes no pull requests; `claude-hooks/`
+here stays the only place the plugin is developed.
+
+Publishing the release object starts `.github/workflows/plugin-mirror.yml`, which runs
+the sync script with `--push`. Nothing has to be run by hand; what has to be done is
+look at the run:
+
+```bash
+gh run list --workflow plugin-mirror.yml --limit 1
+gh workflow run plugin-mirror.yml -f version=X.Y.Z   # catch-up: failed run, or a release without one
+```
+
+The workflow pushes with a deploy key of the mirror (secret `PLUGIN_MIRROR_DEPLOY_KEY`)
+and fails when the secret is missing. The script by hand is the fallback when Actions
+is down, not a second step: a local push racing the workflow leaves one of the two
+rejected as non-fast-forward.
+
+```bash
+bash scripts/release/sync_plugin_repo.sh X.Y.Z          # build and show, pushes nothing
+bash scripts/release/sync_plugin_repo.sh X.Y.Z --push   # one commit, one tag vA.B.C (plugin version)
+```
+
+By hand, run it only after `verify_artifacts.sh` exits 0. The workflow has that order
+built in on both triggers: the release object is created after the verifier, and a
+dispatched run stops when the version has no published release object. A release older
+than the plugin the mirror already has is refused by the script, so a catch-up run
+cannot put an old plugin back on `main`. The plugin pins the service to
+`==X.Y.Z`, so a mirror pushed before the PyPI upload names a version nobody can install.
+The script reads the release tag, not the working tree, refuses a pin that is not the
+release, a `.gitattributes`, a Git LFS pointer and a file over the directory's size
+limit, and runs `claude plugin validate --profile directory --strict` on the result when
+`claude` is installed. It never forces and never moves a tag: content that changed under
+an already tagged plugin version stops it, and the fix is the plugin version bump the
+release should have had. A second run for the same release is a no-op.
+
 ### A release can publish half of itself
 
 v11.11.0 on 2026-09-05: `Test` and `Publish to PyPI (main + lite)` green, `Publish
@@ -91,16 +161,22 @@ Recover with a job re-run, never a dispatch:
 gh run rerun <run-id> --failed
 ```
 
-That repeats only the failed job and keeps `github.ref_name` at the tag, so the image
-tags still derive correctly. A `workflow_dispatch` from `main` would push junk `main`
-tags and clobber `latest`.
+The failed jobs and their dependents run again with the original tag.
+Confirm that the artifact verification job passed on the retry.
 
 **Create the release object last**, after the artifacts are verified. A release with
 notes looks finished, which is exactly what hid v11.8.1 for a day.
 
-`release.yml` has a `workflow_dispatch` fallback, but it is **PyPI catch-up only**: the
-Docker job derives its image tags from `github.ref_name`, so a manual dispatch from
-`main` pushes junk `main` tags and clobbers `latest`.
+For **PyPI catch-up only**, when an existing release has a missing distribution
+and no usable original run, select the exact merged tag by version. For example,
+
+```bash
+gh workflow run release.yml --ref main -f pypi_version=X.Y.Z
+```
+
+The recovery run tests and builds the tagged commit. It skips existing PyPI
+files, Docker pushes and Registry publication. Confirm the verification job
+also found the matching Docker artifacts before proceeding.
 
 ### Benefits:
 - `main` = active development (current work)
@@ -110,7 +186,17 @@ Docker job derives its image tags from `github.ref_name`, so a manual dispatch f
 
 ## Version Bump Procedure
 
-First, collect the changelog fragments:
+During release preparation, the `github-release-manager` agent checks
+`wc -l CHANGELOG.md` and the major version headings. Above 1,000 lines or
+after a major milestone, have `changelog-archival` review the cutoff on the
+release branch. Defer archival within two weeks of a major release, below
+800 lines or while only one major family exists. Keep `[Unreleased]` and
+the current major. Move only whole older releases to the top of
+`docs/archive/CHANGELOG-HISTORIC.md`, newest first. Verify that every
+version and entry appears exactly once across both files before the PR.
+The release workflow never rewrites either file.
+
+Then collect the changelog fragments.
 
 ```bash
 python3 scripts/release/collect_changelog.py    # --dry-run to preview
@@ -130,13 +216,25 @@ Then the version files, always bumped together, in one commit:
    empty `## [Unreleased]` heading above it. The entries move under the version; the
    heading stays, because the next PR adds its entry there.
 4. `uv lock` to update the dependency lock file
+5. `claude-hooks/.mcp.json` — the `mcp-memory-service[sqlite]==X.Y.Z` pin in the uvx
+   arguments. The Claude plugin directory refuses an unpinned launcher, so the plugin
+   names the exact release it starts.
+6. `claude-hooks/.claude-plugin/plugin.json` — bump `version`. Step 5 is a change
+   under `claude-hooks/`, so since the pin exists every service release is also a
+   plugin release.
 
 `README.md` is no longer on this list. It carried a "Latest Release" section and an
 inline v11 changelog that had to be hand-edited on every release; both were removed when
 the README was cut down, and it now links CHANGELOG.md instead. Do not reintroduce a
 version string there.
 
-Of those four, **only `_version.py` and `pyproject.toml` are covered by a CI gate.**
+Of the first four, **only `_version.py` and `pyproject.toml` are covered by a CI gate.**
+The pin has its own (`scripts/ci/check_plugin_mcp_pin.sh`, in the `plugin-version-check`
+job), and the plugin bump is the gate listed below.
+
+Between the merge of the release PR and the PyPI upload, the pin on `main` names a
+version that is not published yet, and a plugin installed in that window cannot start
+its MCP server. Tag and publish right after the merge.
 
 `CLAUDE.md` used to carry a "Current Version" line and was the one that actually got
 forgotten: v11.8.2 shipped without it, nothing failed, and main announced the previous
@@ -149,11 +247,33 @@ Conditional, and each one is enforced by a CI gate:
   PATCH (`version-drift-check`, `scripts/ci/check_versions.sh`)
 - `claude-hooks/.claude-plugin/plugin.json` — required when anything under
   `claude-hooks/` changed since the last commit that moved the manifest version
-  (`plugin-version-check`, `scripts/ci/check_plugin_version.sh`)
+  (`plugin-version-check`, `scripts/ci/check_plugin_version.sh`). With the pin in
+  step 5 that is every release.
 
 Do **not** hand-bump `pyproject-lite.toml`: the publish workflow force-syncs it from
 `_version.py`, and a manual value there is what left the lite distribution stuck on an
 old version once.
+
+## MCP Registry
+
+`server.json` is the entry for [registry.modelcontextprotocol.io](https://registry.modelcontextprotocol.io).
+It is not one of the version files: the job `Publish MCP Registry entry` in `release.yml`
+sets the version from the tag and publishes after the PyPI upload. It logs in with the
+workflow's OIDC token, so there is no secret to keep. v14.1.0 is the first version in the
+registry; it was published by hand.
+
+`verify_artifacts.sh` does not check the registry, so an outage there does not hold up the
+release object. If the job is red, run `gh run rerun <run-id> --failed`. By hand, when
+Actions is down (the login opens a device code in the browser):
+
+```bash
+V=X.Y.Z   # already live on PyPI
+jq --arg v "$V" '.version=$v | .packages[0].version=$v' server.json > /tmp/server.json
+mcp-publisher validate /tmp/server.json
+mcp-publisher login github
+mcp-publisher publish /tmp/server.json
+curl -s "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.doobidoo/mcp-memory-service"
+```
 
 ## Release Commands
 
@@ -266,3 +386,16 @@ What manual releases have actually cost:
 The workflow keeps every version file, the CHANGELOG, and the release notes in step,
 which is exactly what goes wrong when the bump is done by hand. That holds for "simple"
 hotfixes too.
+
+## Which Document to Update
+
+- **CLAUDE.md** - rules most tasks need. Detail goes into `.claude/directives/`.
+- **README.md** - new features, installation changes, user-facing updates.
+- **CHANGELOG.md** - every version bump, via the release workflow.
+- **site/index.html** - landing page, MINOR/MAJOR releases only (title, og:title, hero
+  badge, "What's New" cards, test count, release link). Exact test count:
+  `.venv/bin/pytest --collect-only -q | tail -1`. Merging to main deploys it; there is no
+  manual publish step. Never put version strings or content in `docs/index.html`;
+  `site/index.html` is canonical. Why GitHub Pages stays enabled:
+  [`forge-topology.md`](forge-topology.md).
+- **Wiki** - detailed guides, troubleshooting, tutorials.

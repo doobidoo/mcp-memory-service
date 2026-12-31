@@ -11,7 +11,8 @@ Analyzes memory pairs to determine appropriate relationship types based on:
 This enables rich knowledge graphs with meaningful relationship types beyond "related".
 
 Fixes for GitHub issue #541:
-- Raised similarity threshold for typed labels (min_typed_similarity=0.65)
+- Raised similarity threshold for typed labels (min_typed_similarity=0.65,
+  on the normalized (cos + 1) / 2 score)
 - Tightened contradiction detection: removed weak conjunctions ("but", "yet",
   "although", "however", "nevertheless") — only strong opposition indicators kept
 - Added min_typed_confidence parameter (default 0.75) for non-"related" edges
@@ -24,10 +25,19 @@ from typing import Tuple, Optional, List, Set
 
 from ..models.ontology import (
     get_parent_type,
+    get_type_patterns,
     is_allowed_pair,
 )
 
 logger = logging.getLogger(__name__)
+
+# Gates for inferred edges, chosen in issue #1457 on three hand-checked stores.
+# They limit how many typed labels get written; they do not make a label right.
+# DEFAULT_MIN_TYPED_SIMILARITY is on the score consolidation passes in,
+# (cos + 1) / 2, so 0.65 is cosine 0.3.
+DEFAULT_MIN_CONFIDENCE = 0.6
+DEFAULT_MIN_TYPED_CONFIDENCE = 0.75
+DEFAULT_MIN_TYPED_SIMILARITY = 0.65
 
 # Consolidation review policy, not calibrated probabilities. In particular,
 # keyword-only contradictions score 0.75 and must remain in the review band.
@@ -117,10 +127,13 @@ class RelationshipInferenceEngine:
         Issue #541 fix: separates thresholds so "related" is easy to assign
         but typed labels require stronger evidence.
     min_typed_similarity : float
-        Minimum cosine similarity required before assigning any typed label
-        (default 0.65). When similarity is below this threshold the result
-        falls back to "related". Only applies when ``similarity`` is provided
-        to ``infer_relationship_type``. Issue #541 fix.
+        Minimum similarity required before assigning any typed label
+        (default 0.65). It is compared with the ``similarity`` argument of
+        ``infer_relationship_type``, which in consolidation is the normalized
+        association score ``(cos + 1) / 2``, so the default means cosine 0.3.
+        When similarity is below this threshold the result falls back to
+        "related". Only applies when ``similarity`` is provided. Issue #541
+        fix; value chosen in issue #1457.
     """
 
     # Content patterns for relationship detection
@@ -191,9 +204,9 @@ class RelationshipInferenceEngine:
 
     def __init__(
         self,
-        min_confidence: float = 0.5,
-        min_typed_confidence: float = 0.50,
-        min_typed_similarity: float = 0.45,
+        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+        min_typed_confidence: float = DEFAULT_MIN_TYPED_CONFIDENCE,
+        min_typed_similarity: float = DEFAULT_MIN_TYPED_SIMILARITY,
         typed_edges_enabled: bool = True,
     ):
         """
@@ -201,14 +214,16 @@ class RelationshipInferenceEngine:
 
         Args:
             min_confidence: Minimum confidence score (0.0-1.0) to assign
-                any relationship type (including ``related``).
+                any relationship type (including ``related``). Defaults to
+                0.6.
             min_typed_confidence: Minimum confidence required specifically for
                 typed labels (``fixes``, ``causes``, ``supports``,
                 ``contradicts``, ``follows``). Must be >= min_confidence.
-                Defaults to 0.75 (issue #541).
-            min_typed_similarity: When a cosine similarity is supplied, typed
-                labels are only assigned when similarity >= this threshold.
-                Defaults to 0.65 (issue #541).
+                Defaults to 0.75 (issues #541, #1457).
+            min_typed_similarity: When a similarity is supplied, typed labels
+                are only assigned when similarity >= this threshold. On the
+                score consolidation passes, ``(cos + 1) / 2``. Defaults to
+                0.65, which is cosine 0.3 (issues #541, #1457).
             typed_edges_enabled: When False, all inferred relationships are
                 returned as "related" regardless of analysis results.
                 Set via MCP_TYPED_EDGES_ENABLED=false to opt out of typed
@@ -243,8 +258,10 @@ class RelationshipInferenceEngine:
             target_timestamp: Creation timestamp of target memory (epoch)
             source_tags: Tags on source memory
             target_tags: Tags on target memory
-            similarity: Optional cosine similarity score between memory
-                embeddings. When provided, typed labels are suppressed if
+            similarity: Optional similarity between the memory embeddings,
+                on the same scale as min_typed_similarity (consolidation
+                passes ``association.similarity_score``, ``(cos + 1) / 2``).
+                When provided, typed labels are suppressed if
                 similarity < min_typed_similarity (issue #541).
 
         Returns:
@@ -298,13 +315,14 @@ class RelationshipInferenceEngine:
         # Apply generic minimum confidence threshold
         if best_confidence < self.min_confidence:
             logger.debug(
-                f"Confidence {best_confidence:.2f} below threshold {self.min_confidence}, "
-                f"defaulting to 'related'"
+                "Confidence %.2f below threshold %s, defaulting to 'related'",
+                best_confidence,
+                self.min_confidence,
             )
             return ("related", best_confidence)
 
         logger.debug(
-            f"Inferred relationship type '{best_type}' with confidence {best_confidence:.2f}"
+            "Inferred relationship type '%s' with confidence %.2f", best_type, best_confidence
         )
         return (best_type, best_confidence)
 
@@ -321,8 +339,9 @@ class RelationshipInferenceEngine:
         # Guard 1: similarity threshold (only when a similarity is supplied)
         if similarity is not None and similarity < self.min_typed_similarity:
             logger.debug(
-                f"Similarity {similarity:.3f} below typed threshold "
-                f"{self.min_typed_similarity}, downgrading to 'related'"
+                "Similarity %.3f below typed threshold %s, downgrading to 'related'",
+                similarity,
+                self.min_typed_similarity,
             )
             return True
 
@@ -339,8 +358,9 @@ class RelationshipInferenceEngine:
         # Guard 3: typed confidence threshold
         if confidence < self.min_typed_confidence:
             logger.debug(
-                f"Typed confidence {confidence:.2f} below typed threshold "
-                f"{self.min_typed_confidence}, downgrading to 'related'"
+                "Typed confidence %.2f below typed threshold %s, downgrading to 'related'",
+                confidence,
+                self.min_typed_confidence,
             )
             return True
         return False
@@ -422,10 +442,9 @@ class RelationshipInferenceEngine:
         no valid_patterns entry allows, so it is gone.
 
         Issue #541 fix: confidence values here feed into the typed-label gate
-        (min_typed_confidence=0.75), so only combinations that were already
-        at or above 0.75 in the original code will pass through unchanged.
-        Lower-confidence combinations will be caught by the gate and fall
-        back to "related".
+        (min_typed_confidence=0.75), so only combinations at or above 0.75
+        pass through unchanged. Lower-confidence combinations will be caught
+        by the gate and fall back to "related".
 
         Returns:
             List of (relationship_type, confidence_score) candidates
@@ -438,18 +457,8 @@ class RelationshipInferenceEngine:
 
         # Keys are base types: _resolve_parent_type maps subtypes such as note,
         # reference, document (observation) and configuration (decision) first.
-        type_patterns = {
-            ("learning", "error"): ("fixes", 0.8),
-            ("pattern", "error"): ("fixes", 0.75),
-            ("learning", "decision"): ("supports", 0.6),
-            ("pattern", "learning"): ("supports", 0.6),
-            ("error", "error"): ("causes", 0.6),
-            ("observation", "learning"): ("supports", 0.6),
-            ("observation", "error"): ("causes", 0.55),
-            ("observation", "observation"): ("follows", 0.5),
-        }
-
-        pattern = type_patterns.get((source_parent, target_parent))
+        # TYPE_PATTERNS in models/ontology.py, plus pairs stored in the DB (#1897).
+        pattern = get_type_patterns().get((source_parent, target_parent))
         return [pattern] if pattern else []
 
     def _analyze_content_semantics(
@@ -472,6 +481,7 @@ class RelationshipInferenceEngine:
             List of (relationship_type, confidence_score) candidates
         """
         candidates = []
+        target_parent = self._resolve_parent_type(target_type) if target_type else None
 
         # Check for resolution/fix patterns
         resolution_patterns = self.PATTERNS["resolution"]
@@ -479,8 +489,8 @@ class RelationshipInferenceEngine:
             1 for pattern in resolution_patterns if re.search(pattern, source_lower)
         )
         if resolution_count > 0:
-            # If source contains resolution keywords and target is an error
-            if target_type and "error" in target_type:
+            # If source contains resolution keywords and target resolves to error
+            if target_parent == "error":
                 confidence = min(0.9, 0.5 + (resolution_count * 0.1))
                 candidates.append(("fixes", confidence))
 
@@ -490,8 +500,8 @@ class RelationshipInferenceEngine:
             1 for pattern in causation_patterns if re.search(pattern, source_lower)
         )
         if causation_count > 0:
-            # If source contains causation keywords
-            if target_type and "error" in target_type:
+            # If source contains causation keywords and target resolves to error
+            if target_parent == "error":
                 confidence = min(0.8, 0.5 + (causation_count * 0.1))
                 candidates.append(("causes", confidence))
 
@@ -501,8 +511,8 @@ class RelationshipInferenceEngine:
             1 for pattern in support_patterns if re.search(pattern, source_lower)
         )
         if support_count > 0:
-            # If source contains support keywords
-            if target_type and "decision" in target_type:
+            # If source contains support keywords and target resolves to decision
+            if target_parent == "decision":
                 confidence = min(0.75, 0.4 + (support_count * 0.1))
                 candidates.append(("supports", confidence))
 
@@ -525,25 +535,22 @@ class RelationshipInferenceEngine:
 
         # Calculate time difference
         time_diff = abs(source_timestamp - target_timestamp)
+        source_parent = self._resolve_parent_type(source_type) if source_type else None
+        target_parent = self._resolve_parent_type(target_type) if target_type else None
 
         # If created within 1 hour and same parent type
-        if time_diff < 3600:
-            source_parent = self._resolve_parent_type(source_type) if source_type else None
-            target_parent = self._resolve_parent_type(target_type) if target_type else None
+        if time_diff < 3600 and source_parent == target_parent:
+            confidence = 0.4
+            candidates.append(("follows", confidence))
 
-            if source_parent == target_parent:
-                confidence = 0.4
-                candidates.append(("follows", confidence))
-
-        # If source created after target and describes fixing
+        # If source created after target and resolves to learning → error
         if (
             source_timestamp > target_timestamp
-            and source_type
-            and "learning" in source_type
+            and source_parent == "learning"
+            and target_parent == "error"
         ):
-            if target_type and "error" in target_type:
-                confidence = 0.6
-                candidates.append(("fixes", confidence))
+            confidence = 0.6
+            candidates.append(("fixes", confidence))
 
         return candidates
 

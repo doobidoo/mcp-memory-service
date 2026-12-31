@@ -1,21 +1,20 @@
 name: Localized Site
 
 on:
+  workflow_call:
+    outputs:
+      changed:
+        description: Whether the push changed the site directory
+        value: ${{ jobs.localized-site.outputs.changed }}
   pull_request:
     paths:
       - 'site/**'
       - 'scripts/maintenance/generate_localized_site.py'
       - 'scripts/maintenance/site_locales/**'
       - 'tests/ci/test_localized_site.py'
+      - 'tests/ci/test_demo_page.py'
       - '.github/workflows/site.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'site/**'
-      - 'scripts/maintenance/generate_localized_site.py'
-      - 'scripts/maintenance/site_locales/**'
-      - 'tests/ci/test_localized_site.py'
-      - '.github/workflows/site.yml'
+      - '.github/workflows/deploy-site.yml'
 
 permissions:
   contents: read
@@ -24,9 +23,26 @@ jobs:
   localized-site:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.changes.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Distinguish site changes from generator-only pushes
+        id: changes
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BEFORE"
+          previous=$(git rev-parse "$BEFORE:site")
+          checked=$(git rev-parse "$GITHUB_SHA:site")
+          if [[ "$previous" == "$checked" ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check generated pages and language metadata
         run: |
           python3 scripts/maintenance/generate_localized_site.py --check
           python3 -m unittest discover -s tests/ci -p test_localized_site.py -v
+          python3 -m unittest discover -s tests/ci -p test_demo_page.py -v

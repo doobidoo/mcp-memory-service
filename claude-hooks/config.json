@@ -9,10 +9,10 @@
   "memoryService": {
     "protocol": "auto",
     "preferredProtocol": "http",
-    "fallbackEnabled": true,
+    "fallbackEnabled": false,
     "http": {
       "endpoint": "http://127.0.0.1:8000",
-      "apiKey": "auto-detect",
+      "apiKey": "",
       "healthCheckTimeout": 3000,
       "useDetailedHealthCheck": true
     },
@@ -42,7 +42,9 @@
     "fallbackTimeWindow": "last 2 weeks",
     "showStorageSource": true,
     "sourceDisplayMode": "brief",
-    "allowSelfSignedCerts": false
+    "allowSelfSignedCerts": false,
+    "writeStore": "default",
+    "readStores": null
   },
   "projectDetection": {
     "gitRepository": true,

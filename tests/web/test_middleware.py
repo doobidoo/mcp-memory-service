@@ -22,7 +22,6 @@ import pytest
 import pytest_asyncio
 from fastapi import Request
 from fastapi.testclient import TestClient
-import importlib
 import os
 
 @pytest_asyncio.fixture
@@ -40,53 +39,21 @@ async def temp_storage(temp_db_path):
 
 
 @pytest.fixture
-def client(temp_storage):
-    """Create FastAPI test client with initialized storage and auth config."""
-    from mcp_memory_service import config
+def client(temp_storage, monkeypatch):
+    """Create FastAPI test client with initialized storage and auth config.
+
+    Patches the settings on the middleware module instead of reloading it: a reload
+    creates new function objects, so later tests could not override the ones that
+    the routes hold.
+    """
     from mcp_memory_service.web.app import app
-
-    # Store original values
-    original_api_key = config.API_KEY
-    original_oauth_enabled = config.OAUTH_ENABLED
-    original_allow_anonymous = config.ALLOW_ANONYMOUS_ACCESS
-
-    # Set test configuration directly on the module
-    config.API_KEY = "test-secret-key-12345"
-    config.OAUTH_ENABLED = False
-    config.ALLOW_ANONYMOUS_ACCESS = False
-
-    # Reload the middleware module to pick up new config
     from mcp_memory_service.web.oauth import middleware
-    importlib.reload(middleware)
 
-    # Reload the app to pick up new middleware
-    from mcp_memory_service.web import app as app_module
-    importlib.reload(app_module)
+    monkeypatch.setattr(middleware, "API_KEY", "test-secret-key-12345")
+    monkeypatch.setattr(middleware, "OAUTH_ENABLED", False)
+    monkeypatch.setattr(middleware, "ALLOW_ANONYMOUS_ACCESS", False)
 
-    # Get the reloaded app
-    from mcp_memory_service.web.app import app as reloaded_app
-
-    yield TestClient(reloaded_app)
-
-    # Restore original configuration
-    config.API_KEY = original_api_key
-    config.OAUTH_ENABLED = original_oauth_enabled
-    config.ALLOW_ANONYMOUS_ACCESS = original_allow_anonymous
-
-    # Reload the middleware module a second time so its module-level
-    # constants (`API_KEY`, `OAUTH_ENABLED`, `ALLOW_ANONYMOUS_ACCESS`,
-    # imported by name from `config` at module-load time) pick up the
-    # restored values.
-    #
-    # Without this, downstream tests that arrive at this app instance see
-    # routes whose `Depends(require_*_access)` still resolve to function
-    # objects whose `__globals__` (the middleware module dict) are frozen
-    # in the test-time configuration (api_key=test-secret, anon=False).
-    # Their `app.dependency_overrides` register against the post-reload
-    # function references, miss the route-captured originals, and fall
-    # through to that frozen middleware — returning 401 even when the test
-    # explicitly disables auth via env vars.
-    importlib.reload(middleware)
+    return TestClient(app)
 
 
 class TestAPIKeyAuthentication:

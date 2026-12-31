@@ -24,9 +24,50 @@ from typing import List, Dict, Any, Set
 
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from ..models.origin import IMPORT, with_origin
 from ..storage.base import MemoryStorage
 
 logger = logging.getLogger(__name__)
+
+
+def load_export(
+    json_file: Path, exports: dict[Path, Dict[str, Any]] | None = None
+) -> Dict[str, Any]:
+    """Return a previously loaded export or read and normalize it in memory."""
+    if exports is not None:
+        return exports[json_file]
+    with open(json_file, encoding="utf-8") as f:
+        data = json.load(f)
+
+    invalid_format = (
+        f"Invalid export format in {json_file}: "
+        "expected memories and either export_metadata (CLI) or "
+        "export_date (Web Dashboard)"
+    )
+    if not isinstance(data, dict) or "memories" not in data:
+        raise ValueError(invalid_format)
+    if "export_metadata" in data:
+        return data
+    if "export_date" not in data:
+        raise ValueError(invalid_format)
+
+    data["export_metadata"] = {
+        "export_timestamp": data["export_date"],
+        "total_memories": data.get("total_memories", len(data["memories"])),
+        "source_machine": "web-dashboard-export",
+        "exporter_version": "web-dashboard",
+    }
+    return data
+
+
+def _add_source_stats(
+    totals: dict[str, dict[str, int]], sources: dict[str, dict[str, int]]
+) -> None:
+    """Add one file's per-source counts to the totals, in place."""
+    for source_machine, counts in sources.items():
+        total = totals.setdefault(source_machine, dict.fromkeys(counts, 0))
+        for name, count in counts.items():
+            total[name] += count
 
 
 class MemoryImporter:
@@ -51,7 +92,9 @@ class MemoryImporter:
         json_files: List[Path],
         deduplicate: bool = True,
         add_source_tags: bool = True,
-        dry_run: bool = False
+        dry_run: bool = False,
+        *,
+        exports: dict[Path, Dict[str, Any]] | None = None,
     ) -> Dict[str, Any]:
         """
         Import memories from one or more JSON export files.
@@ -61,6 +104,7 @@ class MemoryImporter:
             deduplicate: Whether to skip memories with duplicate content hashes
             add_source_tags: Whether to add source machine tags
             dry_run: If True, analyze imports without actually storing
+            exports: Previously loaded and normalized exports, keyed by source path
             
         Returns:
             Import statistics and results
@@ -86,8 +130,9 @@ class MemoryImporter:
         # Process each JSON file
         for json_file in json_files:
             try:
+                export_data = load_export(json_file, exports)
                 file_stats = await self._import_single_file(
-                    json_file, existing_hashes, add_source_tags, dry_run
+                    json_file, existing_hashes, add_source_tags, dry_run, export_data
                 )
                 
                 # Merge file stats into overall stats
@@ -97,7 +142,8 @@ class MemoryImporter:
                 import_stats["duplicates_skipped"] += file_stats["duplicates"]
                 import_stats["rejected"] += file_stats["rejected"]
                 import_stats["rejections"].extend(file_stats["rejections"])
-                import_stats["sources"].update(file_stats["sources"])
+                import_stats["errors"] += file_stats["errors"]
+                _add_source_stats(import_stats["sources"], file_stats["sources"])
                 
                 logger.info(
                     "Processed %s: %s/%s imported",
@@ -129,18 +175,11 @@ class MemoryImporter:
         json_file: Path,
         existing_hashes: Set[str],
         add_source_tags: bool,
-        dry_run: bool
+        dry_run: bool,
+        export_data: Dict[str, Any],
     ) -> Dict[str, Any]:
         """Import memories from a single JSON file."""
         logger.info("Processing %s", _sanitize_log_value(json_file))
-        
-        # Load and validate JSON
-        with open(json_file, 'r', encoding='utf-8') as f:
-            export_data = json.load(f)
-        
-        # Validate export format
-        if "export_metadata" not in export_data or "memories" not in export_data:
-            raise ValueError(f"Invalid export format in {json_file}")
         
         export_metadata = export_data["export_metadata"]
         source_machine = export_metadata.get("source_machine", "unknown")
@@ -152,6 +191,7 @@ class MemoryImporter:
             "duplicates": 0,
             "rejected": 0,
             "rejections": [],
+            "errors": 0,
             "sources": {
                 source_machine: {
                     "total": len(memories_data),
@@ -168,6 +208,7 @@ class MemoryImporter:
             
             if not content_hash:
                 logger.warning("Memory missing content_hash, skipping")
+                file_stats["errors"] += 1
                 continue
             
             # Check for duplicates
@@ -215,6 +256,7 @@ class MemoryImporter:
                 
             except Exception as e:
                 logger.error("Error creating memory from data: %s", _sanitize_log_value(e))
+                file_stats["errors"] += 1
                 continue
         
         return file_stats
@@ -234,7 +276,7 @@ class MemoryImporter:
             tags.append(f"source:{source_machine}")
         
         # Prepare metadata
-        metadata = memory_data.get("metadata", {}).copy()
+        metadata = with_origin(memory_data.get("metadata"), IMPORT)
         metadata["import_info"] = {
             "imported_at": datetime.now().isoformat(),
             "source_machine": source_machine,
@@ -267,12 +309,18 @@ class MemoryImporter:
             logger.warning("Could not load existing memories for deduplication: %s", _sanitize_log_value(e))
             return set()
     
-    async def analyze_import(self, json_files: List[Path]) -> Dict[str, Any]:
+    async def analyze_import(
+        self,
+        json_files: List[Path],
+        *,
+        exports: dict[Path, Dict[str, Any]] | None = None,
+    ) -> Dict[str, Any]:
         """
         Analyze what would be imported without actually importing.
         
         Args:
             json_files: List of JSON export files to analyze
+            exports: Previously loaded and normalized exports, keyed by source path
             
         Returns:
             Analysis results including potential duplicates and statistics
@@ -294,8 +342,7 @@ class MemoryImporter:
         
         for json_file in json_files:
             try:
-                with open(json_file, 'r', encoding='utf-8') as f:
-                    export_data = json.load(f)
+                export_data = load_export(json_file, exports)
                 
                 export_metadata = export_data.get("export_metadata", {})
                 memories_data = export_data.get("memories", [])

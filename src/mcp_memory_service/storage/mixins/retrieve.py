@@ -14,9 +14,15 @@ from typing import List, Dict, Any, Optional, Sequence, Set, Tuple
 try:
     from sqlite_vec import serialize_float32
 except ImportError:
+    # Optional at import time only: initialize() calls _check_dependencies(),
+    # which raises when sqlite-vec is missing, so serialize_float32 is never
+    # reached unbound.
     pass
 
 from ...models.memory import Memory, MemoryQueryResult
+from ..base import StorageError
+from ..read_policy import should_raise_read_error
+from ..shared import _search_visible_predicate
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +36,25 @@ _MAX_TAG_SEARCH_CANDIDATES = _SQLITE_VEC_MAX_KNN_K
 _MAX_TAGS_FOR_SEARCH = 100
 
 
-def _sanitize_log_value(value: object) -> str:
-    return str(value).replace("\n", "\\n").replace("\r", "\\r").replace("\x1b", "\\x1b")
+from ...compat import _sanitize_log_value
+
+# Memory-to-memory links read from both ends. A directed edge (causes, fixes,
+# follows, supports) is stored once, so selecting nodes by source_hash alone
+# never drew a memory that is only the target of such edges.
+#
+# has_entity rows point at an entity NAME, not a memory hash, so they can never
+# render; counting them filled the view with isolated dots (Issue #256).
+# COALESCE, not a bare !=: relationship_type has no NOT NULL constraint, and
+# `NULL != 'has_entity'` is NULL in SQL, which would silently drop those rows.
+_MEMORY_LINKS_CTE = """
+    WITH links AS (
+        SELECT source_hash, target_hash FROM memory_graph
+        WHERE COALESCE(relationship_type, 'related') != 'has_entity'
+        UNION
+        SELECT target_hash, source_hash FROM memory_graph
+        WHERE COALESCE(relationship_type, 'related') != 'has_entity'
+    )
+"""
 
 
 def _empty_graph_visualization(limit: int, min_connections: int) -> Dict[str, Any]:
@@ -57,10 +80,30 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _any_tag_condition(tags: Sequence[str], column: str = "m.tags") -> tuple[str, list]:
+    """``" AND (<column> holds any of tags)"`` and its parameters.
+
+    Non-string tags are skipped with a warning. Returns ``("", [])`` when no
+    tag is usable; callers treat that as "nothing can match".
+    """
+    clauses = []
+    params: list = []
+    for tag in tags:
+        if not isinstance(tag, str):
+            tag_type = type(tag).__name__
+            logger.warning("Skipping non-string tag in search: %s", tag_type)
+            continue
+        clauses.append(f"(',' || {column} || ',') LIKE ? ESCAPE '\\'")
+        params.append(f"%,{_escape_like(tag.strip())},%")
+    if not clauses:
+        return "", []
+    return " AND (" + " OR ".join(clauses) + ")", params
+
+
 class RetrieveMixin:
     """Mixin providing memory retrieval and search operations."""
 
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = 'default', as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = 'default', as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories using semantic search.
 
         as_of (epoch seconds, issue #1724): point-in-time query with
@@ -69,20 +112,22 @@ class RetrieveMixin:
         migration 021 have no superseded_at; their replacement moment is
         approximated with the successor's created_at.
         """
+        # Issue #1467: "could not search" raises StorageError; only a search
+        # that ran and matched nothing returns [].
         try:
             if not self.conn:
                 logger.error("Database not initialized")
-                return []
+                raise StorageError("retrieve(): database not initialized")
 
             if not self.embedding_model:
                 logger.warning("No embedding model available, cannot perform semantic search")
-                return []
+                raise StorageError("retrieve(): no embedding model available")
 
             try:
                 query_embedding = self._generate_embedding(query)
             except Exception as e:
                 logger.error("Failed to generate query embedding: %s", _sanitize_log_value(e))
-                return []
+                raise StorageError("retrieve(): failed to generate query embedding") from e
 
             def _count_embeddings():
                 cursor = self.conn.execute('SELECT COUNT(*) FROM memory_embeddings')
@@ -94,11 +139,14 @@ class RetrieveMixin:
                 return []
 
             if tags:
-                if len(tags) > _MAX_TAGS_FOR_SEARCH:
-                    logger.warning("Too many tags provided for search (%s), limiting to %s", len(tags), _MAX_TAGS_FOR_SEARCH)
+                tags_given = len(tags)
+                if tags_given > _MAX_TAGS_FOR_SEARCH:
+                    logger.warning("Too many tags provided for search (%s), limiting to %s", tags_given, _MAX_TAGS_FOR_SEARCH)
                     tags = tags[:_MAX_TAGS_FOR_SEARCH]
                 k_value = min(embedding_count, _MAX_TAG_SEARCH_CANDIDATES)
-            elif start_time is not None or end_time is not None:
+            elif memory_type or start_time is not None or end_time is not None:
+                # A type filter, like tags, sits inside the KNN subquery, so
+                # k is the candidate pool it fills, not the final count.
                 k_value = min(embedding_count, _MAX_TAG_SEARCH_CANDIDATES)
             else:
                 fetch_n = max(n_results * 3, 20) if min_confidence > 0.0 else n_results
@@ -116,22 +164,19 @@ class RetrieveMixin:
                     params.append(store)
 
                 if tags:
-                    tag_clauses = []
-                    for tag in tags:
-                        if not isinstance(tag, str):
-                            logger.warning("Skipping non-string tag in search: %s", type(tag).__name__)
-                            continue
-                        stripped = tag.strip()
-                        tag_clauses.append(
-                            "(',' || m.tags || ',') LIKE ? ESCAPE '\\'"
-                        )
-                        tag_params.append(f"%,{_escape_like(stripped)},%")
-
-                    if not tag_clauses:
+                    tag_conditions, tag_params = _any_tag_condition(tags)
+                    if not tag_conditions:
                         logger.warning("Tag filter provided but contained no valid tags. Returning empty results.")
                         return []
-
-                    tag_conditions = " AND (" + " OR ".join(tag_clauses) + ")"
+                    visible_condition, visible_params = "", []
+                elif memory_type:
+                    # Asking for a type is the ask for it, hidden or not (#2117).
+                    visible_condition, visible_params = "", []
+                else:
+                    # A tag filter is the explicit ask for hidden types (#2117).
+                    # Inside the KNN subquery, so hidden rows do not use up k.
+                    visible_predicate, visible_params = _search_visible_predicate()
+                    visible_condition = f" AND {visible_predicate}"
 
                 # Issue #1724: point-in-time predicate. A memory is visible at
                 # as_of when it already existed (created_at <= as_of) and its
@@ -165,10 +210,14 @@ class RetrieveMixin:
                     time_params.append(end_time)
 
                 # Params must follow the placeholder order in the SQL below:
-                # MATCH, k, store, as_of..., tags..., time...
+                # MATCH, k, store, as_of..., tags..., type, time..., visible...
+                type_condition = " AND m.memory_type = ?" if memory_type else ""
                 params.extend(as_of_params)
                 params.extend(tag_params)
+                if memory_type:
+                    params.append(memory_type)
                 params.extend(time_params)
+                params.extend(visible_params)
 
                 sql = f'''
                     SELECT m.content_hash, m.content, m.tags, m.memory_type, m.metadata,
@@ -184,7 +233,7 @@ class RetrieveMixin:
                         WHERE content_embedding MATCH ? AND k = ?{store_condition}
                           AND rowid IN (
                               SELECT m.id FROM memories m
-                              WHERE m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{as_of_filter}{tag_conditions}{time_conditions}
+                              WHERE m.deleted_at IS NULL AND (m.embedding_pending IS NULL OR m.embedding_pending = 0){superseded_filter}{as_of_filter}{tag_conditions}{type_condition}{time_conditions}{visible_condition}
                           )
                     ) e ON m.id = e.rowid
                     ORDER BY e.distance
@@ -269,13 +318,15 @@ class RetrieveMixin:
                 logger.debug("min_confidence=%s filtered %s stale memories", _sanitize_log_value(min_confidence), before - len(results))
 
             # DEBUG: the query is the user's prompt text, and this runs on every recall
-            logger.debug(f"Retrieved {len(results)} memories for query: {_sanitize_log_value(query)}")
+            logger.debug("Retrieved %d memories for query: %s", len(results), _sanitize_log_value(query))
             return results
 
+        except StorageError:
+            raise
         except Exception as e:
             logger.error("Failed to retrieve memories: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
-            return []
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
+            raise StorageError("retrieve(): query failed") from e
 
     async def search_by_tag(self, tags: List[str], time_start: Optional[float] = None, include_superseded: bool = True) -> List[Memory]:
         """Search memories by tags with optional time filtering.
@@ -341,12 +392,12 @@ class RetrieveMixin:
                     logger.warning("Failed to parse memory result: %s", _sanitize_log_value(parse_error))
                     continue
 
-            logger.info(f"Found {len(results)} memories with tags: {[_sanitize_log_value(t) for t in tags]}")
+            logger.info("Found %d memories with tags: %s", len(results), _sanitize_log_value(tags))
             return results
 
         except Exception as e:
             logger.error("Failed to search by tags: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     async def search_by_tags(
@@ -442,7 +493,7 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Failed to search by tags with operation %s: %s", _sanitize_log_value(operation), _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     async def search_by_tag_chronological(self, tags: List[str], limit: int = None, offset: int = 0) -> List[Memory]:
@@ -512,7 +563,7 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Failed to search by tags chronologically: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     async def get_by_hash(self, content_hash: str, store: Optional[str] = None) -> Optional[Memory]:
@@ -794,6 +845,8 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Error getting all memories: %s", _sanitize_log_value(e))
+            if should_raise_read_error():
+                raise
             return []
 
     async def get_stores(self) -> List[str]:
@@ -812,6 +865,8 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Error listing stores: %s", _sanitize_log_value(e))
+            if should_raise_read_error():
+                raise
             return []
 
     async def get_recent_memories(self, n: int = 10) -> List[Memory]:
@@ -897,8 +952,17 @@ class RetrieveMixin:
             logger.error("Error getting memory timestamps: %s", _sanitize_log_value(e))
             return []
 
-    async def count_all_memories(self, memory_type: Optional[str] = None, tags: Optional[List[str]] = None, tag_match: str = "any", stale_days: Optional[int] = None, store: Optional[str] = "default", agent_id: Optional[str] = None, include_superseded: bool = True) -> int:
-        """Get total count of memories in storage (see get_all_memories for include_superseded)."""
+    async def count_all_memories(
+        self,
+        memory_type: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        tag_match: str = "any",
+        stale_days: Optional[int] = None,
+        store: Optional[str] = "default",
+        agent_id: Optional[str] = None,
+        include_superseded: bool = True,
+    ) -> int:
+        """Count memories, preserving read errors during destructive maintenance."""
         try:
             await self.initialize()
 
@@ -949,7 +1013,18 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Error counting memories: %s", _sanitize_log_value(e))
+            if should_raise_read_error():
+                raise
             return 0
+
+    async def get_all_tags(self) -> List[str]:
+        """Every tag on a live memory, once each, sorted.
+
+        The MCP resources ``memory://tags`` and ``memory://tag/<tag>`` read
+        this. Without it the base-class stub answered ``[]`` on sqlite-vec and
+        hybrid, so those resources never showed a tag.
+        """
+        return sorted(entry["tag"] for entry in await self.get_all_tags_with_counts())
 
     async def get_all_tags_with_counts(self, store: Optional[str] = None) -> List[Dict[str, Any]]:
         """Get all tags with their usage counts.
@@ -993,6 +1068,33 @@ class RetrieveMixin:
             logger.error("Unexpected error getting tags with counts: %s", _sanitize_log_value(e))
             raise
 
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Count live memories per memory type.
+
+        Errors propagate, so a failed count is not shown as an empty store.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
+        """
+        if not self.conn:
+            return {}
+        scope = "" if store is None else " AND store = ?"
+        params = () if store is None else (store,)
+
+        def _count():
+            return self.conn.execute(
+                "SELECT COALESCE(NULLIF(memory_type, ''), 'untyped') AS mem_type, "
+                "COUNT(*) FROM memories "
+                f"WHERE deleted_at IS NULL{scope} GROUP BY mem_type",
+                params,
+            ).fetchall()
+
+        rows = await self._execute_with_retry(_count)
+        return {row[0]: row[1] for row in rows}
+
     async def get_relationship_type_distribution(self) -> Dict[str, int]:
         """Get distribution of relationship types in the knowledge graph."""
         try:
@@ -1024,6 +1126,35 @@ class RetrieveMixin:
         except Exception as e:
             logger.error("Unexpected error getting relationship type distribution: %s", _sanitize_log_value(e))
             return {}
+
+    async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
+        """Count live memories with at least one drawable memory-to-memory edge.
+
+        Same selection as ``get_graph_visualization_data`` with
+        ``min_connections=1`` and no limit: both endpoints live and in scope,
+        either end of the edge counts, has_entity rows excluded.
+        """
+        try:
+            if not self.conn:
+                return None
+            scope = "" if store is None else " AND m.store = ? AND target.store = ?"
+            params = () if store is None else (store, store)
+
+            def _count():
+                return self.conn.execute(_MEMORY_LINKS_CTE + """
+                    SELECT COUNT(DISTINCT m.content_hash)
+                    FROM memories m
+                    INNER JOIN links mg ON m.content_hash = mg.source_hash
+                    INNER JOIN memories target
+                      ON target.content_hash = mg.target_hash
+                     AND target.deleted_at IS NULL
+                    WHERE m.deleted_at IS NULL
+                """ + scope, params).fetchone()[0]
+
+            return await self._execute_with_retry(_count)
+        except sqlite3.Error as e:
+            logger.error("Database error counting connected memories: %s", _sanitize_log_value(e))
+            return None
 
     async def get_graph_visualization_data(
         self,
@@ -1058,7 +1189,7 @@ class RetrieveMixin:
                     store_filter = " AND m.store = ?"
                     node_params.append(store)
                 node_params.extend([min_connections, limit])
-                cursor = self.conn.execute("""
+                cursor = self.conn.execute(_MEMORY_LINKS_CTE + """
                     SELECT
                         m.content_hash,
                         m.content,
@@ -1069,18 +1200,9 @@ class RetrieveMixin:
                         m.metadata,
                         COUNT(DISTINCT mg.target_hash) as connection_count
                     FROM memories m
-                    INNER JOIN memory_graph mg ON m.content_hash = mg.source_hash
+                    INNER JOIN links mg ON m.content_hash = mg.source_hash
                 """ + target_join + """
                     WHERE m.deleted_at IS NULL
-                      -- has_entity rows point at an entity NAME, not a memory
-                      -- hash, so the edge loop below always drops them. Counting
-                      -- them here selected memories whose connections can never
-                      -- render, filling the view with isolated dots (Issue #256).
-                      -- COALESCE, not a bare !=: relationship_type has no NOT NULL
-                      -- constraint, and `NULL != 'has_entity'` is NULL in SQL, which
-                      -- would silently drop those rows instead of keeping them. The
-                      -- edge loop already reads NULL as 'related'.
-                      AND COALESCE(mg.relationship_type, 'related') != 'has_entity'
                 """ + store_filter + """
                     GROUP BY m.content_hash
                     HAVING connection_count >= ?
@@ -1278,6 +1400,11 @@ class RetrieveMixin:
                         # another store's hits cannot consume the k budget.
                         memory_filter += " AND store = ?"
                         filter_params.append(store)
+                    # recall() takes no tags, so search-hidden types are always
+                    # left out, inside the KNN like the filters above (#2117).
+                    visible_predicate, visible_params = _search_visible_predicate("memory_type")
+                    memory_filter += f" AND {visible_predicate}"
+                    filter_params.extend(visible_params)
 
                     base_query = f'''
                         SELECT m.content_hash, m.content, m.tags, m.memory_type, m.metadata,
@@ -1359,6 +1486,11 @@ class RetrieveMixin:
             if store is not None:
                 where_parts.append("store = ?")
                 tail_params.append(store)
+            # The newest rows are often run logs; leave them out before the
+            # LIMIT, as the semantic branch does (#2117).
+            visible_predicate, visible_params = _search_visible_predicate("memory_type")
+            where_parts.append(visible_predicate)
+            tail_params.extend(visible_params)
 
             base_query = '''
                 SELECT content_hash, content, tags, memory_type, metadata,
@@ -1411,7 +1543,7 @@ class RetrieveMixin:
 
         except Exception as e:
             logger.error("Error in recall: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             return []
 
     async def get_memories_by_time_range(

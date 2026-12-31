@@ -1,11 +1,10 @@
 # MCP Protocol Enhancements Guide
 
-This guide covers the enhanced MCP (Model Context Protocol) features introduced in v4.1.0, including Resources, Prompts, and Progress Tracking.
+This guide covers the enhanced MCP (Model Context Protocol) features introduced in v4.1.0, including Resources and Prompts.
 
 ## Table of Contents
 - [Enhanced Resources](#enhanced-resources)
 - [Guided Prompts](#guided-prompts)
-- [Progress Tracking](#progress-tracking)
 - [Integration Examples](#integration-examples)
 
 ## Enhanced Resources
@@ -72,6 +71,18 @@ Returns: Search results matching the query
 
 Example: `memory://search/python%20programming` searches for memories about Python programming.
 
+#### Reading one store
+
+Without a selector these resources need the global `read` scope. On SQLite, `stats`, `tags` and `tag` then cover every store, while `recent` and `search` read only the `default` store. Append `?store=<name>` to read a single store. A credential with `read:<name>` may then use them too:
+
+```
+memory://tags?store=work
+memory://recent/10?store=work
+memory://search/python%20programming?store=work
+```
+
+The response names the store. `memory://stats?store=<name>` returns the memory count of that store only. `?store=all` is the same as no selector. The onboarding guide and bootstrap profiles take no store.
+
 ### Resource Templates
 
 The service provides templates for dynamic resource access:
@@ -79,19 +90,29 @@ The service provides templates for dynamic resource access:
 ```json
 [
   {
-    "uriTemplate": "memory://recent/{n}",
+    "uriTemplate": "memory://recent/{n}{?store}",
     "name": "Recent Memories",
-    "description": "Get N most recent memories"
+    "description": "Get N most recent memories, optionally from one store"
   },
   {
-    "uriTemplate": "memory://tag/{tag}",
+    "uriTemplate": "memory://tag/{tag}{?store}",
     "name": "Memories by Tag",
-    "description": "Get all memories with a specific tag"
+    "description": "Get all memories with a tag, optionally from one store"
   },
   {
-    "uriTemplate": "memory://search/{query}",
+    "uriTemplate": "memory://search/{query}{?store}",
     "name": "Search Memories",
-    "description": "Search memories by query"
+    "description": "Search memories by query, optionally in one store"
+  },
+  {
+    "uriTemplate": "memory://tags{?store}",
+    "name": "Available Tags",
+    "description": "List all tags, optionally of one store"
+  },
+  {
+    "uriTemplate": "memory://stats{?store}",
+    "name": "Memory Statistics",
+    "description": "Database statistics, or the memory count of one store"
   }
 ]
 ```
@@ -194,43 +215,6 @@ Store structured learning notes with automatic categorization.
 }
 ```
 
-## Progress Tracking
-
-Long-running operations now provide real-time progress updates through the MCP notification system.
-
-### Operations with Progress Tracking
-
-#### 1. Bulk Deletion (`delete_by_tags`)
-Provides step-by-step progress when deleting memories by tags:
-
-```
-0% - Starting deletion of memories with tags: [tag1, tag2]
-25% - Searching for memories to delete...
-50% - Deleting memories...
-90% - Deleted 45 memories
-100% - Deletion completed: Successfully deleted 45 memories
-```
-
-### Operation IDs
-
-Each long-running operation receives a unique ID for tracking:
-
-```
-Operation ID: delete_by_tags_a1b2c3d4
-```
-
-### Progress Notification Structure
-
-Progress notifications follow the MCP protocol:
-
-```json
-{
-  "progress": 50,
-  "progress_token": "operation_id_12345",
-  "message": "Processing memories..."
-}
-```
-
 ## Integration Examples
 
 ### Accessing Resources in Claude Code
@@ -257,26 +241,22 @@ result = await mcp_client.get_prompt(
 )
 ```
 
-### Tracking Progress
+### Bulk delete by tag
 
 ```python
-# Start operation and track progress
-operation = await mcp_client.call_tool(
-    name="delete_by_tags",
+# Delete by tag
+result = await mcp_client.call_tool(
+    name="memory_delete",
     arguments={"tags": ["temporary", "test"]}
 )
-
-# Progress notifications will be sent automatically
-# Monitor via operation_id in the response
 ```
 
 ## Best Practices
 
 1. **Resources**: Use resources for read-only access to memory data
 2. **Prompts**: Use prompts for interactive, guided workflows
-3. **Progress Tracking**: Monitor operation IDs for long-running tasks
-4. **Error Handling**: All operations return structured error messages
-5. **Performance**: Resources are optimized for quick access
+3. **Error Handling**: All operations return structured error messages
+4. **Performance**: Resources are optimized for quick access
 
 ## Compatibility
 

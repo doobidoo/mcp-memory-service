@@ -173,12 +173,36 @@ class TestBurst46AbstractToConcept:
 
     @pytest.mark.asyncio
     async def test_returns_none_placeholder(self, setup_graph):
-        """Should return None as placeholder (to be integrated later)"""
+        """Should return None when no memory_storage is configured"""
         storage = setup_graph
         reasoner = SemanticReasoner(storage)
 
         parent = await reasoner.abstract_to_concept("decision1")
         assert parent is None
+
+    @pytest.mark.asyncio
+    async def test_resolves_subtype_to_parent_with_memory_storage(self, setup_graph):
+        """Should resolve memory_type subtypes and slash-notation via memory_storage."""
+        from types import SimpleNamespace
+
+        class FakeMemoryStorage:
+            def __init__(self, records):
+                self._records = records
+
+            async def get_by_hash(self, h):
+                return self._records.get(h)
+
+        mem_storage = FakeMemoryStorage({
+            "h_edit": SimpleNamespace(memory_type="code_edit", metadata={}),
+            "h_slash": SimpleNamespace(memory_type="learning/insight", metadata={}),
+            "h_arch": SimpleNamespace(memory_type="architecture", metadata={}),
+        })
+        reasoner = SemanticReasoner(setup_graph, memory_storage=mem_storage)
+
+        assert await reasoner.abstract_to_concept("h_edit") == "observation"
+        assert await reasoner.abstract_to_concept("h_slash") == "learning"
+        assert await reasoner.abstract_to_concept("h_arch") == "decision"
+        assert await reasoner.abstract_to_concept("missing") is None
 
 
 class TestBurst47InferTransitive:

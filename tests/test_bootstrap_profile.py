@@ -1,13 +1,17 @@
 """
 Tests for P5: Bootstrap Profile (RFC Self-Service Memory Intelligence).
 
-The get_bootstrap_profile tool generates a confidence-weighted behavioral
+The memory_bootstrap_profile tool generates a confidence-weighted behavioral
 profile for ephemeral agents to load at spawn.
 """
 
+import inspect
 import json
 import os
+import re
+
 import pytest
+
 from mcp_memory_service.server import MemoryServer
 
 
@@ -18,21 +22,22 @@ def enable_bootstrap(monkeypatch):
 
 
 class TestBootstrapProfile:
-    """P5: get_bootstrap_profile tool."""
+    """P5: memory_bootstrap_profile tool."""
 
     @pytest.mark.asyncio
-    async def test_get_bootstrap_profile_tool_registered(self):
+    async def test_get_bootstrap_profile_tool_registered(self, monkeypatch):
         """The tool must be listed in available tools."""
+        monkeypatch.setenv("MCP_MEMORY_TOOL_PROFILE", "full")
         server = MemoryServer()
         tools = await server.handle_list_tools()
         tool_names = [t.name for t in tools]
-        assert "get_bootstrap_profile" in tool_names
+        assert "memory_bootstrap_profile" in tool_names
 
     @pytest.mark.asyncio
     async def test_get_bootstrap_profile_basic(self):
         """Basic call returns a profile string."""
         server = MemoryServer()
-        result = await server.handle_call_tool("get_bootstrap_profile", {
+        result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro"],
         })
         assert isinstance(result, list)
@@ -55,7 +60,7 @@ class TestBootstrapProfile:
                 "correct_action": "Always run tests before push",
             })
 
-        result = await server.handle_call_tool("get_bootstrap_profile", {
+        result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro"],
         })
         text = result[0].text
@@ -79,7 +84,7 @@ class TestBootstrapProfile:
             }
         })
 
-        result = await server.handle_call_tool("get_bootstrap_profile", {
+        result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro"],
         })
         text = result[0].text
@@ -89,7 +94,7 @@ class TestBootstrapProfile:
     async def test_bootstrap_profile_respects_token_budget(self):
         """Profile should not exceed max_tokens."""
         server = MemoryServer()
-        result = await server.handle_call_tool("get_bootstrap_profile", {
+        result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro"],
             "max_tokens": 100,  # Very small budget
         })
@@ -124,7 +129,7 @@ class TestBootstrapProfile:
             }
         })
 
-        result = await server.handle_call_tool("get_bootstrap_profile", {
+        result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro", "spock"],
         })
         text = result[0].text
@@ -132,22 +137,50 @@ class TestBootstrapProfile:
         assert len(text) > 50  # Not empty
 
     @pytest.mark.asyncio
-    async def test_bootstrap_profile_with_project_filter(self):
-        """Profile can be scoped to a specific project."""
+    async def test_bootstrap_profile_still_accepts_legacy_project_id(self):
+        """Callers that still send project_id keep working (#2163).
+
+        The argument was never read, so it is no longer advertised in the
+        schema. Older clients that pass it must still get a normal profile
+        instead of an error.
+        """
         server = MemoryServer()
-        result = await server.handle_call_tool("get_bootstrap_profile", {
+        result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro"],
             "project_id": "mir",
         })
-        # Should not error
         assert isinstance(result, list)
         assert len(result) > 0
+        assert "profile" in result[0].text.lower()
+
+    def test_bootstrap_profile_schema_only_declares_arguments_the_handler_reads(self):
+        """Every schema property must be read by the handler (#2163).
+
+        memory_bootstrap_profile used to advertise project_id ("Optional
+        project scope") although handle_get_bootstrap_profile never looked at
+        it, so callers believed they were getting a project-scoped profile.
+        """
+        from mcp_memory_service.server_impl import MemoryServer as ServerImpl
+        from mcp_memory_service.tools.registry import TOOL_REGISTRY
+
+        tool = next(t for t in TOOL_REGISTRY if t.name == "memory_bootstrap_profile")
+        declared = set(tool.input_schema["properties"])
+
+        source = inspect.getsource(ServerImpl.handle_get_bootstrap_profile)
+        read = set(re.findall(r"""arguments(?:\.get\(|\[)\s*["'](\w+)["']""", source))
+
+        unread = declared - read
+        assert not unread, (
+            f"memory_bootstrap_profile declares {sorted(unread)} but "
+            "handle_get_bootstrap_profile never reads them"
+        )
+        assert tool.input_schema["required"] == ["agent_ids"]
 
     @pytest.mark.asyncio
     async def test_bootstrap_profile_has_version_and_metadata(self):
         """Profile response should include version info."""
         server = MemoryServer()
-        result = await server.handle_call_tool("get_bootstrap_profile", {
+        result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro"],
         })
         text = result[0].text
@@ -159,7 +192,7 @@ class TestBootstrapProfile:
         """When MCP_BOOTSTRAP_ENABLED is not set, profile returns disabled message."""
         monkeypatch.delenv("MCP_BOOTSTRAP_ENABLED", raising=False)
         server = MemoryServer()
-        result = await server.handle_call_tool("get_bootstrap_profile", {
+        result = await server.handle_call_tool("memory_bootstrap_profile", {
             "agent_ids": ["kiro"],
         })
         text = result[0].text

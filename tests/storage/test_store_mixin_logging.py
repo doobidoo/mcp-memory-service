@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from mcp_memory_service.storage.mixins.embeddings import EmbeddingsMixin
 from mcp_memory_service.storage.mixins.store import StoreMixin
 
 FORGED = "FORGED admin authenticated"
@@ -128,7 +129,7 @@ def _full_memory(content_hash):
     )
 
 
-class _WorkingStore(_Store):
+class _WorkingStore(_Store, EmbeddingsMixin):
     def __init__(self, conn):
         super().__init__()
         self.conn = conn

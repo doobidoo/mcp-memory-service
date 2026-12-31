@@ -44,12 +44,24 @@ LEARNING_ARGS = {"topic": "scope-test", "key_points": "a, b", "questions": "c"}
 # Valid arguments, so the SDK's schema validation passes and the request
 # reaches the scope check, as a real attack would.
 TOOL_ARGS = {
-    "get_bootstrap_profile": {"agent_ids": ["scope-test"]},
+    "memory_bootstrap_profile": {"agent_ids": ["scope-test"]},
     "memory_graph": {"action": "extract_entities", "hash": "deadbeef" * 8},
     "memory_store": {"content": "x"},
     "memory_update": {"content_hash": "h", "updates": {"tags": ["t"]}},
     "memory_delete": {"content_hash": "h"},
     "memory_search": {"query": "x"},
+}
+# A valid record_evidence call: record_evidence stores an observation on an
+# edge (#1580), so it belongs with the writes.
+RECORD_EVIDENCE_ARGS = {
+    "action": "record_evidence",
+    "remedy_hash": "deadbeef" * 8,
+    "error_hash": "cafebabe" * 8,
+    "observation_id": "run-7-attempt-1",
+    "outcome": "success",
+    "conditions": {"sqlite.extended_code": 5},
+    "evidence_ref": "logs/run-7.txt",
+    "observed_at": "2026-12-21T02:00:00Z",
 }
 
 
@@ -117,7 +129,7 @@ async def _get_prompt(server, scope, arguments=LEARNING_ARGS):
 class TestToolCallScope:
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("tool", ["memory_store", "memory_update", "memory_delete", "get_bootstrap_profile"])
+    @pytest.mark.parametrize("tool", ["memory_store", "memory_update", "memory_delete", "memory_bootstrap_profile"])
     async def test_read_token_cannot_write(self, server, tool):
         result = await _call_tool(server, tool, "read")
         assert result.isError is True
@@ -149,6 +161,16 @@ class TestToolCallScope:
         try:
             result = await server.call_tool("memory_graph", TOOL_ARGS["memory_graph"])
             assert result[0].text == "handled"
+        finally:
+            request_ctx.reset(token)
+
+    @pytest.mark.asyncio
+    async def test_read_token_cannot_record_graph_evidence(self, server):
+        token = _as_caller("read")
+        try:
+            with pytest.raises(PermissionError, match="insufficient_scope"):
+                await server.call_tool("memory_graph", RECORD_EVIDENCE_ARGS)
+            assert server.handled == [], "the handler must not run"
         finally:
             request_ctx.reset(token)
 
@@ -256,3 +278,43 @@ class TestTransportRecordsScope:
         scope = {"headers": [(b"x-api-key", b"the-key")]}
         assert await startup_orchestrator._credentials_authenticate(scope) is True
         assert "write" in scope["mcp_auth_scope"].split()
+
+
+async def _get_named_prompt(server, scope, name, arguments=None):
+    token = _as_caller(scope)
+    try:
+        handler = server.server.request_handlers[types.GetPromptRequest]
+        req = types.GetPromptRequest(
+            method="prompts/get",
+            params=types.GetPromptRequestParams(name=name, arguments=arguments or {}),
+        )
+        return await handler(req)
+    finally:
+        request_ctx.reset(token)
+
+
+class TestPromptStoreScope:
+    """GHSA-wpp8-2qcw-x4pc: prompts read store-less, so a store-restricted
+    token must be refused before any prompt helper runs."""
+
+    PROMPTS = ["memory_review", "memory_analysis", "knowledge_export", "memory_cleanup", "learning_session"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", PROMPTS)
+    async def test_store_restricted_token_is_refused(self, server, name):
+        with pytest.raises(PermissionError, match="insufficient_scope"):
+            await _get_named_prompt(server, "read:projectB", name, {"filter": "notes,secrets"})
+        server.storage.search_by_tag.assert_not_called()
+        server.storage.store.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_global_read_token_reaches_tag_search(self, server):
+        server.storage.search_by_tag.return_value = []
+        await _get_named_prompt(server, "read", "knowledge_export", {"filter": "notes,secrets"})
+        server.storage.search_by_tag.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_unauthenticated_local_server_keeps_prompts(self, server):
+        server.storage.search_by_tag.return_value = []
+        await _get_named_prompt(server, None, "knowledge_export", {"filter": "notes,secrets"})
+        server.storage.search_by_tag.assert_called_once()

@@ -32,7 +32,14 @@ import httpx
 from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
 from ..models.memory import Memory, MemoryQueryResult
-from .base import MemoryStorage
+from ..quality.metadata_codec import PACKED_FIELDS
+from .base import _ASCII_LOWER_TABLE, MemoryStorage, _matches_tag_filter
+from .preconditions import UNSUPPORTED_MESSAGE
+from .shared import (
+    _access_metadata_merge_sql,
+    _safe_json_loads,
+    _search_visible_predicate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +58,20 @@ class _D1TombstoneRestoreIncomplete(RuntimeError):
     """A D1 restore batch failed before its active-row guard could pass."""
 
 
+def _store_shares_vector_index(store: Optional[str]) -> bool:
+    """True when ``store`` names a store that other stores' vectors surround.
+
+    Vectorize holds every store's vectors in one index with no store filter, so
+    a query for a named store competes with all of them for its topK slots
+    (#2061). ``None``/``"all"`` are unscoped and the legacy ``"default"`` store
+    is the single-store case, so a tagged query there keeps its
+    ``n_results * 3`` page. An untagged query always asks for the whole
+    100-neighbour page, whatever the store, because run logs are skipped on
+    the D1 read and may be the nearest neighbours (#2117).
+    """
+    return store not in (None, "all", "default")
+
+
 def _recall_ceiling_info(
     *,
     n_results: int,
@@ -61,6 +82,8 @@ def _recall_ceiling_info(
     dropped_by_tag_filter: int,
     truncated_to_n_results: int,
     results_returned: int,
+    dropped_as_hidden_type: int,
+    dropped_by_type_filter: int = 0,
 ) -> Dict[str, Any]:
     """Describe how much of a retrieve() query the Vectorize ceiling cut off.
 
@@ -73,6 +96,9 @@ def _recall_ceiling_info(
     once ``n_results`` of them pass the tag filter (or the untagged page was
     as long as the caller asked) the first ``n_results`` are the true top
     matches and nothing beyond the cut could have displaced them.
+    ``dropped_as_hidden_type`` counts search-hidden rows (run logs, #2117)
+    that an untagged query skipped, ``dropped_by_type_filter`` the rows of
+    another type when the caller asked for one.
     """
     ceiling = _VECTORIZE_MAX_TOPK
     ceiling_reached = candidates_returned >= ceiling
@@ -84,11 +110,33 @@ def _recall_ceiling_info(
         "candidates_returned": candidates_returned,
         "candidates_not_loaded": candidates_not_loaded,
         "dropped_by_tag_filter": dropped_by_tag_filter,
+        "dropped_as_hidden_type": dropped_as_hidden_type,
+        "dropped_by_type_filter": dropped_by_type_filter,
         "truncated_to_n_results": truncated_to_n_results,
         "results_returned": results_returned,
         "neighbour_ceiling_reached": ceiling_reached,
         "recall_may_be_incomplete": ceiling_reached and results_returned < n_results,
     }
+
+
+def _warn_recall_may_be_incomplete(info: Dict[str, Any]) -> None:
+    """Log a clipped recall described by ``_recall_ceiling_info``.
+
+    Logged as well as attached to ``debug_info`` because an empty result list
+    has nowhere to carry debug_info, and that is the worst case of #1236.
+    """
+    logger.warning(
+        "Vectorize recall may be incomplete: the query page came back full at the "
+        "%s-neighbour ceiling (wanted %s, requested %s, returned %s; %s dropped by the "
+        "tag filter, %s not loaded for this store, %s hidden from search, %s outside "
+        "the time window, %s results returned). A memory matching the query beyond "
+        "the ceiling is unreachable from this call.",
+        info["neighbour_ceiling"], _sanitize_log_value(info["candidates_wanted"]),
+        _sanitize_log_value(info["candidates_requested"]), info["candidates_returned"],
+        info["dropped_by_tag_filter"], info["candidates_not_loaded"],
+        info["dropped_as_hidden_type"], info.get("dropped_outside_time_window", 0),
+        info["results_returned"],
+    )
 
 
 def normalize_tags_for_search(tags: List[str]) -> List[str]:
@@ -124,6 +172,11 @@ def normalize_operation(operation: Optional[str]) -> str:
     return normalized
 
 
+def _normalize_tags_ascii_lower(tags: List[str]) -> List[str]:
+    """Lowercase ASCII letters (matching SQLite/D1 LOWER()) and deduplicate."""
+    return list(dict.fromkeys(tag.translate(_ASCII_LOWER_TABLE) for tag in tags))
+
+
 def build_tag_search_query(tags: List[str], operation: str,
                           time_start: Optional[float] = None,
                           time_end: Optional[float] = None) -> Tuple[str, List[Any]]:
@@ -138,14 +191,15 @@ def build_tag_search_query(tags: List[str], operation: str,
     Returns:
         Tuple of (sql_query, parameters_list)
     """
-    placeholders = ",".join(["?"] * len(tags))
-    params: List[Any] = list(tags)
+    normalized_tags = _normalize_tags_ascii_lower(tags)
+    placeholders = ",".join(["?"] * len(normalized_tags))
+    params: List[Any] = list(normalized_tags)
 
     sql = (
         "SELECT m.* FROM memories m "
         "JOIN memory_tags mt ON m.id = mt.memory_id "
         "JOIN tags t ON mt.tag_id = t.id "
-        f"WHERE t.name IN ({placeholders})"
+        f"WHERE LOWER(t.name) IN ({placeholders}) AND m.deleted_at IS NULL"
     )
 
     if time_start is not None:
@@ -159,16 +213,129 @@ def build_tag_search_query(tags: List[str], operation: str,
     sql += " GROUP BY m.id"
 
     if operation == "AND":
-        sql += " HAVING COUNT(DISTINCT t.name) = ?"
-        params.append(len(tags))
+        sql += " HAVING COUNT(DISTINCT LOWER(t.name)) = ?"
+        params.append(len(normalized_tags))
 
     sql += " ORDER BY m.created_at DESC"
 
     return sql, params
 
 
+def _store_clause(store: Optional[str], column: str = "store") -> Tuple[str, List[str]]:
+    """SQL suffix confining a D1 statement to one store (#1878, #1915).
+
+    ``None`` and ``"all"`` mean unscoped, as on the sqlite-vec backend.
+    ``column`` names the store column when the statement aliases ``memories``.
+    """
+    if store is None or store == "all":
+        return "", []
+    return f" AND {column} = ?", [store]
+
+
+# Update keys with a D1 column of their own. Any other top-level key is a metadata
+# field, as on the sqlite-vec backend.
+_COLUMN_UPDATE_KEYS = frozenset(
+    {
+        "content", "content_hash", "tags", "memory_type", "metadata", "embedding",
+        "created_at", "created_at_iso", "updated_at", "updated_at_iso",
+    }
+)
+
+# False for a row whose metadata text SQLite's JSON functions reject
+_METADATA_MERGED_SQL = "(metadata_json IS NULL OR json_valid(metadata_json))"
+
+# Read numbers from the source JSON. SQLite rounds large integers and precise
+# fractions when they pass through a REAL and json_quote().
+_JSON_EACH_TEXT = (
+    "CASE WHEN type IN ('object', 'array') THEN value "
+    "WHEN type IN ('integer', 'real') THEN json -> fullkey "
+    "WHEN type IN ('true', 'false', 'null') THEN type ELSE json_quote(value) END"
+)
+
+
+def _incoming_metadata(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Collect the metadata fields of an update, wrapped or at the top level."""
+    wrapped = updates.get("metadata") or {}
+    if not isinstance(wrapped, dict):
+        raise ValueError("Metadata must be provided as a dictionary")
+    flat = {k: v for k, v in updates.items() if k not in _COLUMN_UPDATE_KEYS}
+    return {**wrapped, **flat}
+
+
+def _finite_json(text: str) -> str:
+    """Rewrite JSON text without NaN and Infinity, which SQLite rejects, as null.
+
+    ``json.dumps`` writes them and ``json.loads`` reads them back. Text that is not
+    JSON at all becomes ``{}``, as on read.
+    """
+    metadata = _safe_json_loads(text, "metadata_json")
+    return json.dumps(
+        json.loads(json.dumps(metadata), parse_constant=lambda _: None)
+    )
+
+
+def _metadata_merge_sql(incoming: Dict[str, Any]) -> Tuple[str, List[str]]:
+    """SQL expression that merges fields into ``metadata_json``.
+
+    One statement, so a field another writer commits is kept and the update costs
+    one request. A packed ``_q`` value also replaces the fields it stands for.
+    Text that SQLite cannot parse stays as it is; ``_METADATA_MERGED_SQL`` reports it.
+
+    Returns:
+        ``(expression, params)``; ``params`` binds its placeholders in order.
+    """
+    replaced = [*incoming, *(PACKED_FIELDS if "_q" in incoming else ())]
+    sql = (
+        f"CASE WHEN {_METADATA_MERGED_SQL} OR metadata_json = '' THEN "
+        "(SELECT json_group_object(key, json(text)) FROM ("
+        f"SELECT key, {_JSON_EACH_TEXT} AS text FROM json_each("
+        "CASE WHEN json_valid(metadata_json) THEN "
+        "CASE WHEN json_type(metadata_json) = 'object' THEN metadata_json "
+        "ELSE '{}' END ELSE '{}' END) "
+        "WHERE key NOT IN (SELECT value FROM json_each(?)) "
+        f"UNION ALL SELECT key, {_JSON_EACH_TEXT} FROM json_each(?))) "
+        "ELSE metadata_json END"
+    )
+    return sql, [json.dumps(replaced), _finite_json(json.dumps(incoming))]
+
+
+def _metadata_assignment(
+    updates: Dict[str, Any], replace: bool
+) -> Tuple[List[str], List[Any]]:
+    """SET clause for an update's metadata, as lists; empty without metadata."""
+    incoming = _incoming_metadata(updates)
+    if replace:
+        return ["metadata_json = ?"], [_finite_json(json.dumps(incoming))]
+    if not incoming:
+        return [], []
+    merge_sql, params = _metadata_merge_sql(incoming)
+    return [f"metadata_json = {merge_sql}"], [*params]
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcards so ``value`` matches literally under ``ESCAPE '\\'``."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+# Matches one tag in a comma-separated ``tags`` column: first, middle, last or only.
+_TAG_MATCH_SQL = (
+    "(tags LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' "
+    "OR tags LIKE ? ESCAPE '\\' OR tags = ?)"
+)
+
+
+def _tag_match_params(tag: str) -> List[str]:
+    escaped = _escape_like(tag)
+    return [f"{escaped},%", f"%,{escaped},%", f"%,{escaped}", tag]
+
+
 class CloudflareStorage(MemoryStorage):
     """Cloudflare-based storage backend using Vectorize, D1, and R2."""
+
+    # Hash-addressed operations (#1878), the read paths and the hybrid sync
+    # queue (#1915) honor ``store``, so per-store credentials can be granted the
+    # store-confined tools here as on sqlite-vec.
+    get_by_hash_is_store_scoped = True
 
     # Content length limit from configuration
     _MAX_CONTENT_LENGTH = CLOUDFLARE_MAX_CONTENT_LENGTH
@@ -363,6 +530,7 @@ class CloudflareStorage(MemoryStorage):
         Adds missing columns to databases created before v8.72.0:
         - tags TEXT (added in v8.72.0)
         - deleted_at REAL (added in v8.72.0)
+        - store TEXT (#1878); existing rows are backfilled with 'default'
 
         This fixes the reboot loop issue for users upgrading from v8.69.0.
         """
@@ -407,6 +575,10 @@ class CloudflareStorage(MemoryStorage):
                 migrations_needed.append("deleted_at")
                 logger.info("Migration needed: Adding 'deleted_at' column to memories table")
 
+            if "store" not in columns:
+                migrations_needed.append("store")
+                logger.info("Migration needed: Adding 'store' column to memories table")
+
             if not migrations_needed:
                 logger.debug("Schema migration check: All columns present, no migration needed")
                 return
@@ -443,7 +615,7 @@ class CloudflareStorage(MemoryStorage):
         the column is truly added.
 
         Args:
-            column: Column name to add ('tags' or 'deleted_at')
+            column: Column name to add ('tags', 'deleted_at' or 'store')
             max_attempts: Maximum number of retry attempts
 
         Raises:
@@ -451,7 +623,9 @@ class CloudflareStorage(MemoryStorage):
         """
         column_spec = {
             "tags": "ALTER TABLE memories ADD COLUMN tags TEXT",
-            "deleted_at": "ALTER TABLE memories ADD COLUMN deleted_at REAL DEFAULT NULL"
+            "deleted_at": "ALTER TABLE memories ADD COLUMN deleted_at REAL DEFAULT NULL",
+            # NOT NULL DEFAULT fills every existing row with 'default' in the same statement.
+            "store": "ALTER TABLE memories ADD COLUMN store TEXT NOT NULL DEFAULT 'default'",
         }
 
         if column not in column_spec:
@@ -540,7 +714,8 @@ class CloudflareStorage(MemoryStorage):
             content_size INTEGER DEFAULT 0,
             r2_key TEXT,
             tags TEXT,
-            deleted_at REAL DEFAULT NULL
+            deleted_at REAL DEFAULT NULL,
+            store TEXT NOT NULL DEFAULT 'default'
         );
 
         -- Tags table
@@ -617,7 +792,7 @@ class CloudflareStorage(MemoryStorage):
                 storage does not implement semantic deduplication, so this flag
                 has no effect.
         """
-        success, message = await self._store_memory(memory)
+        success, message = await self._store_memory(memory, store=store or "default")
         return success is True, message
 
     async def store_if_tombstone_matches(
@@ -685,13 +860,19 @@ class CloudflareStorage(MemoryStorage):
         return restore_id, vector_id
 
     async def _store_memory(
-        self, memory: Memory, expected_deleted_at: Optional[float] = None
+        self,
+        memory: Memory,
+        expected_deleted_at: Optional[float] = None,
+        store: str = "default",
     ) -> Tuple[Optional[bool], str]:
         restore_id, vector_id = self._memory_storage_ids(
             memory, expected_deleted_at
         )
         r2_key = None
         try:
+            refusal = await self._live_duplicate_refusal(memory, store, restore_id)
+            if refusal:
+                return False, refusal
             content_size, r2_key, stored_content = await self._stage_memory_artifacts(
                 memory, vector_id, restore_id
             )
@@ -702,6 +883,7 @@ class CloudflareStorage(MemoryStorage):
                 r2_key,
                 stored_content,
                 expected_deleted_at=expected_deleted_at,
+                store=store,
             )
             if not stored:
                 if expected_deleted_at is not None:
@@ -733,6 +915,61 @@ class CloudflareStorage(MemoryStorage):
             # the server may have committed the row before the response was lost.
             logger.error("Failed to store memory %s: %s", _sanitize_log_value(memory.content_hash), _sanitize_log_value(e))
             return False, f"Storage failed: {str(e)}"
+
+    @staticmethod
+    def _exact_duplicate_message(existing_store: str, requested_store: str) -> str:
+        """Describe an exact-hash conflict the way sqlite-vec does.
+
+        The message does not name the other store, so a store-scoped credential
+        cannot learn store names.
+        """
+        message = "Duplicate content detected (exact match)"
+        if existing_store != requested_store:
+            return f"{message}; already exists in another store"
+        return message
+
+    async def _live_duplicate_refusal(
+        self, memory: Memory, store: str, restore_id: Optional[str]
+    ) -> Optional[str]:
+        """Refuse an exact duplicate before staging anything.
+
+        The vector id and R2 key of a normal store are the content hash, so
+        staging first would overwrite the live memory's vector metadata, in
+        whichever store it lives, before D1 rejected the row. A restore stages
+        under its own keys and is checked against the tombstone instead.
+        """
+        if restore_id is not None:
+            return None
+        existing = await self._existing_row_of(memory.content_hash)
+        if existing is None:
+            return None
+        existing_store, deleted = existing
+        if deleted and existing_store == store:
+            return None  # re-storing content deleted from this store
+        # A tombstone in another store is refused too: re-storing would purge
+        # it and move the hash into this store. Same message as a live
+        # duplicate, so the caller does not learn whether it was deleted.
+        return self._exact_duplicate_message(existing_store, store)
+
+    async def _existing_row_of(self, content_hash: str) -> Optional[Tuple[str, bool]]:
+        """Return ``(store, is_tombstone)`` of the D1 row for ``content_hash``, if any.
+
+        ``content_hash`` is unique across stores in D1, as in sqlite-vec.
+        """
+        response = await self._retry_request(
+            "POST", f"{self.d1_url}/query",
+            json={
+                "sql": "SELECT store, deleted_at FROM memories WHERE content_hash = ? LIMIT 1",
+                "params": [content_hash],
+            },
+        )
+        result = response.json()
+        if not result.get("success"):
+            raise ValueError(f"Failed to check for an existing memory in D1: {result}")
+        rows = result.get("result", [{}])[0].get("results") or []
+        if not rows:
+            return None
+        return rows[0].get("store") or "default", rows[0].get("deleted_at") is not None
 
     async def _cleanup_staged_restore_artifacts(
         self, vector_id: Optional[str], r2_key: Optional[str]
@@ -809,13 +1046,14 @@ class CloudflareStorage(MemoryStorage):
         r2_key: Optional[str],
         stored_content: str,
         expected_deleted_at: Optional[float] = None,
+        store: str = "default",
     ) -> bool:
         """Store memory metadata in D1, replacing only a matching tombstone."""
         values = self._d1_memory_values(
             memory, vector_id, content_size, r2_key, stored_content
         )
         if expected_deleted_at is None:
-            memory_id = await self._insert_d1_memory_row(values)
+            memory_id = await self._insert_d1_memory_row(values, store)
             if memory.tags:
                 await self._store_d1_tags(memory_id, memory.tags)
         else:
@@ -854,7 +1092,7 @@ class CloudflareStorage(MemoryStorage):
             tags_str,
         ]
 
-    async def _insert_d1_memory_row(self, values: list[Any]) -> int:
+    async def _insert_d1_memory_row(self, values: list[Any], store: str = "default") -> int:
         """Replace stale soft-deleted rows, then insert a new D1 memory row."""
         # Soft deletion retains unique keys. Release them before re-inserting the
         # same content; the foreign key cascade also removes obsolete tag links.
@@ -876,10 +1114,11 @@ class CloudflareStorage(MemoryStorage):
         insert_sql = """
         INSERT INTO memories (
             content_hash, content, memory_type, created_at, created_at_iso,
-            updated_at, updated_at_iso, metadata_json, vector_id, content_size, r2_key, tags
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            updated_at, updated_at_iso, metadata_json, vector_id, content_size, r2_key, tags,
+            store
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
-        payload = {"sql": insert_sql, "params": values}
+        payload = {"sql": insert_sql, "params": values + [store]}
         response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
         result = response.json()
         if not result.get("success"):
@@ -1039,18 +1278,28 @@ class CloudflareStorage(MemoryStorage):
         if response.status_code not in [200, 201]:
             raise ValueError(f"Failed to store content in R2: {response.status_code}")
     
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: str = "default", as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories by semantic search."""
         try:
             # Generate query embedding
             query_embedding = await self._generate_embedding(query)
             
             # Search Vectorize (without namespace for now). With tags the
-            # query over-fetches (n_results * 3) and filters client-side, but
+            # query over-fetches (n_results * 3) and filters on the D1 load, but
             # the topK ceiling clamps what Vectorize will hand back, so
             # both numbers are kept to report the truncation below (#1236).
             candidates_wanted = n_results * 3 if tags else n_results
-            top_k = min(candidates_wanted, _VECTORIZE_MAX_TOPK)
+            # A named store shares the index with every other store, and the
+            # confinement happens on the D1 load below, so ask for the whole
+            # page: the nearest neighbours may all belong to a bigger store (#2061).
+            # Without tags, search-hidden types are skipped on that load too
+            # (#2117), and run logs can be the nearest neighbours, so an
+            # untagged query asks for the whole page as well. Vectorize has no
+            # metadata index here to filter them out in the query itself.
+            # A type filter is applied on that load as well, so it asks for
+            # the whole page too.
+            full_page = not tags or bool(memory_type) or _store_shares_vector_index(store)
+            top_k = _VECTORIZE_MAX_TOPK if full_page else min(candidates_wanted, _VECTORIZE_MAX_TOPK)
             search_payload = {
                 "vector": query_embedding,
                 "topK": top_k,
@@ -1066,19 +1315,50 @@ class CloudflareStorage(MemoryStorage):
             
             matches = result.get("result", {}).get("matches", [])
             
-            # Convert to MemoryQueryResult objects
+            # One D1 read for the whole page: store, type and tag checks run
+            # in that query, so a skipped row costs no request of its own
+            # (#2117). Only the rows kept load their tags.
+            rows_by_vector_id = await self._load_rows_by_vector_id(
+                [match.get("id") for match in matches],
+                store=store,
+                hide_search_hidden=not tags and not memory_type,
+                tags=tags,
+                memory_type=memory_type,
+            )
+
             results = []
             candidates_not_loaded = 0
             dropped_by_tag_filter = 0
+            dropped_as_hidden_type = 0
+            dropped_by_type_filter = 0
+            truncated_to_n_results = 0
             for match in matches:
-                memory = await self._load_memory_from_match(match)
-                if not memory:
+                # Matches are ranked, so once n_results survive nothing below
+                # can displace them. Only the untagged path may stop here: the
+                # tagged path reports how many it truncated (#1236).
+                if not tags and len(results) >= n_results:
+                    break
+
+                row = rows_by_vector_id.get(match.get("id"))
+                if row is None:
                     candidates_not_loaded += 1
                     continue
-
-                # Filter by tags if specified
-                if tags and not any(tag in memory.tags for tag in tags):
+                if row["search_hidden"]:
+                    dropped_as_hidden_type += 1
+                    continue
+                if not row["tag_match"]:
                     dropped_by_tag_filter += 1
+                    continue
+                if not row.get("type_match", 1):
+                    dropped_by_type_filter += 1
+                    continue
+                if len(results) >= n_results:
+                    truncated_to_n_results += 1
+                    continue
+
+                memory = await self._load_memory_from_row(row)
+                if not memory:
+                    candidates_not_loaded += 1
                     continue
 
                 # Record access for quality scoring (implicit signals)
@@ -1090,11 +1370,6 @@ class CloudflareStorage(MemoryStorage):
                 )
                 results.append(query_result)
 
-            truncated_to_n_results = 0
-            if tags:
-                truncated_to_n_results = max(0, len(results) - n_results)
-                results = results[:n_results]
-
             retrieval_info = _recall_ceiling_info(
                 n_results=n_results,
                 candidates_wanted=candidates_wanted,
@@ -1104,20 +1379,13 @@ class CloudflareStorage(MemoryStorage):
                 dropped_by_tag_filter=dropped_by_tag_filter,
                 truncated_to_n_results=truncated_to_n_results,
                 results_returned=len(results),
+                dropped_as_hidden_type=dropped_as_hidden_type,
+                dropped_by_type_filter=dropped_by_type_filter,
             )
             for result in results:
                 result.debug_info["retrieval"] = dict(retrieval_info)
             if retrieval_info["recall_may_be_incomplete"]:
-                # Also logged because an empty result list has nowhere to
-                # carry debug_info, and that is the worst case of #1236.
-                logger.warning(
-                    "Vectorize recall may be incomplete: the query page came back full at the "
-                    "%s-neighbour ceiling (wanted %s, requested %s, returned %s; %s dropped by the "
-                    "tag filter, %s results returned). A memory matching the query beyond the "
-                    "ceiling is unreachable from this call.",
-                    _VECTORIZE_MAX_TOPK, _sanitize_log_value(candidates_wanted),
-                    _sanitize_log_value(top_k), len(matches), dropped_by_tag_filter, len(results),
-                )
+                _warn_recall_may_be_incomplete(retrieval_info)
 
             # Persist updated metadata for accessed memories
             for result in results:
@@ -1184,68 +1452,77 @@ class CloudflareStorage(MemoryStorage):
             )
             return results
 
-    async def _load_memory_from_match(self, match: Dict[str, Any]) -> Optional[Memory]:
-        """Load full memory from a Vectorize match id."""
-        try:
-            vector_id = match.get("id")
+    async def _load_rows_by_vector_id(
+        self,
+        vector_ids: List[Optional[str]],
+        store: Optional[str] = None,
+        hide_search_hidden: bool = False,
+        tags: Optional[List[str]] = None,
+        memory_type: Optional[str] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Load the live D1 rows for a page of Vectorize matches in one query.
 
-            if not vector_id:
-                logger.warning("Vectorize match without an id: %s", _sanitize_log_value(match))
-                return None
+        Matches carry only an id (queries use returnMetadata="none", which
+        keeps the topK ceiling at 100), so rows are found by the indexed
+        ``vector_id`` column: normal stores use content_hash, conditional
+        restores may use a staged id. Soft-deleted rows are left out, because
+        _delete_vectorize_vector only warns on failure and a surviving vector
+        must not resurface a deleted memory. A named ``store`` is applied here,
+        since Vectorize holds every store's vectors (#1915).
 
-            # Load from D1 by vector_id: normal stores use content_hash, while
-            # conditional restores may use a unique staged id. D1 keeps the
-            # exact id indexed here, so this needs no match metadata (queries
-            # use returnMetadata="none", which keeps the topK ceiling at 100).
-            # Exclude soft-deleted rows: _delete_vectorize_vector only warns
-            # on failure, so delete() can tombstone D1 while the vector
-            # survives, and a match on it must not resurface the memory.
-            sql = "SELECT * FROM memories WHERE vector_id = ? AND deleted_at IS NULL"
-            payload = {"sql": sql, "params": [vector_id]}
-            response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
-            result = response.json()
-
-            if not result.get("success") or not result.get("result", [{}])[0].get("results"):
-                logger.warning("Memory not found in D1: %s", _sanitize_log_value(vector_id))
-                return None
-            
-            row = result["result"][0]["results"][0]
-            
-            # Load content from R2 if needed
-            content = row["content"]
-            if row.get("r2_key") and content.startswith("[R2 Content:"):
-                content = await self._load_r2_content(row["r2_key"])
-            
-            # Load tags
-            tags = await self._load_memory_tags(row["id"])
-
-            # Parse and decompress metadata
-            metadata = {}
-            if row.get("metadata_json"):
-                metadata = json.loads(row["metadata_json"])
-                # Decompress CSV-encoded quality metadata if present
-                from ..quality.metadata_codec import decompress_metadata_from_sync
-                metadata = decompress_metadata_from_sync(metadata)
-
-            # Reconstruct Memory object
-            memory = Memory(
-                content=content,
-                content_hash=row.get("content_hash"),
-                tags=tags,
-                memory_type=row.get("memory_type"),
-                metadata=metadata,
-                created_at=row.get("created_at"),
-                created_at_iso=row.get("created_at_iso"),
-                updated_at=row.get("updated_at"),
-                updated_at_iso=row.get("updated_at_iso")
+        Each row carries two flags so the caller can count what it skips:
+        ``search_hidden`` (with ``hide_search_hidden``, a type search leaves
+        out, #2117; such rows come back without content, metadata or R2 key)
+        and ``tag_match`` (with ``tags``, whether the row has any of them).
+        With ``memory_type``, rows of another type load without content,
+        metadata or R2 key, as hidden rows do, since the caller skips them.
+        The ids and tags go in as JSON parameters, so a full page stays under
+        D1's bound-parameter limit. Returns the rows keyed by ``vector_id``.
+        """
+        ids = [vector_id for vector_id in vector_ids if vector_id]
+        if not ids:
+            return {}
+        params: List[Any] = []
+        hidden_sql = "0"
+        if hide_search_hidden:
+            visible_sql, visible_params = _search_visible_predicate("m.memory_type")
+            hidden_sql = f"NOT {visible_sql}"
+            params.extend(visible_params)
+        # Params follow the SQL below: hidden, type, ids, store, tags.
+        type_match_sql = "1"
+        if memory_type:
+            type_match_sql = "m.memory_type IS ?"
+            params.append(memory_type)
+        store_sql, store_params = _store_clause(store, column="m.store")
+        params.extend([json.dumps(ids), *store_params])
+        tag_match_sql = "1"
+        if tags:
+            normalized_tags = _normalize_tags_ascii_lower(tags)
+            tag_match_sql = (
+                "EXISTS (SELECT 1 FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id "
+                "WHERE mt.memory_id = page.id AND LOWER(t.name) IN (SELECT value FROM json_each(?)))"
             )
-            
-            return memory
-            
-        except Exception as e:
-            logger.error("Failed to load memory from match: %s", _sanitize_log_value(e))
-            return None
-    
+            params.append(json.dumps(normalized_tags))
+        sql = (
+            f"WITH page AS (SELECT m.*, CASE WHEN {hidden_sql} THEN 1 ELSE 0 END AS search_hidden, "
+            f"CASE WHEN {type_match_sql} THEN 1 ELSE 0 END AS type_match "
+            "FROM memories m WHERE m.vector_id IN (SELECT value FROM json_each(?)) "
+            f"AND m.deleted_at IS NULL{store_sql}) "
+            "SELECT id, content_hash, memory_type, created_at, created_at_iso, updated_at, "
+            "updated_at_iso, vector_id, store, search_hidden, type_match, "
+            "CASE WHEN search_hidden = 1 OR type_match = 0 THEN '' ELSE content END AS content, "
+            "CASE WHEN search_hidden = 1 OR type_match = 0 THEN NULL ELSE metadata_json END AS metadata_json, "
+            "CASE WHEN search_hidden = 1 OR type_match = 0 THEN NULL ELSE r2_key END AS r2_key, "
+            f"{tag_match_sql} AS tag_match FROM page"
+        )
+        payload = {"sql": sql, "params": params}
+        response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
+        result = response.json()
+        if not result.get("success"):
+            raise ValueError(f"D1 query failed: {result}")
+        rows = result.get("result", [{}])[0].get("results") or []
+        return {row["vector_id"]: row for row in rows}
+
     async def _load_r2_content(self, r2_key: str) -> str:
         """Load content from R2."""
         response = await self._retry_request("GET", f"{self.r2_url}/{r2_key}")
@@ -1386,8 +1663,10 @@ class CloudflareStorage(MemoryStorage):
         """Delete a memory by its hash."""
         try:
             # Find memory in D1
-            sql = "SELECT * FROM memories WHERE content_hash = ?"
-            payload = {"sql": sql, "params": [content_hash]}
+            # Confined to the claimed store before Vectorize or R2 is touched (#1878).
+            store_sql, store_params = _store_clause(store)
+            sql = f"SELECT * FROM memories WHERE content_hash = ?{store_sql}"
+            payload = {"sql": sql, "params": [content_hash, *store_params]}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
             result = response.json()
             
@@ -1427,15 +1706,16 @@ class CloudflareStorage(MemoryStorage):
         """Retrieve memories by case-insensitive substring match."""
         try:
             # Use LIKE for substring matching (D1 SQL is case-insensitive by default)
-            sql = """
+            store_sql, store_params = _store_clause(store)
+            sql = f"""
                 SELECT * FROM memories
                 WHERE content LIKE '%' || ? || '%' ESCAPE '\\'
-                AND deleted_at IS NULL
+                AND deleted_at IS NULL{store_sql}
                 ORDER BY created_at DESC
             """
             # Escape LIKE wildcards so the query is matched literally.
             escaped = content.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            payload = {"sql": sql, "params": [escaped]}
+            payload = {"sql": sql, "params": [escaped, *store_params]}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
             result = response.json()
 
@@ -1517,8 +1797,9 @@ class CloudflareStorage(MemoryStorage):
             # Query D1 for the memory. Soft-deleted rows must not resurface here:
             # the Memory model carries no deleted_at field, so callers cannot tell
             # a deleted row from a live one after construction.
-            sql = "SELECT * FROM memories WHERE content_hash = ? AND deleted_at IS NULL"
-            payload = {"sql": sql, "params": [content_hash]}
+            store_sql, store_params = _store_clause(store)
+            sql = f"SELECT * FROM memories WHERE content_hash = ? AND deleted_at IS NULL{store_sql}"
+            payload = {"sql": sql, "params": [content_hash, *store_params]}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
             result = response.json()
 
@@ -1593,7 +1874,7 @@ class CloudflareStorage(MemoryStorage):
             logger.warning("Failed to delete R2 content %s: %s", _sanitize_log_value(r2_key), _sanitize_log_value(e))
     
     async def delete_by_tag(self, tag: str) -> Tuple[int, str]:
-        """Delete memories by tag."""
+        """Delete memories by tag, ignoring letter case like the count and the reads."""
         try:
             # Find memories with the tag
             memories = await self.search_by_tag([tag])
@@ -1611,11 +1892,31 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Failed to delete by tag %s: %s", _sanitize_log_value(tag), _sanitize_log_value(e))
             return 0, f"Deletion failed: {str(e)}"
 
+    async def _d1_rows(self, sql: str, params: List[Any]) -> List[Dict[str, Any]]:
+        """Run one D1 query and return its rows; raise if D1 reports a failure."""
+        response = await self._retry_request(
+            "POST", f"{self.d1_url}/query", json={"sql": sql, "params": params}
+        )
+        result = response.json()
+        if not result.get("success"):
+            raise ValueError(f"D1 query failed: {result.get('errors')}")
+        return (result.get("result") or [{}])[0].get("results") or []
+
+    async def _matching_tag_names(self, tags: List[str]) -> List[str]:
+        """Return the stored tag names that match ANY of the given tags.
+
+        Python compares them (#2399), as the dry run of ``delete_memories()`` does:
+        D1 folds the case of ASCII letters only. The tag tables hold the current
+        tags; an edit does not reach the ``memories.tags`` column.
+        """
+        rows = await self._d1_rows("SELECT name FROM tags", [])
+        return [row["name"] for row in rows if _matches_tag_filter([row["name"]], tags, "any")]
+
     async def delete_by_tags(self, tags: List[str], store: Optional[str] = None) -> Tuple[int, str, List[str]]:
         """
         Delete memories matching ANY of the given tags (optimized for Issue #374).
 
-        Uses D1 SQL query with OR conditions for efficient bulk deletion.
+        Letter case is ignored.
 
         Returns:
             Tuple of (count, message, deleted_hashes)
@@ -1624,38 +1925,26 @@ class CloudflareStorage(MemoryStorage):
             if not tags:
                 return 0, "No tags provided", []
 
-            # Build OR condition for tag matching
-            # Pattern matches: tag at start, middle, end, or exact match
-            conditions = []
-            params = []
-            for tag in tags:
-                stripped_tag = tag.strip()
-                conditions.append("(tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags = ?)")
-                params.extend([f"{stripped_tag},%", f"%,{stripped_tag},%", f"%,{stripped_tag}", stripped_tag])
-
-            where_clause = " OR ".join(conditions)
-
-            # Find matching memories
+            names = await self._matching_tag_names(tags)
+            store_sql, store_params = _store_clause(store)
             sql = f'''
                 SELECT content_hash FROM memories
-                WHERE ({where_clause})
-                AND deleted_at IS NULL
+                WHERE id IN (
+                    SELECT mt.memory_id FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE t.name IN (SELECT value FROM json_each(?))
+                )
+                AND deleted_at IS NULL{store_sql}
             '''
-
-            payload = {"sql": sql, "params": params}
-            response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
-            result = response.json()
-
-            if not result.get("success") or not result.get("result", [{}])[0].get("results"):
+            rows = await self._d1_rows(sql, [json.dumps(names), *store_params]) if names else []
+            hashes = [row["content_hash"] for row in rows]
+            if not hashes:
                 return 0, f"No memories found matching tags: {tags}", []
-
-            hashes = [row["content_hash"] for row in result["result"][0]["results"]]
 
             # Delete each matching memory
             deleted_count = 0
             deleted_hashes = []
             for content_hash in hashes:
-                success, _ = await self.delete(content_hash)
+                success, _ = await self.delete(content_hash, store=store)
                 if success:
                     deleted_count += 1
                     deleted_hashes.append(content_hash)
@@ -1676,13 +1965,13 @@ class CloudflareStorage(MemoryStorage):
 
             if tag:
                 # Delete with tag filter
-                sql = '''
+                sql = f'''
                     SELECT content_hash FROM memories
                     WHERE created_at >= ? AND created_at <= ?
-                    AND (tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags = ?)
+                    AND {_TAG_MATCH_SQL}
                     AND deleted_at IS NULL
                 '''
-                params = (start_ts, end_ts, f"{tag},%", f"%,{tag},%", f"%,{tag}", tag)
+                params = (start_ts, end_ts, *_tag_match_params(tag))
             else:
                 # Delete all in timeframe
                 sql = '''
@@ -1715,6 +2004,20 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Error deleting by timeframe in Cloudflare: %s", _sanitize_log_value(str(e)))
             return 0, f"Error: {str(e)}"
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+        payload = {
+            "sql": "SELECT COUNT(*) AS count FROM memories "
+                   "WHERE created_at < ? AND deleted_at IS NULL",
+            "params": [before_ts],
+        }
+        url = f"{self.d1_url}/query"
+        result = (await self._retry_request("POST", url, json=payload)).json()
+        if not result.get("success"):
+            raise RuntimeError("D1 could not count the memories before the date")
+        return result["result"][0]["results"][0]["count"]
+
     async def delete_before_date(self, before_date: date, tag: Optional[str] = None) -> Tuple[int, str]:
         """Delete memories created before a specific date."""
         try:
@@ -1723,13 +2026,13 @@ class CloudflareStorage(MemoryStorage):
 
             if tag:
                 # Delete with tag filter
-                sql = '''
+                sql = f'''
                     SELECT content_hash FROM memories
                     WHERE created_at < ?
-                    AND (tags LIKE ? OR tags LIKE ? OR tags LIKE ? OR tags = ?)
+                    AND {_TAG_MATCH_SQL}
                     AND deleted_at IS NULL
                 '''
-                params = (before_ts, f"{tag},%", f"%,{tag},%", f"%,{tag}", tag)
+                params = (before_ts, *_tag_match_params(tag))
             else:
                 # Delete all before date
                 sql = '''
@@ -1811,37 +2114,47 @@ class CloudflareStorage(MemoryStorage):
         Args:
             memory: Memory object with updated access metadata
         """
-        # Update metadata in D1
-        sql = """
-            UPDATE memories
-            SET metadata_json = ?
-            WHERE content_hash = ?
-        """
+        # Update metadata in D1. #1464: merge only the access keys into the
+        # stored JSON instead of replacing it with this snapshot, so a metadata
+        # update committed after the read is kept. D1 is SQLite: json_set works.
+        # Metadata text SQLite's JSON functions reject (Python writes NaN and
+        # Infinity) is left unchanged rather than reset to {}.
+        merged_sql, merged_params = _access_metadata_merge_sql("metadata_json", memory.metadata)
         payload = {
-            "sql": sql,
-            "params": [json.dumps(memory.metadata), memory.content_hash]
+            "sql": f"UPDATE memories SET metadata_json = {merged_sql} WHERE content_hash = ?",
+            "params": [*merged_params, memory.content_hash],
         }
         await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
 
-    async def update_memory_metadata(self, content_hash: str, updates: Dict[str, Any], preserve_timestamps: bool = True) -> Tuple[bool, str]:
-        """Update memory metadata without recreating the entry."""
+    async def update_memory_metadata(
+        self,
+        content_hash: str,
+        updates: Dict[str, Any],
+        preserve_timestamps: bool = True,
+        store: Optional[str] = None,
+        replace_metadata: bool = False,
+        if_metadata: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        """Update memory metadata without recreating the entry.
+
+        Metadata fields are merged into the stored ones, as on sqlite-vec.
+        ``replace_metadata`` stores them instead: the sync forwarder sends the
+        complete memory, and a deleted copy's fields must not survive in it.
+
+        ``store`` confines the UPDATE to that store; a memory in another store
+        is reported as not found and left unchanged (#1878).
+        """
+        if if_metadata is not None:
+            # Never apply a conditional update unconditionally (#2269).
+            return False, UNSUPPORTED_MESSAGE
         try:
             # Build update SQL
-            update_fields = []
-            params = []
-            
-            if "metadata" in updates:
-                update_fields.append("metadata_json = ?")
-                params.append(json.dumps(updates["metadata"]))
+            update_fields, params = _metadata_assignment(updates, replace_metadata)
             
             if "memory_type" in updates:
                 update_fields.append("memory_type = ?")
                 params.append(updates["memory_type"])
             
-            if "tags" in updates:
-                # Handle tags separately - they require relational updates
-                pass
-
             # Handle timestamp updates based on preserve_timestamps flag
             now = time.time()
             now_iso = datetime.now(timezone.utc).isoformat()  # match float UTC epoch
@@ -1865,12 +2178,8 @@ class CloudflareStorage(MemoryStorage):
                     update_fields.append("created_at_iso = ?")
                     params.append(updates["created_at_iso"])
                 # Use updated_at from updates or current time
-                if "updated_at" in updates:
-                    update_fields.append("updated_at = ?")
-                    params.append(updates["updated_at"])
-                else:
-                    update_fields.append("updated_at = ?")
-                    params.append(now)
+                update_fields.append("updated_at = ?")
+                params.append(updates.get("updated_at", now))
                 if "updated_at_iso" in updates:
                     update_fields.append("updated_at_iso = ?")
                     params.append(updates["updated_at_iso"])
@@ -1899,8 +2208,14 @@ class CloudflareStorage(MemoryStorage):
                 return True, "No updates needed"
             
             # Update memory record
-            sql = f"UPDATE memories SET {', '.join(update_fields)} WHERE content_hash = ? AND deleted_at IS NULL RETURNING id"
+            store_sql, store_params = _store_clause(store)
+            sql = (
+                f"UPDATE memories SET {', '.join(update_fields)} "
+                f"WHERE content_hash = ? AND deleted_at IS NULL{store_sql} "
+                f"RETURNING id, {_METADATA_MERGED_SQL} AS metadata_merged"
+            )
             params.append(content_hash)
+            params.extend(store_params)
             if "tags" in updates:
                 sql += f", ({tag_change_sql}) AS tags_changed"
                 params.extend(tag_params)
@@ -1916,6 +2231,11 @@ class CloudflareStorage(MemoryStorage):
             rows = update_result.get("results", [])
             if not rows:
                 return False, "Memory not found"
+            if not rows[0].get("metadata_merged", True):
+                await self._repair_d1_metadata(content_hash)
+                return await self.update_memory_metadata(
+                    content_hash, updates, preserve_timestamps, store, replace_metadata
+                )
             
             # Handle tag updates if provided
             if "tags" in updates and rows[0]["tags_changed"]:
@@ -1928,6 +2248,26 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Failed to update memory metadata %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(e))
             return False, f"Update failed: {str(e)}"
     
+    async def _repair_d1_metadata(self, content_hash: str) -> None:
+        """Rewrite metadata text that SQLite cannot parse, so that it can be merged."""
+        url = f"{self.d1_url}/query"
+        sql = (
+            "SELECT metadata_json FROM memories "
+            "WHERE content_hash = ? AND deleted_at IS NULL"
+        )
+        payload = {"sql": sql, "params": [content_hash]}
+        response = await self._retry_request("POST", url, json=payload)
+        rows = response.json()["result"][0]["results"]
+        if not rows:
+            return  # deleted meanwhile; the repeated update reports it
+        stored = rows[0]["metadata_json"]
+        sql = (
+            "UPDATE memories SET metadata_json = ? "
+            "WHERE content_hash = ? AND metadata_json IS ? AND deleted_at IS NULL"
+        )
+        payload = {"sql": sql, "params": [_finite_json(stored), content_hash, stored]}
+        await self._retry_request("POST", url, json=payload)
+
     async def _update_memory_tags(self, content_hash: str, new_tags: List[str]) -> None:
         """Update tags for a memory."""
         # Get memory ID
@@ -2129,16 +2469,34 @@ class CloudflareStorage(MemoryStorage):
             return []
 
     async def get_all_tags_with_counts(self, store: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Get all tags with their usage counts."""
+        """Get all tags with the number of live memories that use them.
+
+        When ``store`` is named, only that store's live memories are counted
+        and tags without one are left out (#1915).
+        """
         try:
-            sql = """
-                SELECT t.name as tag, COUNT(mt.memory_id) as count
-                FROM tags t
-                LEFT JOIN memory_tags mt ON t.id = mt.tag_id
-                GROUP BY t.id
-                ORDER BY count DESC, t.name ASC
-            """
-            payload = {"sql": sql}
+            store_sql, store_params = _store_clause(store, column="m.store")
+            if store_params:
+                sql = f"""
+                    SELECT t.name as tag, COUNT(mt.memory_id) as count
+                    FROM tags t
+                    JOIN memory_tags mt ON t.id = mt.tag_id
+                    JOIN memories m ON m.id = mt.memory_id
+                    WHERE m.deleted_at IS NULL{store_sql}
+                    GROUP BY t.id
+                    ORDER BY count DESC, t.name ASC
+                """
+            else:
+                sql = """
+                    SELECT t.name as tag, COUNT(m.id) as count
+                    FROM tags t
+                    LEFT JOIN memory_tags mt ON t.id = mt.tag_id
+                    LEFT JOIN memories m
+                        ON m.id = mt.memory_id AND m.deleted_at IS NULL
+                    GROUP BY t.id
+                    ORDER BY count DESC, t.name ASC
+                """
+            payload = {"sql": sql, "params": store_params}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
             result = response.json()
 
@@ -2195,7 +2553,9 @@ class CloudflareStorage(MemoryStorage):
             logger.error("Failed to get largest memories: %s", _sanitize_log_value(e))
             return []
 
-    async def _fetch_d1_timestamps(self, cutoff_timestamp: Optional[float] = None) -> List[float]:
+    async def _fetch_d1_timestamps(
+        self, cutoff_timestamp: Optional[float] = None, store: Optional[str] = None
+    ) -> List[float]:
         """Fetch timestamps from D1 database with optional time filter.
 
         Args:
@@ -2207,12 +2567,13 @@ class CloudflareStorage(MemoryStorage):
         Raises:
             Exception: If D1 query fails
         """
+        store_sql, store_params = _store_clause(store)
         if cutoff_timestamp is not None:
-            sql = "SELECT created_at FROM memories WHERE created_at >= ? ORDER BY created_at DESC"
-            payload = {"sql": sql, "params": [cutoff_timestamp]}
+            sql = f"SELECT created_at FROM memories WHERE deleted_at IS NULL AND created_at >= ?{store_sql} ORDER BY created_at DESC"
+            payload = {"sql": sql, "params": [cutoff_timestamp, *store_params]}
         else:
-            sql = "SELECT created_at FROM memories ORDER BY created_at DESC"
-            payload = {"sql": sql, "params": []}
+            sql = f"SELECT created_at FROM memories WHERE deleted_at IS NULL{store_sql} ORDER BY created_at DESC"
+            payload = {"sql": sql, "params": store_params}
 
         response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
         result = response.json()
@@ -2244,7 +2605,7 @@ class CloudflareStorage(MemoryStorage):
                 cutoff = datetime.now(timezone.utc) - timedelta(days=days)
                 cutoff_timestamp = cutoff.timestamp()
 
-            timestamps = await self._fetch_d1_timestamps(cutoff_timestamp)
+            timestamps = await self._fetch_d1_timestamps(cutoff_timestamp, store=store)
             logger.info("Retrieved %s memory timestamps", len(timestamps))
             return timestamps
 
@@ -2299,6 +2660,7 @@ class CloudflareStorage(MemoryStorage):
                 params.append(float(end_timestamp))
 
             time_where = " AND ".join(time_conditions) if time_conditions else ""
+            store_sql, store_params = _store_clause(store)
 
             logger.info("Recall - Time filtering conditions: %s, params: %s", _sanitize_log_value(time_where), _sanitize_log_value(params))
 
@@ -2312,10 +2674,13 @@ class CloudflareStorage(MemoryStorage):
                     # Generate query embedding
                     query_embedding = await self._generate_embedding(query)
 
-                    # Search Vectorize with semantic query
+                    # Search Vectorize with semantic query. recall() takes no
+                    # tags, so search-hidden types are skipped (#2117), and
+                    # Vectorize cannot filter on time; ask for the whole page
+                    # so neither can use up the slots.
                     search_payload = {
                         "vector": query_embedding,
-                        "topK": min(n_results, _VECTORIZE_MAX_TOPK),
+                        "topK": _VECTORIZE_MAX_TOPK,
                         "returnMetadata": "none",
                         "returnValues": False
                     }
@@ -2334,25 +2699,74 @@ class CloudflareStorage(MemoryStorage):
 
                     matches = result.get("result", {}).get("matches", [])
 
-                    # Convert matches to MemoryQueryResult objects with time filtering
+                    # One D1 read for the whole page, so the rows that are
+                    # skipped (hidden type, outside the window) cost nothing
+                    # more; only the n_results kept load their tags.
+                    try:
+                        rows_by_vector_id = await self._load_rows_by_vector_id(
+                            [match.get("id") for match in matches],
+                            store=store,
+                            hide_search_hidden=True,
+                        )
+                    except Exception as e:
+                        # The page was found; only reading it failed. Falling
+                        # through to the time-only search below would answer a
+                        # semantic query with the newest rows, so fail as a
+                        # failed load of every match did before: no results.
+                        logger.error(
+                            "Recall - Loading the matched memories from D1 failed: %s",
+                            _sanitize_log_value(e),
+                        )
+                        return []
                     results = []
+                    candidates_not_loaded = 0
+                    dropped_as_hidden_type = 0
+                    dropped_outside_time_window = 0
                     for match in matches:
-                        memory = await self._load_memory_from_match(match)
-                        if memory:
-                            # Apply time filtering if needed
-                            if start_timestamp is not None and memory.created_at and memory.created_at < start_timestamp:
-                                continue
-                            if end_timestamp is not None and memory.created_at and memory.created_at > end_timestamp:
-                                continue
+                        if len(results) >= n_results:
+                            break
+                        row = rows_by_vector_id.get(match.get("id"))
+                        if row is None:
+                            candidates_not_loaded += 1
+                            continue
+                        if row["search_hidden"]:
+                            dropped_as_hidden_type += 1
+                            continue
+                        created_at = row.get("created_at")
+                        if created_at and (
+                            (start_timestamp is not None and created_at < start_timestamp)
+                            or (end_timestamp is not None and created_at > end_timestamp)
+                        ):
+                            dropped_outside_time_window += 1
+                            continue
+                        memory = await self._load_memory_from_row(row)
+                        if not memory:
+                            candidates_not_loaded += 1
+                            continue
+                        results.append(MemoryQueryResult(
+                            memory=memory,
+                            relevance_score=match.get("score", 0.0)
+                        ))
 
-                            query_result = MemoryQueryResult(
-                                memory=memory,
-                                relevance_score=match.get("score", 0.0)
-                            )
-                            results.append(query_result)
+                    retrieval_info = _recall_ceiling_info(
+                        n_results=n_results,
+                        candidates_wanted=n_results,
+                        candidates_requested=_VECTORIZE_MAX_TOPK,
+                        candidates_returned=len(matches),
+                        candidates_not_loaded=candidates_not_loaded,
+                        dropped_by_tag_filter=0,
+                        truncated_to_n_results=0,
+                        results_returned=len(results),
+                        dropped_as_hidden_type=dropped_as_hidden_type,
+                    )
+                    retrieval_info["dropped_outside_time_window"] = dropped_outside_time_window
+                    for query_result in results:
+                        query_result.debug_info["retrieval"] = dict(retrieval_info)
+                    if retrieval_info["recall_may_be_incomplete"]:
+                        _warn_recall_may_be_incomplete(retrieval_info)
 
                     logger.info("Recall - Retrieved %s memories with semantic search and time filtering", len(results))
-                    return results[:n_results]  # Ensure we don't exceed n_results
+                    return results
 
                 except Exception as e:
                     logger.error("Recall - Semantic search failed, falling back to time-based search: %s", _sanitize_log_value(e))
@@ -2361,14 +2775,18 @@ class CloudflareStorage(MemoryStorage):
             # Time-based search only (or fallback)
             logger.info("Recall - Using time-based search only")
 
-            # Build D1 query for time-based retrieval
+            # Build D1 query for time-based retrieval. The newest rows are
+            # often run logs; leave search-hidden types out before the LIMIT (#2117).
+            visible_predicate, visible_params = _search_visible_predicate("memory_type")
             if time_where:
-                sql = f"SELECT * FROM memories WHERE {time_where} ORDER BY created_at DESC LIMIT ?"
+                sql = f"SELECT * FROM memories WHERE deleted_at IS NULL AND {time_where}{store_sql} AND {visible_predicate} ORDER BY created_at DESC LIMIT ?"
+                params.extend(store_params)
+                params.extend(visible_params)
                 params.append(n_results)
             else:
                 # No time filters, get most recent
-                sql = "SELECT * FROM memories ORDER BY created_at DESC LIMIT ?"
-                params = [n_results]
+                sql = f"SELECT * FROM memories WHERE deleted_at IS NULL{store_sql} AND {visible_predicate} ORDER BY created_at DESC LIMIT ?"
+                params = [*store_params, *visible_params, n_results]
 
             payload = {"sql": sql, "params": params}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
@@ -2397,6 +2815,10 @@ class CloudflareStorage(MemoryStorage):
         except Exception as e:
             logger.error("Recall failed: %s", _sanitize_log_value(e))
             return []
+
+    def listing_tag_key(self, tag: str) -> str:
+        """Use the same ASCII case handling as the D1 equality filter."""
+        return tag.translate(_ASCII_LOWER_TABLE)
 
     async def get_all_memories(
         self,
@@ -2439,6 +2861,11 @@ class CloudflareStorage(MemoryStorage):
             # Always filter out soft-deleted records
             where_conditions.append("m.deleted_at IS NULL")
 
+            # None and "all" stay unscoped, as in _store_clause (#1915).
+            if store is not None and store != "all":
+                where_conditions.append("m.store = ?")
+                params.append(store)
+
             if memory_type is not None:
                 where_conditions.append("m.memory_type = ?")
                 params.append(memory_type)
@@ -2452,14 +2879,15 @@ class CloudflareStorage(MemoryStorage):
 
             tag_count = 0
             if tags:
-                tag_count = len(tags)
+                normalized_tags = _normalize_tags_ascii_lower(tags)
+                tag_count = len(normalized_tags)
                 placeholders = ",".join(["?"] * tag_count)
                 joins += " " + """
                     INNER JOIN memory_tags mt ON m.id = mt.memory_id
                     INNER JOIN tags t ON mt.tag_id = t.id
                 """.strip().replace("\n", " ")
-                where_conditions.append(f"t.name IN ({placeholders})")
-                params.extend(tags)
+                where_conditions.append(f"LOWER(t.name) IN ({placeholders})")
+                params.extend(normalized_tags)
 
             if joins:
                 sql += joins
@@ -2471,7 +2899,7 @@ class CloudflareStorage(MemoryStorage):
 
             if tags:
                 if tag_match == "all":
-                    sql += " GROUP BY m.id HAVING COUNT(DISTINCT t.name) = ?"
+                    sql += " GROUP BY m.id HAVING COUNT(DISTINCT LOWER(t.name)) = ?"
                     query_params.append(tag_count)
                 else:
                     sql += " GROUP BY m.id"
@@ -2506,6 +2934,29 @@ class CloudflareStorage(MemoryStorage):
         except Exception as e:
             logger.error("Error getting all memories: %s", _sanitize_log_value(str(e)))
             return []
+
+    async def get_stores(self) -> List[str]:
+        """Name of every store with at least one live memory, in name order.
+
+        Mirrors the sqlite-vec version. Unlike the read paths above it lets a D1
+        failure propagate: an empty list here would make the exporter skip every
+        store without a warning.
+        """
+        payload = {
+            "sql": (
+                "SELECT DISTINCT COALESCE(store, 'default') AS store FROM memories "
+                "WHERE deleted_at IS NULL ORDER BY 1"
+            ),
+            "params": [],
+        }
+        response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
+        result = response.json()
+
+        if not result.get("success"):
+            raise ValueError(f"D1 query failed: {result}")
+
+        rows = (result.get("result") or [{}])[0].get("results") or []
+        return [row["store"] for row in rows]
 
     def _row_to_memory(self, row: Dict[str, Any]) -> Memory:
         """Convert D1 row to Memory object without loading tags (for bulk operations)."""
@@ -2702,6 +3153,7 @@ class CloudflareStorage(MemoryStorage):
         end_time: float,
         include_embeddings: bool = False,
         store: Optional[str] = None,
+        exclude_pending: bool = False,  # interface parity with get_all_memories; D1 has no pending rows
     ) -> List[Memory]:
         """
         Get memories within a specific time range (v8.31.0+).
@@ -2726,15 +3178,16 @@ class CloudflareStorage(MemoryStorage):
         try:
             # Build SQL query with BETWEEN clause for efficient filtering
             # Use SELECT m.* to get all columns (tags are loaded separately via _load_memory_tags)
-            sql = """
+            store_sql, store_params = _store_clause(store, column="m.store")
+            sql = f"""
                 SELECT m.*
                 FROM memories m
                 WHERE m.created_at BETWEEN ? AND ?
-                  AND m.deleted_at IS NULL
+                  AND m.deleted_at IS NULL{store_sql}
                 ORDER BY m.created_at DESC
             """
 
-            payload = {"sql": sql, "params": [start_time, end_time]}
+            payload = {"sql": sql, "params": [start_time, end_time, *store_params]}
             response = await self._retry_request("POST", f"{self.d1_url}/query", json=payload)
             result = response.json()
 
@@ -2777,8 +3230,14 @@ class CloudflareStorage(MemoryStorage):
             # Build query with filters
             base_sql = "SELECT m.id FROM memories m"
             joins = ""
-            conditions = []
+            # Soft-deleted rows never count, as in get_all_memories().
+            conditions = ['m.deleted_at IS NULL']
             params: List[Any] = []
+
+            # None and "all" stay unscoped, as in _store_clause (#1915).
+            if store is not None and store != "all":
+                conditions.append('m.store = ?')
+                params.append(store)
 
             if memory_type is not None:
                 conditions.append('m.memory_type = ?')
@@ -2786,14 +3245,15 @@ class CloudflareStorage(MemoryStorage):
 
             tag_count = 0
             if tags:
-                tag_count = len(tags)
+                normalized_tags = _normalize_tags_ascii_lower(tags)
+                tag_count = len(normalized_tags)
                 placeholders = ','.join(['?'] * tag_count)
                 joins += " " + """
                     INNER JOIN memory_tags mt ON m.id = mt.memory_id
                     INNER JOIN tags t ON mt.tag_id = t.id
                 """.strip().replace("\n", " ")
-                conditions.append(f't.name IN ({placeholders})')
-                params.extend(tags)
+                conditions.append(f'LOWER(t.name) IN ({placeholders})')
+                params.extend(normalized_tags)
 
             sql = base_sql + joins
             if conditions:
@@ -2801,7 +3261,7 @@ class CloudflareStorage(MemoryStorage):
 
             if tags:
                 if tag_match == "all":
-                    sql += ' GROUP BY m.id HAVING COUNT(DISTINCT t.name) = ?'
+                    sql += ' GROUP BY m.id HAVING COUNT(DISTINCT LOWER(t.name)) = ?'
                 else:
                     sql += ' GROUP BY m.id'
 

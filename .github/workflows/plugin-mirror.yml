@@ -1,0 +1,133 @@
+# Plugin mirror: copies claude-hooks/ of a release into
+# doobidoo/mcp-memory-service-claude-plugin, the repository the Claude plugin
+# directory reads the plugin from. Logic: scripts/release/sync_plugin_repo.sh.
+#
+# Trigger is the published release object, not the tag push. The plugin pins the
+# service to ==X.Y.Z, so the mirror must not name a version before PyPI has it,
+# and the release object is the one thing the release procedure creates after
+# scripts/release/verify_artifacts.sh exited 0. The object is created with the
+# maintainer's own token; one created with GITHUB_TOKEN would start nothing.
+#
+# workflow_dispatch is the catch-up path: a release whose run failed, or one that
+# predates this workflow. It refuses a version without a published release
+# object. A second run for the same release is a no-op, and a release older than
+# what the mirror already has is refused by the script.
+#
+# Setup: a deploy key with write access on the plugin repository, its private
+# half here as secret PLUGIN_MIRROR_DEPLOY_KEY. A deploy key reaches that one
+# repository and nothing else. Without the secret the run fails, on purpose: a
+# release that was not mirrored should be red, not skipped.
+#
+# This is not a second publisher in the sense of release.yml: it holds no PyPI
+# or Docker Hub credential and pushes one commit and one tag to the mirror. The
+# script never forces and never moves a tag.
+name: Plugin Mirror
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Service release to sync, as X.Y.Z (the tag vX.Y.Z must exist)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-mirror
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync claude-hooks/ into the plugin repository
+    if: github.repository == 'doobidoo/mcp-memory-service'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MCS_PLUGIN_REPO: git@github.com:doobidoo/mcp-memory-service-claude-plugin.git
+    steps:
+    # main, not the tag: the script is taken from main so that a catch-up run for
+    # an older release uses the current checks. The content comes from the tag.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: main
+        persist-credentials: false
+
+    - name: Resolve the release
+      id: rel
+      # Both values come in through env: a tag name or an input reaching the
+      # shell through ${{ }} is the standard Actions injection sink.
+      env:
+        TAG: ${{ github.event.release.tag_name }}
+        INPUT: ${{ inputs.version }}
+      run: |
+        V="${INPUT:-${TAG#v}}"
+        # [[ =~ ]] and not grep: grep matches per line, so a value with a
+        # newline in it would pass on its first line.
+        if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "Refusing to sync an unexpected version" >&2
+          exit 1
+        fi
+        git fetch --quiet origin "refs/tags/v$V:refs/tags/v$V"
+        echo "v=$V" >> "$GITHUB_OUTPUT"
+
+    - name: The release is published
+      # On the release event this is true by definition. On workflow_dispatch it
+      # is the check that keeps a catch-up run from getting ahead of the release:
+      # the object exists only after verify_artifacts.sh, and a draft is not
+      # returned here.
+      env:
+        V: ${{ steps.rel.outputs.v }}
+        GH_TOKEN: ${{ github.token }}
+      run: gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$V" --jq '"Release " + .tag_name + ", published " + .published_at'
+
+    - name: Commit as the author of the release
+      # The script copies the identity of this checkout into the mirror commit
+      # and stops without one. A runner has none, so it is taken from the release
+      # commit. Anything but a GitHub noreply address is refused: the mirror is
+      # public, and a private address published there cannot be taken back.
+      env:
+        V: ${{ steps.rel.outputs.v }}
+      run: |
+        NAME="$(git log -1 --format=%an "v$V")"
+        EMAIL="$(git log -1 --format=%ae "v$V")"
+        case "$EMAIL" in
+          *@users.noreply.github.com) ;;
+          *) echo "The author address of v$V is not a GitHub noreply address; not publishing it" >&2; exit 1 ;;
+        esac
+        git config user.name "$NAME"
+        git config user.email "$EMAIL"
+
+    - name: Set up the deploy key
+      env:
+        DEPLOY_KEY: ${{ secrets.PLUGIN_MIRROR_DEPLOY_KEY }}
+      run: |
+        if [ -z "$DEPLOY_KEY" ]; then
+          echo "Secret PLUGIN_MIRROR_DEPLOY_KEY is not set" >&2
+          exit 1
+        fi
+        umask 077
+        mkdir -p "$RUNNER_TEMP/ssh"
+        printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/ssh/key"
+        # GitHub's ed25519 host key, as published at api.github.com/meta. Pinned
+        # instead of ssh-keyscan, which would trust whoever answers.
+        echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$RUNNER_TEMP/ssh/known_hosts"
+        echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/ssh/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/ssh/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
+
+    - name: Reach the plugin repository
+      # The script asks the same question with its output discarded and reads a
+      # failure as "empty repository". Asked here first, a wrong key fails as
+      # what it is.
+      run: git ls-remote --heads "$MCS_PLUGIN_REPO" main
+
+    - name: Sync
+      env:
+        V: ${{ steps.rel.outputs.v }}
+      run: bash scripts/release/sync_plugin_repo.sh "$V" --push
+
+    - name: Remove the deploy key
+      if: always()
+      run: rm -rf "$RUNNER_TEMP/ssh"

@@ -7,6 +7,7 @@ from .base import (
     BASE_DIR,
     STORAGE_BACKEND,
     safe_get_int_env,
+    safe_get_float_env,
     safe_get_optional_int_env,
     safe_get_bool_env,
 )
@@ -160,66 +161,85 @@ if STORAGE_BACKEND == 'sqlite_vec' or STORAGE_BACKEND == 'hybrid':
 else:
     SQLITE_VEC_PATH = None
 
-# Hybrid secondary backend selector — read early so the Cloudflare validation
-# below can skip when the secondary is HTTP (RemoteHTTPStorage never uses Cloudflare).
-# Re-read (idempotent) further down where the rest of the secondary config lives.
-_HYBRID_SECONDARY_BACKEND_EARLY = os.getenv('MCP_HYBRID_SECONDARY_BACKEND', 'cloudflare').lower()
 
-# Cloudflare specific configuration (also needed for the hybrid backend, UNLESS the
-# hybrid secondary is HTTP — in that case Cloudflare creds are not required, #1304).
-if STORAGE_BACKEND == 'cloudflare' or (
-    STORAGE_BACKEND == 'hybrid' and _HYBRID_SECONDARY_BACKEND_EARLY != 'http'
+MCP_HYBRID_SECONDARY_BACKEND = os.getenv(
+    "MCP_HYBRID_SECONDARY_BACKEND", "cloudflare"
+).lower()
+
+
+def _read_cloudflare_config() -> dict:
+    """Load the Cloudflare constructor arguments, reporting only missing names."""
+    required = {
+        "api_token": os.getenv("CLOUDFLARE_API_TOKEN"),
+        "account_id": os.getenv("CLOUDFLARE_ACCOUNT_ID"),
+        "vectorize_index": os.getenv("CLOUDFLARE_VECTORIZE_INDEX"),
+        "d1_database_id": os.getenv("CLOUDFLARE_D1_DATABASE_ID"),
+    }
+    missing = [
+        f"CLOUDFLARE_{key.upper()}" for key, value in required.items() if not value
+    ]
+    if missing:
+        raise ValueError(
+            "Missing required environment variables for Cloudflare backend: "
+            + ", ".join(missing)
+            + ". For local-only storage, set MCP_MEMORY_STORAGE_BACKEND=sqlite_vec"
+            " and change any explicit CLI override to --storage-backend sqlite_vec."
+        )
+    return {
+        **required,
+        "r2_bucket": os.getenv("CLOUDFLARE_R2_BUCKET"),
+        "embedding_model": os.getenv(
+            "CLOUDFLARE_EMBEDDING_MODEL", "@cf/baai/bge-base-en-v1.5"
+        ),
+        "large_content_threshold": safe_get_int_env(
+            "CLOUDFLARE_LARGE_CONTENT_THRESHOLD", 1048576
+        ),
+        "max_retries": safe_get_int_env("CLOUDFLARE_MAX_RETRIES", 3),
+        "base_delay": safe_get_float_env("CLOUDFLARE_BASE_DELAY", 1.0),
+    }
+
+
+_cloudflare_config = {}
+if STORAGE_BACKEND == "cloudflare" or (
+    STORAGE_BACKEND == "hybrid" and MCP_HYBRID_SECONDARY_BACKEND != "http"
 ):
-    # Required Cloudflare settings
-    CLOUDFLARE_API_TOKEN = os.getenv('CLOUDFLARE_API_TOKEN')
-    CLOUDFLARE_ACCOUNT_ID = os.getenv('CLOUDFLARE_ACCOUNT_ID')
-    CLOUDFLARE_VECTORIZE_INDEX = os.getenv('CLOUDFLARE_VECTORIZE_INDEX')
-    CLOUDFLARE_D1_DATABASE_ID = os.getenv('CLOUDFLARE_D1_DATABASE_ID')
-    
-    # Optional Cloudflare settings
-    CLOUDFLARE_R2_BUCKET = os.getenv('CLOUDFLARE_R2_BUCKET')  # For large content storage
-    CLOUDFLARE_EMBEDDING_MODEL = os.getenv('CLOUDFLARE_EMBEDDING_MODEL', '@cf/baai/bge-base-en-v1.5')
-    CLOUDFLARE_LARGE_CONTENT_THRESHOLD = int(os.getenv('CLOUDFLARE_LARGE_CONTENT_THRESHOLD', '1048576'))  # 1MB
-    CLOUDFLARE_MAX_RETRIES = int(os.getenv('CLOUDFLARE_MAX_RETRIES', '3'))
-    CLOUDFLARE_BASE_DELAY = float(os.getenv('CLOUDFLARE_BASE_DELAY', '1.0'))
-    
-    # Validate required settings
-    missing_vars = []
-    if not CLOUDFLARE_API_TOKEN:
-        missing_vars.append('CLOUDFLARE_API_TOKEN')
-    if not CLOUDFLARE_ACCOUNT_ID:
-        missing_vars.append('CLOUDFLARE_ACCOUNT_ID')
-    if not CLOUDFLARE_VECTORIZE_INDEX:
-        missing_vars.append('CLOUDFLARE_VECTORIZE_INDEX')
-    if not CLOUDFLARE_D1_DATABASE_ID:
-        missing_vars.append('CLOUDFLARE_D1_DATABASE_ID')
-    
-    if missing_vars:
-        logger.error("Missing required environment variables for Cloudflare backend: %s", _sanitize_log_value(', '.join(missing_vars)))
-        logger.error("Please set the required variables or switch to a different backend")
+    try:
+        _cloudflare_config = _read_cloudflare_config()
+    except ValueError as exc:
+        logger.error("%s", _sanitize_log_value(exc))
         sys.exit(1)
-    
+
+# Keep the existing config exports, including None for backends without Cloudflare.
+CLOUDFLARE_API_TOKEN = _cloudflare_config.get("api_token")
+CLOUDFLARE_ACCOUNT_ID = _cloudflare_config.get("account_id")
+CLOUDFLARE_VECTORIZE_INDEX = _cloudflare_config.get("vectorize_index")
+CLOUDFLARE_D1_DATABASE_ID = _cloudflare_config.get("d1_database_id")
+CLOUDFLARE_R2_BUCKET = _cloudflare_config.get("r2_bucket")
+CLOUDFLARE_EMBEDDING_MODEL = _cloudflare_config.get("embedding_model")
+CLOUDFLARE_LARGE_CONTENT_THRESHOLD = _cloudflare_config.get("large_content_threshold")
+CLOUDFLARE_MAX_RETRIES = _cloudflare_config.get("max_retries")
+CLOUDFLARE_BASE_DELAY = _cloudflare_config.get("base_delay")
+
+
+def hybrid_cloudflare_config() -> dict | None:
+    """Return validated settings for hybrid storage, or None for an HTTP secondary."""
+    if MCP_HYBRID_SECONDARY_BACKEND == "http":
+        return None
+    # The CLI can select --storage-backend hybrid after importing a SQLite config.
+    if not _cloudflare_config:
+        return _read_cloudflare_config()
+    return _cloudflare_config.copy()
+
+
+if _cloudflare_config:
     logger.info("Using Cloudflare backend with:")
     logger.info("  Vectorize Index: %s", _sanitize_log_value(CLOUDFLARE_VECTORIZE_INDEX))
     logger.info("  D1 Database: %s", _sanitize_log_value(CLOUDFLARE_D1_DATABASE_ID))
     logger.info("  R2 Bucket: %s", _sanitize_log_value(CLOUDFLARE_R2_BUCKET or 'Not configured'))
     logger.info("  Embedding Model: %s", _sanitize_log_value(CLOUDFLARE_EMBEDDING_MODEL))
     logger.info("  Large Content Threshold: %s bytes", CLOUDFLARE_LARGE_CONTENT_THRESHOLD)
-else:
-    # Set Cloudflare variables to None when not using Cloudflare backend
-    CLOUDFLARE_API_TOKEN = None
-    CLOUDFLARE_ACCOUNT_ID = None
-    CLOUDFLARE_VECTORIZE_INDEX = None
-    CLOUDFLARE_D1_DATABASE_ID = None
-    CLOUDFLARE_R2_BUCKET = None
-    CLOUDFLARE_EMBEDDING_MODEL = None
-    CLOUDFLARE_LARGE_CONTENT_THRESHOLD = None
-    CLOUDFLARE_MAX_RETRIES = None
-    CLOUDFLARE_BASE_DELAY = None
 
-# HTTP Secondary backend configuration (RFC #1304 Phase 2) - Available regardless of global backend
-# These are used by HybridMemoryStorage when instantiated programmatically
-MCP_HYBRID_SECONDARY_BACKEND = _HYBRID_SECONDARY_BACKEND_EARLY
+# HTTP secondary settings are also used by programmatic hybrid instances.
 MCP_HYBRID_SECONDARY_URL = os.getenv('MCP_HYBRID_SECONDARY_URL')
 MCP_HYBRID_SECONDARY_API_KEY = os.getenv('MCP_HYBRID_SECONDARY_API_KEY')
 
@@ -238,17 +258,13 @@ if STORAGE_BACKEND == 'hybrid':
     HYBRID_SYNC_INTERVAL = safe_get_int_env('MCP_HYBRID_SYNC_INTERVAL', 300, min_value=10)  # 5 minutes default
     HYBRID_BATCH_SIZE = safe_get_int_env('MCP_HYBRID_BATCH_SIZE', 100, min_value=1, max_value=10000)  # Increased from 50 for bulk operations
     HYBRID_QUEUE_SIZE = safe_get_int_env('MCP_HYBRID_QUEUE_SIZE', 2000, min_value=10)  # Increased from 1000 for bulk operations
-    HYBRID_MAX_QUEUE_SIZE = safe_get_int_env('MCP_HYBRID_MAX_QUEUE_SIZE', 1000, min_value=10)  # Legacy - use HYBRID_QUEUE_SIZE
-    HYBRID_MAX_RETRIES = safe_get_int_env('MCP_HYBRID_MAX_RETRIES', 3, min_value=0, max_value=10)
 
     # Sync ownership control (v8.27.0+) - Prevents duplicate sync queues
     # Values: "http" (HTTP server only), "mcp" (MCP server only), "both" (both servers sync)
     # Recommended: "http" to avoid duplicate sync work
     HYBRID_SYNC_OWNER = os.getenv('MCP_HYBRID_SYNC_OWNER', 'both').lower()
 
-    # Performance tuning
-    HYBRID_ENABLE_HEALTH_CHECKS = safe_get_bool_env('MCP_HYBRID_ENABLE_HEALTH_CHECKS', True)
-    HYBRID_HEALTH_CHECK_INTERVAL = safe_get_int_env('MCP_HYBRID_HEALTH_CHECK_INTERVAL', 60, min_value=10)  # 1 minute
+    # Startup behavior
     HYBRID_SYNC_ON_STARTUP = safe_get_bool_env('MCP_HYBRID_SYNC_ON_STARTUP', True)
 
     # Drift detection and metadata sync (v8.25.0+)
@@ -262,11 +278,6 @@ if STORAGE_BACKEND == 'hybrid':
 
     # Initial sync behavior tuning (v7.5.4+)
     HYBRID_MAX_EMPTY_BATCHES = safe_get_int_env('MCP_HYBRID_MAX_EMPTY_BATCHES', 20, min_value=1)  # Stop after N batches without new syncs
-    HYBRID_MIN_CHECK_COUNT = safe_get_int_env('MCP_HYBRID_MIN_CHECK_COUNT', 1000, min_value=1)  # Minimum memories to check before early stop
-
-    # Fallback behavior
-    HYBRID_FALLBACK_TO_PRIMARY = safe_get_bool_env('MCP_HYBRID_FALLBACK_TO_PRIMARY', True)
-    HYBRID_WARN_ON_SECONDARY_FAILURE = safe_get_bool_env('MCP_HYBRID_WARN_ON_SECONDARY_FAILURE', True)
 
     logger.info("Hybrid storage configuration: sync_interval=%ss, batch_size=%s", HYBRID_SYNC_INTERVAL, HYBRID_BATCH_SIZE)
 
@@ -281,39 +292,18 @@ if STORAGE_BACKEND == 'hybrid':
     # Limit warning thresholds (percentage)
     CLOUDFLARE_WARNING_THRESHOLD_PERCENT = 80  # Warn at 80% capacity
     CLOUDFLARE_CRITICAL_THRESHOLD_PERCENT = 95  # Critical at 95% capacity
-
-    # Validate Cloudflare configuration for hybrid mode (skip if using HTTP secondary backend)
-    if MCP_HYBRID_SECONDARY_BACKEND != 'http':
-        if not (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_VECTORIZE_INDEX and CLOUDFLARE_D1_DATABASE_ID):
-            logger.warning("Hybrid mode requires Cloudflare configuration. Missing required variables:")
-            if not CLOUDFLARE_API_TOKEN:
-                logger.warning("  - CLOUDFLARE_API_TOKEN")
-            if not CLOUDFLARE_ACCOUNT_ID:
-                logger.warning("  - CLOUDFLARE_ACCOUNT_ID")
-            if not CLOUDFLARE_VECTORIZE_INDEX:
-                logger.warning("  - CLOUDFLARE_VECTORIZE_INDEX")
-            if not CLOUDFLARE_D1_DATABASE_ID:
-                logger.warning("  - CLOUDFLARE_D1_DATABASE_ID")
-            logger.warning("Hybrid mode will operate in SQLite-only mode until Cloudflare is configured")
 else:
     # Set hybrid-specific variables to None when not using hybrid backend
     HYBRID_SYNC_INTERVAL = None
     HYBRID_BATCH_SIZE = None
     HYBRID_QUEUE_SIZE = None
-    HYBRID_MAX_QUEUE_SIZE = None
-    HYBRID_MAX_RETRIES = None
     HYBRID_SYNC_OWNER = None
-    HYBRID_ENABLE_HEALTH_CHECKS = None
-    HYBRID_HEALTH_CHECK_INTERVAL = None
     HYBRID_SYNC_ON_STARTUP = None
     HYBRID_SYNC_UPDATES = None
     HYBRID_DRIFT_CHECK_INTERVAL = None
     HYBRID_DRIFT_BATCH_SIZE = None
     HYBRID_CAPACITY_CHECK_INTERVAL = None
     HYBRID_MAX_EMPTY_BATCHES = None
-    HYBRID_MIN_CHECK_COUNT = None
-    HYBRID_FALLBACK_TO_PRIMARY = None
-    HYBRID_WARN_ON_SECONDARY_FAILURE = None
 
     # HTTP Secondary backend variables (kept for backward compatibility, but main values are always available above)
     # Only the core HTTP secondary backend variables are set to None here, not the auth-specific ones

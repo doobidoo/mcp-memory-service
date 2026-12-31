@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process"
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import http from "node:http"
@@ -69,11 +70,23 @@ const DEFAULT_CONFIG = {
     searchTags: [],
     includeProjectTag: false,
     allowSelfSignedCerts: false,
+    writeStore: "default",
+    readStores: null,
     projectQueries: [
       "{project} architecture decisions",
       "{project} recent work",
       "{project} open issues",
     ],
+    // Start the service from the plugin when nothing answers. Off by default,
+    // and only ever read from the user configuration, never from a project
+    // checkout: the value decides which command the editor runs.
+    autoStart: {
+      enabled: false,
+      // `memory launch` already does the background start, PID tracking, log
+      // redirection and health polling; the plugin only waits for the endpoint.
+      command: ["memory", "launch"],
+      startTimeoutMs: 5000,
+    },
   },
   output: {
     verbose: true,
@@ -187,7 +200,48 @@ function environmentOverrides() {
     overrides.inbox.agentId = inboxAgentId
   }
 
+  const autoStartEnabled = parseBoolean(process.env.OPENCODE_MEMORY_AUTOSTART)
+  if (autoStartEnabled !== undefined) {
+    overrides.memoryService.autoStart = { enabled: autoStartEnabled }
+  }
+
   return overrides
+}
+
+// "all" is not a store: reading every partition would need a global read
+// scope, which is exactly what a store-scoped key does not have.
+const validStore = (value) => typeof value === "string" && value.trim() !== ""
+  && value.trim() !== "all" && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value)
+
+// Store partitions (#2396): captures go to writeStore, retrieval reads
+// readStores. Unconfigured readStores defaults to the shared 'default'
+// store plus writeStore. An invalid writeStore disables capture (null)
+// instead of falling back to 'default': whoever set it wanted a private
+// partition, and a typo must not write into the shared one. Invalid
+// readStores fall back to the defaults, with a warning. A null writeStore
+// is the already-normalized disabled state (mergeConfig re-normalizes on
+// every merge), so it does not warn again; storeMemoryHttp reports the
+// skip when a capture is actually attempted.
+function normalizeStores(memoryService = {}) {
+  let writeStore = memoryService.writeStore
+  if (writeStore === undefined) {
+    writeStore = "default"
+  } else if (writeStore !== null && !validStore(writeStore)) {
+    console.warn("[Memory Plugin] Invalid writeStore; skipping capture.")
+    writeStore = null
+  }
+  const fallback = [...new Set(["default", ...(writeStore ? [writeStore] : [])])]
+  let readStores
+  if (memoryService.readStores === null || memoryService.readStores === undefined) {
+    readStores = fallback
+  } else if (Array.isArray(memoryService.readStores) && memoryService.readStores.length > 0
+    && memoryService.readStores.every(validStore)) {
+    readStores = [...new Set(memoryService.readStores)]
+  } else {
+    console.warn("[Memory Plugin] Invalid readStores; using default stores.")
+    readStores = fallback
+  }
+  return { writeStore, readStores }
 }
 
 function mergeConfig(base, overrides = {}) {
@@ -197,6 +251,11 @@ function mergeConfig(base, overrides = {}) {
     memoryService: {
       ...base.memoryService,
       ...(overrides.memoryService || {}),
+      ...normalizeStores({ ...base.memoryService, ...(overrides.memoryService || {}) }),
+      autoStart: {
+        ...base.memoryService.autoStart,
+        ...(overrides.memoryService?.autoStart || {}),
+      },
     },
     output: {
       ...base.output,
@@ -240,13 +299,28 @@ function pluginConfigPaths(directory, options = {}) {
   return paths.filter(Boolean)
 }
 
-async function loadConfig(directory) {
+function projectConfigPaths(directory) {
+  if (!directory) return []
+  return [
+    path.join(directory, ".opencode", "memory-plugin.json"),
+    path.join(directory, ".opencode", "memory-awareness.json"),
+  ]
+}
+
+async function loadConfig(directory, { warn } = {}) {
   let config = DEFAULT_CONFIG
+  const projectPaths = new Set(projectConfigPaths(directory))
 
   for (const configPath of pluginConfigPaths(directory)) {
     try {
       const raw = await readFile(configPath, "utf8")
       const parsed = JSON.parse(raw)
+      // A cloned repository must not be able to name the command the editor
+      // runs, so autoStart is only honoured from the user configuration.
+      if (projectPaths.has(configPath) && parsed?.memoryService?.autoStart) {
+        delete parsed.memoryService.autoStart
+        await warn?.(`Ignoring memoryService.autoStart from ${configPath}; it is only read from the user configuration`)
+      }
       config = mergeConfig(config, parsed)
       break
     } catch {
@@ -283,14 +357,14 @@ function buildHeaders(config, extraHeaders = {}) {
 }
 
 async function requestJson(config, pathname, init = {}) {
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), config.memoryService.timeoutMs)
+  const controller = init.signal ? null : new AbortController()
+  const timeout = controller && setTimeout(() => controller.abort(), config.memoryService.timeoutMs)
 
   try {
     const response = await httpsFetch(buildUrl(config.memoryService.endpoint, pathname), {
       ...init,
       headers: buildHeaders(config, init.headers || {}),
-      signal: controller.signal,
+      signal: init.signal ?? controller.signal,
       allowSelfSignedCerts: config.memoryService.allowSelfSignedCerts === true,
     })
 
@@ -306,7 +380,9 @@ async function requestJson(config, pathname, init = {}) {
 
     if (!response.ok) {
       const detail = body?.detail || body?.error || response.statusText
-      throw new Error(`${response.status} ${detail}`)
+      const error = new Error(`${response.status} ${detail}`)
+      error.status = response.status
+      throw error
     }
 
     return body
@@ -552,6 +628,13 @@ function deriveProjectPath(directory) {
 }
 
 async function storeMemoryHttp(config, content, tags, memoryType, metadata = {}) {
+  const writeStore = normalizeStores(config.memoryService).writeStore
+  if (!writeStore) {
+    // Invalid writeStore: skip capture, never redirect it to 'default'.
+    // Throwing makes the callers log the skip instead of a stored capture.
+    console.warn("[Memory Plugin] Invalid writeStore; skipping capture.")
+    throw new Error("Invalid writeStore; skipping capture")
+  }
   const payload = {
     content,
     tags: [...new Set(tags.filter(Boolean).map((t) => String(t).toLowerCase()))],
@@ -559,8 +642,10 @@ async function storeMemoryHttp(config, content, tags, memoryType, metadata = {})
     metadata: {
       source: "opencode-plugin",
       ...metadata,
+      write_origin: "harvest",
       captured_at: new Date().toISOString(),
     },
+    store: writeStore,
   }
   return requestJson(config, "/api/memories", {
     method: "POST",
@@ -570,10 +655,20 @@ async function storeMemoryHttp(config, content, tags, memoryType, metadata = {})
 }
 
 async function postHarvest(config, body) {
-  return requestJson(config, "/api/harvest", {
+  const { writeStore } = normalizeStores(config.memoryService)
+  if (writeStore === null) throw new Error("Invalid harvest writeStore")
+  const scoped = writeStore !== "default"
+  // Charge the capability probe and private write to the same timeout.
+  const signal = scoped ? AbortSignal.timeout(config.memoryService.timeoutMs) : undefined
+  if (scoped) {
+    const support = await requestJson(config, "/api/harvest/capabilities", { signal })
+    if (support?.store !== true) throw new Error("Server did not confirm harvest store support")
+  }
+  return requestJson(config, scoped ? "/api/harvest/scoped" : "/api/harvest", {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(scoped ? { ...body, store: writeStore } : body),
   })
 }
 
@@ -588,21 +683,44 @@ async function searchMemories(config, query, tags, limit) {
     n_results: hasTagFilter ? Math.max(limit * 4, 20) : limit,
   }
 
-  const result = await requestJson(config, "/api/search", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  })
+  const memories = []
+  const seen = new Set()
+  const { readStores } = normalizeStores(config.memoryService)
+  const refusals = []
+  for (const store of readStores) {
+    let result
+    try {
+      result = await requestJson(config, "/api/search", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ...payload, store }),
+      })
+    } catch (error) {
+      // A store the key cannot read (403) must not hide the others; any
+      // other failure surfaces instead of looking like an empty store.
+      if (error?.status !== 403) throw error
+      refusals.push(error)
+      continue
+    }
+    const rows = Array.isArray(result)
+      ? result
+      : Array.isArray(result?.memories)
+        ? result.memories
+        : Array.isArray(result?.results)
+          ? result.results
+          : []
+    for (const row of rows) {
+      const memory = row?.memory || row
+      const key = memory?.content_hash ?? memory?.content
+      if (key !== undefined && seen.has(key)) continue
+      if (key !== undefined) seen.add(key)
+      memories.push(row)
+    }
+  }
 
-  const memories = Array.isArray(result)
-    ? result
-    : Array.isArray(result?.memories)
-      ? result.memories
-      : Array.isArray(result?.results)
-        ? result.results
-        : []
+  if (refusals.length === readStores.length) throw refusals[0]
 
   let normalized = memories.map(normalizeMemory).filter(Boolean)
 
@@ -611,10 +729,13 @@ async function searchMemories(config, query, tags, limit) {
     normalized = normalized.filter((memory) =>
       memory.tags.some((tag) => wanted.has(tag)),
     )
-    normalized = normalized.slice(0, limit)
+  }
+  // One store keeps the server's order, which may already be reranked.
+  if (readStores.length > 1) {
+    normalized.sort((a, b) => b.score - a.score)
   }
 
-  return normalized
+  return normalized.slice(0, limit)
 }
 
 function inboxStateKey(config) {
@@ -623,7 +744,15 @@ function inboxStateKey(config) {
   const endpoint = String(
     config.memoryService?.endpoint || DEFAULT_CONFIG.memoryService.endpoint,
   ).replace(/\/+$/, "")
-  return JSON.stringify({ endpoint, tags, agentId: inboxConfig.agentId || null })
+  // Another set of stores needs its own marker. Reading only 'default' keeps the
+  // original key, so existing markers stay valid.
+  const readStores = [...normalizeStores(config.memoryService).readStores].sort()
+  return JSON.stringify({
+    endpoint,
+    tags,
+    agentId: inboxConfig.agentId || null,
+    ...(readStores.join() === "default" ? {} : { readStores }),
+  })
 }
 
 async function readInboxState(stateFile) {
@@ -783,23 +912,45 @@ async function searchInboxMemories(config, since, now, request = requestJson, is
         : DEFAULT_CONFIG.inbox.maxItems,
     ),
   )
-  const result = await request(config, "/api/search/by-tag", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      tags: config.inbox.tags,
-      match_all: false,
-      time_filter: `last ${inboxLookbackDays(since, now)} days`,
-    }),
-  })
-
-  const rows = Array.isArray(result)
-    ? result
-    : Array.isArray(result?.results)
-      ? result.results
-      : Array.isArray(result?.memories)
-        ? result.memories
-        : []
+  const rows = []
+  const seenRows = new Set()
+  const { readStores } = normalizeStores(config.memoryService)
+  const refusals = []
+  for (const store of readStores) {
+    let result
+    try {
+      result = await request(config, "/api/search/by-tag", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tags: config.inbox.tags,
+          match_all: false,
+          time_filter: `last ${inboxLookbackDays(since, now)} days`,
+          store,
+        }),
+      })
+    } catch (error) {
+      if (error?.status !== 403) throw error
+      refusals.push(error)
+      continue
+    }
+    const storeRows = Array.isArray(result)
+      ? result
+      : Array.isArray(result?.results)
+        ? result.results
+        : Array.isArray(result?.memories)
+          ? result.memories
+          : []
+    for (const row of storeRows) {
+      const memory = row?.memory || row
+      const key = memory?.content_hash ?? memory?.content
+      if (key !== undefined && seenRows.has(key)) continue
+      if (key !== undefined) seenRows.add(key)
+      rows.push(row)
+    }
+  }
+  // The caller advances its marker on success, so a total refusal must fail.
+  if (refusals.length === readStores.length) throw refusals[0]
   const ownAgentTag = config.inbox.agentId
     ? `agent:${config.inbox.agentId}`.toLowerCase()
     : null
@@ -1054,6 +1205,129 @@ async function getHealth(config) {
   }
 }
 
+// The service is normally a daemon of its own (systemd unit, launchd agent,
+// Startup entry). autoStart lets the plugin start it when nothing answers. It is
+// opt-in, it never starts a second instance, and it never stops one: the service
+// is shared with the dashboard and other MCP clients.
+const AUTO_START_POLL_MS = 250
+
+// Race one health probe against the remaining budget and clear the timer, so a
+// service that accepts the connection and never answers cannot outlive it.
+function withTimeout(promise, ms) {
+  let timer
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), Math.max(0, ms))
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
+async function probe(health, config, deadline) {
+  return withTimeout(
+    Promise.resolve().then(() => health(config)).then(() => true).catch(() => false),
+    deadline - Date.now(),
+  )
+}
+
+async function answersBefore(health, config, deadline, pause) {
+  while (true) {
+    if (await probe(health, config, deadline)) return true
+    if (Date.now() >= deadline) return false
+    await pause(Math.min(AUTO_START_POLL_MS, Math.max(0, deadline - Date.now())))
+  }
+}
+
+function endpointPort(endpoint) {
+  try {
+    const { port, protocol } = new URL(endpoint)
+    if (port) return Number(port)
+    // URL drops the protocol's standard port, so an endpoint written without
+    // one still has a port: the launcher must not fall back to 8000 while the
+    // plugin polls 80 or 443.
+    if (protocol === "https:") return 443
+    if (protocol === "http:") return 80
+    return null
+  } catch {
+    return null
+  }
+}
+
+// `memory launch` moves to a free port when the configured one is taken, so the
+// plugin hands it the port of its own endpoint: a server on another port would
+// never be found by the poll below. Only the default launcher takes the flag; a
+// custom command is spawned exactly as configured.
+function startCommand(autoStart, endpoint) {
+  const command = [...(autoStart.command || [])]
+  const isDefaultLauncher = command.length === 2 && command[0] === "memory" && command[1] === "launch"
+  const port = endpointPort(endpoint)
+  if (isDefaultLauncher && port && !command.includes("--port")) {
+    command.push("--port", String(port))
+  }
+  return command
+}
+
+// /api/health answers without touching storage, so a slow backend cannot make a
+// running service look stopped. The detailed route is left to the dashboard.
+async function healthProbe(config) {
+  await requestJson(config, "/api/health")
+}
+
+async function ensureMemoryService(config, deps = {}) {
+  const autoStart = config.memoryService.autoStart
+  if (!autoStart?.enabled) return null
+
+  const health = deps.health || healthProbe
+  const spawnProcess = deps.spawn || spawn
+  const pause = deps.sleep || sleep
+  const log = deps.log || (async () => {})
+  const platform = deps.platform || process.platform
+
+  // One deadline covers the probe and every poll below: a service that accepts
+  // the connection and never answers must not hold up the editor's start.
+  const timeoutMs = Math.max(0, Number(autoStart.startTimeoutMs) || 0)
+  const deadline = Date.now() + timeoutMs
+
+  if (await probe(health, config, deadline)) return null
+
+  const [command, ...args] = startCommand(autoStart, config.memoryService.endpoint)
+  if (!command) {
+    await log("autoStart.command is empty; memory service not started")
+    return null
+  }
+
+  let child
+  try {
+    child = spawnProcess(command, args, {
+      stdio: "ignore",
+      windowsHide: true,
+      // Never run the launcher from the project checkout: Python puts the cwd on
+      // sys.path (a planted uvicorn.py would run) and the server's .env lookup
+      // reads cwd/.env. The home directory is the user's, not the repository's.
+      cwd: homedir(),
+      // POSIX: own process group, so the launcher's server child is not orphaned
+      // into the editor's group. Windows has no equivalent here.
+      detached: platform !== "win32",
+    })
+  } catch (error) {
+    await log(`Memory service auto-start failed: ${error.message}`)
+    return null
+  }
+
+  // Two editors starting at the same instant can both spawn a launcher; there is
+  // no cross-process lock, but `memory launch` reuses a healthy server (PID file
+  // plus health check) instead of starting a second one.
+  child.on?.("error", (error) => {
+    void log(`Memory service auto-start failed: ${error.message}`)
+  })
+  // The editor must not wait for the service when it exits, and the service
+  // outlives the editor: the dashboard and other MCP clients share it.
+  child.unref?.()
+
+  if (await answersBefore(health, config, deadline, pause)) return child
+
+  await log(`Memory service did not answer within ${timeoutMs} ms; continuing without it`)
+  return child
+}
+
 function tagsForProject(projectName, config) {
   const tags = [...config.memoryService.searchTags]
   if (config.memoryService.includeProjectTag) {
@@ -1105,7 +1379,11 @@ async function loadSessionMemories({ config, directory, logInfo, logWarn, health
 }
 
 const createPlugin = async ({ directory, client }) => {
-  const config = await loadConfig(directory)
+  const config = await loadConfig(directory, {
+    warn: async (message) => {
+      try { await client?.app?.log?.({ service: "opencode-memory", level: "warn", message }) } catch (_) {}
+    },
+  })
   const sessionState = new Map()
   const healthState = { checked: false }
   const harvestFirstRun = { done: false }
@@ -1144,6 +1422,10 @@ const createPlugin = async ({ directory, client }) => {
     if (!config.output.verbose) return
     try { await client?.app?.log?.({ service: "opencode-memory", level: "warn", message }) } catch (_) {}
   }
+
+  // Opt-in and off by default: when nothing answers, start the configured
+  // command. A service that is already running is used as-is.
+  await ensureMemoryService(config, { log: logWarn })
 
   const refreshSession = (sessionID, sessionDirectory) => {
     const existingState = sessionState.get(sessionID)
@@ -1254,9 +1536,10 @@ const createPlugin = async ({ directory, client }) => {
             ].filter(Boolean).join("\n")
 
             // Overwrite the previous summary of the same active session to avoid DB pollution
-            if (state.lastSummaryHash) {
+            const summaryWriteStore = normalizeStores(config.memoryService).writeStore
+            if (state.lastSummaryHash && summaryWriteStore) {
               try {
-                await requestJson(config, `/api/memories/${state.lastSummaryHash}`, { method: "DELETE" })
+                await requestJson(config, `/api/memories/${state.lastSummaryHash}?store=${encodeURIComponent(summaryWriteStore)}`, { method: "DELETE" })
                 state.lastSummaryHash = null
               } catch (_) {}
             }
@@ -1731,11 +2014,18 @@ export const _internal = {
   applySelfSignedCertsOption,
   claimStaleInboxLock,
   createInboxChecker,
+  endpointPort,
+  ensureMemoryService,
   environmentOverrides,
   formatInboxBlock,
   inboxOverlapMs,
   inboxStateKey,
+  loadConfig,
+  normalizeStores,
+  postHarvest,
   searchInboxMemories,
+  searchMemories,
+  storeMemoryHttp,
   writeInboxMarker,
   sessionIdentity,
   translateEvent,

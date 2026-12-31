@@ -25,7 +25,7 @@ claude /memory-search --project "mcp-memory-service" --type "note"
 
 ## Implementation:
 
-I'll connect to your MCP Memory Service at `https://memory.local:8443/` and use its search API endpoints:
+I'll use the HTTP API of your MCP Memory Service. The server address is `$MEMORY_URL`, or `http://127.0.0.1:8000` if that is not set. I send `$MCP_API_KEY` in the `X-API-Key` header when it is set, and use curl's `-k` flag only for a self-signed certificate.
 
 1. **Query Processing**: Parse your search criteria (tags, content, filters)
 2. **Search Execution**: Use appropriate API endpoints:
@@ -36,8 +36,6 @@ I'll connect to your MCP Memory Service at `https://memory.local:8443/` and use 
 3. **Result Aggregation**: Process search responses with similarity scores
 4. **Relevance Scoring**: Use returned similarity scores and match reasons
 5. **Context Highlighting**: Show why each result matches your query
-
-All requests use curl with `-k` flag for HTTPS and proper JSON formatting.
 
 For each search result, I'll display:
 - **Content**: The memory content with search terms highlighted

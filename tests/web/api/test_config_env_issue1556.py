@@ -21,6 +21,8 @@ async def test_delta_sync_settings_are_listed_and_peer_credentials_are_masked(
         "MCP_SYNC_PEER_API_KEY": "peer-api-key-test-secret",
         "MCP_SYNC_BASIC_USER": "sync-user-test-secret",
         "MCP_SYNC_BASIC_PASS": "basic-password-test-secret",
+        "MCP_SYNC_PEER_VERIFY_SSL": "false",
+        "MCP_SYNC_PEER_SSL_CA_FILE": "/etc/ssl/private/mcp-hub-ca.pem",
         "MCP_SYNC_PUSH_ALLOWED_AGENTS": "laptop,desktop",
     }
     for key, value in configured.items():
@@ -49,6 +51,8 @@ async def test_delta_sync_settings_are_listed_and_peer_credentials_are_masked(
         "MCP_SYNC_SCHEDULE",
         "MCP_SYNC_PEERS",
         "MCP_SYNC_PEER_URL",
+        "MCP_SYNC_PEER_VERIFY_SSL",
+        "MCP_SYNC_PEER_SSL_CA_FILE",
         "MCP_SYNC_PUSH_ALLOWED_AGENTS",
     ):
         assert parameters[key].value == configured[key]

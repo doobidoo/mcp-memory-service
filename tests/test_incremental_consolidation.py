@@ -68,10 +68,8 @@ def _make_config():
         clustering_algorithm="simple",
         compression_enabled=True,
         max_summary_length=200,
-        preserve_originals=True,
         forgetting_enabled=True,
         relevance_threshold=0.1,
-        access_threshold_days=30,
         archive_location=tempfile.mkdtemp(),
     )
 
@@ -157,7 +155,7 @@ class TestIncrementalConsolidation:
 
     @pytest.mark.asyncio
     async def test_incremental_uses_time_range(self, tmp_path):
-        """Incremental should call get_memories_by_time_range, not get_all_memories."""
+        """Select by time range and look up only the current store's associations."""
         now = time.time()
         memories = [_make_memory("h1", now - 60)]
         storage = _make_storage_mock(memories)
@@ -167,8 +165,12 @@ class TestIncrementalConsolidation:
 
         await consolidator.consolidate("incremental")
 
-        storage.get_memories_by_time_range.assert_called_once()
-        storage.get_all_memories.assert_not_called()
+        storage.get_memories_by_time_range.assert_awaited_once()
+        query = storage.get_memories_by_time_range.await_args
+        assert query.kwargs["store"] == "default"
+        storage.get_all_memories.assert_awaited_once_with(
+            tags=["association"], store="default"
+        )
 
     @pytest.mark.asyncio
     async def test_incremental_bootstrap_24h_window(self, tmp_path):
@@ -258,7 +260,7 @@ class TestIncrementalConsolidation:
 
         # Call the real handler — it uses INCREMENTAL_TIMEOUT_SECONDS=10
         # but we need a fast test, so patch the local constant via module reload
-        import mcp_memory_service.server.handlers.consolidation as mod
+        import mcp_memory_service.server.handlers.consolidation as mod  # inline import
         original_code = mod.handle_consolidate_memories
 
         # Direct test: simulate what the handler does on timeout

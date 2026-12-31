@@ -1,130 +1,181 @@
-"""Regression test for #150: has_entity edges must survive orphan pruning."""
+"""Orphan pruning of graph edges during consolidation (Codeberg #150)."""
+
+import asyncio
+import time
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-import sqlite3
-import time
-from unittest.mock import AsyncMock, MagicMock, patch
+import pytest_asyncio
+
+from mcp_memory_service.consolidation.consolidator import DreamInspiredConsolidator
+from mcp_memory_service.models.memory import Memory
+from mcp_memory_service.storage.hybrid import HybridMemoryStorage
+from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
+from mcp_memory_service.utils.hashing import generate_content_hash
 
 
-@pytest.fixture
-def mock_storage_with_graph(tmp_path):
-    """Create a real SQLite DB with memory_graph table and mock storage."""
-    db_path = tmp_path / "test.db"
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    conn.execute("""
-        CREATE TABLE memories (
-            content_hash TEXT PRIMARY KEY,
-            content TEXT,
-            created_at REAL,
-            deleted_at REAL DEFAULT NULL
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE memory_graph (
-            source_hash TEXT NOT NULL,
-            target_hash TEXT NOT NULL,
-            similarity REAL NOT NULL,
-            connection_types TEXT NOT NULL,
-            metadata TEXT,
-            created_at REAL NOT NULL,
-            relationship_type TEXT DEFAULT 'related',
-            PRIMARY KEY (source_hash, target_hash)
-        )
-    """)
-
-    # Insert a live memory
+def _add_edge(conn, source, target, relationship_type):
     conn.execute(
-        "INSERT INTO memories (content_hash, content, created_at) VALUES (?, ?, ?)",
-        ("live_hash_1", "some content", time.time()),
-    )
-
-    # Insert a has_entity edge (live memory → entity name)
-    conn.execute(
-        "INSERT INTO memory_graph VALUES (?, ?, 1.0, '[\"entity\"]', '{}', ?, 'has_entity')",
-        ("live_hash_1", "PostgreSQL", time.time()),
-    )
-
-    # Insert a shares_entity edge (live memory ↔ live memory)
-    conn.execute(
-        "INSERT INTO memories (content_hash, content, created_at) VALUES (?, ?, ?)",
-        ("live_hash_2", "other content", time.time()),
-    )
-    conn.execute(
-        "INSERT INTO memory_graph VALUES (?, ?, 0.9, '[\"entity\"]', '{}', ?, 'shares_entity')",
-        ("live_hash_1", "live_hash_2", time.time()),
-    )
-
-    # Insert an orphaned edge (source doesn't exist in memories)
-    conn.execute(
-        "INSERT INTO memory_graph VALUES (?, ?, 0.8, '[\"semantic\"]', '{}', ?, 'related')",
-        ("orphan_hash", "live_hash_1", time.time()),
-    )
-
-    conn.commit()
-
-    storage = MagicMock()
-    storage.conn = conn
-    return storage, conn
-
-
-@pytest.mark.asyncio
-async def test_prune_preserves_has_entity_edges(mock_storage_with_graph):
-    """has_entity edges with live source must survive pruning (#150)."""
-    from mcp_memory_service.consolidation.consolidator import DreamInspiredConsolidator
-
-    storage, conn = mock_storage_with_graph
-
-    consolidator = DreamInspiredConsolidator.__new__(DreamInspiredConsolidator)
-    consolidator.storage = storage
-    consolidator.logger = MagicMock()
-
-    pruned = await consolidator._prune_orphaned_graph_edges()
-
-    # The orphaned 'related' edge should be pruned
-    assert pruned >= 1
-
-    # has_entity edge (live_hash_1 → "PostgreSQL") must survive
-    cursor = conn.execute(
-        "SELECT COUNT(*) FROM memory_graph WHERE relationship_type = 'has_entity'"
-    )
-    assert cursor.fetchone()[0] == 1, "has_entity edge was incorrectly pruned"
-
-    # shares_entity edge (both sides live) must survive
-    cursor = conn.execute(
-        "SELECT COUNT(*) FROM memory_graph WHERE relationship_type = 'shares_entity'"
-    )
-    assert cursor.fetchone()[0] == 1, "shares_entity edge was incorrectly pruned"
-
-
-@pytest.mark.asyncio
-async def test_prune_removes_has_entity_with_orphaned_source(mock_storage_with_graph):
-    """has_entity edges with deleted source SHOULD be pruned (#150)."""
-    from mcp_memory_service.consolidation.consolidator import DreamInspiredConsolidator
-
-    storage, conn = mock_storage_with_graph
-
-    # Add a has_entity edge with orphaned source (memory doesn't exist)
-    conn.execute(
-        "INSERT INTO memory_graph VALUES (?, ?, 1.0, '[\"entity\"]', '{}', ?, 'has_entity')",
-        ("deleted_memory_hash", "MIR", time.time()),
+        "INSERT INTO memory_graph (source_hash, target_hash, similarity, "
+        "connection_types, metadata, created_at, relationship_type) "
+        "VALUES (?, ?, 0.9, '[]', '{}', ?, ?)",
+        (source, target, time.time(), relationship_type),
     )
     conn.commit()
 
+
+def _edges(conn):
+    rows = conn.execute(
+        "SELECT source_hash, target_hash, relationship_type FROM memory_graph"
+    )
+    return {tuple(row) for row in rows}
+
+
+async def _store(storage, content):
+    memory = Memory(content=content, content_hash=generate_content_hash(content))
+    success, message = await storage.store(memory, skip_semantic_dedup=True)
+    assert success, message
+    return memory.content_hash
+
+
+def _consolidator(storage):
     consolidator = DreamInspiredConsolidator.__new__(DreamInspiredConsolidator)
     consolidator.storage = storage
     consolidator.logger = MagicMock()
+    return consolidator
 
-    await consolidator._prune_orphaned_graph_edges()
 
-    # has_entity with orphaned source should be pruned
-    cursor = conn.execute(
-        "SELECT COUNT(*) FROM memory_graph WHERE source_hash = 'deleted_memory_hash'"
-    )
-    assert cursor.fetchone()[0] == 0, "has_entity with orphaned source should be pruned"
+@pytest_asyncio.fixture
+async def sqlite_storage(tmp_path):
+    storage = SqliteVecMemoryStorage(str(tmp_path / "test.db"))
+    await storage.initialize()
+    yield storage
+    await storage.close()
 
-    # has_entity with live source should survive
-    cursor = conn.execute(
-        "SELECT COUNT(*) FROM memory_graph WHERE source_hash = 'live_hash_1' AND relationship_type = 'has_entity'"
-    )
-    assert cursor.fetchone()[0] == 1, "has_entity with live source should survive"
+
+@pytest.fixture(params=["sqlite_vec", "hybrid"])
+def storage(request, sqlite_storage):
+    """The same database, reached directly and as the primary of a hybrid."""
+    if request.param == "sqlite_vec":
+        return sqlite_storage
+    hybrid = HybridMemoryStorage(sqlite_storage.db_path)
+    hybrid.primary = sqlite_storage
+    hybrid.secondary = AsyncMock()
+    return hybrid
+
+
+@pytest.mark.asyncio
+async def test_prune_removes_only_orphaned_edges(storage, sqlite_storage):
+    """Edges to missing or deleted memories go, live and has_entity edges stay."""
+    conn = sqlite_storage.conn
+    live = await _store(sqlite_storage, "PostgreSQL runs the billing service")
+    other = await _store(sqlite_storage, "The office plants need water on Monday")
+    deleted = await _store(sqlite_storage, "Old travel notes for the Lisbon trip")
+    assert await sqlite_storage.delete_memory(deleted)
+
+    keep = {
+        (live, other, "shares_entity"),
+        # The target is an entity name, not a memory (Codeberg #150).
+        (live, "PostgreSQL", "has_entity"),
+    }
+    orphans = {
+        ("missing", live, "related"),
+        (live, "missing", "related"),
+        (live, deleted, "related"),
+        ("missing", "MIR", "has_entity"),
+    }
+    for edge in keep | orphans:
+        _add_edge(conn, *edge)
+
+    pruned = await _consolidator(storage)._prune_orphaned_graph_edges()
+
+    assert _edges(conn) == keep
+    assert pruned == len(orphans)
+
+
+@pytest.mark.asyncio
+async def test_failed_prune_is_logged_and_does_not_raise(storage, sqlite_storage):
+    """A prune that fails must not abort the consolidation run."""
+    sqlite_storage.conn.execute("DROP TABLE memory_graph")
+    sqlite_storage.conn.commit()
+    consolidator = _consolidator(storage)
+
+    assert await consolidator._prune_orphaned_graph_edges() == 0
+
+    consolidator.logger.warning.assert_called_once()
+    assert not sqlite_storage.conn.in_transaction
+
+
+@pytest.mark.asyncio
+async def test_failed_commit_leaves_no_open_transaction(sqlite_storage):
+    """A commit that fails is rolled back, so no later write saves the delete."""
+    live = await _store(sqlite_storage, "PostgreSQL runs the billing service")
+    real = sqlite_storage.conn
+    _add_edge(real, "missing", live, "related")
+    failing = MagicMock(wraps=real)
+    failing.in_transaction = True
+    failing.commit.side_effect = RuntimeError("commit failed")
+    sqlite_storage.conn = failing
+
+    try:
+        with pytest.raises(RuntimeError, match="commit failed"):
+            await sqlite_storage.prune_orphaned_graph_edges()
+    finally:
+        sqlite_storage.conn = real
+
+    assert not real.in_transaction
+    assert _edges(real) == {("missing", live, "related")}
+
+
+@pytest.mark.asyncio
+async def test_prune_waits_for_a_store_in_progress(sqlite_storage):
+    """store() holds this lock between its insert and its commit."""
+    live = await _store(sqlite_storage, "PostgreSQL runs the billing service")
+    _add_edge(sqlite_storage.conn, "missing", live, "related")
+
+    async with sqlite_storage._savepoint_lock:
+        prune = asyncio.create_task(sqlite_storage.prune_orphaned_graph_edges())
+        await asyncio.sleep(0.05)
+        assert not prune.done()
+
+    assert await prune == 1
+
+
+@pytest.mark.asyncio
+async def test_prune_does_not_save_a_failed_batch(sqlite_storage, monkeypatch):
+    """A prune that waits for the lock must not commit half of a failed batch."""
+    memories = [
+        Memory(content=text, content_hash=generate_content_hash(text))
+        for text in ("The billing service restarts at noon", "Lisbon has two ferries")
+    ]
+    append_event = sqlite_storage._append_sync_event
+    run_in_thread = sqlite_storage._run_in_thread
+
+    def fail_on_second_item(conn, op, content_hash, *args, **kwargs):
+        if content_hash == memories[1].content_hash:
+            raise RuntimeError("event log failed")
+        return append_event(conn, op, content_hash, *args, **kwargs)
+
+    waiting = []
+
+    async def queue_prune_on_failure(operation, *args):
+        try:
+            return await run_in_thread(operation, *args)
+        except RuntimeError:
+            monkeypatch.setattr(sqlite_storage, "_run_in_thread", run_in_thread)
+            prune = sqlite_storage.prune_orphaned_graph_edges()
+            waiting.append(asyncio.create_task(prune))
+            await asyncio.sleep(0)
+            raise
+
+    monkeypatch.setattr(sqlite_storage, "_append_sync_event", fail_on_second_item)
+    monkeypatch.setattr(sqlite_storage, "_run_in_thread", queue_prune_on_failure)
+
+    results = await sqlite_storage.store_batch(memories)
+    await asyncio.gather(*waiting)
+
+    assert len(waiting) == 1
+
+    assert [success for success, _ in results] == [False, False]
+    rows = sqlite_storage.conn.execute("SELECT COUNT(*) FROM memories").fetchone()
+    assert rows[0] == 0

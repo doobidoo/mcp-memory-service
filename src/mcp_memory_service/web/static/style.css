@@ -209,6 +209,28 @@ h3 { font-size: var(--text-xl); }
     box-shadow: 0 0 0 3px rgb(59 130 246 / 0.1);
 }
 
+/* The focused field stays on the surface of the active theme. A hardcoded white
+   put the dark theme's light text and placeholder on a white field: the focused
+   placeholder measured 2.51:1 there, against 6.9:1 on --neutral-100. */
+body.dark-mode .search-input:focus {
+    background: var(--neutral-100);
+}
+
+/* Typed text follows the theme as well. The input has no colour of its own, so
+   the UA keeps fieldtext black: on --neutral-100 that measured 1.21:1. */
+body.dark-mode .search-input {
+    color: var(--neutral-600);
+}
+
+/* Browsers pick a placeholder color of their own, which is a dark gray that the
+   dark theme's input background swallows. --neutral-500 is the muted text color
+   of each theme, so one rule covers both. opacity: 1 undoes Firefox, which dims
+   placeholders to 0.54 by default. */
+.search-input::placeholder {
+    color: var(--neutral-500);
+    opacity: 1;
+}
+
 .search-btn {
     position: absolute;
     right: var(--space-2);
@@ -1527,25 +1549,6 @@ body.dark-mode .form-group label {
 }
 
 /* Loading and Status Components */
-.loading-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(255, 255, 255, 0.9);
-    display: none;
-    align-items: center;
-    justify-content: center;
-    flex-direction: column;
-    gap: var(--space-4);
-    z-index: 2000;
-}
-
-.loading-overlay.active {
-    display: flex;
-}
-
 .loading-spinner {
     width: 40px;
     height: 40px;
@@ -1606,37 +1609,247 @@ body.dark-mode .form-group label {
     }
 }
 
-/* Connection Status */
-.connection-status {
-    position: fixed;
-    bottom: var(--space-6);
-    right: var(--space-6);
-    background: white;
-    border: 1px solid var(--neutral-200);
-    border-radius: var(--radius-lg);
-    padding: var(--space-3) var(--space-4);
-    box-shadow: var(--shadow-md);
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
-    z-index: 100;
+/* Status island: one capsule in the header for what the dashboard is doing
+   (static/status-island.js). It sits in the logo row, so it never covers content;
+   its panel drops down like the language menu. The text stays neutral because the
+   state colours do not have enough contrast as text on these surfaces; the dot and,
+   for an error, the border carry the state next to it. */
+.status-island {
+    position: relative;
+    margin-left: auto;
+    min-width: 0;
 }
 
-.status-indicator {
+.status-island[hidden] {
+    display: none;
+}
+
+.status-island-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    /* A fixed width: the search field next to it must not move when the text changes.
+       A longer text is cut with an ellipsis and stands in full in the panel. */
+    width: 11rem;
+    max-width: 100%;
+    min-height: 28px;
+    padding: var(--space-1) var(--space-3);
+    background: var(--neutral-100);
+    border: 1px solid var(--neutral-200);
+    border-radius: 999px;
+    color: var(--neutral-700);
+    font: 500 var(--text-xs) var(--font-primary);
+    cursor: pointer;
+    transition: background-color var(--transition-base), border-color var(--transition-base);
+}
+
+.status-island-toggle:hover {
+    border-color: var(--neutral-400);
+}
+
+.status-island-toggle:focus-visible,
+.status-island-action:focus-visible {
+    outline: 2px solid var(--primary-text);
+    outline-offset: 2px;
+}
+
+.status-island-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.status-island-dot {
+    flex: none;
     width: 8px;
     height: 8px;
     border-radius: 50%;
     background: var(--success);
 }
 
-.status-indicator.disconnected {
+[data-state="busy"] > .status-island-toggle .status-island-dot,
+.status-island-row[data-state="busy"] .status-island-dot {
+    background: var(--warning);
+    animation: pulse 1.5s infinite;
+}
+
+[data-state="error"] > .status-island-toggle .status-island-dot,
+.status-island-row[data-state="error"] .status-island-dot {
     background: var(--error);
 }
 
-.status-indicator.connecting {
-    background: var(--warning);
-    animation: pulse 1.5s infinite;
+.status-island[data-state="error"] > .status-island-toggle {
+    border-color: var(--error);
+    color: var(--neutral-900);
+}
+
+.status-island-count {
+    flex: none;
+    padding: 0 var(--space-1);
+    border-radius: var(--radius-sm);
+    background: var(--neutral-200);
+    font-family: var(--font-mono);
+}
+
+.status-island-count[hidden] {
+    display: none;
+}
+
+.status-island-chevron {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-left: auto;
+    margin-top: -3px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(45deg);
+}
+
+.status-island-toggle[aria-expanded="true"] .status-island-chevron {
+    margin-top: 3px;
+    transform: rotate(-135deg);
+}
+
+.status-island-panel {
+    position: absolute;
+    top: calc(100% + var(--space-2));
+    right: 0;
+    width: 20rem;
+    max-width: calc(100vw - 2 * var(--space-6));
+    padding: var(--space-2);
+    background: white;
+    border: 1px solid var(--neutral-300);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-lg);
+    z-index: 1000;
+}
+
+.status-island-panel[hidden] {
+    display: none;
+}
+
+.status-island-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.status-island-row {
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--neutral-700);
+}
+
+.status-island-row + .status-island-row {
+    border-top: 1px solid var(--neutral-200);
+}
+
+.status-island-row-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    overflow-wrap: anywhere;
+}
+
+.status-island-row-label {
+    color: var(--neutral-500);
+}
+
+.status-island-track {
+    height: 3px;
+    margin-top: var(--space-2);
+    border-radius: 2px;
+    background: var(--neutral-200);
+    overflow: hidden;
+}
+
+.status-island-bar {
+    height: 100%;
+    border-radius: 2px;
+    background: var(--primary);
+    transition: width var(--transition-slow);
+}
+
+.status-island-track[data-progress="unknown"] .status-island-bar {
+    width: 35%;
+    animation: status-island-slide 1.3s ease-in-out infinite;
+}
+
+@keyframes status-island-slide {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(290%); }
+}
+
+.status-island-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+}
+
+.status-island-action {
+    min-height: 28px;
+    padding: var(--space-1) var(--space-3);
+    background: none;
+    border: 1px solid var(--neutral-300);
+    border-radius: var(--radius-md);
+    color: var(--neutral-800);
+    font: 500 var(--text-xs) var(--font-primary);
+    cursor: pointer;
+}
+
+.status-island-action:hover {
+    border-color: var(--primary-text);
+    color: var(--primary-text);
+}
+
+/* Where the logo row has no room for the text (phones, and the one-row header up to
+   1200px), the capsule is the dot and the chevron. The text is in the panel and in the accessible name, and an error
+   is marked by a red dot and a red border only: a sighted reader has to open the
+   panel to read what failed. */
+@media (max-width: 480px), (min-width: 769px) and (max-width: 1200px) {
+    .status-island-text {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+    }
+
+    .status-island-toggle {
+        width: auto;
+        padding: var(--space-1) var(--space-2);
+    }
+
+    /* The count would change the capsule's width; the panel lists every source. */
+    .status-island-count {
+        display: none;
+    }
+}
+
+/* Stacked header: the capsule gives way first, so a long title does not wrap. */
+@media (max-width: 768px) {
+    .logo-section .app-title,
+    .logo-section .version-badge {
+        flex-shrink: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .status-island-dot {
+        animation: none !important;
+    }
+
+    .status-island-bar {
+        transition: none;
+    }
+
+    .status-island-track[data-progress="unknown"] .status-island-bar {
+        width: 100%;
+        opacity: 0.45;
+        animation: none;
+    }
 }
 
 @keyframes pulse {
@@ -1702,6 +1915,14 @@ body.dark-mode .form-group label {
 }
 
 @media (min-width: 769px) and (max-width: 1024px) {
+    .nav-container {
+        flex-wrap: wrap;
+    }
+
+    .btn-text {
+        display: none;
+    }
+
     .dashboard-grid {
         grid-template-columns: 1fr 300px;
     }
@@ -1913,7 +2134,7 @@ body.dark-mode .form-group label {
     .main-nav,
     .modal-overlay,
     .toast-container,
-    .connection-status {
+    .status-island {
         display: none !important;
     }
 
@@ -2292,10 +2513,12 @@ body.dark-mode .form-group label {
     border: 2px solid currentColor;
     border-radius: 50%;
     border-top-color: transparent;
-    animation: spin 1s linear infinite;
+    animation: spin-centered 1s linear infinite;
 }
 
-@keyframes spin {
+/* Not named `spin`. A second `@keyframes spin` used to override the
+   rotation-only animation and slide every other spinner off center (#2167). */
+@keyframes spin-centered {
     to {
         transform: translate(-50%, -50%) rotate(360deg);
     }
@@ -2566,11 +2789,10 @@ body.dark-mode .action-card span {
     color: var(--neutral-900);
 }
 
-/* Connection status indicator dark mode */
-body.dark-mode .connection-status {
-    background: var(--neutral-100) !important;
-    border-color: var(--neutral-200) !important;
-    color: var(--neutral-900) !important;
+/* Status island panel dark mode */
+body.dark-mode .status-island-panel {
+    background: var(--neutral-100);
+    border-color: var(--neutral-300);
 }
 
 body.dark-mode .action-card svg {
@@ -3275,32 +3497,6 @@ margin-top: 3rem;
     flex: 1;
 }
 
-.system-ops-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
-    gap: var(--space-4);
-}
-
-.system-op-card {
-    background: var(--neutral-50);
-    border: 1px solid var(--neutral-200);
-    border-radius: var(--radius-lg);
-    padding: var(--space-4);
-    text-align: center;
-}
-
-.system-op-card h3 {
-    margin: 0 0 var(--space-2) 0;
-    font-size: var(--text-base);
-    font-weight: 500;
-}
-
-.system-op-card p {
-    margin: 0 0 var(--space-4) 0;
-    font-size: var(--text-sm);
-    color: var(--neutral-600);
-}
-
 /* Analytics View Styles */
 .analytics-layout {
     display: flex;
@@ -3562,7 +3758,6 @@ body.dark-mode .analytics-section h2 {
 }
 
 body.dark-mode .bulk-op-card,
-body.dark-mode .system-op-card,
 body.dark-mode .chart-card,
 body.dark-mode .report-card {
     background: var(--neutral-200) !important;  /* Lighter nested card background for contrast */
@@ -3571,14 +3766,12 @@ body.dark-mode .report-card {
 }
 
 body.dark-mode .bulk-op-card h3,
-body.dark-mode .system-op-card h3,
 body.dark-mode .chart-card h3,
 body.dark-mode .report-card h3 {
     color: var(--neutral-900) !important;
 }
 
 body.dark-mode .bulk-op-card p,
-body.dark-mode .system-op-card p,
 body.dark-mode .chart-card p,
 body.dark-mode .report-card p {
     color: var(--neutral-600) !important;
@@ -3869,7 +4062,6 @@ body.dark-mode .chart-card select:focus {
 
 /* Buttons in Manage/Analytics dark mode */
 body.dark-mode .bulk-op-card .btn,
-body.dark-mode .system-op-card .btn,
 body.dark-mode .chart-card .btn {
     opacity: 1;
 }
@@ -5170,8 +5362,31 @@ body.dark-mode .result-content {
     box-shadow: 0 0 4px rgba(255, 255, 255, 0.3);
 }
 
+.graph-edge-filter .legend-line {
+    width: 14px;
+    height: 3px;
+    border-radius: 2px;
+    display: inline-block;
+    flex-shrink: 0;
+}
+
+.graph-edge-filter .edge-contradicts {
+    border-top: 2px dashed #E67E22;
+    height: 0;
+    background: transparent !important;
+}
+
+.graph-edge-count {
+    font-size: 0.72rem;
+    opacity: 0.72;
+    font-variant-numeric: tabular-nums;
+}
+
 .graph-layout-toggle {
     display: inline-flex;
+    /* The fullscreen header is one flex row; without this a long node count
+       squeezes the toggle and its overflow:hidden cuts the second button. */
+    flex-shrink: 0;
     min-height: 36px;
     overflow: hidden;
     border: 1px solid var(--neutral-300);
@@ -5254,6 +5469,16 @@ body.dark-mode .graph-layout-toggle button:hover {
     border-bottom: 1px solid var(--border-color);
     overflow: visible;
     background: rgba(10, 12, 20, 0.4);
+}
+
+.graph-fullscreen-filters .graph-edge-filter {
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    border-color: rgba(255, 255, 255, 0.22);
+}
+
+.graph-fullscreen-filters .graph-edge-filter.active {
+    border-color: var(--accent, #4A90E2);
 }
 
 /* Fullscreen legend: unobtrusive overlay, toggleable */
@@ -6060,7 +6285,13 @@ body.dark-mode .settings-tabs {
     border-bottom-color: var(--neutral-700);
 }
 
-.settings-tab {
+/* Manage tab sub-tabs (#1973): the layout's gap already separates them from the section */
+.manage-subtabs {
+    margin-bottom: 0;
+}
+
+.settings-tab,
+.manage-subtab {
     padding: var(--space-3) var(--space-5);
     background: transparent;
     border: none;
@@ -6074,20 +6305,24 @@ body.dark-mode .settings-tabs {
     position: relative;
 }
 
-body.dark-mode .settings-tab {
+body.dark-mode .settings-tab,
+body.dark-mode .manage-subtab {
     color: var(--neutral-400);
 }
 
-.settings-tab:hover {
+.settings-tab:hover,
+.manage-subtab:hover {
     color: var(--primary-text);
     background: var(--neutral-100);
 }
 
-body.dark-mode .settings-tab:hover {
+body.dark-mode .settings-tab:hover,
+body.dark-mode .manage-subtab:hover {
     background: var(--neutral-800);
 }
 
-.settings-tab.active {
+.settings-tab.active,
+.manage-subtab.active {
     color: var(--primary-text);
     border-bottom-color: var(--primary);
 }
@@ -6333,7 +6568,8 @@ body.dark-mode .env-param-description {
         padding: 0 var(--space-3);
     }
 
-    .settings-tab {
+    .settings-tab,
+    .manage-subtab {
         padding: var(--space-2) var(--space-3);
         font-size: var(--text-xs);
     }
@@ -6467,4 +6703,262 @@ body.dark-mode .content-toggle-btn {
 }
 body.dark-mode .content-toggle-btn:hover {
     background: var(--neutral-200);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Graph Focus HUD Overlay (#1855)                                            */
+/* -------------------------------------------------------------------------- */
+.graph-focus-hud {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    width: 300px;
+    max-height: calc(100% - 2rem);
+    background: rgba(14, 20, 32, 0.78);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    padding: 0.9rem;
+    color: var(--text-primary, #e2e8f0);
+    overflow-y: auto;
+    z-index: 90;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+    font-size: 0.85rem;
+    animation: fadeIn 0.15s ease-out;
+    transition: width 0.2s cubic-bezier(0.16, 1, 0.3, 1), padding 0.2s ease, border-radius 0.2s ease;
+}
+.graph-focus-hud.collapsed {
+    width: auto;
+    max-width: 290px;
+    padding: 0.45rem 0.75rem;
+    border-radius: 20px;
+    background: rgba(14, 20, 32, 0.88);
+    overflow: hidden;
+}
+.graph-focus-hud.collapsed .graph-focus-hud-body,
+.graph-focus-hud.collapsed .graph-focus-hud-actions {
+    display: none;
+}
+.graph-focus-hud-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding-bottom: 0.5rem;
+}
+.graph-focus-hud.collapsed .graph-focus-hud-header {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: none;
+    align-items: center;
+}
+.graph-focus-hud-header-info {
+    overflow: hidden;
+    flex: 1;
+}
+.graph-focus-hud-title {
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #fff;
+    margin: 0;
+    word-break: break-word;
+}
+.graph-focus-hud.collapsed .graph-focus-hud-title {
+    font-size: 0.8rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 170px;
+}
+.graph-focus-hud-type {
+    display: inline-block;
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding: 0.12rem 0.45rem;
+    border-radius: 12px;
+    margin-top: 0.35rem;
+}
+.graph-focus-hud.collapsed .graph-focus-hud-type {
+    display: none;
+}
+.graph-focus-hud-header-btns {
+    display: flex;
+    align-items: center;
+    gap: 0.2rem;
+    flex-shrink: 0;
+}
+.graph-focus-hud-toggle,
+.graph-focus-hud-close {
+    background: transparent;
+    border: none;
+    color: var(--text-muted, #94a3b8);
+    font-size: 1.15rem;
+    cursor: pointer;
+    line-height: 1;
+    padding: 0.15rem 0.3rem;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 0.15s, background 0.15s;
+}
+.graph-focus-hud-toggle:hover,
+.graph-focus-hud-close:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+}
+.graph-focus-hud-actions {
+    margin: 0.75rem 0;
+}
+.graph-focus-hud-btn {
+    width: 100%;
+    padding: 0.45rem 0.75rem;
+    background: var(--primary, #3b82f6);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    font-weight: 500;
+    font-size: 0.85rem;
+    cursor: pointer;
+    transition: filter 0.15s ease;
+}
+.graph-focus-hud-btn:hover {
+    filter: brightness(1.15);
+}
+.graph-focus-hud-group {
+    margin-top: 0.75rem;
+}
+.graph-focus-hud-group-title {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted, #94a3b8);
+    margin-bottom: 0.35rem;
+    display: flex;
+    justify-content: space-between;
+}
+.graph-focus-hud-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    padding: 0.35rem 0.5rem;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.15s ease, outline-color 0.15s ease;
+    margin-bottom: 0.2rem;
+}
+.graph-focus-hud-item:hover,
+.graph-focus-hud-item:focus-visible {
+    background: rgba(255, 255, 255, 0.08);
+}
+.graph-focus-hud-item:focus-visible {
+    outline: 2px solid var(--primary, #3b82f6);
+    outline-offset: 1px;
+}
+.graph-focus-hud-item-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+}
+.graph-focus-hud-empty {
+    color: var(--text-muted, #94a3b8);
+    font-style: italic;
+    font-size: 0.8rem;
+    padding: 0.25rem 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Graph jump-to-node search (#1855)                                          */
+/* -------------------------------------------------------------------------- */
+.graph-search {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+.graph-search-input {
+    width: 220px;
+    min-width: 0;
+}
+.graph-search-results {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 120;
+    width: max(100%, 340px);
+    max-width: min(420px, 90vw);
+    max-height: 320px;
+    overflow-y: auto;
+    margin: 0;
+    padding: 0.3rem;
+    list-style: none;
+    background: rgba(14, 20, 32, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+    color: #e2e8f0;
+    font-size: 0.85rem;
+    text-align: left;
+}
+.graph-search-results[hidden] {
+    display: none;
+}
+.graph-search-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.4rem 0.55rem;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+}
+.graph-search-item:hover,
+.graph-search-item.active {
+    background: rgba(255, 255, 255, 0.1);
+}
+.graph-search-item.active {
+    outline: 1px solid var(--primary, #3b82f6);
+    outline-offset: -1px;
+}
+.graph-search-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.graph-search-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.graph-search-tag {
+    flex-shrink: 0;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.72rem;
+    padding: 0.1rem 0.45rem;
+    border-radius: 10px;
+    background: rgba(59, 130, 246, 0.22);
+    color: #bfdbfe;
+}
+.graph-search-empty {
+    padding: 0.5rem 0.6rem;
+    color: #94a3b8;
+    font-style: italic;
 }

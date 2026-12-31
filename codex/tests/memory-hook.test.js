@@ -8,13 +8,16 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { parseTranscript, runHook, request } = require('../memory-hook');
+const { parseTranscript, runHook, request, validateConfig } = require('../memory-hook');
 
 const decision = 'We decided to use SQLite for local storage because it keeps deployment simple and supports the required transactions.';
 const learning = 'We discovered that the timeout must cover the entire request, including a server that keeps sending partial responses.';
-const message = (role, text, phase) => ({ type: 'response_item', payload: {
-    type: 'message', role, phase, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }]
-} });
+const message = (role, text, phase, timestamp) => ({
+    ...(timestamp ? { timestamp } : {}),
+    type: 'response_item', payload: {
+        type: 'message', role, phase, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }]
+    }
+});
 
 test('transcript parser reads Codex messages, excludes instructions, tools and reasoning, tolerates partial JSONL', () => {
     const rows = [message('developer', 'secret instruction'),
@@ -36,23 +39,247 @@ test('event-only transcripts are supported without capturing tool output', () =>
     assert.deepEqual(result.map(m => m.content), ['hello', learning]);
 });
 
+test('opt-in contextual capture stores a short reply with its immediately preceding assistant turn', async t => {
+    const f = await fixture(t);
+    const assistantTimestamp = '2026-10-30T00:01:00.000Z';
+    const userTimestamp = '2026-10-30T00:01:05.000Z';
+    await f.write([
+        message('assistant', 'We decided to keep the index in SQLite because it supports the required transactions.',
+            'final_answer', assistantTimestamp),
+        message('user', 'Ok go.', undefined, userTimestamp),
+        message('assistant', 'Understood.', 'final_answer')
+    ]);
+
+    const config = { ...f.config, contextualCapture: true, minCaptureLength: 100 };
+    await runHook(f.event, config);
+    const writes = f.requests.filter(request => request.url === '/api/memories');
+
+    assert.equal(writes.length, 1);
+    assert.match(writes[0].body.content, /Assistant: We decided to keep the index in SQLite/);
+    assert.match(writes[0].body.content, /User: Ok go\./);
+    assert.match(writes[0].body.content, /session="\.\.\/\.\.\/untrusted-session"/);
+    assert.match(writes[0].body.content, /assistant_turn_index=1/);
+    assert.match(writes[0].body.content, /user_turn_index=2/);
+    assert.match(writes[0].body.content, new RegExp(assistantTimestamp));
+    assert.match(writes[0].body.content, new RegExp(userTimestamp));
+    assert.equal(writes[0].body.metadata.capture_mode, 'assistant_user_pair');
+    assert.deepEqual(f.requests.map(request => request.url), ['/api/memories']);
+
+    await runHook(f.event, config);
+    assert.equal(f.requests.filter(request => request.url === '/api/memories').length, 1);
+
+    await f.write([
+        message('assistant', 'We decided to keep the index in SQLite because it supports the required transactions.',
+            'final_answer', assistantTimestamp),
+        message('user', 'Change it now.', undefined, userTimestamp),
+        message('assistant', 'Understood.', 'final_answer')
+    ]);
+    await runHook(f.event, config);
+    const updatedWrites = f.requests.filter(request => request.url === '/api/memories');
+    assert.equal(updatedWrites.length, 2);
+    assert.match(updatedWrites[1].body.content, /User: Change it now\./);
+});
+
+test('contextual capture does not duplicate an answer captured on the previous Stop', async t => {
+    const f = await fixture(t);
+    const config = { ...f.config, contextualCapture: true, minCaptureLength: 100 };
+    await f.write([message('user', 'Choose storage.'), message('assistant', decision, 'final_answer')]);
+    await runHook(f.event, config);
+
+    await f.write([message('user', 'Choose storage.'), message('assistant', decision, 'final_answer'),
+        message('user', 'Ok go.'), message('assistant', 'Done.', 'final_answer')]);
+    await runHook(f.event, config);
+
+    const captures = f.requests.filter(request => request.url === '/api/memories'
+        && request.body.memory_type !== 'session');
+    assert.equal(captures.length, 1);
+    assert.equal(captures[0].body.metadata.role, 'assistant');
+    assert.doesNotMatch(captures[0].body.content, /User: Ok go\./);
+});
+
+test('contextual capture preserves later assistant outcomes after the capture cap', async t => {
+    const f = await fixture(t);
+    await f.write([
+        message('user', 'Choose storage.'),
+        message('assistant', decision, 'final_answer'),
+        message('assistant', learning, 'final_answer'),
+        message('user', 'Ok go.')
+    ]);
+
+    await runHook(f.event, {
+        ...f.config,
+        contextualCapture: true,
+        maxCapturesPerRun: 1,
+        sessionSummary: true
+    });
+
+    const captures = f.requests.filter(request => request.url === '/api/memories'
+        && request.body.memory_type !== 'session');
+    const summary = f.requests.find(request => request.body.memory_type === 'session').body.content;
+    assert.equal(captures.length, 1);
+    assert.match(captures[0].body.content, /We decided to use SQLite/);
+    assert.match(summary, /the timeout must cover the entire request/);
+});
+
+test('contextual capture summarizes a valuable pair deferred by the capture cap', async t => {
+    const f = await fixture(t);
+    await f.write([
+        message('user', decision),
+        message('assistant', 'Understood.', 'final_answer'),
+        message('assistant', 'The client keeps its existing configuration, and migration remains '
+            + 'compatible with previously stored records.', 'final_answer'),
+        message('user', 'We selected this option.')
+    ]);
+
+    await runHook(f.event, {
+        ...f.config,
+        contextualCapture: true,
+        maxCapturesPerRun: 1,
+        sessionSummary: true
+    });
+
+    const captures = f.requests.filter(request => request.url === '/api/memories'
+        && request.body.memory_type !== 'session');
+    const summary = f.requests.find(request => request.body.memory_type === 'session').body.content;
+    assert.equal(captures.length, 1);
+    assert.match(summary, /The client keeps its existing configuration/);
+    assert.match(summary, /We selected this option/);
+});
+
+test('contextual capture omits malformed or oversized source timestamps', async t => {
+    const f = await fixture(t);
+    const oversizedTimestamp = `2026-10-30T00:01:00.000Z${'x'.repeat(4096)}`;
+    await f.write([
+        message('assistant', 'We decided to keep the index in SQLite because it supports the required transactions.',
+            'final_answer', oversizedTimestamp),
+        message('user', 'Ok go.', undefined, '2026-99-99T99:99:99Z'),
+        message('assistant', 'Understood.', 'final_answer')
+    ]);
+
+    await runHook(f.event, { ...f.config, contextualCapture: true, minCaptureLength: 100, sessionSummary: false });
+    const write = f.requests.find(request => request.url === '/api/memories');
+
+    assert.ok(write);
+    assert.doesNotMatch(write.body.content, /x{100}/);
+    assert.match(write.body.content, /assistant_timestamp=null/);
+    assert.match(write.body.content, /user_timestamp=null/);
+    assert.equal(write.body.metadata.source_turns.assistant.timestamp, null);
+    assert.equal(write.body.metadata.source_turns.user.timestamp, null);
+});
+
+test('contextual capture skips an oversized session ID instead of expanding the locator', async t => {
+    const f = await fixture(t);
+    await f.write([
+        message('assistant', 'We decided to keep the index in SQLite because it supports the required transactions.', 'final_answer'),
+        message('user', 'Ok go.'),
+        message('assistant', 'Understood.', 'final_answer')
+    ]);
+
+    await runHook({ ...f.event, session_id: 's'.repeat(257) }, {
+        ...f.config,
+        contextualCapture: true,
+        minCaptureLength: 100,
+        sessionSummary: false
+    });
+
+    assert.equal(f.requests.filter(request => request.url === '/api/memories').length, 0);
+});
+
+test('contextual capture does not pair a short reply when an assistant turn is not immediately before it', async t => {
+    const f = await fixture(t);
+    await f.write([
+        message('assistant', 'We decided to keep the index in SQLite because it supports the required transactions.', 'final_answer'),
+        message('user', 'The display has several neutral properties and navigation was visible during an ordinary page review. This sentence only adds descriptive context and does not state a decision or ask for a change.'),
+        message('user', 'Ok go.'),
+        message('assistant', 'Understood.', 'final_answer')
+    ]);
+
+    await runHook(f.event, { ...f.config, contextualCapture: true, minCaptureLength: 100, sessionSummary: false });
+
+    assert.equal(f.requests.filter(request => request.url === '/api/memories').length, 0);
+});
+
+test('contextual capture refuses a pair when truncation removes the detected signal', async t => {
+    const f = await fixture(t);
+    const longAssistant = 'Neutral point. '.repeat(16)
+        + 'We decided to keep the index in SQLite because it supports the required transactions.';
+    await f.write([
+        message('assistant', longAssistant, 'final_answer'),
+        message('user', 'Ok go.'),
+        message('assistant', 'Understood.', 'final_answer')
+    ]);
+
+    await runHook(f.event, {
+        ...f.config,
+        contextualCapture: true,
+        minCaptureLength: 330,
+        maxCaptureLength: 100,
+        sessionSummary: false
+    });
+
+    assert.equal(f.requests.filter(request => request.url === '/api/memories').length, 0);
+});
+
+test('contextual capture does not carry a #skip assistant turn into the next reply', async t => {
+    const f = await fixture(t);
+    await f.write([
+        message('user', '#skip private proposal'),
+        message('assistant', 'We decided to keep the index in SQLite because it supports the required transactions.', 'final_answer'),
+        message('user', 'Ok go.'),
+        message('assistant', 'Understood.', 'final_answer')
+    ]);
+
+    await runHook(f.event, { ...f.config, contextualCapture: true, minCaptureLength: 100, sessionSummary: false });
+
+    assert.equal(f.requests.filter(request => request.url === '/api/memories').length, 0);
+});
+
+test('short-reply context remains disabled by default', async t => {
+    const f = await fixture(t);
+    await f.write([
+        message('assistant', 'We decided to keep the index in SQLite because it supports the required transactions.', 'final_answer'),
+        message('user', 'Ok go.'),
+        message('assistant', 'Understood.', 'final_answer')
+    ]);
+
+    await runHook(f.event, { ...f.config, minCaptureLength: 100, sessionSummary: false });
+
+    assert.equal(f.requests.filter(request => request.url === '/api/memories').length, 0);
+});
+
+test('contextualCapture configuration must be explicitly boolean', async t => {
+    const f = await fixture(t);
+
+    await assert.rejects(
+        runHook(f.event, { ...f.config, contextualCapture: 'true' }),
+        /Invalid memory configuration/
+    );
+    assert.equal(f.requests.length, 0);
+});
+
 async function fixture(t) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-memory-test-'));
     const requests = [];
     const memories = new Map();
     let rejectStores = false;
     let rejectSearch = false;
+    const searchStatusByStore = {};
+    const searchResultsByStore = {};
     const server = http.createServer(async (req, res) => {
         let body = '';
         for await (const chunk of req) body += chunk;
         requests.push({ url: req.url, headers: req.headers, body: JSON.parse(body || '{}') });
         res.setHeader('Content-Type', 'application/json');
         if (req.method === 'GET' && req.url.startsWith('/api/memories/')) {
-            const memory = memories.get(req.url.split('/').pop());
+            const memory = memories.get(req.url.split('/').pop().split('?')[0]);
             if (!memory) { res.statusCode = 404; res.end('{}'); return; }
             res.end(JSON.stringify(memory));
         } else if (req.url === '/api/search') {
+            const storeStatus = searchStatusByStore[requests.at(-1).body.store];
+            if (storeStatus) { res.statusCode = storeStatus; res.end('{}'); return; }
             if (rejectSearch) { res.statusCode = 503; res.end('{}'); return; }
+            const storeResults = searchResultsByStore[requests.at(-1).body.store];
+            if (storeResults) { res.end(JSON.stringify({ results: storeResults })); return; }
             res.end(JSON.stringify({ results: [
                 { memory: { content: 'unrelated project', tags: ['elsewhere'] } },
                 { memory: { content: 'Use transactions for writes.', tags: ['project'] } },
@@ -86,7 +313,7 @@ async function fixture(t) {
     const transcript = path.join(dir, 'rollout.jsonl');
     const event = { session_id: '../../untrusted-session', cwd: dir, transcript_path: transcript, hook_event_name: 'Stop' };
     const write = rows => fs.writeFile(transcript, rows.map(JSON.stringify).join('\n'));
-    return { dir, requests, memories, config, event, write, reject: value => { rejectStores = value; }, failSearch: () => { rejectSearch = true; } };
+    return { dir, requests, memories, config, event, write, searchResultsByStore, searchStatusByStore, reject: value => { rejectStores = value; }, failSearch: () => { rejectSearch = true; } };
 }
 
 test('startup injects bounded project-scoped context and sends the configured API key', async t => {
@@ -451,4 +678,135 @@ test('CLI errors are advisory, emit no JSON fragments or secrets, and exit succe
     assert.equal(stdout, '');
     assert.match(stderr, /Memory hook unavailable/);
     assert.doesNotMatch(stderr, /test-only/);
+});
+
+test('auto-capture and session summary stamp write_origin=harvest (#2483)', async t => {
+    const f = await fixture(t);
+    await f.write([
+        message('user', 'Choose storage.'),
+        message('assistant', decision, 'final_answer'),
+    ]);
+    await runHook(f.event, { ...f.config, sessionSummary: true });
+
+    const writes = f.requests.filter(r => r.url === '/api/memories');
+    assert.ok(writes.length >= 2, 'expected both capture and session summary writes');
+    for (const write of writes) {
+        assert.equal(write.body.metadata.write_origin, 'harvest');
+    }
+});
+
+test('store config defaults keep default-store behavior', () => {
+    const config = validateConfig({});
+    assert.equal(config.writeStore, 'default');
+    assert.deepEqual(config.readStores, ['default']);
+});
+
+function captureStderr(fn) {
+    const original = process.stderr.write;
+    let text = '';
+    process.stderr.write = chunk => { text += chunk; return true; };
+    try { return { result: fn(), text }; } finally { process.stderr.write = original; }
+}
+
+test('readStores defaults to default plus writeStore, invalid readStores fall back with a warning', () => {
+    assert.deepEqual(validateConfig({ writeStore: 'codex' }).readStores, ['default', 'codex']);
+    assert.deepEqual(validateConfig({ writeStore: 'codex', readStores: ['codex', 'codex'] }).readStores, ['codex']);
+    const { result: bad, text } = captureStderr(
+        () => validateConfig({ writeStore: 'codex', readStores: 'codex' }));
+    assert.deepEqual(bad.readStores, ['default', 'codex']);
+    assert.match(text, /Invalid readStores/);
+    assert.deepEqual(validateConfig({ writeStore: 'codex', readStores: [] }).readStores, ['default', 'codex']);
+});
+
+test('invalid writeStore disables capture instead of falling back to default', async t => {
+    for (const writeStore of ['', 'all']) {
+        const { result: config, text } = captureStderr(() => validateConfig({ writeStore }));
+        assert.equal(config.writeStore, null);
+        assert.deepEqual(config.readStores, ['default']);
+        assert.match(text, /Invalid writeStore.*skipping capture/);
+    }
+    // "all" is not a supported readStore either.
+    const { result: config, text } = captureStderr(
+        () => validateConfig({ writeStore: 'codex', readStores: ['all'] }));
+    assert.deepEqual(config.readStores, ['default', 'codex']);
+    assert.match(text, /Invalid readStores/);
+
+    const f = await fixture(t);
+    await f.write([message('user', 'Please fix this.'), message('assistant', decision, 'final_answer')]);
+    const original = process.stderr.write;
+    let stderr = '';
+    process.stderr.write = chunk => { stderr += chunk; return true; };
+    try {
+        await runHook(f.event, { ...f.config, writeStore: 'all' });
+    } finally { process.stderr.write = original; }
+    assert.equal(f.requests.filter(request => request.url === '/api/memories').length, 0);
+    assert.match(stderr, /Invalid writeStore.*skipping capture/);
+});
+
+test('retrieval skips a store only on 403, other errors surface', async t => {
+    const f = await fixture(t);
+    f.searchStatusByStore.default = 403;
+    const result = await runHook({ ...f.event, hook_event_name: 'SessionStart' },
+        { ...f.config, writeStore: 'codex' });
+    assert.match(result.hookSpecificOutput.additionalContext, /Use transactions/);
+    assert.deepEqual(f.requests.map(request => request.body.store), ['default', 'codex']);
+
+    const g = await fixture(t);
+    g.searchStatusByStore.default = 503;
+    await assert.rejects(
+        runHook({ ...g.event, hook_event_name: 'SessionStart' }, { ...g.config, writeStore: 'codex' }),
+        /HTTP 503/);
+    assert.deepEqual(g.requests.map(request => request.body.store), ['default']);
+});
+
+test('capture writes to writeStore and retrieval searches every readStore', async t => {
+    const f = await fixture(t);
+    await f.write([message('user', 'Please fix this.'), message('assistant', decision, 'final_answer')]);
+    await runHook(f.event, { ...f.config, writeStore: 'codex' });
+    const writes = f.requests.filter(request => request.url === '/api/memories');
+    assert.ok(writes.length >= 1);
+    assert.ok(writes.every(request => request.body.store === 'codex'));
+
+    f.requests.length = 0;
+    await runHook({ ...f.event, hook_event_name: 'SessionStart' }, { ...f.config, writeStore: 'codex' });
+    const searches = f.requests.filter(request => request.url === '/api/search');
+    assert.deepEqual(searches.map(request => request.body.store), ['default', 'codex']);
+});
+
+test('changing writeStore re-captures the session into the new store', async t => {
+    const f = await fixture(t);
+    await f.write([message('user', 'hello'), message('assistant', decision, 'final_answer')]);
+    const writes = () => f.requests.filter(request => request.url === '/api/memories').map(request => request.body.store);
+    await runHook(f.event, f.config);
+    const first = writes().length;
+    assert.ok(first >= 1);
+    await runHook(f.event, { ...f.config, writeStore: 'default' });
+    assert.equal(writes().length, first, 'the default store keeps its existing checkpoint');
+    await runHook(f.event, { ...f.config, writeStore: 'codex' });
+    assert.ok(writes().slice(first).length >= 1);
+    assert.ok(writes().slice(first).every(store => store === 'codex'));
+});
+
+test('merged search ranks by similarity_score, a single store keeps the server order', async t => {
+    const hit = (content, similarity_score) => ({ memory: { content, tags: ['project'] }, similarity_score });
+    const f = await fixture(t);
+    f.searchResultsByStore.default = [hit('shared low', 0.2), hit('shared mid', 0.5)];
+    f.searchResultsByStore.codex = [hit('private high', 0.9)];
+    const start = { ...f.event, hook_event_name: 'SessionStart' };
+    const merged = await runHook(start, { ...f.config, writeStore: 'codex', maxMemories: 1 });
+    assert.match(merged.hookSpecificOutput.additionalContext, /private high/);
+    const single = await runHook(start, { ...f.config, maxMemories: 1 });
+    assert.match(single.hookSpecificOutput.additionalContext, /shared low/);
+});
+
+test('cached context is not reused after readStores changes', async t => {
+    const f = await fixture(t);
+    const start = { ...f.event, hook_event_name: 'SessionStart' };
+    const both = { ...f.config, writeStore: 'codex' };
+    await runHook(start, both);
+    f.searchStatusByStore.default = 503;
+    f.searchStatusByStore.codex = 503;
+    const cached = await runHook(start, both);
+    assert.match(cached.hookSpecificOutput.additionalContext, /Use transactions/);
+    await assert.rejects(runHook(start, { ...both, readStores: ['codex'] }), /HTTP 503/);
 });

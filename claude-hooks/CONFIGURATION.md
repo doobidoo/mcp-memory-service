@@ -59,6 +59,25 @@ Controls how the hooks connect to the MCP Memory Service.
 - **When to enable**: Only for local development against a memory service using a self-signed certificate your system doesn't already trust
 - **Security**: Leaves the connection vulnerable to MITM attacks. Never enable this against a production or remote memory service.
 
+**`writeStore`** (String): Store partition auto-capture and session summaries
+are written to. Default `"default"`. With a store-scoped API key, set this to
+a store the key may write (for example `"claude"`) so captures do not land in
+the shared `default` store. An invalid `writeStore` (including `"all"`,
+which is not a supported store) skips capture with a warning instead of
+falling back to `"default"`, so a typo cannot write private captures into
+the shared store.
+
+Optional session harvest uses `writeStore` too. It reads transcripts on the
+server, so even a dry run requires global `write`. A key with only
+`write:<store>` cannot run a harvest. For a non-default store the hook
+checks `GET /api/harvest/capabilities` first. If the server does not confirm
+support, the hook warns and skips the harvest. It never retries in `default`.
+
+**`readStores`** (Array of String): Store partitions searched for context
+injection; results are merged and deduplicated. When omitted or `null` it defaults to
+`["default", writeStore]`. Invalid values (including `"all"`) fall back to
+the defaults, with a warning.
+
 **`apiKey`** (String): API key for authenticating with the memory service.
 - **Default**: Empty string `""` - the application will validate and prompt for a valid key on startup
 - **Best practice**: Set via environment variable or secure configuration file
@@ -73,7 +92,6 @@ Controls how the hooks connect to the MCP Memory Service.
 **`serverWorkingDir`** (String): Working directory for the MCP server process.
 - **Relative paths**: `"../"` assumes hooks are in a subdirectory (e.g., `project/claude-hooks/`)
 - **Absolute paths**: Use full path for explicit configuration
-- **Environment variables**: Consider using `process.env.MCP_MEMORY_PROJECT_ROOT` for flexibility
 
 **Directory Structure Assumption (for `../` relative path):**
 ```
@@ -519,7 +537,7 @@ After updating from repository, verify these settings match your preferences:
 - `minRelevanceScore`: Repository default is `0.4` (not `0.25`)
 - `commitLookback`: Repository default is `14` days (not `7`)
 
-**See also:** [CLAUDE.md § Configuration](../CLAUDE.md#configuration) and the [troubleshooting directive](../.claude/directives/troubleshooting.md).
+**See also:** [CLAUDE.md § Configuration](https://github.com/doobidoo/mcp-memory-service/blob/main/CLAUDE.md#configuration) and the [troubleshooting directive](https://github.com/doobidoo/mcp-memory-service/blob/main/.claude/directives/troubleshooting.md).
 
 ---
 
@@ -814,7 +832,7 @@ Log permission decisions to console for debugging.
 
 **Example Log Output**:
 ```
-[PermissionRequest Hook] Tool: retrieve_memory, Server: memory, Decision: allow
+[PermissionRequest Hook] Tool: memory_search, Server: memory, Decision: allow
 [PermissionRequest Hook] Tool: delete_memory, Server: memory, Decision: prompt
 ```
 
@@ -824,7 +842,7 @@ Log permission decisions to console for debugging.
 
 The hook processes tool names in this order:
 
-1. **Strip MCP prefix**: `mcp__memory__retrieve_memory` → `retrieve_memory`
+1. **Strip MCP prefix**: `mcp__memory__memory_search` → `memory_search`
 2. **Check destructive patterns**: If matches, require confirmation
 3. **Check safe patterns**: If matches, auto-approve
 4. **Default**: Unknown patterns require confirmation (safe-by-default)
@@ -872,7 +890,7 @@ Test your permission hook configuration:
 
 ```bash
 # Test with read-only tool (should auto-approve)
-echo '{"tool_name": "mcp__memory__retrieve_memory", "server_name": "memory"}' | \
+echo '{"tool_name": "mcp__memory__memory_search", "server_name": "memory"}' | \
   node ~/.claude/hooks/core/permission-request.js
 
 # Test with destructive tool (should prompt)

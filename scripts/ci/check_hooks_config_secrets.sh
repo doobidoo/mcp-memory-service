@@ -120,7 +120,7 @@ if [ -n "$(printf '%s' "$FINDINGS" | tr -d '[:space:]')" ]; then
   echo
   echo "This file is copied into every user's ~/.claude/hooks/config.json and read"
   echo "directly from the plugin cache. Use a placeholder instead:"
-  echo "  apiKey          -> \"auto-detect\"  (the installer mints a per-user key)"
+  echo "  apiKey          -> \"\"             (the installer mints a per-user key)"
   echo "  serverWorkingDir -> null           (resolved at install time)"
   echo "See issue #197."
   exit 1

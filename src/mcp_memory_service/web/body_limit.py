@@ -17,13 +17,11 @@ Request body-size limiting ASGI middleware.
 
 Caps how many bytes a request may send so a caller cannot exhaust memory/disk
 (e.g. by looping unbounded form fields) or attempt a buffer-overflow style
-flood. Two tiers:
+flood. Three tiers:
 
 * ``/oauth/*`` auth endpoints — tight cap (default 64 KiB).
+* document upload requests, including multipart overhead (default 64 MiB).
 * everything else — global cap (default 1 MiB).
-
-Large-upload routes (document ingestion under ``/api/documents``) are exempt
-because they legitimately stream multi-megabyte files.
 
 Both the declared ``Content-Length`` and the actually-streamed byte count are
 enforced, so a missing/forged header or chunked transfer cannot bypass the cap.
@@ -32,24 +30,41 @@ enforced, so a missing/forged header or chunked transfer cannot bypass the cap.
 import json
 import logging
 
-from ..config import HTTP_MAX_BODY_BYTES, OAUTH_MAX_BODY_BYTES
+from starlette.requests import ClientDisconnect
+from starlette.routing import get_route_path
+from starlette.types import Message, Receive, Scope, Send
+
+from ..config import (
+    DOCUMENT_UPLOAD_MAX_BODY_BYTES,
+    HTTP_MAX_BODY_BYTES,
+    OAUTH_MAX_BODY_BYTES,
+)
 
 logger = logging.getLogger(__name__)
 
-# Routes that legitimately accept large bodies and must not be capped.
-_EXEMPT_PREFIXES = ("/api/documents",)
+_UPLOAD_PATHS = ("/api/documents/upload", "/api/documents/batch-upload")
 _AUTH_PREFIXES = ("/oauth",)
 
 
-def _limit_for_path(path: str) -> int | None:
-    """Return the byte cap for ``path``, or None when the path is exempt."""
-    for prefix in _EXEMPT_PREFIXES:
-        if path.startswith(prefix):
-            return None
+def _limit_for_path(path: str, method: str = "POST") -> int:
+    """Return the byte cap for the requested route."""
+    if method == "POST" and path in _UPLOAD_PATHS:
+        return DOCUMENT_UPLOAD_MAX_BODY_BYTES
     for prefix in _AUTH_PREFIXES:
         if path.startswith(prefix):
             return OAUTH_MAX_BODY_BYTES
     return HTTP_MAX_BODY_BYTES
+
+
+def _declared_over_limit(scope: Scope, limit: int) -> bool:
+    """Reject a declared oversize body before reading it."""
+    for name, value in scope.get("headers", []):
+        if name == b"content-length":
+            try:
+                return int(value) > limit
+            except (ValueError, TypeError):
+                return False  # Count the received bytes instead.
+    return False
 
 
 class BodySizeLimitMiddleware:
@@ -58,27 +73,16 @@ class BodySizeLimitMiddleware:
     def __init__(self, app):
         self.app = app
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        limit = _limit_for_path(scope.get("path", ""))
-        if limit is None:
-            await self.app(scope, receive, send)
-            return
+        limit = _limit_for_path(get_route_path(scope), scope.get("method", "POST"))
 
-        # Fast path: reject immediately on a declared Content-Length over the cap.
-        for name, value in scope.get("headers", []):
-            if name == b"content-length":
-                try:
-                    declared = int(value)
-                except (ValueError, TypeError):
-                    declared = None
-                if declared is not None and declared > limit:
-                    await self._reject(send, limit)
-                    return
-                break
+        if _declared_over_limit(scope, limit):
+            await self._reject(send, limit)
+            return
 
         state = {
             "received": 0,
@@ -87,7 +91,7 @@ class BodySizeLimitMiddleware:
             "response_started": False,
         }
 
-        async def receive_wrapper():
+        async def receive_wrapper() -> Message:
             # Once the body is known to be over the limit, stop feeding real
             # data to the app: hand it a disconnect so its body parser unwinds.
             if state["over_limit"]:
@@ -97,7 +101,8 @@ class BodySizeLimitMiddleware:
                 state["received"] += len(message.get("body", b""))
                 if state["received"] > limit:
                     state["over_limit"] = True
-                    message["more_body"] = False
+                    # Do not let a parser consume the excess chunk and queue work.
+                    return {"type": "http.disconnect"}
             return message
 
         async def guarded_send(message):
@@ -119,7 +124,11 @@ class BodySizeLimitMiddleware:
                 state["response_started"] = True
             await send(message)
 
-        await self.app(scope, receive_wrapper, guarded_send)
+        try:
+            await self.app(scope, receive_wrapper, guarded_send)
+        except ClientDisconnect:
+            if not state["over_limit"]:
+                raise
 
         # The app may finish without sending anything (e.g. it raised after the
         # disconnect). Ensure the client still gets a 413 — but only if no

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.doobidoo/mcp-memory-service",
+  "title": "MCP Memory Service",
+  "description": "Self-hosted memory for AI agents: semantic search, knowledge graph and REST API.",
+  "repository": {
+    "url": "https://github.com/doobidoo/mcp-memory-service",
+    "source": "github"
+  },
+  "websiteUrl": "https://mcpmemory.services",
+  "version": "14.0.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "mcp-memory-service",
+      "version": "14.0.0",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--with",
+          "value": "mcp-memory-service[sqlite]"
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "server"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

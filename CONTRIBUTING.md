@@ -120,6 +120,7 @@ Answer questions in Issues or help other users.
 For a containerized environment:
 ```bash
 docker-compose up -d  # For MCP mode
+echo "MCP_API_KEY=$(openssl rand -hex 32)" > .env  # HTTP API mode refuses to start without a key
 docker-compose -f docker-compose.http.yml up -d  # For HTTP API mode
 ```
 
@@ -137,23 +138,58 @@ not duplicating someone else's effort:
   Issues that already
   have someone working on them, per a comment or an open PR, are taken.
 - If there is no issue yet for a non-trivial change, open one first so the approach
-  can be agreed before you invest time in it.
+  can be agreed before you invest time in it. To request the work yourself, check
+  **Contribution** when you submit the form. Wait for assignment and confirmation
+  before starting. Offering to test a feature is separate from offering to build it.
 - If you stop working on an issue you claimed, say so on the issue so someone else can
   pick it up.
 
 A PR for an issue someone else has already claimed, or one that duplicates an open
 PR, will usually be closed.
 
-#### Automatic claims for prepared good first issues
+#### How unclaimed PRs and stale claims are decided
 
-An issue carrying **both** `good first issue` and `auto-assign` has already had its
-scope approved by a maintainer. Comment `/claim` on a line of its own to request
+Maintainers decide these cases by the table below, based on the state of the issue
+when the PR is reviewed. The same situation gets the same answer, whoever is involved.
+
+| Situation at review time | Decision |
+|---|---|
+| The issue is assigned to someone else, or someone else claimed it earlier | The unclaimed PR is closed |
+| The issue is free: no assignee, no earlier claim, no other open PR | The PR author is assigned, gets a pointer to this section, and the PR is reviewed normally |
+| The issue is free and several unclaimed PRs exist | The earliest PR that passes review gets the issue; the others are closed |
+| The author was warned on an earlier unclaimed PR that the next one would be closed | The unclaimed PR is closed without review, whatever the state of the issue. The author may claim the issue and open a new PR |
+| The author had a PR closed under the row above and opens another unclaimed PR | The PR is closed and the account is blocked from the repository |
+| A claim is 3 days old with no PR, no draft and no update on the issue | A maintainer asks once on the issue |
+| No answer 2 days after that question | The claim expires, the assignment is removed, and the issue is free again |
+| A PR changes `src/` without an issue | Small and clearly scoped: `skip-issue`. Otherwise it waits until an issue is opened and agreed |
+
+A warning is given in writing on the PR, links to this section, and comes on the
+second unclaimed PR at the earliest; the first one only gets the pointer. A block
+therefore comes on the fourth unclaimed PR at the earliest, after a pointer, a warning
+and a close that names this table. If GitHub cannot assign you, a maintainer
+may ask you to comment on the issue first.
+
+A claim is a commitment to start, not a reservation. If you need more time, say so
+on the issue; an update resets the clock.
+
+#### Automatic claims for prepared issues
+
+An issue labelled `auto-assign` has already had its scope approved by a maintainer.
+That can be a good first issue, a bug with `help wanted`, or anything else with a
+settled scope. Comment `/claim` on a line of its own to request
 assignment to yourself. Wait for the assignment and the confirmation comment
 before starting. That automatic confirmation counts as maintainer approval for
 the scope described in the issue; it does not approve a broader change or a merge.
 
-The earliest eligible claim wins. Existing assignees are preserved, and later
-claimants receive a reply that the issue is taken. Your `/claim` can confirm your
+Checking **Contribution** on a new report puts your request in `claim-pending`.
+When a maintainer adds `auto-assign`, the workflow checks requests already on
+the issue, including earlier `/claim` comments. You do not need to repeat your
+request. Competing requests awaiting approval and claims from edited issue
+forms need manual review. To volunteer after submitting a report, add a comment.
+
+On prepared issues, the earliest eligible claim wins unless competing requests
+are pending. Existing assignments stand. Later `/claim` commands receive a reply
+that the issue is taken. Your `/claim` can confirm your
 own earlier prose claim if no other contributor claimed it in between. An earlier
 prose claim by someone else, an edited claim, a withdrawal, an earlier removed
 assignment or an open PR requires manual confirmation instead. Do not edit an old
@@ -161,14 +197,16 @@ comment to claim an issue. The
 command is ignored inside quotes and code examples; `/claim @someone` cannot
 assign another person. Collaborators can use the same command.
 
-For all other issues, or if you comment in ordinary prose instead of using
-`/claim`, wait for a maintainer to assign you. If you stop working on an issue,
+If you claim such an issue in ordinary prose, a bot replies once and names the
+command; the prose alone does not assign you. For all other issues, wait for a
+maintainer to assign you. If you stop working on an issue,
 leave a comment; a maintainer will handle reassignment.
 
-Maintainers: add `auto-assign` only after the issue has a settled scope and
-acceptance criteria. Remove it to disable automatic claims. In Discord, link
-the GitHub issue and tell contributors to comment `/claim` there; claims stay
-on GitHub. Do not enable automatic claims on tasks that still need a design
+Maintainers should add `auto-assign` only after settling the scope and acceptance
+criteria. Adding the label can immediately assign a waiting contributor, post
+confirmation and clear `claim-pending`. Remove it to disable automatic claims.
+In Discord, link the GitHub issue and tell contributors to comment `/claim`
+there. Do not enable automatic claims on tasks that still need a design
 discussion. Automated-agent disclosure requirements below still apply.
 
 CI checks the maintainer's confirmation. The author must be a current assignee of
@@ -180,7 +218,11 @@ and passes. Removing an
 assignment also refreshes the check against the current assignees.
 
 A pull request that changes `src/` without linking any issue is labelled
-`no-issue` the same way. Link the issue, or open one. A maintainer can mark a small
+`no-issue` the same way. Link the issue, or open one. Linking means a reference
+in the pull request description to an open issue of this repository: `Fixes #N`
+when the PR closes the issue, `Refs #N` when it covers only part of it. A closed
+issue, another pull request or an issue number in the title alone does not link
+anything. A maintainer can mark a small
 or otherwise approved contribution `skip-issue`: this bypasses both checks and
 clears stale `unclaimed` and `no-issue` labels. Removing the exception restores
 the normal checks. Owners, members, collaborators and bots remain exempt. The
@@ -286,9 +328,45 @@ Open a PR from your fork to the main repository with:
 - Follow PEP 8 with these modifications:
   - Line length: 88 characters (Black formatter default)
   - Use double quotes for strings
-- Use type hints for all function signatures
+- Use type hints for all function signatures (test functions, fixtures and test helpers are exempt)
 - Write descriptive variable and function names
 - Add docstrings to all public functions/classes (Google style)
+
+#### Cyclomatic complexity
+
+Keep each new Python function or method at **8 or below** as measured by
+Radon. If a function already exceeds 8, you can change it as long as its
+score does not increase. For example, 10 to 9 passes and 10 to 11 fails.
+An unchanged function never blocks a change elsewhere in its file.
+
+With the development dependencies installed, check staged changes or inspect
+individual scores with:
+
+```bash
+.venv/bin/python scripts/pr/lib/check_complexity.py --staged
+.venv/bin/python -m radon cc -s path/to/file.py
+```
+
+The pre-commit hook and PR gate check the index against HEAD. CI checks the
+whole PR against its base. All three use the same script without a model.
+
+### Design Principles: The Zen of Python
+
+The style guide says how code should look. Where it is silent,
+[PEP 20](https://peps.python.org/pep-0020/) breaks the tie
+(`python -c "import this"`). It is not an extra gate: CI does not check it,
+reviewers cite it. Several rules in this project are one of its lines applied:
+
+- **Errors should never pass silently.** `memory.metadata.get('tags', [])`
+  returns `[]` instead of failing, and that reached production three times.
+  Read `Memory` fields by attribute (`memory.tags`). See also
+  [Error Handling](#error-handling).
+- **Explicit is better than implicit.** Type hints on every function signature,
+  and specific exception types.
+- **Simple is better than complex. Flat is better than nested.** See the
+  [cyclomatic complexity budget](#cyclomatic-complexity).
+- **In the face of ambiguity, refuse the temptation to guess.** Download and
+  inspect a real sample before writing a parser for external data.
 
 ### Code Organization
 
@@ -408,16 +486,36 @@ When adding features or making significant changes:
 3. Update CHANGELOG.md following Keep a Changelog format
 4. Update AGENTS.md or CLAUDE.md if development workflow changes
 
-**Advanced Workflow Automation**:
-- See [Context Provider Workflow Automation](https://github.com/doobidoo/mcp-memory-service/wiki/Context-Provider-Workflow-Automation) for automating development workflows with intelligent patterns
-
 ### API Documentation
 
 - Document new MCP tools in `docs/api/tools.md`
 - Include parameter descriptions and examples
 - Note any breaking changes
 
+### Vendor and Provider Entries
+
+This applies when you add a commercial service to the docs (an embeddings
+provider, a hosting platform, a router) and you work for or with that service.
+
+- Say so in the PR description.
+- Test the setup live against the service and paste what you ran and what it
+  returned. Tracing the variables through the code is not a test.
+- Keep the entry to the example block and, where the page has one, the table
+  row, plus the technical notes a user needs to get it working. No signup,
+  pricing or referral links.
+- List MCP Memory Service with a link to this repository in your own docs or
+  integrations page, and link that page in the PR. An entry here is a listing
+  for your service, so it goes both ways.
+
+If you document a service you simply use, with no connection to the vendor,
+there is nothing to disclose and no listing to arrange. The live test and the
+short form still apply.
+
 ## Submitting Changes
+
+The [PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md) is a checklist for preparing a PR,
+checking CI and responding to reviews. You can follow it manually or ask your
+coding agent to read it directly. No installation is required.
 
 ### Pull Request Guidelines
 
@@ -447,7 +545,8 @@ When adding features or making significant changes:
    ```
 
 3. **PR Checklist**:
-   - [ ] Tests pass locally (`bash scripts/pr/pre_pr_check.sh`)
+   - [ ] Report the focused tests you ran. Maintainers also run `bash scripts/pr/pre_pr_check.sh` before committing. The full local gate is optional for outside contributors.
+   - [ ] [Radon complexity](#cyclomatic-complexity) stays at 8 or below per function, or does not increase if already above 8.
    - [ ] Code follows style guidelines
    - [ ] Documentation updated
    - [ ] Changelog fragment added under `changelog.d/` if `src/` changed
@@ -465,17 +564,28 @@ When adding features or making significant changes:
   show green checks and still be blocked.
 - **All review threads must be resolved before a PR can be merged.** The branch
   protection on `main` enforces this. For each thread, Greptile's or a maintainer's,
-  either push a fix or reply explaining why no change is needed, then resolve it.
-  Do not resolve a thread silently without a fix or a reply. Replies to false
-  positives also help Greptile learn the repository's conventions.
+  **reply in the thread before resolving it**. If you pushed a fix, link the
+  commit and describe how you verified it. If you disagree, explain why with
+  evidence from the code or tests. Check that your reply is visible and leave
+  unsettled discussions open.
 - If you work with a coding agent, Greptile's
-  [greploop skill](https://github.com/greptileai/skills/blob/main/greploop/SKILL.md)
+  [greploop skill](https://github.com/greptileai/skills/blob/main/skills/greploop/SKILL.md)
   automates the review-fix-resolve cycle. Two deviations apply here: reply to every
   thread before resolving it, false positives included (the skill resolves those
   silently), and stop once all threads are resolved and the checks are green. A 5/5
   confidence score is not required. Commits still follow the conventional format
   above; do not stage with `git add -A`.
-- Address review feedback promptly
+- When a PR has review threads waiting on you, conflicts with `main`, or a red
+  changelog or tests-prove-fix check, a bot says so on the PR, usually within a couple
+  of hours. It writes again only when something new is open, and then lists
+  everything that still is.
+- Address review feedback promptly. When a review thread has waited 48 hours on
+  you, a bot posts one reminder on the PR. If your threads are still unanswered three
+  days after that reminder, the PR is labelled `maintainer-takeover`, and a
+  maintainer may finish it (on your branch when "Allow edits by maintainers" is on,
+  otherwise in a new PR that credits you) or close it. Your commits keep your
+  authorship. A reply in the thread, even one that only asks for more time, keeps
+  the PR yours.
 - Keep discussions focused and constructive
 - Be patient - reviews may take a few days
 
@@ -512,8 +622,8 @@ the advisory. See [SECURITY.md](SECURITY.md) for what to include.
 
 We welcome contributions from AI coding assistants and autonomous agents. However, transparency is required.
 
-For the project's own position — authorship, copyright, and the safeguards every
-change passes before it reaches `main` — see [AUTHORSHIP.md](AUTHORSHIP.md).
+For the project's own position — authorship, copyright, and how changes are reviewed
+and checked — see [AUTHORSHIP.md](AUTHORSHIP.md).
 
 ### Disclosure requirement
 
@@ -601,7 +711,6 @@ For feature requests, describe:
 If you're an AI coding assistant, also check:
 - [AGENTS.md](AGENTS.md) - Generic AI agent instructions
 - [CLAUDE.md](CLAUDE.md) - Claude-specific guidelines
-- [Context Provider Workflow Automation](https://github.com/doobidoo/mcp-memory-service/wiki/Context-Provider-Workflow-Automation) - Automate development workflows with intelligent patterns
 
 ## Recognition
 

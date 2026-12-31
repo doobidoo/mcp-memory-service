@@ -51,6 +51,16 @@ def test_app(initialized_storage, monkeypatch):
 
     set_storage(initialized_storage)
 
+    # `/mcp` caches one MemoryServer in a module global, built over whatever
+    # storage was current on the first tools/call. Without this reset every
+    # later test in the file talks to the first test's storage, which its
+    # fixture has already closed: memory_store fails with "Database not
+    # initialized" and memory_search used to answer with an empty result that
+    # echoes the query, so the content assertions passed on a store that
+    # never happened. Issue #1467 made that search an error.
+    from mcp_memory_service.web.api import mcp as mcp_api
+    monkeypatch.setattr(mcp_api, "_memory_server", None)
+
     async def mock_user():
         return AuthenticationResult(
             authenticated=True, client_id="test", scope="read write admin", auth_method="test",
@@ -62,6 +72,81 @@ def test_app(initialized_storage, monkeypatch):
     client = TestClient(app)
     yield client
     app.dependency_overrides.clear()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "tool_name,arguments,bad_tag_match",
+    [
+        pytest.param(
+            "memory_list",
+            {"tags": ["alpha", "beta"]},
+            "ALL",
+            id="memory-list-uppercase",
+        ),
+        pytest.param(
+            "memory_search",
+            {
+                "query": "tag matching",
+                "tags": ["alpha", "beta"],
+            },
+            "ALL",
+            id="memory-search-uppercase",
+        ),
+        pytest.param(
+            "memory_list",
+            {"tags": ["alpha", "beta"]},
+            "and",
+            id="memory-list-alias",
+        ),
+        pytest.param(
+            "memory_search",
+            {"query": "tag matching", "tags": ["alpha", "beta"]},
+            "and",
+            id="memory-search-alias",
+        ),
+    ],
+)
+def test_mcp_rejects_invalid_tag_match(test_app, tool_name, arguments, bad_tag_match):
+    """HTTP MCP must reject invalid tag-match enums like the SDK transports."""
+    response = test_app.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": {**arguments, "tag_match": bad_tag_match},
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert "tag_match" in result["content"][0]["text"]
+
+
+@pytest.mark.integration
+def test_mcp_keeps_unrelated_out_of_schema_arguments_accepted(test_app):
+    """The narrow enum fix must not turn the HTTP shim into generic schema validation."""
+    response = test_app.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_list",
+                "arguments": {"tag_match": "any", "legacy_extra": "ignored"},
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result.get("isError") is not True
 
 
 @pytest.mark.integration
@@ -167,8 +252,10 @@ def test_mcp_tools_call_reads_x_agent_id_header(test_app):
     search_body = response_search.json()
     memories = search_body["result"]["content"][0]["text"]
     
-    # Should find the memory when searching by agent_id="zero"
-    assert "GraphQL schema design" in memories
+    # Should find the memory when searching by agent_id="zero". Assert on the
+    # part of the stored content that is not in the query: an empty result
+    # echoes the query back, so matching the query text proves nothing.
+    assert "patterns and best practices" in memories
 
 
 @pytest.mark.integration
@@ -222,8 +309,9 @@ def test_mcp_explicit_arg_overrides_header(test_app):
     search_body_tpol = response_search_tpol.json()
     memories_tpol = search_body_tpol["result"]["content"][0]["text"]
     
-    # Should find the memory when searching by explicit agent_id="tpol"
-    assert "Microservices communication" in memories_tpol
+    # Should find the memory when searching by explicit agent_id="tpol".
+    # "service mesh" is in the stored content but not in the query.
+    assert "service mesh" in memories_tpol
     
     # Search by header agent_id="zero" should NOT find it (precedence test)
     response_search_zero = test_app.post(
@@ -250,5 +338,5 @@ def test_mcp_explicit_arg_overrides_header(test_app):
     # Either no memories found message or empty results, but not the target content
     if "No memories found" not in memories_zero:
         # If memories were found, ensure our target memory is not among them
-        assert "Microservices communication" not in memories_zero
+        assert "service mesh" not in memories_zero
     # If "No memories found" message, that's what we want - the filter worked correctly

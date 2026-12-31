@@ -70,6 +70,153 @@ def _default_backup_source() -> Optional[str]:
     return SQLITE_VEC_PATH
 
 
+def _match_mode(source_path: Path, copy_path: Path) -> None:
+    """Give a copy the permissions of its source before any data is in it."""
+    copy_path.touch(mode=0o600)
+    shutil.copymode(source_path, copy_path)
+
+
+def _open_existing(db_path: Path) -> sqlite3.Connection:
+    """Open a database, failing if it is missing instead of creating it."""
+    return sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=rw", uri=True)
+
+
+def _copy_database(source_path: Path, dest_path: Path) -> None:
+    """Copy a SQLite database with the online backup API.
+
+    Copying the file alone misses commits that are still in the ``-wal`` file,
+    and overwriting it leaves the old ``-wal`` in place to be replayed on top.
+
+    Args:
+        source_path: Database to read, which must exist
+        dest_path: Database to create or overwrite. A new one gets the
+            permissions of the source, an existing one keeps its own.
+    """
+    # A plain connect creates a missing source, and copying that empties dest
+    source = _open_existing(source_path)
+    try:
+        if not dest_path.exists():
+            _match_mode(source_path, dest_path)
+        dest = sqlite3.connect(str(dest_path))
+        try:
+            source.backup(dest)
+        finally:
+            dest.close()
+    finally:
+        source.close()
+
+
+def _check_backup(backup_path: Path) -> None:
+    """Refuse a backup that would leave the live database empty or damaged.
+
+    SQLite opens a zero-byte file as a valid empty database, and the backup API
+    copies damaged pages without reading them.
+
+    Raises:
+        sqlite3.DatabaseError: If the backup has no tables or is damaged
+    """
+    backup = _open_existing(backup_path)
+    try:
+        if backup.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
+            raise sqlite3.DatabaseError("Backup contains no tables")
+        problem = backup.execute("PRAGMA quick_check(1)").fetchone()[0]
+        if problem != "ok":
+            problem = " ".join(problem.split())  # SQLite reports several lines
+            raise sqlite3.DatabaseError(f"Backup is damaged: {problem}")
+    finally:
+        backup.close()
+
+
+def _remove_database(db_path: Path) -> None:
+    """Remove a database file and anything SQLite could replay into a new one."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+
+
+def _write_backup(db_path: Path, backup_path: Path) -> None:
+    """Copy the database to a backup that only gets its name once complete.
+
+    A copy that fails partway would otherwise be listed as a backup and count
+    towards the limit, so the cleanup removes good backups to keep it.
+
+    Args:
+        db_path: Database to back up
+        backup_path: Where to put the finished backup
+    """
+    new_path = Path(f"{backup_path}.new")
+    _remove_database(new_path)
+    try:
+        _copy_database(db_path, new_path)
+        new_path.replace(backup_path)
+    finally:
+        _remove_database(new_path)
+
+
+def _save_before_restore(db_path: Path, saved_path: Path) -> None:
+    """Keep the current database before a restore overwrites it.
+
+    The copy is written to a new file first. A damaged copy from an earlier
+    restore can then neither fail this one nor pass for damage in the database.
+
+    Args:
+        db_path: Database about to be overwritten
+        saved_path: Where to keep it
+    """
+    new_path = Path(f"{saved_path}.new")
+    _remove_database(new_path)
+    try:
+        _copy_database(db_path, new_path)
+        _remove_database(saved_path)
+        new_path.replace(saved_path)
+    finally:
+        _remove_database(new_path)
+
+
+def _replace_unreadable(backup_path: Path, db_path: Path, saved_path: Path) -> None:
+    """Replace a database SQLite cannot read, keeping its files at saved_path.
+
+    The replacement is complete before the current files are touched.
+    """
+    new_path = Path(f"{db_path}.new")
+    _remove_database(new_path)
+    try:
+        _match_mode(db_path, new_path)
+        _copy_database(backup_path, new_path)
+        _remove_database(saved_path)
+        for suffix in ("-wal", "-shm", ""):
+            part = Path(f"{db_path}{suffix}")
+            if part.exists():
+                part.replace(f"{saved_path}{suffix}")
+        new_path.replace(db_path)
+    finally:
+        _remove_database(new_path)
+
+
+def _restore_database(backup_path: Path, db_path: Path, saved_path: Path) -> None:
+    """Replace a database with a backup, or raise and leave it as it was.
+
+    Args:
+        backup_path: Backup to restore
+        db_path: Database to replace, which may be missing or damaged
+        saved_path: Where to keep the current database
+    """
+    _check_backup(backup_path)
+    if db_path.exists():
+        try:
+            _save_before_restore(db_path, saved_path)
+        except sqlite3.OperationalError:
+            raise  # Locked, disk full, ...: says nothing about the file's content
+        except sqlite3.DatabaseError as e:
+            logger.warning(
+                "Current database is unreadable, moving it aside: %s",
+                _sanitize_log_value(e),
+            )
+            _replace_unreadable(backup_path, db_path, saved_path)
+            return
+        logger.info("Created pre-restore backup: %s", _sanitize_log_value(saved_path))
+    _copy_database(backup_path, db_path)
+
+
 class BackupService:
     """Service for creating and managing database backups."""
 
@@ -150,16 +297,7 @@ class BackupService:
 
                 # Use SQLite's native backup API for safe, consistent backups
                 # This handles active database connections properly
-                def _do_backup():
-                    source = sqlite3.connect(str(self.db_path))
-                    dest = sqlite3.connect(str(backup_path))
-                    try:
-                        source.backup(dest)
-                    finally:
-                        source.close()
-                        dest.close()
-
-                await asyncio.to_thread(_do_backup)
+                await asyncio.to_thread(_write_backup, self.db_path, backup_path)
 
                 # Calculate backup duration (just the backup operation)
                 backup_duration = time.time() - start_time
@@ -320,16 +458,15 @@ class BackupService:
             }
 
         try:
-            # Create a backup of current database first
-            if self.db_path.exists():
-                current_backup = self.db_path.with_suffix('.db.pre_restore')
+            # Restores share their temporary files, so only one may run at a time
+            async with self._lock:
                 # Use asyncio.to_thread to avoid blocking the event loop
-                await asyncio.to_thread(shutil.copy2, str(self.db_path), str(current_backup))
-                logger.info("Created pre-restore backup: %s", _sanitize_log_value(current_backup))
-
-            # Restore from backup
-            # Use asyncio.to_thread to avoid blocking the event loop
-            await asyncio.to_thread(shutil.copy2, str(backup_path), str(self.db_path))
+                await asyncio.to_thread(
+                    _restore_database,
+                    backup_path,
+                    self.db_path,
+                    self.db_path.with_suffix('.db.pre_restore'),
+                )
 
             logger.info("Restored database from backup: %s", _sanitize_log_value(filename))
 

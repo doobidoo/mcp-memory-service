@@ -3,7 +3,7 @@
 > **Version**: 8.50.0
 > **Status**: Production Ready
 > **Feature**: Memento-Inspired Quality System (Issue #260)
-> **Evaluation**: [Quality System Evaluation Report](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Quality-System-Evaluation)
+> **Evaluation**: [Quality System Evaluation Report (v8.48.3, archived)](https://github.com/doobidoo/mcp-memory-service/wiki/Memory-Quality-System-Evaluation)
 >
 > **⚠️ IMPORTANT (v8.50.0)**: Fallback mode is **not recommended** due to MS-MARCO architectural limitations (query-document relevance model cannot assess absolute quality). See [Recommended Configuration](#recommended-configuration-v850) for the simpler, more robust approach.
 
@@ -115,8 +115,7 @@ The system evaluates memory quality (0.0-1.0 score) using a multi-tier fallback 
 |------|----------|------|---------|---------|---------|
 | **1** | **Local SLM (ONNX)** | **$0** | **50-100ms** | ✅ Full | ✅ Yes |
 | 2 | Groq API | ~$0.30/mo | 900ms | ❌ External | ❌ Opt-in |
-| 3 | Gemini API | ~$0.40/mo | 2000ms | ❌ External | ❌ Opt-in |
-| 4 | Implicit Signals | $0 | 10ms | ✅ Full | Fallback |
+| 3 | Implicit Signals | $0 | 10ms | ✅ Full | Fallback |
 
 **Default setup**: Local SLM only (zero cost, full privacy, no external API calls)
 
@@ -137,13 +136,13 @@ implicit_signals = (
 
 ## 🎯 Local SLM Models (Tier 1 - Primary)
 
-**Update (v8.49.0)**: DeBERTa quality classifier is now the default model, eliminating self-matching bias and providing absolute quality assessment.
+The default local model is ms-marco-MiniLM-L-6-v2; the DeBERTa quality classifier is opt-in.
 
 ### Model Options
 
 The quality system supports multiple ONNX models for different use cases:
 
-#### **NVIDIA DeBERTa Quality Classifier** (Default, Recommended)
+#### **NVIDIA DeBERTa Quality Classifier** (Opt-in)
 
 **Model**: `nvidia-quality-classifier-deberta` (450MB)
 **Architecture**: 3-class text classifier (Low/Medium/High quality)
@@ -168,8 +167,8 @@ The quality system supports multiple ONNX models for different use cases:
 
 **Usage**:
 ```bash
-# Default model (no configuration needed)
-export MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta  # Already default in v8.49.0+
+# Opt in to DeBERTa
+export MCP_QUALITY_LOCAL_MODEL=nvidia-quality-classifier-deberta
 
 # Quality boost works better with DeBERTa (more accurate scores)
 export MCP_QUALITY_BOOST_ENABLED=true
@@ -184,7 +183,7 @@ export MCP_QUALITY_BOOST_WEIGHT=0.3
 | High Quality (≥0.7) | 32.2% | 40-50% | More accurate |
 | Distribution | Bimodal | Uniform | Better spread |
 
-#### **MS-MARCO Cross-Encoder** (Legacy, Backward Compatible)
+#### **MS-MARCO Cross-Encoder** (Default)
 
 **Model**: `ms-marco-MiniLM-L-6-v2` (23MB)
 **Architecture**: Cross-encoder (query-document relevance ranking)
@@ -205,9 +204,9 @@ export MCP_QUALITY_BOOST_WEIGHT=0.3
 - GPU (CUDA/MPS/DirectML): 10-20ms per evaluation
 - Model size: 23MB
 
-**Usage** (opt-in for legacy compatibility):
+**Usage** (this is the default):
 ```bash
-# Override to use MS-MARCO (not recommended)
+# Default; no override needed
 export MCP_QUALITY_LOCAL_MODEL=ms-marco-MiniLM-L-6-v2
 ```
 
@@ -372,7 +371,7 @@ python scripts/quality/export_deberta_onnx.py
 python scripts/quality/migrate_to_deberta.py
 
 # Verify new distribution
-curl -ks https://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
+curl -ks http://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
 ```
 
 **Migration preserves**:
@@ -386,28 +385,23 @@ curl -ks https://127.0.0.1:8000/api/quality/distribution | python3 -m json.tool
 
 ### 1. Basic Setup (Local SLM Only)
 
-**Zero configuration required** - The quality system works out of the box with local SLM:
+The quality system is on by default. If no exported model is on disk yet, the `[ml]` extra is needed: on first use the model is downloaded from Hugging Face and exported to ONNX. An exported model also runs with `[sqlite]` alone.
 
 ```bash
 # Install MCP Memory Service (if not already installed)
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite,ml]"
 
-# Quality system is enabled by default with local SLM
-# No API keys needed, no external calls
+# No API keys needed, scoring runs on this machine
 ```
 
 ### 2. Optional: Cloud APIs (Opt-In)
 
-If you want cloud-based scoring (Groq or Gemini):
+If you want cloud-based scoring with Groq:
 
 ```bash
 # Enable Groq API (fast, cheap)
 export GROQ_API_KEY="your-groq-api-key"
 export MCP_QUALITY_AI_PROVIDER=groq  # or "auto" to try all tiers
-
-# Enable Gemini API (Google)
-export GEMINI_API_KEY="your-gemini-api-key"
-export MCP_QUALITY_AI_PROVIDER=gemini
 ```
 
 ### 3. Homelab: score with your own LLM
@@ -434,15 +428,16 @@ implicit signals automatically.
 ```bash
 # Quality System Core
 export MCP_QUALITY_SYSTEM_ENABLED=true         # Default: true
-export MCP_QUALITY_AI_PROVIDER=local           # local|openai-compatible|groq|gemini|auto|none
+export MCP_QUALITY_AI_PROVIDER=local           # local|openai-compatible|groq|auto|none
 
 # Local SLM Configuration (Tier 1)
 export MCP_QUALITY_LOCAL_MODEL=ms-marco-MiniLM-L-6-v2  # Model name
 export MCP_QUALITY_LOCAL_DEVICE=auto           # auto|cpu|cuda|mps|directml
 
-# Quality-Boosted Search (Opt-In) — affects search ranking only
+# Background AI scoring of memories (opt-in). Neither value changes search ranking;
+# request that per search with quality_boost.
 export MCP_QUALITY_BOOST_ENABLED=false         # Default: false (opt-in)
-export MCP_QUALITY_BOOST_WEIGHT=0.3            # 0.0-1.0 (30% quality, 70% semantic)
+export MCP_QUALITY_BOOST_WEIGHT=0.3            # Default for MCP_QUALITY_IMPLICIT_WEIGHT below
 
 # Store-time blend of implicit signals into the saved score.
 # Both default to the MCP_QUALITY_BOOST_* values above when unset, which is how
@@ -453,11 +448,17 @@ export MCP_QUALITY_BOOST_WEIGHT=0.3            # 0.0-1.0 (30% quality, 70% seman
 export MCP_QUALITY_IMPLICIT_BLEND_ENABLED=false  # Default: follows BOOST_ENABLED
 export MCP_QUALITY_IMPLICIT_WEIGHT=0.3           # 0.0-1.0 implicit share of the stored score
 
-# Quality-Based Retention (Consolidation)
+# Quality-Based Retention & Dynamic Decay
+export MCP_DECAY_ENABLED=true                  # Enable dynamic recency decay (v11.15.0+)
 export MCP_QUALITY_RETENTION_HIGH=365          # Days for quality ≥0.7
 export MCP_QUALITY_RETENTION_MEDIUM=180        # Days for quality 0.5-0.7
 export MCP_QUALITY_RETENTION_LOW_MIN=30        # Min days for quality <0.5
 export MCP_QUALITY_RETENTION_LOW_MAX=90        # Max days for quality <0.5
+
+# Memory Type Specific Relevance Decay Periods (v11.15.0+)
+# Note: These values control relevance decay periods, not guaranteed storage or deletion deadlines.
+export MCP_RETENTION_DECISION=365             # Decision relevance decay period in days
+export MCP_RETENTION_TEMPORARY=7               # Temporary relevance decay period in days
 ```
 
 ## Using the Quality System
@@ -480,12 +481,13 @@ Override AI scores with manual ratings:
 ```bash
 # Rate a memory (MCP tool)
 memory_quality(
+    action="rate",
     content_hash="abc123...",
-    rating=1,  # -1 (bad), 0 (neutral), 1 (good)
+    rating="1",  # "-1" (bad), "0" (neutral), "1" (good)
     feedback="This was very helpful!"
 )
 
-# Manual ratings weighted 60%, AI scores weighted 40%
+# A manual rating overrides the AI score
 ```
 
 **HTTP API**:
@@ -497,21 +499,16 @@ curl -X POST http://127.0.0.1:8000/api/quality/memories/{hash}/rate \
 
 ### 3. Quality-Boosted Search
 
-Enable quality-based reranking for better results:
+Ask for quality-based reranking per search. No environment variable turns it on for
+all searches.
 
-**Method 1: Global Configuration**
-```bash
-export MCP_QUALITY_BOOST_ENABLED=true
-claude /memory-recall "search query"  # Uses quality boost
-```
-
-**Method 2: Per-Query (MCP Tool)**
+**MCP tool**
 ```bash
 # Search with quality boost (MCP tool)
-retrieve_with_quality_boost(
+memory_search(
     query="search query",
-    n_results=10,
-    quality_weight=0.3  # 30% quality, 70% semantic
+    limit=10,
+    quality_boost=0.3  # 30% quality, 70% semantic
 )
 ```
 
@@ -526,7 +523,7 @@ retrieve_with_quality_boost(
 
 **MCP Tool**:
 ```bash
-get_memory_quality(content_hash="abc123...")
+memory_quality(action="get", content_hash="abc123...")
 
 # Returns:
 # - quality_score: Current composite score (0.0-1.0)
@@ -546,7 +543,7 @@ curl http://127.0.0.1:8000/api/quality/memories/{hash}
 
 **MCP Tool**:
 ```bash
-analyze_quality_distribution(min_quality=0.0, max_quality=1.0)
+memory_quality(action="analyze", min_quality=0.0, max_quality=1.0)
 
 # Returns:
 # - total_memories: Total count
@@ -615,7 +612,6 @@ final_relevance = base_relevance × decay_multiplier
 |----------|--------------|-------|
 | **Local SLM** | **$0** | Free forever, runs locally |
 | Groq (Kimi K2) | ~$0.30-0.50 | Fast, good quality |
-| Gemini Flash | ~$0.40-0.60 | Slower, free tier available |
 | Implicit Only | $0 | No AI scoring, usage patterns only |
 
 **Recommendation**: Use default local SLM (zero cost, full privacy, fast).
@@ -699,14 +695,11 @@ claude /memory-recall "any search query"
 **Symptom**: Search results don't show quality reranking
 
 **Checks**:
-1. Verify enabled:
-   ```bash
-   echo $MCP_QUALITY_BOOST_ENABLED  # Should be "true"
-   ```
+1. Check that memories have quality scores: `memory_quality(action="analyze")`
 
-2. Use explicit MCP tool:
+2. Pass `quality_boost` in the search. `MCP_QUALITY_BOOST_ENABLED` does not rerank:
    ```bash
-   retrieve_with_quality_boost(query="test", quality_weight=0.5)
+   memory_search(query="test", quality_boost=0.5)
    ```
 
 3. Check debug info in results:
@@ -729,23 +722,22 @@ Use local SLM (default) for:
 
 ### 2. Enable Quality Boost Gradually
 
-```bash
-# Week 1: Collect quality scores (boost disabled)
-export MCP_QUALITY_BOOST_ENABLED=false
+```python
+# Week 1: collect quality scores, search without a boost
+memory_search(query="...")
 
-# Week 2: Test with low weight
-export MCP_QUALITY_BOOST_ENABLED=true
-export MCP_QUALITY_BOOST_WEIGHT=0.2  # 20% quality
+# Week 2: test with a low weight
+memory_search(query="...", quality_boost=0.2)  # 20% quality
 
-# Week 3+: Increase if helpful
-export MCP_QUALITY_BOOST_WEIGHT=0.3  # 30% quality (recommended)
+# Week 3+: increase if helpful
+memory_search(query="...", quality_boost=0.3)  # 30% quality (recommended)
 ```
 
 ### 3. Monitor Quality Distribution (With Caution)
 
 Check analytics regularly, but interpret with awareness of limitations:
 ```bash
-analyze_quality_distribution()
+memory_quality(action="analyze")
 
 # Current observed distribution (v8.48.3):
 # - High quality (≥0.7): 32.2% (includes ~25% false positives from self-matching)
@@ -765,13 +757,13 @@ analyze_quality_distribution()
 Rate important memories manually:
 ```bash
 # After finding a very helpful memory
-memory_quality(content_hash="abc123...", rating=1, feedback="Critical info!")
+memory_quality(action="rate", content_hash="abc123...", rating="1", feedback="Critical info!")
 
 # After finding unhelpful memory
-memory_quality(content_hash="def456...", rating=-1, feedback="Outdated")
+memory_quality(action="rate", content_hash="def456...", rating="-1", feedback="Outdated")
 ```
 
-Manual ratings weighted 60%, AI scores 40%.
+A manual rating overrides the AI score.
 
 ### 5. Periodic Review (Updated for v8.48.3)
 
@@ -801,15 +793,10 @@ export MCP_QUALITY_RETENTION_LOW_MIN=14     # 2 weeks minimum for low
 
 ### Custom Quality Boost Weight
 
-```bash
-# Semantic-first (default)
-export MCP_QUALITY_BOOST_WEIGHT=0.3  # 30% quality, 70% semantic
-
-# Balanced
-export MCP_QUALITY_BOOST_WEIGHT=0.5  # 50% quality, 50% semantic
-
-# Quality-first
-export MCP_QUALITY_BOOST_WEIGHT=0.7  # 70% quality, 30% semantic
+```python
+memory_search(query="...", quality_boost=0.3)  # semantic-first: 30% quality, 70% semantic
+memory_search(query="...", quality_boost=0.5)  # balanced
+memory_search(query="...", quality_boost=0.7)  # quality-first: 70% quality, 30% semantic
 ```
 
 **Recommendation**: Start with 0.3, increase if quality boost improves results.
@@ -826,8 +813,7 @@ export GROQ_API_KEY="your-key"       # Groq as Tier 2 fallback
 **Behavior**:
 1. Try local SLM (99% success rate)
 2. If fails, try Groq API
-3. If fails, try Gemini API
-4. Ultimate fallback: Implicit signals only
+3. Ultimate fallback: Implicit signals only
 
 ## Success Metrics (Phase 1 Targets)
 
@@ -870,7 +856,7 @@ From Issue #260 and #261 roadmap:
 
 ### Q: Can I use my own quality scoring model?
 
-**A**: Yes! Implement the `QualityEvaluator` interface and configure via `MCP_QUALITY_AI_PROVIDER`.
+**A**: Point `MCP_QUALITY_AI_PROVIDER=openai-compatible` at your own model (`MCP_QUALITY_AI_BASE_URL`, `MCP_QUALITY_AI_MODEL`); there is no plug-in interface for custom evaluator classes.
 
 ### Q: Does this work offline?
 

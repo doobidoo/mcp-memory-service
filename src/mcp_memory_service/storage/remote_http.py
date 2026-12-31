@@ -18,6 +18,7 @@ Provides HTTP-based storage using REST API calls to remote MCP Memory Service in
 """
 
 import logging
+import ssl
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import httpx
@@ -25,6 +26,7 @@ import httpx
 from mcp_memory_service.compat import _sanitize_log_value
 from mcp_memory_service.models.memory import Memory, MemoryQueryResult
 from mcp_memory_service.storage.base import MemoryStorage, RecreateRefused
+from mcp_memory_service.storage.preconditions import UNSUPPORTED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +115,83 @@ def _read_sync_embedding_identity(
     return remote_model, remote_dimension
 
 
+_UNSCOPED_PEER_MESSAGE = (
+    "Remote peer does not advertise store_scoped_access; "
+    "upgrade it before sending store-scoped operations"
+)
+
+
+def _is_named_store(store: Optional[str]) -> bool:
+    """Whether ``store`` asks a hash-addressed call to be confined to one store.
+
+    ``None`` and ``"all"`` are unscoped. ``"default"`` is not sent either: a peer
+    that confines resolves a missing ``store`` to ``"default"`` itself, and an
+    older peer keeps serving it as before, so default-store sync keeps working
+    against a hub that has not been upgraded yet.
+    """
+    return store not in (None, "default", "all")
+
+
+def _store_params(store: Optional[str]) -> Dict[str, Any]:
+    """Request kwargs that pass ``store`` to the peer when the call names one."""
+    if store in (None, "default"):
+        return {}
+    return {"params": {"store": store}}
+
+
+def _store_payload(
+    memory: Memory, store: Optional[str], recreate: Optional[bool]
+) -> Dict[str, Any]:
+    """Pass a named store in the create body, keeping legacy default writes intact."""
+    payload = {
+        "content": memory.content,
+        "content_hash": memory.content_hash,
+        "tags": memory.tags,
+        "memory_type": memory.memory_type,
+        "metadata": memory.metadata or {},
+    }
+    if _is_named_store(store):
+        payload["store"] = store
+    if recreate is True:
+        payload["restore_deleted"] = True
+    return payload
+
+
+def _httpx_verify(verify: bool | str | ssl.SSLContext) -> bool | ssl.SSLContext:
+    """Turn a CA bundle path into an SSLContext; httpx 0.28 deprecates ``verify=<str>``."""
+    if isinstance(verify, str):
+        return ssl.create_default_context(cafile=verify)
+    return verify
+
+
+def _validate_auth(auth_style: str, basic_user: str | None, basic_pass: str | None) -> None:
+    """Refuse an unknown auth_style, half a basic-auth pair, or basic auth with bearer."""
+    if auth_style not in ('bearer', 'x-api-key'):
+        raise ValueError(f"auth_style must be 'bearer' or 'x-api-key', got {auth_style!r}")
+    if (basic_user is not None) != (basic_pass is not None):
+        raise ValueError("Both basic_user and basic_pass are required")
+    # Basic auth with bearer ALWAYS fails, regardless of api_key (P1.2)
+    if basic_user is not None and auth_style == 'bearer':
+        raise ValueError("Bearer auth and Basic auth cannot be used together (Authorization header conflict)")
+
+
+def _auth_headers(api_key: str | None, auth_style: str) -> dict[str, str]:
+    """The API-key header for ``auth_style``; none without a key."""
+    if not api_key:
+        return {}
+    if auth_style == 'x-api-key':
+        return {'X-API-Key': api_key}
+    return {'Authorization': f'Bearer {api_key}'}
+
+
 class RemoteHTTPStorage(MemoryStorage):
-    """Remote HTTP storage backend using REST API calls."""
+    """Remote HTTP storage backend using REST API calls.
+
+    ``get_by_hash_is_store_scoped`` starts False and becomes True only after the
+    peer advertises ``store_scoped_access`` on ``/api/sync/capabilities``. Until
+    then a call that names a store is refused here, without a request: an older
+    peer ignores the ``store`` query parameter and would answer from every store.
+    """
 
     @property
     def max_content_length(self) -> Optional[int]:
@@ -133,7 +210,8 @@ class RemoteHTTPStorage(MemoryStorage):
 
     def __init__(self, base_url: str, api_key: Optional[str] = None, timeout: float = 30.0,
                  auth_style: str = 'bearer', basic_user: Optional[str] = None, basic_pass: Optional[str] = None,
-                 expected_embedding_model: Optional[str] = None):
+                 expected_embedding_model: Optional[str] = None,
+                 verify: bool | str | ssl.SSLContext = True):
         """
         Initialize Remote HTTP storage backend.
 
@@ -145,20 +223,15 @@ class RemoteHTTPStorage(MemoryStorage):
             basic_user: Optional basic auth username
             basic_pass: Optional basic auth password
             expected_embedding_model: Optional expected embedding model name for validation
+            verify: TLS verification for the peer. True (default) uses httpx's
+                default trust (certifi, or SSL_CERT_FILE / SSL_CERT_DIR when set),
+                False disables verification, a str is a CA bundle path, and an
+                ssl.SSLContext is used as given. A path is turned into an
+                SSLContext here because httpx 0.28 deprecates ``verify=<str>``;
+                a path that can't be loaded raises OSError / ssl.SSLError.
         """
-        # Validate auth_style
-        if auth_style not in ('bearer', 'x-api-key'):
-            raise ValueError(f"auth_style must be 'bearer' or 'x-api-key', got {auth_style!r}")
-        
-        # Validate basic auth completeness
-        has_basic = basic_user is not None and basic_pass is not None
-        if (basic_user is not None) != (basic_pass is not None):
-            raise ValueError("Both basic_user and basic_pass are required")
-        
-        # Validate basic auth combination with bearer - ALWAYS fail regardless of api_key (P1.2)
-        if has_basic and auth_style == 'bearer':
-            raise ValueError("Bearer auth and Basic auth cannot be used together (Authorization header conflict)")
-        
+        _validate_auth(auth_style, basic_user, basic_pass)
+
         # Normalize base URL (remove trailing slash)
         self.base_url = base_url.rstrip('/')
         self.api_key = api_key
@@ -167,24 +240,24 @@ class RemoteHTTPStorage(MemoryStorage):
         self.basic_user = basic_user
         self.basic_pass = basic_pass
         self.expected_embedding_model = expected_embedding_model
+        self.get_by_hash_is_store_scoped = False
+        self.ontology_sync = False
+        # The capabilities response, or the error that stopped it, read by
+        # initialize() and handed to the check_sync_compatibility() that the
+        # scheduler calls right after it, so the peer is asked once per cycle
+        # and a timeout is waited through once.
+        self._capabilities_response: Optional[httpx.Response] = None
+        self._capabilities_error: Optional[Exception] = None
+        self._unscoped_peer_logged = False
 
-        # Set up HTTP client with headers
-        headers = {}
-        if api_key:
-            if auth_style == 'x-api-key':
-                headers['X-API-Key'] = api_key
-            else:  # bearer
-                headers['Authorization'] = f'Bearer {api_key}'
-        
-        # Set up basic auth if provided
-        auth = None
-        if basic_user is not None and basic_pass is not None:
-            auth = httpx.BasicAuth(basic_user, basic_pass)
+        # Basic auth when both parts are set (_validate_auth refused one without the other).
+        auth = httpx.BasicAuth(basic_user, basic_pass) if basic_user is not None else None
 
         self.client = httpx.AsyncClient(
-            headers=headers,
+            headers=_auth_headers(api_key, auth_style),
             auth=auth,
-            timeout=httpx.Timeout(timeout)
+            timeout=httpx.Timeout(timeout),
+            verify=_httpx_verify(verify),
         )
 
     async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
@@ -213,13 +286,71 @@ class RemoteHTTPStorage(MemoryStorage):
             sanitized_path = _sanitize_log_value(path)
             sanitized_error = _sanitize_log_value(str(e))
             logger.error(
-                "HTTP request failed: %s %s - %s", 
-                sanitized_method, sanitized_path, sanitized_error
+                "HTTP request failed: %s %s - %s: %s",
+                sanitized_method, sanitized_path,
+                _sanitize_log_value(type(e).__name__), sanitized_error
             )
             raise
 
+    def _peer_label(self) -> str:
+        """The peer's URL without credentials, for log lines."""
+        try:
+            url = httpx.URL(self.base_url).copy_with(
+                username="", password="", query=None, fragment=None
+            )
+        except Exception:
+            return "remote peer"
+        return _sanitize_log_value(str(url))
+
+    def _note_store_scoping(self, capabilities: Dict[str, Any]) -> None:
+        """Trust store scoping, and exchange ontology events, only when the peer says so explicitly."""
+        self.get_by_hash_is_store_scoped = capabilities.get("store_scoped_access") is True
+        self.ontology_sync = capabilities.get("ontology_sync") is True
+
+    async def _probe_store_scoping(self) -> None:
+        """Read the peer's capabilities and set ``get_by_hash_is_store_scoped``.
+
+        Any failure leaves the flag False, so store-scoped calls fail closed.
+        A request error is kept, not retried: check_sync_compatibility() raises
+        it, so a peer that times out is waited for once, not twice.
+        """
+        self.get_by_hash_is_store_scoped = False
+        self.ontology_sync = False
+        self._capabilities_response = None
+        self._capabilities_error = None
+        try:
+            response = await self._request("GET", "/api/sync/capabilities")
+        except Exception as e:
+            # _request() has already logged it.
+            self._capabilities_error = e
+            return
+        self._capabilities_response = response
+        if response.status_code != 200:
+            return
+        try:
+            capabilities = response.json()
+        except (ValueError, TypeError):
+            return
+        if isinstance(capabilities, dict):
+            self._note_store_scoping(capabilities)
+
+    def _refuses_store(self, store: Optional[str], operation: str) -> bool:
+        """Fail closed on a named store the peer has not confirmed it confines."""
+        if not _is_named_store(store) or self.get_by_hash_is_store_scoped:
+            return False
+        if not self._unscoped_peer_logged:
+            self._unscoped_peer_logged = True
+            logger.warning(
+                "%s does not advertise store_scoped_access; refusing store-scoped "
+                "%s and every later store-scoped call to it. Upgrade the peer.",
+                self._peer_label(), operation,
+            )
+        return True
+
     async def initialize(self) -> None:
         """Initialize the HTTP storage backend and validate embedding model if expected."""
+        await self._probe_store_scoping()
+
         # If no expected model is specified, skip validation for backward compatibility
         if self.expected_embedding_model is None:
             return
@@ -297,8 +428,15 @@ class RemoteHTTPStorage(MemoryStorage):
             validate_event_schema,
         )
 
-        response = await self._request("GET", "/api/sync/capabilities")
+        response, error = self._capabilities_response, self._capabilities_error
+        self._capabilities_response = None
+        self._capabilities_error = None
+        if error is not None:
+            raise error
+        if response is None:
+            response = await self._request("GET", "/api/sync/capabilities")
         capabilities = _read_sync_capabilities(response)
+        self._note_store_scoping(capabilities)
         peer_version = capabilities.get("version")
         negotiated_protocol = negotiate_sync_protocol(capabilities)
         event_schema_version = validate_event_schema(capabilities)
@@ -329,16 +467,10 @@ class RemoteHTTPStorage(MemoryStorage):
         ``restore_deleted``); a 409 from the server comes back as a ``RecreateRefused``
         message carrying the delete's event_id and HLC, like the local backend's.
         """
+        if self._refuses_store(store, "store"):
+            return False, _UNSCOPED_PEER_MESSAGE
         try:
-            payload = {
-                "content": memory.content,
-                "content_hash": memory.content_hash,
-                "tags": memory.tags,
-                "memory_type": memory.memory_type,
-                "metadata": memory.metadata or {}
-            }
-            if recreate is True:
-                payload["restore_deleted"] = True
+            payload = _store_payload(memory, store, recreate)
             # TODO Bug #5: POST /api/memories endpoint (MemoryCreateRequest) does not accept 
             # created_at/updated_at fields. Server always assigns current timestamp.
             # This means pulled memories lose their original timestamps on re-store.
@@ -371,9 +503,13 @@ class RemoteHTTPStorage(MemoryStorage):
             return False, f"Store failed: {_sanitize_log_value(str(e))}"
 
     async def get_by_hash(self, content_hash: str, store: Optional[str] = None) -> Optional[Memory]:
-        """Get a memory by hash via HTTP GET."""
+        """Get a memory by hash via HTTP GET, confined to ``store`` when it names one."""
+        if self._refuses_store(store, "get_by_hash"):
+            return None
         try:
-            response = await self._request("GET", f"/api/memories/{content_hash}")
+            response = await self._request(
+                "GET", f"/api/memories/{content_hash}", **_store_params(store)
+            )
 
             if response.status_code == 404:
                 return None
@@ -427,16 +563,20 @@ class RemoteHTTPStorage(MemoryStorage):
             logger.error("Get by hash failed: HTTP %s", e.response.status_code)
             return None
         except Exception as e:
-            logger.error("Get by hash failed: %s", _sanitize_log_value(str(e)))
+            logger.error(
+                "Get by hash failed: %s: %s",
+                _sanitize_log_value(type(e).__name__), _sanitize_log_value(str(e))
+            )
             return None
 
     async def delete(self, content_hash: str, store: Optional[str] = None) -> Tuple[bool, str]:
         """Delete a memory via HTTP DELETE, scoped to the given store partition."""
+        if self._refuses_store(store, "delete"):
+            return False, _UNSCOPED_PEER_MESSAGE
         try:
-            if store is not None:
-                response = await self._request("DELETE", f"/api/memories/{content_hash}", params={"store": store})
-            else:
-                response = await self._request("DELETE", f"/api/memories/{content_hash}")
+            response = await self._request(
+                "DELETE", f"/api/memories/{content_hash}", **_store_params(store)
+            )
 
             if response.status_code == 200:
                 result = response.json()
@@ -455,15 +595,29 @@ class RemoteHTTPStorage(MemoryStorage):
         except Exception as e:
             return False, f"Delete failed: {_sanitize_log_value(str(e))}"
 
-    async def update_memory_metadata(self, content_hash: str, updates: Dict[str, Any], preserve_timestamps: bool = True) -> Tuple[bool, str]:
-        """Update memory metadata via HTTP PUT."""
+    async def update_memory_metadata(
+        self,
+        content_hash: str,
+        updates: Dict[str, Any],
+        preserve_timestamps: bool = True,
+        store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        """Update memory metadata via HTTP PUT, confined to ``store`` when it names one."""
+        if if_metadata is not None:
+            # Never apply a conditional update unconditionally (#2269).
+            return False, UNSUPPORTED_MESSAGE
+        if self._refuses_store(store, "update_memory_metadata"):
+            return False, _UNSCOPED_PEER_MESSAGE
         try:
             payload = {
                 **updates,
                 "preserve_timestamps": preserve_timestamps
             }
 
-            response = await self._request("PUT", f"/api/memories/{content_hash}", json=payload)
+            response = await self._request(
+                "PUT", f"/api/memories/{content_hash}", json=payload, **_store_params(store)
+            )
 
             if response.status_code == 200:
                 result = response.json()
@@ -603,16 +757,23 @@ class RemoteHTTPStorage(MemoryStorage):
                 return []
 
         except Exception as e:
-            logger.error("List content hashes page failed: %s", _sanitize_log_value(str(e)))
+            logger.error(
+                "List content hashes page failed: %s: %s",
+                _sanitize_log_value(type(e).__name__), _sanitize_log_value(str(e))
+            )
             return []
 
-    async def get_events_since(self, cursor: int, limit: int = 100) -> Tuple[List[Dict[str, Any]], int, bool]:
+    async def get_events_since(
+        self, cursor: int, limit: int = 100, events_filter: Optional[str] = None
+    ) -> Tuple[List[Dict[str, Any]], int, bool]:
         """
         Get sync events from remote server since cursor (delta-sync Phase 4a).
         
         Args:
             cursor: Return events with seq > cursor
             limit: Maximum number of events to return
+            events_filter: 'memory', 'ontology' or 'all'. Defaults to 'all' when the
+                peer advertised ontology_sync (#1897), else 'memory'.
             
         Returns:
             Tuple of (events, next_seq, has_more)
@@ -620,7 +781,8 @@ class RemoteHTTPStorage(MemoryStorage):
         try:
             params = {
                 "since_seq": cursor,
-                "limit": limit
+                "limit": limit,
+                "events": events_filter or ("all" if self.ontology_sync else "memory"),
             }
 
             response = await self._request("GET", "/api/sync/events", params=params)
@@ -643,7 +805,10 @@ class RemoteHTTPStorage(MemoryStorage):
                 raise RuntimeError(msg)
 
         except Exception as e:
-            logger.error("Error getting sync events: %s", _sanitize_log_value(str(e)))
+            logger.error(
+                "Error getting sync events: %s: %s",
+                _sanitize_log_value(type(e).__name__), _sanitize_log_value(str(e))
+            )
             raise
 
     async def get_baseline(self) -> Tuple[List[Dict[str, Any]], int]:
@@ -652,7 +817,9 @@ class RemoteHTTPStorage(MemoryStorage):
         Returns (events, watermark). Raises on a non-200/transport error so the caller does
         not mistake a failed bootstrap for an empty corpus.
         """
-        response = await self._request("GET", "/api/sync/baseline")
+        response = await self._request(
+            "GET", "/api/sync/baseline", params={"events": "all" if self.ontology_sync else "memory"}
+        )
         if response.status_code == 200:
             data = response.json()
             # Greptile P2-3: a malformed 200 ({"watermark": 100} with no events) must NOT look
@@ -698,7 +865,10 @@ class RemoteHTTPStorage(MemoryStorage):
                 "failed": len(events), "error": f"status {response.status_code}",
             }
         except Exception as e:
-            logger.error("Error pushing sync events: %s", _sanitize_log_value(str(e)))
+            logger.error(
+                "Error pushing sync events: %s: %s",
+                _sanitize_log_value(type(e).__name__), _sanitize_log_value(str(e))
+            )
             return {
                 "results": [], "applied": 0, "skipped": 0,
                 "failed": len(events), "error": str(e),
@@ -706,7 +876,7 @@ class RemoteHTTPStorage(MemoryStorage):
 
     # Non-serviceable methods (raise NotImplementedError)
 
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = None, as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = None, as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve is not serviceable over RemoteHTTPStorage."""
         raise NotImplementedError('retrieve not serviceable over RemoteHTTPStorage')
 

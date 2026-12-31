@@ -359,12 +359,15 @@ class ConsolidationHealthMonitor:
         from .clustering import SKLEARN_AVAILABLE, resolve_clustering_algorithm
 
         configured = self.config.clustering_algorithm
+        status = HealthStatus.HEALTHY
         try:
             algorithm = resolve_clustering_algorithm(configured)
         except ConsolidationError:
             algorithm = f"unsatisfiable: '{configured}' needs scikit-learn"
+            status = HealthStatus.UNHEALTHY
 
         return {
+            'status': status.value,
             'checks': {
                 'clustering_algorithm': algorithm,
                 'sklearn': 'available' if SKLEARN_AVAILABLE else 'unavailable',
@@ -587,7 +590,7 @@ class ConsolidationHealthMonitor:
                                 checks['embedding_integrity'] = 'unverifiable'
                                 status = HealthStatus.DEGRADED
                         except Exception as e:
-                            logger.warning("Embedding integrity check failed: %s", e)
+                            logger.warning("Embedding integrity check failed: %s", _sanitize_log_value(e))
                             checks['embedding_integrity'] = f'error: {type(e).__name__}'
                             status = HealthStatus.DEGRADED
                     if missing is None and 'embedding_integrity' not in checks:
@@ -724,9 +727,10 @@ class ConsolidationHealthMonitor:
         )
 
         self.logger.error(
-            "Error in %s: %s",
-            _sanitize_log_value(component), _sanitize_log_value(error),
-            exc_info=True
+            "Error in %s: %s\n%s",
+            _sanitize_log_value(component),
+            _sanitize_log_value(error),
+            _sanitize_log_value(traceback.format_exc()),
         )
 
     def _update_performance_metrics(self):

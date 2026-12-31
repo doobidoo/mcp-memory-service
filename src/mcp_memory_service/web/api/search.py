@@ -19,6 +19,7 @@ Provides semantic search, tag-based search, and time-based recall functionality.
 """
 
 import logging
+from collections.abc import Callable
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -49,10 +50,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _sanitize_log_value(value: object) -> str:
-    """Sanitize a user-provided value for safe inclusion in log messages."""
-    return str(value).replace("\n", "\\n").replace("\r", "\\r").replace("\x1b", "\\x1b")
-
+from ...compat import _sanitize_log_value
 
 # Request Models
 class SemanticSearchRequest(BaseModel):
@@ -126,7 +124,7 @@ def memory_query_result_to_search_result(
     include_superseded=true. The status is evaluated at as_of when given:
     a supersede that happened after as_of still shows 'current'.
     """
-    import time as _time
+    import time as _time  # inline import: keep optional dependencies lazy
 
     sup_by = query_result.superseded_by
     sup_at = query_result.superseded_at
@@ -152,6 +150,18 @@ def memory_to_search_result(memory: Memory, reason: str = None) -> SearchResult:
         similarity_score=None,
         relevance_reason=reason
     )
+
+
+def _matched_tags_reason(
+    memory_tags: list[str],
+    requested_tags: list[str],
+    match_type: str,
+    tag_key: Callable[[str], str],
+) -> str:
+    """Format matched tags using the active storage backend's comparison."""
+    wanted = {tag_key(tag) for tag in requested_tags}
+    matched = dict.fromkeys(tag for tag in memory_tags if tag_key(tag) in wanted)
+    return f"Tags match ({match_type}): {', '.join(matched)}"
 
 
 def _search_result_to_plugin_row(result: SearchResult) -> dict[str, Any]:
@@ -219,7 +229,7 @@ async def semantic_search(
 
     This surfaces high-quality memories that may have slightly lower semantic match.
     """
-    import time
+    import time  # inline import: keep optional dependencies lazy
     start_time = time.time()
 
     # Per-store read gate (store is in the request body).
@@ -338,7 +348,7 @@ async def tag_search(
     Optionally filters by time range using natural language expressions like
     'last week', 'yesterday', 'this month', etc.
     """
-    import time
+    import time  # inline import: keep optional dependencies lazy
     start_time = time.time()
 
     # Per-store read gate (store is in the request body).
@@ -374,7 +384,9 @@ async def tag_search(
         search_results = [
             memory_to_search_result(
                 memory,
-                reason=f"Tags match ({match_type}): {', '.join(set(memory.tags) & set(request.tags))}"
+                reason=_matched_tags_reason(
+                    memory.tags, request.tags, match_type, storage.listing_tag_key
+                ),
             )
             for memory in memories
         ]
@@ -440,7 +452,7 @@ async def time_search(
     'this month', etc. Currently implements basic time filtering - full natural
     language parsing can be enhanced later.
     """
-    import time
+    import time  # inline import: keep optional dependencies lazy
     start_time = time.time()
 
     # Per-store read gate (store is in the request body).
@@ -537,20 +549,15 @@ async def find_similar(
     Uses the content of the specified memory as a search query to find
     semantically similar memories.
     """
-    import time
+    import time  # inline import: keep optional dependencies lazy
     start_time = time.time()
 
     try:
-        # First, get the target memory by searching with its hash
-        # This is inefficient but works with current storage interface
+        # Look up the target memory directly by its hash
         scope = resolve_store(store)
-        target_results = await storage.retrieve(content_hash, n_results=1, store=scope)
-
-        if not target_results or target_results[0].memory.content_hash != content_hash:
+        target_memory = await storage.get_by_hash(content_hash, store=scope)
+        if not target_memory:
             raise HTTPException(status_code=404, detail="Memory not found")
-
-        target_memory = target_results[0].memory
-
         # Use the target memory's content to find similar memories
         similar_results = await storage.retrieve(
             query=target_memory.content,

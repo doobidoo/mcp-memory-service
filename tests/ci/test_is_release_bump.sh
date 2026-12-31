@@ -89,6 +89,25 @@ check "full release workflow" 0 '--- a/src/mcp_memory_service/_version.py
 +  "version": "11.13.0"
 '
 
+# The plugin's MCP manifest pins the server to the release, so every release
+# moves that pin (scripts/ci/check_plugin_mcp_pin.sh) and the plugin version.
+check "version plus plugin mcp pin" 0 '--- a/src/mcp_memory_service/_version.py
++++ b/src/mcp_memory_service/_version.py
+@@ -1,1 +1,1 @@
+-__version__ = "13.2.1"
++__version__ = "13.2.2"
+--- a/claude-hooks/.mcp.json
++++ b/claude-hooks/.mcp.json
+@@ -5,1 +5,1 @@
+-      "args": ["--from", "mcp-memory-service[sqlite]==13.2.1", "memory", "server"],
++      "args": ["--from", "mcp-memory-service[sqlite]==13.2.2", "memory", "server"],
+--- a/claude-hooks/.claude-plugin/plugin.json
++++ b/claude-hooks/.claude-plugin/plugin.json
+@@ -2,1 +2,1 @@
+-  "version": "1.2.4"
++  "version": "1.2.5"
+'
+
 # REJECT cases - exit 1
 
 # _version.py + another Python file in src/

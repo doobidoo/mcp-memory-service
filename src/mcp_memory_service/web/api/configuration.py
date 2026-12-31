@@ -73,7 +73,7 @@ PARAM_DESCRIPTIONS = {
     "MCP_HTTP_PORT": "Port for the HTTP server (default: 8000)",
     "MCP_HTTP_HOST": "Host address for HTTP server (default: 127.0.0.1; set to 0.0.0.0 for network access)",
     "MCP_HTTP_ROOT_PATH": "External URL path prefix when a reverse proxy strips the prefix before forwarding (for example, /memory)",
-    "MCP_HTTP_ENABLED": "Enable the HTTP/HTTPS web interface",
+    "MCP_HTTP_ENABLED": "No effect; start the web interface with memory launch",
     "MCP_HTTPS_ENABLED": "Enable HTTPS with automatic or custom certificate",
     "MCP_SSL_CERT_FILE": "Path to SSL certificate file for HTTPS",
     "MCP_SSL_KEY_FILE": "Path to SSL private key file for HTTPS",
@@ -96,18 +96,13 @@ PARAM_DESCRIPTIONS = {
     "MCP_HYBRID_SYNC_INTERVAL": "Sync interval for hybrid mode (seconds, default: 300)",
     "MCP_HYBRID_BATCH_SIZE": "Batch size for hybrid sync operations (default: 100)",
     "MCP_HYBRID_QUEUE_SIZE": "Maximum queue size for hybrid sync (default: 2000)",
-    "MCP_HYBRID_MAX_RETRIES": "Maximum retries for hybrid sync (default: 3)",
-    "MCP_HYBRID_SYNC_OWNER": "Sync ownership control: http, mcp, or both (default: both)",
-    "MCP_HYBRID_ENABLE_HEALTH_CHECKS": "Enable health checks for hybrid mode",
-    "MCP_HYBRID_HEALTH_CHECK_INTERVAL": "Health check interval (seconds)",
+    "MCP_HYBRID_SYNC_OWNER": "Sync ownership control: http, mcp, or both "
+    "(default: both); ignored by memory server",
     "MCP_HYBRID_SYNC_ON_STARTUP": "Perform initial sync on startup",
     "MCP_HYBRID_SYNC_UPDATES": "Sync metadata updates to secondary backend",
     "MCP_HYBRID_DRIFT_CHECK_INTERVAL": "Drift detection interval (seconds)",
     "MCP_HYBRID_DRIFT_BATCH_SIZE": "Batch size for drift detection",
     "MCP_HYBRID_MAX_EMPTY_BATCHES": "Stop sync after N empty batches",
-    "MCP_HYBRID_MIN_CHECK_COUNT": "Minimum memories to check before early stop",
-    "MCP_HYBRID_FALLBACK_TO_PRIMARY": "Fallback to primary on secondary failure",
-    "MCP_HYBRID_WARN_ON_SECONDARY_FAILURE": "Warn on secondary backend failures",
 
     # Delta-Sync / Sync Hub
     "MCP_SYNC_EVENTLOG": "Enable the delta-sync event log (on, true, or 1)",
@@ -117,6 +112,8 @@ PARAM_DESCRIPTIONS = {
     "MCP_SYNC_PEER_API_KEY": "API key required by the remote sync peer; separate from this server's MCP_API_KEY",
     "MCP_SYNC_BASIC_USER": "Basic-auth username for the remote sync peer",
     "MCP_SYNC_BASIC_PASS": "Basic-auth password for the remote sync peer",
+    "MCP_SYNC_PEER_VERIFY_SSL": "Verify the sync peer's TLS certificate (default: true); false only on a trusted private network",
+    "MCP_SYNC_PEER_SSL_CA_FILE": "CA bundle (PEM) used to verify the sync peer, such as a private or mkcert CA; takes precedence over MCP_SYNC_PEER_VERIFY_SSL",
     "MCP_SYNC_PUSH_ALLOWED_AGENTS": "Optional comma-separated allow-list of MCP_AGENT_ID values permitted to push events; unset accepts any agent",
 
     # Milvus Backend
@@ -126,12 +123,16 @@ PARAM_DESCRIPTIONS = {
 
     # Quality System
     "MCP_QUALITY_SYSTEM_ENABLED": "Enable AI-powered quality scoring system",
-    "MCP_QUALITY_AI_PROVIDER": "Quality scoring provider: local, groq, gemini, auto, none",
+    "MCP_QUALITY_AI_PROVIDER": "Quality scoring provider: local, openai-compatible, groq, auto, none",
+    "MCP_QUALITY_AI_BASE_URL": "Base URL of the OpenAI-compatible endpoint (Ollama, vLLM, MLX-LM, LiteLLM); required for openai-compatible",
+    "MCP_QUALITY_AI_MODEL": "Model name sent to the OpenAI-compatible endpoint; required for openai-compatible",
+    "MCP_QUALITY_AI_API_KEY": "API key for the OpenAI-compatible endpoint (leave blank if the server needs none)",
     "MCP_QUALITY_LOCAL_MODEL": "Local ONNX model for quality scoring",
     "MCP_QUALITY_LOCAL_DEVICE": "Device for local inference: auto, cpu, cuda, mps, directml",
     "MCP_QUALITY_BATCH_SIZE": "Maximum items per ONNX inference batch (default: 32, higher = faster on GPU)",
     "MCP_QUALITY_MIN_GPU_BATCH": "Minimum batch size for GPU batched inference (default: 16)",
-    "MCP_QUALITY_BOOST_ENABLED": "Enable quality-boosted search reranking (default: false)",
+    "MCP_QUALITY_BOOST_ENABLED": "Score memories with AI in the background "
+    "(default: false); does not rerank searches",
     "MCP_QUALITY_BOOST_WEIGHT": "Quality weight for boosted search (0.0-1.0, default: 0.3)",
     "MCP_QUALITY_IMPLICIT_BLEND_ENABLED": "Blend implicit signals into the stored quality score (default: follows MCP_QUALITY_BOOST_ENABLED)",
     "MCP_QUALITY_IMPLICIT_WEIGHT": "Implicit-signal share of the stored score (0.0-1.0, default: follows MCP_QUALITY_BOOST_WEIGHT). Higher means less weight on the classifier",
@@ -164,6 +165,8 @@ PARAM_DESCRIPTIONS = {
     "MCP_SEMANTIC_DEDUP_ENABLED": "Enable automatic semantic deduplication",
     "MCP_SEMANTIC_DEDUP_TIME_WINDOW_HOURS": "Time window for deduplication (hours)",
     "MCP_SEMANTIC_DEDUP_THRESHOLD": "Similarity threshold for deduplication (0.0-1.0)",
+    "MCP_SEMANTIC_DEDUP_MODE": "reject (default) or supersede: store an updated fact and mark the match superseded",
+    "MCP_SEMANTIC_DEDUP_NEAR_IDENTICAL_THRESHOLD": "Cosine at or above this is still a duplicate in supersede mode (default 0.97)",
 
     # Document Processing
     "LLAMAPARSE_API_KEY": "LlamaParse API key for enhanced document parsing",
@@ -198,10 +201,8 @@ PARAM_DESCRIPTIONS = {
     "MCP_CLUSTERING_ALGORITHM": "Clustering algorithm: auto (best available), dbscan, hierarchical, simple",
     "MCP_COMPRESSION_ENABLED": "Enable memory compression",
     "MCP_COMPRESSION_MAX_LENGTH": "Maximum summary length for compression",
-    "MCP_COMPRESSION_PRESERVE_ORIGINALS": "Preserve original memories after compression",
     "MCP_FORGETTING_ENABLED": "Enable quality-based forgetting",
     "MCP_FORGETTING_RELEVANCE_THRESHOLD": "Relevance threshold for forgetting (0.0-1.0)",
-    "MCP_FORGETTING_ACCESS_THRESHOLD": "Access threshold for forgetting (days)",
     "MCP_CONSOLIDATION_BATCH_SIZE": "Batch size for consolidation operations",
     "MCP_CONSOLIDATION_INCREMENTAL": "Use incremental consolidation mode",
     "MCP_SCHEDULE_DAILY": "Daily consolidation schedule (HH:MM)",
@@ -212,7 +213,6 @@ PARAM_DESCRIPTIONS = {
     "MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED": "Enable association-based quality boost",
     "MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST": "Minimum connections for quality boost",
     "MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR": "Quality boost multiplier (1.0-2.0)",
-    "MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY": "Minimum quality of connected memories",
 
     # Authentication
     "MCP_API_KEY": "API key for HTTP authentication (optional)",
@@ -287,18 +287,12 @@ ENV_CATEGORIES = {
             ("MCP_HYBRID_SYNC_INTERVAL", "integer", None, False),
             ("MCP_HYBRID_BATCH_SIZE", "integer", None, False),
             ("MCP_HYBRID_QUEUE_SIZE", "integer", None, False),
-            ("MCP_HYBRID_MAX_RETRIES", "integer", None, False),
             ("MCP_HYBRID_SYNC_OWNER", "choice", ["http", "mcp", "both"], False),
-            ("MCP_HYBRID_ENABLE_HEALTH_CHECKS", "boolean", None, False),
-            ("MCP_HYBRID_HEALTH_CHECK_INTERVAL", "integer", None, False),
             ("MCP_HYBRID_SYNC_ON_STARTUP", "boolean", None, False),
             ("MCP_HYBRID_SYNC_UPDATES", "boolean", None, False),
             ("MCP_HYBRID_DRIFT_CHECK_INTERVAL", "integer", None, False),
             ("MCP_HYBRID_DRIFT_BATCH_SIZE", "integer", None, False),
             ("MCP_HYBRID_MAX_EMPTY_BATCHES", "integer", None, False),
-            ("MCP_HYBRID_MIN_CHECK_COUNT", "integer", None, False),
-            ("MCP_HYBRID_FALLBACK_TO_PRIMARY", "boolean", None, False),
-            ("MCP_HYBRID_WARN_ON_SECONDARY_FAILURE", "boolean", None, False),
         ]
     },
     "delta_sync": {
@@ -312,6 +306,8 @@ ENV_CATEGORIES = {
             ("MCP_SYNC_PEER_API_KEY", "string", None, True),
             ("MCP_SYNC_BASIC_USER", "string", None, True),
             ("MCP_SYNC_BASIC_PASS", "string", None, True),
+            ("MCP_SYNC_PEER_VERIFY_SSL", "string", None, False),
+            ("MCP_SYNC_PEER_SSL_CA_FILE", "string", None, False),
             ("MCP_SYNC_PUSH_ALLOWED_AGENTS", "string", None, False),
         ]
     },
@@ -329,7 +325,10 @@ ENV_CATEGORIES = {
         "description": "AI-powered quality scoring and retention",
         "params": [
             ("MCP_QUALITY_SYSTEM_ENABLED", "boolean", None, False),
-            ("MCP_QUALITY_AI_PROVIDER", "choice", ["local", "groq", "gemini", "auto", "none"], False),
+            ("MCP_QUALITY_AI_PROVIDER", "choice", ["local", "openai-compatible", "groq", "auto", "none"], False),
+            ("MCP_QUALITY_AI_BASE_URL", "string", None, False),
+            ("MCP_QUALITY_AI_MODEL", "string", None, False),
+            ("MCP_QUALITY_AI_API_KEY", "string", None, True),
             ("MCP_QUALITY_LOCAL_MODEL", "string", None, False),
             ("MCP_QUALITY_LOCAL_DEVICE", "choice", ["auto", "cpu", "cuda", "mps", "directml"], False),
             ("MCP_QUALITY_BATCH_SIZE", "integer", None, False),
@@ -365,6 +364,8 @@ ENV_CATEGORIES = {
             ("MCP_SEMANTIC_DEDUP_ENABLED", "boolean", None, False),
             ("MCP_SEMANTIC_DEDUP_TIME_WINDOW_HOURS", "integer", None, False),
             ("MCP_SEMANTIC_DEDUP_THRESHOLD", "float", None, False),
+            ("MCP_SEMANTIC_DEDUP_MODE", "choice", ["reject", "supersede"], False),
+            ("MCP_SEMANTIC_DEDUP_NEAR_IDENTICAL_THRESHOLD", "float", None, False),
         ]
     },
     "content": {
@@ -423,10 +424,8 @@ ENV_CATEGORIES = {
             ("MCP_CLUSTERING_ALGORITHM", "choice", ["auto", "dbscan", "hierarchical", "simple"], False),
             ("MCP_COMPRESSION_ENABLED", "boolean", None, False),
             ("MCP_COMPRESSION_MAX_LENGTH", "integer", None, False),
-            ("MCP_COMPRESSION_PRESERVE_ORIGINALS", "boolean", None, False),
             ("MCP_FORGETTING_ENABLED", "boolean", None, False),
             ("MCP_FORGETTING_RELEVANCE_THRESHOLD", "float", None, False),
-            ("MCP_FORGETTING_ACCESS_THRESHOLD", "integer", None, False),
             ("MCP_CONSOLIDATION_BATCH_SIZE", "integer", None, False),
             ("MCP_CONSOLIDATION_INCREMENTAL", "boolean", None, False),
             ("MCP_SCHEDULE_DAILY", "string", None, False),
@@ -435,7 +434,6 @@ ENV_CATEGORIES = {
             ("MCP_CONSOLIDATION_QUALITY_BOOST_ENABLED", "boolean", None, False),
             ("MCP_CONSOLIDATION_MIN_CONNECTIONS_FOR_BOOST", "integer", None, False),
             ("MCP_CONSOLIDATION_QUALITY_BOOST_FACTOR", "float", None, False),
-            ("MCP_CONSOLIDATION_MIN_CONNECTED_QUALITY", "float", None, False),
         ]
     },
     "auth": {
@@ -792,7 +790,8 @@ async def save_credentials(
         raise HTTPException(status_code=500, detail=f"Failed to write .env: {e}")
 
     logger.warning(
-        f"AUDIT: Cloudflare credentials updated by {user.client_id} (auth: {user.auth_method})"
+        "AUDIT: Cloudflare credentials updated by %s (auth: %s)",
+        _sanitize_log_value(user.client_id), _sanitize_log_value(user.auth_method)
     )
 
     from .server import _restart_server_delayed
@@ -815,8 +814,8 @@ QUALITY_WRITABLE_KEYS = ("MCP_QUALITY_AI_PROVIDER", "MCP_QUALITY_BOOST_ENABLED")
 
 # Variables a provider needs before QualityConfig.validate() lets the server start.
 QUALITY_PROVIDER_REQUIREMENTS = {
+    "openai-compatible": ("MCP_QUALITY_AI_BASE_URL", "MCP_QUALITY_AI_MODEL"),
     "groq": ("GROQ_API_KEY",),
-    "gemini": ("GEMINI_API_KEY",),
 }
 
 
@@ -898,7 +897,8 @@ async def save_quality_settings(
 
     logger.warning(
         "AUDIT: Quality settings (%s) updated by %s (auth: %s)",
-        _sanitize_log_value(", ".join(values)), user.client_id, user.auth_method
+        _sanitize_log_value(", ".join(values)),
+        _sanitize_log_value(user.client_id), _sanitize_log_value(user.auth_method)
     )
 
     from .server import _restart_server_delayed

@@ -19,6 +19,7 @@ import json
 import logging
 import sys
 import time
+import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -73,6 +74,7 @@ from .config import (
     HTTP_HOST,
     HTTP_PORT,
 )
+from .models.origin import DIRECT
 from .storage.base import MemoryStorage
 from .services.memory_service import MemoryService
 from .services.graph_service import GraphService
@@ -311,15 +313,27 @@ async def mcp_server_lifespan(server: FastMCP) -> AsyncIterator[MCPServerContext
         # Cleanup only happens on process shutdown (handled by FastMCP framework).
         logger.info("✅ MCP Server Call #%s complete - Cached instances preserved", _CACHE_STATS['total_calls'])
 
+def _create_mcp(host: str, port: int) -> "FastMCP":
+    """Build the server with Host/Origin validation for its bind address.
+
+    Passed explicitly: the SDK enables the check by itself only for 127.0.0.1,
+    localhost and ::1, not for the other loopback addresses main() accepts
+    (GHSA-w5c8-7f4v-22fv).
+    """
+    from .utils.startup_orchestrator import _loopback_transport_security  # inline import: mirrors _assert_loopback_bind
+    return FastMCP(
+        name="MCP Memory Service",
+        host=host,
+        port=port,
+        lifespan=mcp_server_lifespan,
+        stateless_http=True,  # Enable stateless HTTP for Claude Code compatibility
+        transport_security=_loopback_transport_security(host),
+    )
+
+
 # Create FastMCP server instance
 try:
-    mcp = FastMCP(
-        name="MCP Memory Service",
-        host=HTTP_HOST,
-        port=HTTP_PORT,
-        lifespan=mcp_server_lifespan,
-        stateless_http=True  # Enable stateless HTTP for Claude Code compatibility
-    )
+    mcp = _create_mcp(HTTP_HOST, HTTP_PORT)
 except TypeError:
     # FastMCP not available - create dummy instance
     mcp = _DummyFastMCP()  # type: ignore
@@ -333,6 +347,8 @@ class StoreMemorySuccess(TypedDict):
     success: bool
     message: str
     content_hash: str
+    dedup_outcome: NotRequired[str]
+    matched_hash: NotRequired[str]
 
 class StoreMemorySplitSuccess(TypedDict):
     """Return type for successful chunked memory storage."""
@@ -340,6 +356,9 @@ class StoreMemorySplitSuccess(TypedDict):
     message: str
     chunks_created: int
     chunk_hashes: List[str]
+    dedup_outcome: NotRequired[str]
+    matched_hash: NotRequired[str]
+    dedup_decisions: NotRequired[List[Dict[str, Any]]]
 
 class StoreMemoryFailure(TypedDict):
     """Return type for failed memory storage."""
@@ -347,6 +366,21 @@ class StoreMemoryFailure(TypedDict):
     message: str
     chunks_created: NotRequired[int]
     chunk_hashes: NotRequired[List[str]]
+    dedup_outcome: NotRequired[str]
+    matched_hash: NotRequired[str]
+    dedup_decisions: NotRequired[List[Dict[str, Any]]]
+
+
+def _dedup_tool_fields(result: dict) -> Dict[str, Any]:
+    """Semantic-dedup fields the MemoryService already decided, if any."""
+    fields: Dict[str, Any] = {}
+    if result.get("dedup_outcome"):
+        fields["dedup_outcome"] = result["dedup_outcome"]
+        if result.get("matched_hash"):
+            fields["matched_hash"] = result["matched_hash"]
+    if result.get("dedup_decisions"):
+        fields["dedup_decisions"] = result["dedup_decisions"]
+    return fields
 
 # =============================================================================
 # PER-CALLER RATE LIMITING (#1606)
@@ -392,7 +426,10 @@ def _check_rate_limit(ctx: Context, tool_name: str) -> None:
     try:
         decision = _tool_rate_limiter.check(_rate_limit_caller_identity(ctx), tool_name)
     except Exception:
-        logger.exception("MCP tool rate limiter failed; allowing request")
+        logger.error(
+            "MCP tool rate limiter failed; allowing request\n%s",
+            _sanitize_log_value(traceback.format_exc()),
+        )
         return
     if decision.allowed:
         return
@@ -503,13 +540,15 @@ Examples:
         metadata=metadata,
         client_hostname=_resolve_hostname(client_hostname),
         restore_deleted=restore_deleted,
+        origin=DIRECT,
     )
 
     # Transform MemoryService response to MCP tool format
     if not result.get("success"):
         return StoreMemoryFailure(
             success=False,
-            message=result.get("error", "Failed to store memory")
+            message=result.get("error", "Failed to store memory"),
+            **_dedup_tool_fields(result),
         )
 
     # Handle chunked response (multiple memories)
@@ -519,7 +558,8 @@ Examples:
             success=True,
             message=f"Successfully stored {len(result['memories'])} memory chunks",
             chunks_created=result["total_chunks"],
-            chunk_hashes=chunk_hashes
+            chunk_hashes=chunk_hashes,
+            **_dedup_tool_fields(result),
         )
 
     # Handle single memory response
@@ -527,7 +567,8 @@ Examples:
     return StoreMemorySuccess(
         success=True,
         message="Memory stored successfully",
-        content_hash=memory_data["content_hash"]
+        content_hash=memory_data["content_hash"],
+        **_dedup_tool_fields(result),
     )
 
 @mcp.tool(

@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import re
 from pathlib import Path
 from urllib.parse import urljoin
@@ -31,6 +32,38 @@ def test_dashboard_html_routes_receive_csp_but_api_json_does_not():
     assert '<base href="../">' in client.get("/static/index.html").text
     assert "content-security-policy" not in client.get("/openapi.json").headers
     assert "content-security-policy" not in client.get("/api/docs").headers
+
+
+def test_dashboard_and_static_assets_are_revalidated_after_upgrades():
+    """Browsers must revalidate app.js instead of reusing a stale copy (#1892)."""
+    client = TestClient(app_module.create_app())
+
+    for path in ("/", "/static/index.html", "/static/app.js"):
+        response = client.get(path)
+
+        assert response.status_code == 200
+        assert response.headers.get("cache-control") == "no-cache", path
+
+
+def test_import_map_shares_one_three_core_between_three_and_webgpu():
+    """A bundled three/webgpu embeds a second three core and makes three.js warn
+    "Multiple instances of Three.js being imported" on every load (#1944).
+
+    The unbundled build imports three.core.js by bare specifier, so it must be
+    mapped to the very module that "three" itself imports.
+    """
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    raw_map = re.search(
+        r"<script\s+type=\"importmap\">(.*?)</script\s*>",
+        html,
+        re.IGNORECASE | re.DOTALL,
+    ).group(1)
+    imports = json.loads(raw_map)["imports"]
+
+    assert "bundle=false" in imports["three/webgpu"]
+    assert imports["three/build/three.core.js"] == (
+        imports["three"].rstrip("/") + "/es2022/build/three.core.mjs"
+    )
 
 
 def test_index_import_map_is_the_only_hashed_inline_script():
@@ -114,3 +147,32 @@ def test_static_dashboard_scripts_are_externalized():
     assert '<script src="sse_test.js" defer></script>' in sse_html
     assert not INLINE_HANDLER_RE.search(index_html)
     assert not INLINE_HANDLER_RE.search(sse_html)
+
+
+def test_theme_initializer_is_first_body_script_before_app_js():
+    client = TestClient(app_module.create_app())
+    response = client.get("/")
+
+    body = re.search(r"<body\b[^>]*>(.*)", response.text, re.IGNORECASE | re.DOTALL)
+    assert body
+    first_element = re.search(r"<([a-z][a-z0-9-]*)\b", body.group(1), re.IGNORECASE)
+    scripts = list(re.finditer(
+        r'<script\b[^>]*\bsrc="([^"]+)"[^>]*>',
+        body.group(1),
+        re.IGNORECASE,
+    ))
+
+    assert first_element and first_element.group(1).lower() == "script"
+    assert scripts, "dashboard body should load its scripts"
+    assert scripts[0].group(1) == "static/theme-init.js"
+    assert not re.search(
+        r"\b(?:async|defer)\b|\btype=\"module\"",
+        scripts[0].group(0),
+        re.IGNORECASE,
+    )
+    app_script = next(
+        (script for script in scripts if script.group(1).startswith("static/app.js")),
+        None,
+    )
+    assert app_script is not None
+    assert scripts[0].start() < app_script.start()

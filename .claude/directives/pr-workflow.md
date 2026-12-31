@@ -22,37 +22,36 @@ bash scripts/pr/pre_pr_check.sh
 Open the PR through the forge web UI or its REST API. `pre_pr_check.sh` prints a
 ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 
-### Two traps in pre_pr_check.sh that cost real time
+### Traps in pre_pr_check.sh that cost real time
 
-- **It reads the index only.** Run it *staged* and *before* committing. Running it after
-  a commit checks an empty index and passes vacuously.
-- **Checks 5 and 6.5 scan the whole staged file, not your diff.** Touching one line in an
-  old file inherits every pre-existing finding in that file, and both checks block.
-  Budget for it. Check 5 wants `# inline import` as a *trailing* comment on the import
-  line — a block comment above it does not satisfy the check.
+- **It needs staged files.** Run it *staged* and *before* committing. With an empty index
+  it stops with exit 2. The quality gate (check 2) and the path-case check (6.10) read
+  only what is staged, so they miss work you already committed.
+- **Check 5 wants `# inline import` as a trailing comment** on the import line. A block
+  comment above it does not satisfy the check. Checks 5, 6 and 6.5 count only findings
+  with a line added since `origin/main`, committed or staged. Old ones in a touched file
+  do not block, but code you move or indent counts as added.
 - A `PASS` summary can hide `SKIP`ped checks that were never evaluated (missing optional
   tooling). Read the per-check lines, not just the total.
 
 ### What pre_pr_check.sh covers
 
-1. `quality_gate.sh --staged --with-pyscn` — complexity ≤8, security scan, PEP 8
+1. `quality_gate.sh --staged --with-pyscn` — Radon budget, security scan, PEP 8
 2. Test suite
-3. Import ordering
-4. Debug-code detection (stray prints, breakpoints)
-5. Inline-import markers
-6. Docstring coverage
-7. Log-injection check — user-provided values in f-string `logger.*` calls must be
+3. Inline imports — an added `import x` inside a function needs `# inline import`
+4. Debug code — added `breakpoint()`, `pdb` imports, and `print()` or `pprint()` in `src/`
+5. Log-injection check — values in added f-string `logger.*` calls must be
    wrapped with `_sanitize_log_value()`
+6. Line length — Python lines added since `origin/main` stay within 88 characters
 
 Blocking conditions: any security finding, or a health score below 50.
 
-Checks 1 and 2 of the quality gate (complexity, security) need a text model. They call a
-local OpenAI-compatible endpoint through `scripts/pr/lib/llm_prompt.py` — default
-`http://127.0.0.1:11437/v1`, override with `MCP_QUALITY_LLM_URL`,
-`MCP_QUALITY_LLM_MODEL`, `MCP_QUALITY_LLM_API_KEY`. With no endpoint reachable the gate
-exits 3 and `pre_pr_check.sh` reports SKIP, so those two checks are simply not evaluated —
-that is the `PASS`-hides-`SKIP` case above, and it was the standing state on this machine
-until the local backend was wired up. `MCP_QUALITY_LLM=gemini` uses the Gemini CLI instead.
+The Radon check runs before model selection. Security and breaking-change checks
+use the local endpoint through `scripts/pr/lib/llm_prompt.py` (default
+`http://127.0.0.1:11437/v1`). Configure it with `MCP_QUALITY_LLM_URL`,
+`MCP_QUALITY_LLM_MODEL` and `MCP_QUALITY_LLM_API_KEY`. If the endpoint is
+unavailable after Radon passes, the gate exits 3 and reports skipped model
+checks. `MCP_QUALITY_LLM=gemini` uses the Gemini CLI instead.
 
 ### Manual fallback (if the script is unavailable)
 
@@ -83,12 +82,22 @@ Before approving and merging any contributor PR, verify all of the following:
 > It had flagged a real bug (`_Path(env_override)` never calling `.expanduser()`), which
 > then needed a follow-up commit. "CI green plus small diff" is not sufficient.
 
-### Fork PRs get no CI on this instance
+### Fork PRs wait for a CI approval
 
-A PR from a fork does not run CI here, so "CI green" is unavailable for it and the review
-has to carry the whole load: read the full diff, and test the branch locally before
-merging. Regular collaborators push in-repo branches instead, precisely so their PRs get
-CI.
+GitHub Actions runs CI for a fork PR, but the runs of a first-time contributor stay at
+`action_required` until a maintainer approves them. #2424 (2026-12-26) had no CI result
+for three days because of this. Every new push needs the approval again. Check the runs of
+the head commit before you read missing checks as green.
+
+### 2026-12-29: organisation forks refuse maintainer pushes
+
+- GitHub reports `maintainer_can_modify: true` for a PR from a fork that an organisation
+  owns, but the push fails with 403 "Permission denied" (#2422, #2423, #2424).
+- Check first: `gh api repos/<owner>/<fork> --jq '.owner.type, .permissions.push'`.
+- Fix: push a branch with the unchanged original commits and the fixes to `origin`, open a
+  new PR and merge it with a merge commit, not a squash. GitHub then marks the original PR
+  as merged and the authorship stays.
+- Verified: #2503, #2504 and #2505 closed #2423, #2422 and #2424 this way.
 
 ## Community PR Review Policy (mandatory)
 
@@ -159,7 +168,7 @@ against what will actually land — every release commit rewrites the same lines
 
 ### PR Checklist
 
-- [ ] Pre-PR gate passed (complexity ≤8, no security findings, health ≥50)
+- [ ] Pre-PR gate passed (Radon budget, no security findings, health ≥50)
 - [ ] Tests pass locally, with the command output to show for it
 - [ ] `Memory` fields accessed by attribute, never via `metadata.get(...)`
 - [ ] User-provided values in `logger.*` wrapped with `_sanitize_log_value()`
@@ -168,3 +177,32 @@ against what will actually land — every release commit rewrites the same lines
 - [ ] Dashboard change? Verified in a browser, with a note or screenshot of what was
       exercised
 - [ ] Diff self-reviewed
+
+## What the Reference and Dashboard Checks Cover
+
+- **Dashboard (`web/static/`)**: the JS is covered only where someone wrote a node test for
+  it (`tests/web/*.cjs`, run through their pytest wrappers) plus static guards for text,
+  style and CSP. Layout and behaviour in a real browser are not, so attach manual testing
+  evidence or screenshots to the PR.
+- **Dead references**: `scripts/ci/check_dead_refs.sh` catches new dead refs as check 6.8 of
+  `pre_pr_check.sh` and as a step in the `shell-tests` job of `ci.yml`. It scans only
+  `docs/` and `README.md`, so `CONTRIBUTING.md` and `SECURITY.md` are outside its reach.
+  Widening the scan targets is still open.
+- **Links**: `scripts/ci/check_md_links.py` checks that every relative and own-repo
+  `blob/main` link in every tracked `.md` file, the archive included, still resolves
+  (check 6.9 of `pre_pr_check.sh`, and `links.yml` on every PR, docs-only ones included). External links
+  are checked only weekly by the same workflow; there, only 404, 410 and connection
+  failures count, and archived documents and the frozen Codeberg archive are skipped.
+- **Added Python code**: `scripts/ci/check_added_python.py` runs checks 5, 6 and 6.5 of
+  `pre_pr_check.sh` (not in CI). It does not report `from x import y` inside a function,
+  which this code uses to defer imports. `tests/ci/test_check_added_python.py` holds good
+  and bad examples for every rule: add both before you add or change one.
+- **Line length**: `scripts/ci/check_line_length.py` reports added Python lines over 88
+  characters (check 6.13 of `pre_pr_check.sh`, not in CI). Older long lines, moved ones
+  and lines ending in `# noqa: E501` do not count.
+- **Settings**: `scripts/ci/check_doc_settings.py` fails when a document names an
+  `MCP_*` or `CLOUDFLARE_*` variable that no code reads, or states a default that
+  differs from `src/` (check 6.12 of `pre_pr_check.sh`, and `links.yml` on every PR).
+  It does not see defaults the code computes, defaults written as free text without
+  backticks, or anything a document claims about behaviour. Names mentioned on purpose
+  go into `ALLOWED_UNKNOWN` with a reason.

@@ -7,8 +7,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const { resolveConfigPath } = require('../utilities/config-loader');
-const { applySelfSignedCertsOption } = require('../utilities/tls-options');
-const https = require('https');
+const { queryHttpMemories, resolveHttpConfig } = require('../utilities/memory-client');
 
 // Import utilities
 const { analyzeConversation, detectTopicChanges } = require('../utilities/conversation-analyzer');
@@ -35,8 +34,8 @@ async function loadConfig() {
         console.warn('[Topic Change Hook] Using default configuration:', error.message);
         return {
             memoryService: {
-                endpoint: 'https://10.0.1.30:8443',
-                apiKey: 'test-key-123',
+                endpoint: 'http://127.0.0.1:8000',
+                apiKey: '',
                 maxMemoriesPerSession: 8
             },
             hooks: {
@@ -56,115 +55,27 @@ async function loadConfig() {
  * Query memory service for topic-specific memories
  */
 async function queryMemoryService(endpoint, apiKey, query, options = {}) {
-    return new Promise((resolve, reject) => {
-        const {
-            limit = 5,
-            excludeHashes = [],
-            allowSelfSignedCerts = false
-        } = options;
+    const {
+        limit = 5,
+        excludeHashes = [],
+        allowSelfSignedCerts = false,
+        writeStore,
+        readStores
+    } = options;
 
-        const url = new URL('/mcp', endpoint);
-        const isHttps = url.protocol === 'https:';
-        const postData = JSON.stringify({
-            jsonrpc: '2.0',
-            id: Date.now(),
-            method: 'tools/call',
-            params: {
-                name: 'retrieve_memory',
-                arguments: {
-                    query: query,
-                    limit: limit
-                }
-            }
-        });
-
-        const requestOptions = {
-            hostname: url.hostname,
-            port: url.port,
-            path: url.pathname,
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${apiKey}`,
-                'Content-Length': Buffer.byteLength(postData)
-            },
-            timeout: 5000
-        };
-
-        applySelfSignedCertsOption(requestOptions, isHttps, allowSelfSignedCerts);
-
-        const req = https.request(requestOptions, (res) => {
-            let data = '';
-            
-            res.on('data', (chunk) => {
-                data += chunk;
-            });
-            
-            res.on('end', () => {
-                try {
-                    const response = JSON.parse(data);
-                    
-                    if (response.error) {
-                        console.error('[Topic Change Hook] Memory service error:', response.error);
-                        resolve([]);
-                        return;
-                    }
-
-                    // Parse memory results from response
-                    const memories = parseMemoryResults(response.result);
-                    
-                    // Filter out already loaded memories
-                    const filteredMemories = memories.filter(memory => 
-                        !excludeHashes.includes(memory.content_hash)
-                    );
-                    
-                    console.log(`[Topic Change Hook] Retrieved ${filteredMemories.length} new memories for topic query`);
-                    resolve(filteredMemories);
-                    
-                } catch (parseError) {
-                    console.error('[Topic Change Hook] Failed to parse memory response:', parseError.message);
-                    resolve([]);
-                }
-            });
-        });
-
-        req.on('error', (error) => {
-            console.error('[Topic Change Hook] Memory service request failed:', error.message);
-            resolve([]);
-        });
-
-        req.on('timeout', () => {
-            console.error('[Topic Change Hook] Memory service request timed out');
-            req.destroy();
-            resolve([]);
-        });
-
-        req.write(postData);
-        req.end();
+    const filteredMemories = await queryHttpMemories(endpoint, apiKey, query, {
+        limit,
+        excludeHashes,
+        allowSelfSignedCerts,
+        logPrefix: '[Topic Change Hook]',
+        writeStore,
+        readStores,
+        // Up to three queries run in a row; 5s each keeps the old worst case.
+        timeoutMs: 5000,
     });
-}
 
-/**
- * Parse memory results from MCP response
- */
-function parseMemoryResults(result) {
-    try {
-        if (result && result.content && result.content[0] && result.content[0].text) {
-            const text = result.content[0].text;
-            
-            // Try to extract results array from the response text
-            const resultsMatch = text.match(/'results':\s*(\[[\s\S]*?\])/);
-            if (resultsMatch) {
-                // Use eval carefully on controlled content
-                const resultsArray = eval(resultsMatch[1]);
-                return resultsArray || [];
-            }
-        }
-        return [];
-    } catch (error) {
-        console.error('[Topic Change Hook] Error parsing memory results:', error.message);
-        return [];
-    }
+    console.log(`[Topic Change Hook] Retrieved ${filteredMemories.length} new memories for topic query`);
+    return filteredMemories;
 }
 
 /**
@@ -300,16 +211,19 @@ async function onTopicChange(context) {
         }
 
         // Query memory service for each topic
+        const { endpoint, apiKey } = resolveHttpConfig(config.memoryService);
         const allMemories = [];
         for (const queryObj of queries) {
             const memories = await queryMemoryService(
-                config.memoryService.endpoint,
-                config.memoryService.apiKey,
+                endpoint,
+                apiKey,
                 queryObj.query,
                 {
                     limit: 2,
                     excludeHashes: Array.from(conversationState.loadedMemoryHashes),
-                    allowSelfSignedCerts: config.memoryService.allowSelfSignedCerts === true
+                    allowSelfSignedCerts: config.memoryService?.allowSelfSignedCerts === true,
+                    writeStore: config.memoryService?.writeStore,
+                    readStores: config.memoryService?.readStores
                 }
             );
             

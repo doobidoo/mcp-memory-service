@@ -12,16 +12,30 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Logging sanitization helper.
+"""Small helpers shared by every layer: log sanitizing and boolean settings.
 
 Through v10 this module also hosted the deprecated tool-name compatibility
 layer (``DEPRECATED_TOOLS`` + transform helpers). V11 removed the legacy
-aliases (Issue #53, Phase 2), so only the log-injection guard remains.
+aliases (Issue #53, Phase 2).
 
 ``_sanitize_log_value`` is imported widely across the codebase to keep
 user-provided values from forging log lines (CodeQL py/log-injection,
 GHSA-84hp-mqvj-3p8h); it is intentionally kept in this stable location.
 """
+
+from typing import Optional
+
+TRUE_VALUES = ("true", "1", "yes", "on", "enabled")
+
+
+def env_is_true(value: Optional[str]) -> bool:
+    """Return whether an environment value switches a setting on.
+
+    Anything else is off, also empty or misspelled values and also for settings
+    that are on by default. ``safe_get_bool_env`` differs there: it returns the
+    default for those.
+    """
+    return (value or "").strip().lower() in TRUE_VALUES
 
 
 def _sanitize_log_value(value: object) -> str:

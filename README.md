@@ -1,12 +1,22 @@
 # mcp-memory-service
 
+<!-- mcp-name: io.github.doobidoo/mcp-memory-service -->
+
 ## Persistent Shared Memory for AI Agent Pipelines
+
+<img align="right" src="https://raw.githubusercontent.com/doobidoo/mcp-memory-service/f99e5eabd579346aba04edf1dc1a59a18174080f/docs/mcp-memory-logo.png" width="72" alt="MCP Memory logo">
 
 Open-source memory backend for AI agents — **REST API, MCP, OAuth, CLI, dashboard**. One self-hosted service, every transport.
 Agents store decisions, share causal knowledge graphs, and retrieve
 context in 5ms — without cloud lock-in or API costs.
 
-**Works with LangGraph · CrewAI · AutoGen · any HTTP client · Claude Desktop · OpenCode**
+**AI tools** · Claude Code · Codex CLI · Gemini CLI · OpenCode · Claude Desktop · VS Code · Cursor · [More integrations](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations.md)<br>
+**REST API** · LangGraph · CrewAI · AutoGen · OpenClaw · Nanobot · any HTTP client
+
+The **official repository** is [doobidoo/mcp-memory-service](https://github.com/doobidoo/mcp-memory-service).
+We publish [mcp-memory-service](https://pypi.org/project/mcp-memory-service/) and
+[mcp-memory-service-lite](https://pypi.org/project/mcp-memory-service-lite/) on PyPI
+and container images on [Docker Hub](https://hub.docker.com/r/doobidoo/mcp-memory-service).
 
 ---
 
@@ -14,12 +24,18 @@ context in 5ms — without cloud lock-in or API costs.
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![PyPI version](https://img.shields.io/pypi/v/mcp-memory-service?color=blue&logo=pypi&logoColor=white)](https://pypi.org/project/mcp-memory-service/)
 [![Python](https://img.shields.io/pypi/pyversions/mcp-memory-service?logo=python&logoColor=white)](https://pypi.org/project/mcp-memory-service/)
+[![PyPI Downloads](https://static.pepy.tech/personalized-badge/mcp-memory-service?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/mcp-memory-service)
+[![Docker Pulls](https://img.shields.io/docker/pulls/doobidoo/mcp-memory-service?logo=docker&logoColor=white)](https://hub.docker.com/r/doobidoo/mcp-memory-service)
+[![CI](https://img.shields.io/github/actions/workflow/status/doobidoo/mcp-memory-service/ci.yml?branch=main&logo=github&label=CI)](https://github.com/doobidoo/mcp-memory-service/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/doobidoo/mcp-memory-service?logo=github&label=stars)](https://github.com/doobidoo/mcp-memory-service)
+[![Contributors](https://img.shields.io/github/contributors/doobidoo/mcp-memory-service)](https://github.com/doobidoo/mcp-memory-service/graphs/contributors)
 [![Remote MCP](https://img.shields.io/badge/MCP-Remote%20Support-blue?logo=anthropic)](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/remote-mcp-setup.md)
 [![OAuth 2.0](https://img.shields.io/badge/Auth-OAuth%202.0%20%2B%20DCR-green)](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/oauth-setup.md)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/doobidoo/mcp-memory-service)
+[![Ask DeepWiki](https://img.shields.io/badge/DeepWiki-Ask-0969da)](https://deepwiki.com/doobidoo/mcp-memory-service)
+[![Glama score](https://glama.ai/mcp/servers/doobidoo/mcp-memory-service/badges/score.svg)](https://glama.ai/mcp/servers/doobidoo/mcp-memory-service)
+<a href="https://mcpvault.io/servers/doobidoo-mcp-memory-service/health?utm_source=external_badge&amp;utm_medium=referral&amp;utm_campaign=mcp_health_report"><img src="https://mcpvault.io/badge/doobidoo-mcp-memory-service.svg?theme=dark" alt="MCPVault: claimed" height="20"></a>
 
-Getting started: [English](https://mcpmemory.services/) · [Deutsch](https://mcpmemory.services/de/) · [Español](https://mcpmemory.services/es/) · [日本語](https://mcpmemory.services/ja/) · [简体中文](https://mcpmemory.services/zh-cn/) · [Français](https://mcpmemory.services/fr/) · [Português (Brasil)](https://mcpmemory.services/pt-br/)
+Getting started: [English](https://mcpmemory.services/) · [Deutsch](https://mcpmemory.services/de/) · [Español](https://mcpmemory.services/es/) · [日本語](https://mcpmemory.services/ja/) · [简体中文](https://mcpmemory.services/zh-cn/) · [繁體中文](https://mcpmemory.services/zh-tw/) · [Français](https://mcpmemory.services/fr/) · [Português (Brasil)](https://mcpmemory.services/pt-br/) · [한국어](https://mcpmemory.services/ko/)
 
 ---
 
@@ -61,8 +77,35 @@ Your AI assistant forgets everything when you start a new chat. You spend 10 min
 **1. Install:**
 
 ```bash
-pip install mcp-memory-service
+pip install "mcp-memory-service[sqlite]"
 ```
+
+The `[sqlite]` extra brings the local ONNX embedding model. Without it, semantic
+search falls back to hash embeddings.
+
+<details>
+<summary><strong>Using uv instead of pip</strong></summary>
+
+Install the `memory` command into its own environment:
+
+```bash
+uv tool install "mcp-memory-service[sqlite]"
+```
+
+Or skip the install and let your client start the server through `uvx`:
+
+```json
+{
+  "mcpServers": {
+    "memory": {
+      "command": "uvx",
+      "args": ["--from", "mcp-memory-service[sqlite]", "memory", "server"]
+    }
+  }
+}
+```
+
+</details>
 
 **2. Configure your AI client:**
 
@@ -184,9 +227,10 @@ For long-lived services, prefer Docker Milvus or Zilliz Cloud over Milvus Lite �
 ## ⚡ Works With Your Favorite AI Tools
 
 - **Agent frameworks (REST):** LangGraph · CrewAI · AutoGen · OpenClaw/Nanobot · any HTTP client
-- **CLI and terminal (MCP):** Claude Code · Gemini CLI · OpenCode · Codex CLI · Goose · Aider · Amp
+- **CLI and terminal (MCP):** Claude Code · Gemini CLI · OpenCode · Codex CLI · DeepSeek Harness · Goose · Aider · Amp
 - **Desktop and IDE (MCP):** Claude Desktop · VS Code · Cursor · Windsurf · Raycast · JetBrains · Zed
 - **Chat (MCP):** ChatGPT (Developer Mode) · claude.ai (Remote MCP over HTTPS)
+- **Mobile (REST)** · [SecondBrain Pro](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations/secondbrain-pro.md) lets you save and search memories on your own server from an iPhone or iPad. This mode requires the app’s Premium upgrade. To save directly from the share sheet, use the [iOS Shortcut](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations/ios-shortcut.md).
 
 Full list, plus clients without OAuth such as Home Assistant:
 **[docs/integrations.md](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations.md)**
@@ -224,7 +268,7 @@ Full list, plus clients without OAuth such as Home Assistant:
 - 💭 **Beliefs and contradiction handling** — Derive confidence-scored beliefs from
   observations. Heuristic contradiction detection can mark older memories as superseded,
   hiding them from default retrieval while retaining them for explicit lookup.
-- 🤖 **Agent bootstrap profiles** — `get_bootstrap_profile` assembles behavioral context
+- 🤖 **Agent bootstrap profiles** — `memory_bootstrap_profile` assembles behavioral context
   for a new agent within a token budget, with optional task-aware retrieval.
   Requires `MCP_BOOTSTRAP_ENABLED=true`; profiles are not isolated by project.
 - 🧬 **Knowledge graph and entities** — Explore typed causal relationships in the interactive
@@ -273,6 +317,12 @@ memory stop                    # Stop server
 These commands are optimized for fast startup and avoid loading heavy ML dependencies
 unless needed.
 
+Starting with v14, MCP clients discover 12 local tools by default (`core`).
+To keep the 29 individual tools from v13.5 and v13.6, set
+`MCP_MEMORY_TOOL_PROFILE=full`, restart the server and reconnect your client.
+`minimal` lists five tools. Existing names remain callable in every profile.
+See the [v14 migration guide](docs/migration/v14-tool-profiles.md).
+
 > ⚠️ **Security note:** the server binds to `127.0.0.1` (localhost only) by default.
 > `--host 0.0.0.0` / `MCP_HTTP_HOST=0.0.0.0` exposes the API to your network — do that
 > only in trusted environments with authentication and firewall rules, or behind TLS
@@ -280,6 +330,17 @@ unless needed.
 
 Backends, embedding models, quality scoring and every environment variable:
 **[Configuration Guide](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/mastery/configuration-guide.md)**
+
+### Optional MCP integrations
+
+- **[MCPlex](https://github.com/ModernOps888/mcplex)** exposes three gateway tools
+  in `metatool` mode and returns matching tool schemas on demand. With the memory
+  server set to `full`, search for “memory cache statistics” with
+  `mcplex_find_tools`, then call `memory_stats` through `mcplex_call_tool`.
+- **[MCP Context Provider](https://github.com/doobidoo/MCP-Context-Provider#context-sync)**
+  can share tool instructions across machines through its optional Memory Bridge.
+  Run `sync_contexts` on your desktop and `restore_contexts` on your laptop
+  to use the same project instructions on both.
 
 ---
 
@@ -291,8 +352,8 @@ Backends, embedding models, quality scoring and every environment variable:
 - **[Configuration Guide](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/mastery/configuration-guide.md)** – Backend options and customization
 - **[Architecture Overview](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/architecture.md)** – How it works under the hood
 - **[Knowledge Graph Dashboard](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/features/knowledge-graph-dashboard.md)** – Interactive graph visualization
-- **[Benchmarks](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/BENCHMARKS.md)** – LongMemEval, DevBench, LoCoMo, with run commands
-- **[Migration Guide](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/MIGRATION.md)** – Upgrading between major versions
+- **[Benchmarks](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/BENCHMARKS.md)** – LongMemEval, DevBench, LoCoMo, xerj agent-memory, with run commands
+- **[Migration guides](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/migration/README.md)** – Upgrade clients or move stored data
 - **[Troubleshooting](https://github.com/doobidoo/mcp-memory-service/tree/main/docs/troubleshooting)** – Common issues and solutions
 - **[Wiki](https://github.com/doobidoo/mcp-memory-service/wiki)** – Long-form guides and API reference
 - **[Full documentation index](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/README.md)** – Everything else
@@ -320,8 +381,8 @@ Releases, good first issues and new Discussions are announced on our
 [Discord server](https://discord.gg/zrsNMEzmCj), which is also the place for informal chat.
 Claiming an issue, decisions and reviews stay on GitHub.
 
-Who authors this project, who holds copyright, and what every change passes before
-it reaches `main`: [AUTHORSHIP.md](https://github.com/doobidoo/mcp-memory-service/blob/main/AUTHORSHIP.md).
+Who authors this project, who holds copyright, and how changes are reviewed and
+checked: [AUTHORSHIP.md](https://github.com/doobidoo/mcp-memory-service/blob/main/AUTHORSHIP.md).
 
 **Quick Development Setup:**
 ```bash

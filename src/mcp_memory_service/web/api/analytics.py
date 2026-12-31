@@ -580,12 +580,23 @@ async def get_tag_usage_analytics(
     """
     try:
         memories = await storage.get_all_memories(store=resolve_store(store))
-        tag_counter = Counter(tag for memory in memories for tag in (memory.tags or []) if tag)
+        days = {"week": 7, "month": 30}.get(period)
+        if days is not None:
+            cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+            memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
+        # Count each tag once per memory, so duplicates don't skew counts
+        # or strengths.
+        memory_tag_sets = [
+            {tag for tag in (memory.tags or []) if tag} for memory in memories
+        ]
+        tag_counter = Counter(
+            tag for tags in memory_tag_sets for tag in tags
+        )
         tag_data = [{"tag": tag, "count": count} for tag, count in tag_counter.items()]
         total_memories = len(memories)
 
         # Sort by count and limit
-        tag_data.sort(key=lambda x: x["count"], reverse=True)
+        tag_data.sort(key=lambda x: (-x["count"], x["tag"]))
         tag_data = tag_data[:limit]
 
         # Convert to response format using helper
@@ -617,66 +628,8 @@ async def get_memory_type_distribution(
     """
     try:
         scope = resolve_store(store)
-        # Soft-deleted rows are tombstones and must not be counted, otherwise the
-        # type breakdown disagrees with the scoped listing and the overview.
-        if scope is None:
-            store_clause = " WHERE deleted_at IS NULL"
-            store_params: tuple = ()
-        else:
-            store_clause = " WHERE deleted_at IS NULL AND store = ?"
-            store_params = (scope,)
-
-        # Try to get accurate counts from storage layer if available
-        if hasattr(storage, 'get_type_counts'):
-            type_counts_data = await storage.get_type_counts()
-            type_counts = dict(type_counts_data)
-            total_memories = sum(type_counts.values())
-        # For Hybrid storage, access underlying SQLite primary storage
-        elif hasattr(storage, 'primary') and hasattr(storage.primary, 'conn') and storage.primary.conn:
-            # Hybrid storage - access underlying SQLite storage
-            cursor = storage.primary.conn.cursor()
-            cursor.execute(f"""
-                SELECT
-                    CASE
-                        WHEN memory_type IS NULL OR memory_type = '' THEN 'untyped'
-                        ELSE memory_type
-                    END as mem_type,
-                    COUNT(*) as count
-                FROM memories{store_clause}
-                GROUP BY mem_type
-            """, store_params)
-            type_counts = {row[0]: row[1] for row in cursor.fetchall()}
-
-            cursor.execute(f"SELECT COUNT(*) FROM memories{store_clause}", store_params)
-            total_memories = cursor.fetchone()[0]
-        elif hasattr(storage, 'conn') and storage.conn:
-            # Direct SQLite storage
-            cursor = storage.conn.cursor()
-            cursor.execute(f"""
-                SELECT
-                    CASE
-                        WHEN memory_type IS NULL OR memory_type = '' THEN 'untyped'
-                        ELSE memory_type
-                    END as mem_type,
-                    COUNT(*) as count
-                FROM memories{store_clause}
-                GROUP BY mem_type
-            """, store_params)
-            type_counts = {row[0]: row[1] for row in cursor.fetchall()}
-
-            cursor.execute(f"SELECT COUNT(*) FROM memories{store_clause}", store_params)
-            total_memories = cursor.fetchone()[0]
-        else:
-            # Fallback to sampling approach (less accurate for large databases)
-            logger.warning("Using sampling approach for memory type distribution - results may not reflect entire database")
-            memories = await storage.get_all_memories(store=scope, limit=1000)
-
-            type_counts = defaultdict(int)
-            for memory in memories:
-                mem_type = memory.memory_type or "untyped"
-                type_counts[mem_type] += 1
-
-            total_memories = len(memories)
+        type_counts = await storage.get_type_counts(store=scope)
+        total_memories = sum(type_counts.values())
 
         # Convert to response format using helper
         types = aggregate_type_statistics(type_counts, total_memories)
@@ -784,6 +737,15 @@ async def get_graph_visualization(
         graph_data = await storage.get_graph_visualization_data(
             limit, min_connections, store=scope
         )
+        # How much of the store the graph can show at all, independent of
+        # ``limit``: a memory without a memory-to-memory edge is never a node.
+        # The total is only shown next to the connected count, and counting
+        # every memory is not free on Milvus, so skip it when it has no use.
+        connected = await storage.count_connected_memories(store=scope)
+        graph_data["meta"]["connected_memories"] = connected
+        graph_data["meta"]["total_memories"] = (
+            await storage.count_all_memories(store=scope) if connected is not None else None
+        )
         return GraphVisualizationData(**graph_data)
 
     except Exception as e:
@@ -865,14 +827,15 @@ async def get_activity_heatmap(
         # Create heatmap data
         heatmap_data = []
         total_days = 0
-        max_count = 0
+        # Levels are relative to the busiest day of the whole window, so the
+        # maximum has to be known before the first day is graded.
+        max_count = max(date_counts.values(), default=0)
 
         current_date = start_date
         while current_date <= end_date:
             count = date_counts.get(current_date, 0)
             if count > 0:
                 total_days += 1
-            max_count = max(max_count, count)
 
             # Calculate activity level (0-4)
             if count == 0:
@@ -908,7 +871,9 @@ async def get_activity_heatmap(
 @router.get("/top-tags", response_model=TopTagsResponse, tags=["analytics"])
 async def get_top_tags_report(
     period: str = Query("30d", description="Time period: 7d, 30d, 90d, all"),
-    limit: int = Query(20, description="Maximum number of tags to return"),
+    limit: int = Query(
+        20, ge=1, le=200, description="Maximum number of tags to return"
+    ),
     store: str = Query("default", description="Target store partition (default: 'default'). Use 'all' for every store."),
     storage: MemoryStorage = Depends(get_storage),
     user: AuthenticationResult = Depends(require_store_read)
@@ -934,7 +899,12 @@ async def get_top_tags_report(
             cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
             memories = [memory for memory in memories if memory.created_at and memory.created_at >= cutoff_ts]
 
-        tag_counter = Counter(tag for memory in memories for tag in (memory.tags or []) if tag)
+        # Count each tag once per memory, so duplicates don't skew counts
+        # or strengths.
+        memory_tag_sets = [
+            {tag for tag in (memory.tags or []) if tag} for memory in memories
+        ]
+        tag_counter = Counter(tag for tags in memory_tag_sets for tag in tags)
         tag_data = [{"tag": tag, "count": count} for tag, count in tag_counter.items()]
         total_memories = len(memories)
 
@@ -942,20 +912,33 @@ async def get_top_tags_report(
             return TopTagsResponse(tags=[], period=period)
 
         # Sort and limit
-        tag_data.sort(key=lambda x: x["count"], reverse=True)
+        tag_data.sort(key=lambda x: (-x["count"], x["tag"]))
         tag_data = tag_data[:limit]
 
-        # Calculate co-occurrence (simplified)
-        # In a real implementation, this would analyze memory-tag relationships
+        # Count how often each pair of tags is stored on the same memory.
+        # Only the returned tags get counters; every tag can still be a companion.
+        pair_counts: Dict[str, Counter] = {
+            item["tag"]: Counter() for item in tag_data
+        }
+        for memory_tags in memory_tag_sets:
+            for tag in memory_tags.intersection(pair_counts):
+                pair_counts[tag].update(memory_tags - {tag})
+
         enhanced_tags = []
         for tag_item in tag_data:
             percentage = (tag_item["count"] / total_memories * 100) if total_memories > 0 else 0
 
-            # Placeholder co-occurrence data
-            # Real implementation would query the storage for tag co-occurrence
+            # strength: share of this tag's memories that also carry the other tag
             co_occurring = [
-                {"tag": "related-tag-1", "count": 5, "strength": 0.8},
-                {"tag": "related-tag-2", "count": 3, "strength": 0.6}
+                {
+                    "tag": other,
+                    "count": count,
+                    "strength": round(count / tag_item["count"], 2),
+                }
+                for other, count in sorted(
+                    pair_counts.get(tag_item["tag"], Counter()).items(),
+                    key=lambda item: (-item[1], item[0]),
+                )[:5]
             ]
 
             enhanced_tags.append(TopTagsReport(

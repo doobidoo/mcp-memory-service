@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="referrer" content="no-referrer">
     <title data-i18n="meta.title">MCP Memory Service - Dashboard</title>
-    <link rel="stylesheet" href="static/style.css?v=delta-sync-ui-1">
+    <link rel="stylesheet" href="static/style.css?v=status-island-1">
     <link rel="icon" type="image/png" href="static/brain-icon.png">
     <!-- Chart.js for quality analytics visualizations -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
@@ -15,12 +15,17 @@
     <!-- 3d-force-graph + three (ESM, single shared three instance) for the
          cinematic 3D knowledge graph with bloom + nebula (Orrery-style PoC).
          three/webgpu, three/tsl and three/examples/jsm/ must be mapped because
-         3d-force-graph statically imports them. -->
+         3d-force-graph statically imports them. The unbundled three/webgpu build
+         imports three.core.js by bare specifier; mapping it to the module that
+         "three" itself loads keeps a single copy of three's core (a bundled
+         webgpu build embeds a second one and triggers THREE.WARNING: Multiple
+         instances of Three.js being imported). -->
     <script type="importmap">
     {
       "imports": {
         "three": "https://esm.sh/three@0.184.0",
-        "three/webgpu": "https://esm.sh/three@0.184.0/webgpu?external=three",
+        "three/webgpu": "https://esm.sh/three@0.184.0/webgpu?external=three&bundle=false",
+        "three/build/three.core.js": "https://esm.sh/three@0.184.0/es2022/build/three.core.mjs",
         "three/tsl": "https://esm.sh/three@0.184.0/tsl?external=three",
         "three/examples/jsm/": "https://esm.sh/three@0.184.0/examples/jsm/",
         "three/addons/": "https://esm.sh/three@0.184.0/examples/jsm/"
@@ -30,6 +35,7 @@
     <script type="module" src="static/dashboard-bootstrap.js"></script>
 </head>
 <body>
+    <script src="static/theme-init.js"></script>
     <!-- Main Application Container -->
     <div id="app" class="app-container">
 
@@ -40,6 +46,8 @@
                     <img class="app-logo" src="static/brain-icon.png" alt="" width="28" height="28">
                     <h1 class="app-title" data-i18n="header.title">MCP Memory</h1>
                     <span id="versionBadge" class="version-badge" data-i18n="header.versionLoading">Loading...</span>
+                    <!-- Status island: built by static/status-island.js, hidden until a source reports -->
+                    <div id="statusIsland" class="status-island" hidden></div>
                 </div>
 
                 <!-- SVG Icon Definitions -->
@@ -61,7 +69,7 @@
                                data-i18n-placeholder="search.placeholder"
                                placeholder="Search memories"
                                autocomplete="off">
-                        <button class="search-btn" type="button" aria-label="Search">
+                        <button class="search-btn" type="button" aria-label="Search" data-i18n-aria="header.searchLabel">
                             <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                                 <path d="M21.71 20.29L18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a1 1 0 0 0 1.42-1.42zM11 18a7 7 0 1 1 7-7 7 7 0 0 1-7 7z"/>
                             </svg>
@@ -71,13 +79,13 @@
 
                 <!-- Action Buttons -->
                 <div class="action-buttons">
-                    <button id="addMemoryBtn" class="btn btn-primary" title="Add New Memory">
+                    <button id="addMemoryBtn" class="btn btn-primary" title="Add New Memory" data-i18n-title="header.addMemoryTitle">
                         <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                             <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
                         </svg>
                         <span class="btn-text" data-i18n="actions.addMemory">Add Memory</span>
                     </button>
-                    <button id="themeToggleBtn" class="btn btn-secondary" title="Toggle Dark Mode">
+                    <button id="themeToggleBtn" class="btn btn-secondary" title="Toggle Dark Mode" data-i18n-title="header.toggleDarkMode">
                         <svg id="sunIcon" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24">
                             <circle cx="12" cy="12" r="5"/>
                             <line x1="12" y1="1" x2="12" y2="3"/>
@@ -93,13 +101,13 @@
                             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
                         </svg>
                     </button>
-                    <button id="settingsBtn" class="btn btn-secondary" title="Settings">
+                    <button id="settingsBtn" class="btn btn-secondary" title="Settings" data-i18n-title="header.settingsTitle">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
                             <path d="M12.647 10.942 11.657 9.953c0.362 -0.553 0.627 -1.18 0.759 -1.847h1.411v-2.4h-1.411c-0.152 -0.666 -0.402 -1.293 -0.759 -1.847l0.989 -0.989L10.971 1.2l-0.989 0.989c-0.553 -0.362 -1.18 -0.627 -1.847 -0.759V0h-2.4v1.411c-0.666 0.152 -1.293 0.402 -1.847 0.759L2.904 1.18 1.21 2.856l0.989 0.989c-0.362 0.553 -0.627 1.18 -0.759 1.847H0.029v2.38h1.411c0.152 0.666 0.402 1.293 0.759 1.847l-0.989 0.989 1.675 1.675 0.989 -0.989c0.553 0.362 1.18 0.627 1.847 0.759V13.763h2.38v-1.411c0.666 -0.152 1.293 -0.402 1.847 -0.759l0.989 0.989zm-5.731 -0.798c-1.788 0 -3.252 -1.464 -3.252 -3.252s1.464 -3.252 3.252 -3.252 3.252 1.445 3.252 3.252 -1.44 3.252 -3.252 3.252"/>
                             <path d="m22.658 16.217 1.313 -0.514 -0.877 -2.209 -1.313 0.514c-0.382 -0.573 -0.857 -1.048 -1.391 -1.445l0.553 -1.293 -2.189 -0.95 -0.529 1.288c-0.647 -0.132 -1.332 -0.152 -1.998 -0.039l-0.534 -1.293 -2.209 0.877 0.514 1.313c-0.573 0.382 -1.048 0.857 -1.445 1.391l-1.293 -0.553 -0.95 2.189 1.293 0.553c-0.132 0.647 -0.152 1.332 -0.039 1.998l-1.313 0.514 0.877 2.209 1.313 -0.514c0.382 0.573 0.857 1.048 1.391 1.445L13.273 22.991l2.189 0.95 0.553 -1.293c0.647 0.132 1.332 0.152 1.998 0.039l0.514 1.313 2.209 -0.877 -0.514 -1.313c0.573 -0.382 1.048 -0.857 1.445 -1.391l1.293 0.553 0.95 -2.189 -1.293 -0.553c0.132 -0.661 0.152 -1.327 0.039 -2.013M18.318 20.155c-1.675 0.666 -3.561 -0.152 -4.227 -1.827s0.152 -3.561 1.827 -4.227 3.561 0.152 4.227 1.827 -0.152 3.561 -1.827 4.227"/>
                         </svg>
                     </button>
-                    <div class="language-selector" aria-label="Language">
+                    <div class="language-selector" aria-label="Language" data-i18n-aria="header.languageLabel">
                         <button type="button" class="lang-dropdown-trigger" aria-haspopup="true" aria-expanded="false">
                             <svg class="lang-icon" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"/>
@@ -120,53 +128,53 @@
         <!-- Main Navigation -->
         <nav class="main-nav">
             <div class="nav-container">
-                <button class="nav-item active" data-view="dashboard" data-i18n="nav.dashboard">
+                <button class="nav-item active" data-view="dashboard">
                     <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/>
                     </svg>
-                    Dashboard
+                    <span data-i18n="nav.dashboard">Dashboard</span>
                 </button>
-                <button class="nav-item" data-view="search" data-i18n="nav.search">
+                <button class="nav-item" data-view="search">
                     <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M21.71 20.29L18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a1 1 0 0 0 1.42-1.42zM11 18a7 7 0 1 1 7-7 7 7 0 0 1-7 7z"/>
                     </svg>
-                    Search
+                    <span data-i18n="nav.search">Search</span>
                 </button>
-                <button class="nav-item" data-view="browse" data-i18n="nav.browse">
+                <button class="nav-item" data-view="browse">
                 <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z"/>
                 </svg>
-                Browse
+                <span data-i18n="nav.browse">Browse</span>
                 </button>
-                <button class="nav-item" data-view="documents" data-i18n="nav.documents">
+                <button class="nav-item" data-view="documents">
                     <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/>
                     </svg>
-                    Documents
+                    <span data-i18n="nav.documents">Documents</span>
                 </button>
-                <button class="nav-item" data-view="manage" data-i18n="nav.manage">
+                <button class="nav-item" data-view="manage">
                     <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
                     </svg>
-                    Manage
+                    <span data-i18n="nav.manage">Manage</span>
                 </button>
-                <button class="nav-item" data-view="analytics" data-i18n="nav.analytics">
+                <button class="nav-item" data-view="analytics">
                     <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8zm5.6 8H19v6h-2.8z"/>
                     </svg>
-                    Analytics
+                    <span data-i18n="nav.analytics">Analytics</span>
                 </button>
-                <button class="nav-item" data-view="qualityAnalytics" data-i18n="nav.qualityAnalytics">
+                <button class="nav-item" data-view="qualityAnalytics">
                     <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M12 2L9.19 8.63L2 9.24L7.46 13.97L5.82 21L12 17.27L18.18 21L16.54 13.97L22 9.24L14.81 8.63L12 2Z"/>
                     </svg>
-                    Quality
+                    <span data-i18n="nav.qualityAnalytics">Quality</span>
                 </button>
-                <button class="nav-item" data-view="apiDocs" data-i18n="nav.apiDocs">
+                <button class="nav-item" data-view="apiDocs">
                     <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M14,17H7V15H14M17,13H7V11H17M17,9H7V7H17M19,3H5C3.89,3 3,3.89 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3Z"/>
                     </svg>
-                    API Docs
+                    <span data-i18n="nav.apiDocs">API Docs</span>
                 </button>
             </div>
         </nav>
@@ -234,50 +242,21 @@
                             </button>
                         </div>
 
-                        <section id="deltaSyncControl" class="sync-control-compact delta-sync-control" style="display: none" aria-label="Delta sync">
+                        <section id="deltaSyncControl" class="sync-control-compact delta-sync-control" style="display: none" aria-label="Delta sync" data-i18n-aria="sync.deltaSync">
                             <div class="delta-sync-header">
                                 <div class="delta-sync-heading">
                                     <svg width="18" height="18" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                         <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
                                     </svg>
-                                    <span>Delta sync</span>
+                                    <span data-i18n="sync.deltaSync">Delta sync</span>
                                 </div>
                                 <span class="delta-sync-badge"><span class="sync-dot" aria-hidden="true"></span><span id="deltaSyncStatus" role="status"></span></span>
                             </div>
                             <p id="deltaSyncSchedule" class="delta-sync-meta delta-sync-schedule"></p>
                             <div id="deltaSyncPeers"></div>
                         </section>
-
-                        <!-- Compact Sync Control (Hybrid Mode Only) -->
-                        <div id="syncControl" class="sync-control-compact">
-                            <div class="sync-row">
-                                <div class="sync-status">
-                                    <span id="syncStatusDot" class="sync-dot"></span>
-                                    <span id="syncStatusText" class="sync-text-sm">Checking...</span>
-                                </div>
-                                <span id="syncProgress" class="sync-progress-sm"></span>
-                                <div class="sync-buttons-sm">
-                                    <button type="button" id="pauseSyncButton" class="btn-icon-sm" title="Pause sync">
-                                        <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
-                                            <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
-                                        </svg>
-                                    </button>
-                                    <button type="button" id="resumeSyncButton" class="btn-icon-sm" title="Resume sync">
-                                        <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
-                                            <path d="M8 5v14l11-7z"/>
-                                        </svg>
-                                    </button>
-                                    <button type="button" id="forceSyncButton" class="btn-icon-sm btn-icon-primary" title="Sync now">
-                                        <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
-                                            <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
-                                        </svg>
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </section>
+                    </div>
                 </div>
-            </div>
 
             <!-- Search View -->
             <div id="searchView" class="view-container">
@@ -285,8 +264,8 @@
                     <!-- Advanced Search Panel -->
                     <aside class="search-filters">
                         <div class="filters-header">
-                            <h3 data-i18n="search.filters.title">Search Filters
-                                <span class="tooltip" title="Filters work together: combine tags, dates, and types to narrow your search" data-i18n-aria="search.filters.tooltip">
+                            <h3><span data-i18n="search.filters.title">Search Filters</span>
+                                <span class="tooltip" title="Filters work together: combine tags, dates, and types to narrow your search" data-i18n-title="search.filters.tooltip" data-i18n-aria="search.filters.tooltip">
                                     <svg width="16" height="16" fill="currentColor"><use href="#info-icon"/></svg>
                                 </span>
                             </h3>
@@ -295,7 +274,7 @@
                                     <input type="checkbox" id="liveSearchToggle" checked>
                                     <span class="slider"></span>
                                 </label>
-                                <span class="tooltip" title="Toggle between live search (updates as you type) and manual search mode" data-i18n-aria="search.filters.modeTooltip">
+                                <span class="tooltip" title="Toggle between live search (updates as you type) and manual search mode" data-i18n-title="search.filters.modeTooltip" data-i18n-aria="search.filters.modeTooltip">
                                     <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z" fill="currentColor"/>
                                     </svg>
@@ -311,8 +290,8 @@
                         </div>
 
                         <div class="filter-section">
-                            <label for="tagFilter" data-i18n="search.filters.tags">Tags
-                                <span class="tooltip" title="Enter tags separated by commas (e.g., work, coding, important)" data-i18n-aria="search.filters.tagsTip">
+                            <label for="tagFilter"><span data-i18n="search.filters.tags">Tags</span>
+                                <span class="tooltip" title="Enter tags separated by commas (e.g., work, coding, important)" data-i18n-title="search.filters.tagsTip" data-i18n-aria="search.filters.tagsTip">
                                     <svg width="16" height="16" fill="currentColor"><use href="#info-icon"/></svg>
                                 </span>
                             </label>
@@ -321,8 +300,8 @@
                         </div>
 
                         <div class="filter-section">
-                            <label for="dateFilter" data-i18n="search.filters.date">Date Range
-                                <span class="tooltip" title="Filter memories by when they were created" data-i18n-aria="search.filters.dateTip">
+                            <label for="dateFilter"><span data-i18n="search.filters.date">Date Range</span>
+                                <span class="tooltip" title="Filter memories by when they were created" data-i18n-title="search.filters.dateTip" data-i18n-aria="search.filters.dateTip">
                                     <svg width="16" height="16" fill="currentColor"><use href="#info-icon"/></svg>
                                 </span>
                             </label>
@@ -339,8 +318,8 @@
                         </div>
 
                         <div class="filter-section">
-                            <label for="typeFilter" data-i18n="search.filters.type">Content Type
-                                <span class="tooltip" title="Filter by the type of content stored" data-i18n-aria="search.filters.typeTip">
+                            <label for="typeFilter"><span data-i18n="search.filters.type">Content Type</span>
+                                <span class="tooltip" title="Filter by the type of content stored" data-i18n-title="search.filters.typeTip" data-i18n-aria="search.filters.typeTip">
                                     <svg width="16" height="16" fill="currentColor"><use href="#info-icon"/></svg>
                                 </span>
                             </label>
@@ -356,17 +335,17 @@
 
                         <!-- Filter Actions -->
                         <div class="filter-actions">
-                            <button type="button" id="applyFiltersBtn" class="btn btn-primary" data-i18n="actions.search">
+                            <button type="button" id="applyFiltersBtn" class="btn btn-primary">
                                 <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
                                     <path d="M21.71 20.29L18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a1 1 0 0 0 1.42-1.42zM11 18a7 7 0 1 1 7-7 7 7 0 0 1-7 7z"/>
                                 </svg>
-                                Search
+                                <span data-i18n="actions.search">Search</span>
                             </button>
-                            <button type="button" id="clearFiltersBtn" class="btn btn-secondary" data-i18n="actions.clearAll">
+                            <button type="button" id="clearFiltersBtn" class="btn btn-secondary">
                                 <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
                                     <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
                                 </svg>
-                                Clear All
+                                <span data-i18n="actions.clearAll">Clear All</span>
                             </button>
                         </div>
 
@@ -384,7 +363,7 @@
                         <div class="search-header">
                             <h2 data-i18n="search.results.title">Search Results</h2>
                             <div class="results-meta">
-                                <span id="resultsCount">0 results</span>
+                                <span id="resultsCount" data-i18n="search.results.count" data-count="0">0 results</span>
                                 <div class="view-options">
                                     <button class="view-btn active" data-view="grid" data-i18n="search.view.grid">Grid</button>
                                     <button class="view-btn" data-view="list" data-i18n="search.view.list">List</button>
@@ -412,8 +391,8 @@
                                     </svg>
                                     <h3 data-i18n="documents.dropTitle">Drag & drop files here</h3>
                                     <p data-i18n-html="documents.dropSubtitle">or <button id="fileSelectBtn" class="link-button">browse to select files</button></p>
-                                    <p class="supported-formats" data-i18n="documents.supported">Supported formats: PDF, TXT, MD, JSON</p>
-                                    <input type="file" id="fileInput" multiple accept=".pdf,.txt,.md,.json" style="display: none;">
+                                    <p class="supported-formats" data-i18n="documents.supported">Supported formats: PDF, DOCX, PPTX, TXT, MD, JSON</p>
+                                    <input type="file" id="fileInput" multiple accept=".pdf,.docx,.pptx,.txt,.md,.json" style="display: none;">
                                 </div>
                             </div>
                         </div>
@@ -428,19 +407,19 @@
 
                              <!-- Processing Mode Toggle (shown when multiple files selected) -->
                              <div class="config-section" id="processingModeSection" style="display: none;">
-                             <label data-i18n="documents.processingMode">Processing Mode <span class="info-icon info-icon-processing" title="Click for processing mode explanation" data-i18n-aria="documents.processingTip"><svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></span></label>
+                             <label><span data-i18n="documents.processingMode">Processing Mode</span> <span class="info-icon info-icon-processing" title="Click for processing mode explanation" data-i18n-title="documents.processingTip" data-i18n-aria="documents.processingTip"><svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></span></label>
                                  <div class="processing-mode-toggle">
-                                     <button type="button" id="batchModeBtn" class="mode-btn active" data-mode="batch" data-i18n="documents.modeBatch">
+                                     <button type="button" id="batchModeBtn" class="mode-btn active" data-mode="batch">
                                           <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
                                               <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z"/>
                                           </svg>
-                                          Batch Processing
+                                          <span data-i18n="documents.modeBatch">Batch Processing</span>
                                       </button>
-                                     <button type="button" id="individualModeBtn" class="mode-btn" data-mode="individual" data-i18n="documents.modeIndividual">
+                                     <button type="button" id="individualModeBtn" class="mode-btn" data-mode="individual">
                                           <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
                                               <path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/>
                                           </svg>
-                                          Individual Processing
+                                          <span data-i18n="documents.modeIndividual">Individual Processing</span>
                                       </button>
                                  </div>
                                  <div class="mode-description" id="modeDescription" data-i18n-html="documents.modeDescription">
@@ -449,16 +428,16 @@
                              </div>
                             <div class="config-row">
                                 <div class="config-section">
-                                    <label for="chunkSize" data-i18n-html="documents.chunkSizeLabel">
-                                        Chunk Size: <span id="chunkSizeValue">1000</span> chars
-                                        <span class="info-icon" title="Click for chunking recommendations" data-i18n-aria="documents.chunkSizeTip"><svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></span>
+                                    <label for="chunkSize">
+                                        <span data-i18n-html="documents.chunkSizeLabel">Chunk Size: <span id="chunkSizeValue">1000</span> chars</span>
+                                        <span class="info-icon info-icon-chunk" title="Click for chunking recommendations" data-i18n-title="documents.chunkSizeTip" data-i18n-aria="documents.chunkSizeTip"><svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></span>
                                     </label>
                                     <input type="range" id="chunkSize" min="500" max="2000" value="1000" step="100" class="form-control">
                                 </div>
                                 <div class="config-section">
-                                    <label for="chunkOverlap" data-i18n-html="documents.chunkOverlapLabel">
-                                        Overlap: <span id="chunkOverlapValue">200</span> chars
-                                        <span class="info-icon info-icon-overlap" title="Click for overlap explanation" data-i18n-aria="documents.chunkOverlapTip"><svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></span>
+                                    <label for="chunkOverlap">
+                                        <span data-i18n-html="documents.chunkOverlapLabel">Overlap: <span id="chunkOverlapValue">200</span> chars</span>
+                                        <span class="info-icon info-icon-overlap" title="Click for overlap explanation" data-i18n-title="documents.chunkOverlapTip" data-i18n-aria="documents.chunkOverlapTip"><svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></span>
                                     </label>
                                     <input type="range" id="chunkOverlap" min="0" max="500" value="200" step="50" class="form-control">
                                 </div>
@@ -531,12 +510,12 @@
                                         <strong data-i18n="documents.overlapHelp.visual">Visual Example:</strong>
                                         <div class="overlap-diagram">
                                             <div class="chunk-demo">
-                                                <span class="chunk-part unique">Chunk 1 unique content...</span>
-                                                <span class="chunk-part overlap">shared overlap region</span>
+                                                <span class="chunk-part unique" data-i18n="documents.overlapHelp.chunk1">Chunk 1 unique content...</span>
+                                                <span class="chunk-part overlap" data-i18n="documents.overlapHelp.shared">shared overlap region</span>
                                             </div>
                                             <div class="chunk-demo">
-                                                <span class="chunk-part overlap">shared overlap region</span>
-                                                <span class="chunk-part unique">Chunk 2 unique content...</span>
+                                                <span class="chunk-part overlap" data-i18n="documents.overlapHelp.shared">shared overlap region</span>
+                                                <span class="chunk-part unique" data-i18n="documents.overlapHelp.chunk2">Chunk 2 unique content...</span>
                                             </div>
                                         </div>
                                     </div>
@@ -585,7 +564,7 @@
                             <!-- Processing Mode Help Section (collapsible) -->
                              <div id="processingModeHelpSection" class="chunking-help processing-mode-help" style="display: none;">
                                  <div class="help-header">
-                                     <strong>Processing Mode Options</strong>
+                                     <strong data-i18n="documents.processingHelp.title">Processing Mode Options</strong>
                                      <button class="close-help" data-action="hideProcessingModeHelp">×</button>
                                  </div>
                              <div class="help-content">
@@ -630,8 +609,8 @@
                              </div>
 
                              <div class="config-section">
-                                <label for="memoryType" data-i18n="documents.memoryTypeLabel">Memory Type</label>
-                                <select id="memoryType" class="form-control">
+                                <label for="uploadMemoryType" data-i18n="documents.memoryTypeLabel">Memory Type</label>
+                                <select id="uploadMemoryType" class="form-control">
                                     <option value="document" data-i18n="documents.memoryType.document">Document</option>
                                     <option value="reference" data-i18n="documents.memoryType.reference">Reference</option>
                                     <option value="note" data-i18n="documents.memoryType.note">Note</option>
@@ -641,11 +620,11 @@
 
                         <!-- Upload Button -->
                         <div class="upload-actions">
-                            <button id="uploadBtn" class="btn btn-primary" disabled data-i18n="documents.upload">
+                            <button id="uploadBtn" class="btn btn-primary" disabled>
                                 <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                                     <path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/>
                                 </svg>
-                                Upload & Ingest
+                                <span id="uploadBtnLabel" data-i18n="documents.upload">Upload & Ingest</span>
                             </button>
                         </div>
                     </section>
@@ -673,8 +652,8 @@
                         </div>
                         <div id="docSearchResults" class="doc-search-results" style="display: none;">
                             <div class="search-results-header">
-                                <h3>Search Results</h3>
-                                <span id="docSearchCount" class="results-count">0 results</span>
+                                <h3 data-i18n="search.results.title">Search Results</h3>
+                                <span id="docSearchCount" class="results-count" data-i18n="search.results.count" data-count="0">0 results</span>
                             </div>
                             <div id="docSearchResultsList" class="search-results-list">
                                 <!-- Results will be populated here -->
@@ -711,8 +690,15 @@
             <!-- Manage View -->
             <div id="manageView" class="view-container">
                 <div class="manage-layout">
+                    <!-- Sub-tabs: one section at a time (#1973) -->
+                    <div class="settings-tabs manage-subtabs" role="tablist" aria-label="Manage sections" data-i18n-aria="manage.tabs.label">
+                        <button type="button" class="manage-subtab active" role="tab" id="manageTabBulk" aria-controls="managePanelBulk" aria-selected="true" data-i18n="manage.tabs.bulk">Bulk Operations</button>
+                        <button type="button" class="manage-subtab" role="tab" id="manageTabTags" aria-controls="managePanelTags" aria-selected="false" tabindex="-1" data-i18n="manage.tabs.tags">Tags</button>
+                        <button type="button" class="manage-subtab" role="tab" id="manageTabOntology" aria-controls="managePanelOntology" aria-selected="false" tabindex="-1" data-i18n="manage.tabs.ontology">Ontology</button>
+                    </div>
+
                     <!-- Bulk Operations Section -->
-                    <section class="manage-section">
+                    <section class="manage-section" id="managePanelBulk" role="tabpanel" aria-labelledby="manageTabBulk">
                         <h2 data-i18n="manage.bulk.title">Bulk Operations</h2>
                         <div class="bulk-ops-grid">
                             <div class="bulk-op-card">
@@ -745,7 +731,7 @@
 
                             <div id="deleteUntaggedCard" class="bulk-op-card" style="display: none;">
                                 <h3 data-i18n="manage.bulk.deleteUntagged.title">Delete Untagged</h3>
-                                <p>Remove memories without any tags (<span id="untaggedCount">0</span> found)</p>
+                                <p id="untaggedCount" data-i18n="manage.bulk.deleteUntagged.desc" data-count="0">Remove memories without any tags (0 found)</p>
                                 <div class="op-controls">
                                     <button id="deleteUntaggedBtn" class="btn btn-danger" data-i18n="manage.bulk.delete">Delete</button>
                                 </div>
@@ -754,7 +740,7 @@
                     </section>
 
                     <!-- Tag Management Section -->
-                    <section class="manage-section">
+                    <section class="manage-section" id="managePanelTags" role="tabpanel" aria-labelledby="manageTabTags" hidden>
                         <h2 data-i18n="manage.tags.title">Tag Management</h2>
                         <div id="tagManagementContainer">
                             <div class="loading-spinner"></div>
@@ -762,22 +748,34 @@
                         </div>
                     </section>
 
-                    <!-- System Operations Section -->
-                    <section class="manage-section">
-                        <h2 data-i18n="manage.system.title">System Maintenance</h2>
-                        <div class="system-ops-grid">
-                            <div class="system-op-card">
-                                <h3 data-i18n="manage.system.dbOpt.title">Database Optimization</h3>
-                                <p data-i18n="manage.system.dbOpt.desc">Optimize database performance</p>
-                                <button id="optimizeDbBtn" class="btn btn-secondary" disabled data-i18n="manage.system.dbOpt.btn">Optimize DB</button>
+                    <!-- Ontology Section (#1897) -->
+                    <section class="manage-section" id="managePanelOntology" role="tabpanel" aria-labelledby="manageTabOntology" hidden>
+                        <h2 data-i18n="manage.ontology.title">Ontology</h2>
+                        <p data-i18n="manage.ontology.desc">Memory types and retention periods stored in this database. They reach other nodes through sync.</p>
+                        <p id="ontologyReadOnly" style="display: none;" data-i18n="manage.ontology.readOnly">The ontology can only be edited on the sqlite_vec backend. Use MCP_CUSTOM_MEMORY_TYPES instead.</p>
+                        <div id="ontologyForms" class="bulk-ops-grid">
+                            <div class="bulk-op-card">
+                                <h3 data-i18n="manage.ontology.addType.title">Add Memory Type</h3>
+                                <div class="op-controls">
+                                    <input type="text" id="ontologyTypeName" class="form-control" placeholder="Type name" data-i18n-placeholder="manage.ontology.addType.name">
+                                    <select id="ontologyTypeParent" class="form-control">
+                                        <option value="" data-i18n="manage.ontology.addType.noParent">No parent (new base type)</option>
+                                    </select>
+                                    <button id="ontologyAddTypeBtn" class="btn btn-primary" data-i18n="manage.ontology.add">Add</button>
+                                </div>
                             </div>
-
-                            <div class="system-op-card">
-                                <h3 data-i18n="manage.system.rebuild.title">Rebuild Search Index</h3>
-                                <p data-i18n="manage.system.rebuild.desc">Rebuild search indexes for better performance</p>
-                                <button id="rebuildIndexBtn" class="btn btn-secondary" disabled data-i18n="manage.system.rebuild.btn">Rebuild Index</button>
+                            <div class="bulk-op-card">
+                                <h3 data-i18n="manage.ontology.retention.title">Retention Period</h3>
+                                <div class="op-controls">
+                                    <select id="ontologyRetentionType" class="form-control">
+                                        <option value="" data-i18n="manage.ontology.retention.type">Select type...</option>
+                                    </select>
+                                    <input type="number" id="ontologyRetentionDays" class="form-control" min="1" max="3650" placeholder="Days (1-3650)" data-i18n-placeholder="manage.ontology.retention.days">
+                                    <button id="ontologySetRetentionBtn" class="btn btn-primary" data-i18n="manage.ontology.save">Save</button>
+                                </div>
                             </div>
                         </div>
+                        <div id="ontologyStoredContainer"></div>
                     </section>
                 </div>
             </div>
@@ -885,7 +883,7 @@
                                                     <option value="1000" selected>1000</option>
                                                     <option value="2500">2500</option>
                                                     <option value="5000">5000</option>
-                                                    <option value="10000">All</option>
+                                                    <option value="10000" data-i18n="analytics.graphNodesAll">All</option>
                                                 </select>
                                             </label>
                                             <label for="graphMinConnectionsSelect" title="Load only memories with at least N links in the database. Reloads the graph." data-i18n-title="analytics.minConnectionsTip">
@@ -908,17 +906,29 @@
                                                 </svg>
                                                 <span data-i18n="analytics.refresh">Refresh</span>
                                             </button>
-                                            <button id="graphDimensionBtn" class="btn btn-secondary" title="Toggle 3D / 2D rendering">
+                                            <label title="Show generic connections based only on time proximity" data-i18n-title="analytics.temporalLinksTip">
+                                                <input type="checkbox" data-graph-temporal-links>
+                                                <span data-i18n="analytics.temporalLinks">Time-only links</span>
+                                            </label>
+                                            <button id="graphDimensionBtn" class="btn btn-secondary" title="Toggle 3D / 2D rendering" data-i18n-title="analytics.graphDimensionTip">
                                                 <span id="graphDimensionLabel">3D</span>
                                             </button>
-                                            <div class="graph-layout-toggle" role="group" aria-label="Graph layout">
+                                            <div class="graph-layout-toggle" role="group" aria-label="Graph layout" data-i18n-aria="analytics.graphLayoutLabel">
                                                 <button type="button" class="active" data-graph-layout="force" aria-pressed="true" data-i18n="analytics.forceLayout">Force</button>
                                                 <button type="button" data-graph-layout="rings" aria-pressed="false" data-i18n="analytics.ringLayout">Rings</button>
                                             </div>
-                                            <button id="graphRotateBtn" class="btn btn-secondary" title="Pause / resume auto-rotation (3D only)">
-                                                <span id="graphRotateLabel">Pause</span>
+                                            <button id="graphRotateBtn" class="btn btn-secondary" title="Pause / resume auto-rotation (3D only)" data-i18n-title="analytics.rotateTip">
+                                                <span id="graphRotateLabel" data-i18n="analytics.rotatePause">Pause</span>
                                             </button>
-                                            <button id="graphFullscreenBtn" class="btn btn-secondary" title="Fullscreen Mode">
+                                            <label title="Show the topic of the most connected memories next to them (3D only)" data-i18n-title="analytics.hubLabelsTip">
+                                                <input type="checkbox" data-graph-hub-labels checked>
+                                                <span data-i18n="analytics.hubLabels">Hub labels</span>
+                                            </label>
+                                            <div class="graph-search" data-graph-search="main">
+                                                <input type="search" id="graphSearchInput" class="form-control graph-search-input" placeholder="Jump to node..." data-i18n-placeholder="analytics.graphSearchPlaceholder" aria-label="Search graph nodes by content or tag" data-i18n-aria="analytics.graphSearchLabel" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="graphSearchResults" autocomplete="off" spellcheck="false">
+                                                <ul id="graphSearchResults" class="graph-search-results" role="listbox" aria-label="Matching nodes" data-i18n-aria="analytics.graphSearchResults" hidden></ul>
+                                            </div>
+                                            <button id="graphFullscreenBtn" class="btn btn-secondary" title="Fullscreen Mode" data-i18n-title="analytics.fullscreenTip">
                                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                                     <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
                                                 </svg>
@@ -926,7 +936,11 @@
                                         </div>
                                         <div class="graph-filter-bar">
                                             <span class="graph-filter-label" data-i18n="analytics.filterByType">Filter by type:</span>
-                                            <div id="graphTypeFilterBar" class="graph-type-pills" title="Click a type to show/hide its nodes"></div>
+                                            <div id="graphTypeFilterBar" class="graph-type-pills" title="Click a type to show/hide its nodes" data-i18n-title="analytics.typeFilterTip"></div>
+                                        </div>
+                                        <div class="graph-filter-bar">
+                                            <span class="graph-filter-label" data-i18n="analytics.filterByRelationship">Filter by relationship:</span>
+                                            <div id="graphEdgeFilterBar" class="graph-type-pills graph-edge-pills" title="Click a relationship to show/hide its edges; Shift-click or double-click to show only one" data-i18n-title="analytics.edgeFilterTip"></div>
                                         </div>
                                         <div id="graphVisualizationContainer" class="graph-container">
                                             <div class="loading-spinner"></div>
@@ -1070,17 +1084,17 @@
                     <h2 data-i18n="api.title">API Documentation</h2>
                     <p data-i18n="api.subtitle">REST endpoints of this server</p>
                     <div class="api-docs-links">
-                        <a href="api/docs" target="_blank" class="btn btn-primary" data-i18n="api.link.swagger">
+                        <a href="api/docs" target="_blank" class="btn btn-primary">
                             <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                                 <path d="M14,17H7V15H14M17,13H7V11H17M17,9H7V7H17M19,3H5C3.89,3 3,3.89 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3Z"/>
                             </svg>
-                            Interactive Swagger UI
+                            <span data-i18n="api.link.swagger">Interactive Swagger UI</span>
                         </a>
-                        <a href="api/redoc" target="_blank" class="btn btn-secondary" data-i18n="api.link.redoc">
+                        <a href="api/redoc" target="_blank" class="btn btn-secondary">
                             <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                                 <path d="M14,17H7V15H14M17,13H7V11H17M17,9H7V7H17M19,3H5C3.89,3 3,3.89 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3Z"/>
                             </svg>
-                            ReDoc Documentation
+                            <span data-i18n="api.link.redoc">ReDoc Documentation</span>
                         </a>
                     </div>
                 </div>
@@ -1192,11 +1206,11 @@
                 <div class="footer-section">
                     <h4 data-i18n="footer.resources.title">Resources</h4>
                     <ul class="footer-links">
-                        <li><a href="https://github.com/doobidoo/mcp-memory-service" target="_blank" rel="noopener" data-i18n="footer.resources.repo">
+                        <li><a href="https://github.com/doobidoo/mcp-memory-service" target="_blank" rel="noopener">
                             <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
                                 <path d="M2.6,10.59L8.38,4.8L10.07,6.5C9.83,7.35 10.22,8.28 11,8.73V14.27C10.4,14.61 10,15.26 10,16A2,2 0 0,0 12,18A2,2 0 0,0 14,16C14,15.26 13.6,14.61 13,14.27V9.41L15.07,11.5C15,11.65 15,11.82 15,12A2,2 0 0,0 17,14A2,2 0 0,0 19,12A2,2 0 0,0 17,10C16.82,10 16.65,10 16.5,10.07L13.93,7.5C14.19,6.57 13.71,5.55 12.78,5.16C12.35,5 11.9,4.96 11.5,5.07L9.8,3.38L10.59,2.6C11.37,1.81 12.63,1.81 13.41,2.6L21.4,10.59C22.19,11.37 22.19,12.63 21.4,13.41L13.41,21.4C12.63,22.19 11.37,22.19 10.59,21.4L2.6,13.41C1.81,12.63 1.81,11.37 2.6,10.59Z"/>
                             </svg>
-                            GitHub Repository
+                            <span data-i18n="footer.resources.repo">GitHub Repository</span>
                         </a></li>
                         <li><a href="https://doobidoo.github.io" target="_blank" rel="noopener" data-i18n="footer.resources.portfolio">
                             Portfolio
@@ -1232,7 +1246,7 @@
             <div class="modal-content">
                 <div class="modal-header">
                     <h3 id="modalTitle" data-i18n="modal.memoryDetails.title">Memory Details</h3>
-                    <button class="modal-close" aria-label="Close">
+                    <button class="modal-close" aria-label="Close" data-i18n-aria="modal.close">
                         <svg width="24" height="24" fill="currentColor" viewBox="0 0 24 24">
                             <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
                         </svg>
@@ -1246,6 +1260,7 @@
                 <div class="modal-footer">
                     <button class="btn btn-secondary" id="editMemoryBtn" data-i18n="modal.memoryDetails.edit">Edit</button>
                     <button class="btn btn-danger" id="deleteMemoryBtn" data-i18n="modal.memoryDetails.delete">Delete</button>
+                    <button class="btn btn-secondary" id="copyMemoryContentBtn" data-i18n="modal.memoryDetails.copyContent">Copy content</button>
                     <button class="btn btn-primary" id="shareMemoryBtn" data-i18n="modal.memoryDetails.share">Share</button>
                 </div>
             </div>
@@ -1258,22 +1273,35 @@
                     <h3 data-i18n="analytics.graphVisualization">Interactive Graph Visualization</h3>
                     <div class="graph-fullscreen-controls">
                         <span id="graphFullscreenNodeCount" class="graph-node-count"></span>
-                        <div class="graph-layout-toggle" role="group" aria-label="Graph layout">
+                        <div class="graph-search" data-graph-search="fs">
+                            <input type="search" id="graphFullscreenSearchInput" class="form-control graph-search-input" placeholder="Jump to node..." data-i18n-placeholder="analytics.graphSearchPlaceholder" aria-label="Search graph nodes by content or tag" data-i18n-aria="analytics.graphSearchLabel" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="graphFullscreenSearchResults" autocomplete="off" spellcheck="false">
+                            <ul id="graphFullscreenSearchResults" class="graph-search-results" role="listbox" aria-label="Matching nodes" data-i18n-aria="analytics.graphSearchResults" hidden></ul>
+                        </div>
+                        <label title="Show generic connections based only on time proximity" data-i18n-title="analytics.temporalLinksTip">
+                            <input type="checkbox" data-graph-temporal-links>
+                            <span data-i18n="analytics.temporalLinks">Time-only links</span>
+                        </label>
+                        <div class="graph-layout-toggle" role="group" aria-label="Graph layout" data-i18n-aria="analytics.graphLayoutLabel">
                             <button type="button" class="active" data-graph-layout="force" aria-pressed="true" data-i18n="analytics.forceLayout">Force</button>
                             <button type="button" data-graph-layout="rings" aria-pressed="false" data-i18n="analytics.ringLayout">Rings</button>
                         </div>
-                        <button class="btn btn-secondary" id="graphFullscreenRotateBtn" title="Pause / resume rotation">
-                            <span id="graphFullscreenRotateLabel">Pause</span>
+                        <button class="btn btn-secondary" id="graphFullscreenRotateBtn" title="Pause / resume rotation" data-i18n-title="analytics.fullscreenRotateTip">
+                            <span id="graphFullscreenRotateLabel" data-i18n="analytics.rotatePause">Pause</span>
                         </button>
-                        <button class="btn btn-secondary" id="graphFullscreenLegendBtn" title="Show / hide legend">Legend</button>
-                        <button class="btn btn-secondary" id="graphExitFullscreenBtn" title="Exit Fullscreen (Esc)">
+                        <label title="Show the topic of the most connected memories next to them (3D only)" data-i18n-title="analytics.hubLabelsTip">
+                            <input type="checkbox" data-graph-hub-labels checked>
+                            <span data-i18n="analytics.hubLabels">Hub labels</span>
+                        </label>
+                        <button class="btn btn-secondary" id="graphFullscreenLegendBtn" title="Show / hide legend" data-i18n-title="analytics.legendTip" data-i18n="analytics.legend">Legend</button>
+                        <button class="btn btn-secondary" id="graphExitFullscreenBtn" title="Exit Fullscreen (Esc)" data-i18n-title="analytics.exitFullscreenTip">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/>
                             </svg>
                         </button>
                     </div>
                 </div>
-                <div id="graphFullscreenFilterBar" class="graph-type-pills graph-fullscreen-filters" title="Click a type to show/hide its nodes"></div>
+                <div id="graphFullscreenFilterBar" class="graph-type-pills graph-fullscreen-filters" title="Click a type to show/hide its nodes" data-i18n-title="analytics.typeFilterTip"></div>
+                <div id="graphFullscreenEdgeFilterBar" class="graph-type-pills graph-edge-pills graph-fullscreen-filters" title="Click a relationship to show/hide its edges; Shift-click or double-click to show only one" data-i18n-title="analytics.edgeFilterTip"></div>
                 <div id="graphFullscreenContainer"></div>
                 <div id="graphFullscreenLegend" class="graph-legend graph-legend-overlay"></div>
             </div>
@@ -1284,7 +1312,7 @@
             <div class="modal-content">
                 <div class="modal-header">
                     <h3 data-i18n="modal.addMemory.title">Add New Memory</h3>
-                    <button class="modal-close" aria-label="Close">
+                    <button class="modal-close" aria-label="Close" data-i18n-aria="modal.close">
                         <svg width="24" height="24" fill="currentColor" viewBox="0 0 24 24">
                             <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
                         </svg>
@@ -1323,7 +1351,7 @@
             <div class="modal-content settings-modal-large">
                 <div class="modal-header">
                     <h3 data-i18n="modal.settings.title">Settings</h3>
-                    <button class="modal-close" aria-label="Close">
+                    <button class="modal-close" aria-label="Close" data-i18n-aria="modal.close">
                         <svg width="24" height="24" fill="currentColor" viewBox="0 0 24 24">
                             <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
                         </svg>
@@ -1332,13 +1360,13 @@
 
                 <!-- Tab Navigation -->
                 <div class="settings-tabs">
-                    <button class="settings-tab active" data-tab="preferences">Preferences</button>
-                    <button class="settings-tab" data-tab="credentials">Credentials</button>
-                    <button class="settings-tab" data-tab="environment">Environment</button>
-                    <button class="settings-tab" data-tab="system">System Info</button>
-                    <button class="settings-tab" data-tab="quality">Quality</button>
-                    <button class="settings-tab" data-tab="backup">Backup</button>
-                    <button class="settings-tab" data-tab="server">Server</button>
+                    <button class="settings-tab active" data-tab="preferences" data-i18n="modal.settings.tabs.preferences">Preferences</button>
+                    <button class="settings-tab" data-tab="credentials" data-i18n="modal.settings.tabs.credentials">Credentials</button>
+                    <button class="settings-tab" data-tab="environment" data-i18n="modal.settings.tabs.environment">Environment</button>
+                    <button class="settings-tab" data-tab="system" data-i18n="modal.settings.tabs.system">System Info</button>
+                    <button class="settings-tab" data-tab="quality" data-i18n="modal.settings.tabs.quality">Quality</button>
+                    <button class="settings-tab" data-tab="backup" data-i18n="modal.settings.tabs.backup">Backup</button>
+                    <button class="settings-tab" data-tab="server" data-i18n="modal.settings.tabs.server">Server</button>
                 </div>
 
                 <div class="modal-body">
@@ -1351,6 +1379,7 @@
                             <select id="themeSelect">
                                 <option value="light" data-i18n="modal.settings.themeLight">Light</option>
                                 <option value="dark" data-i18n="modal.settings.themeDark">Dark</option>
+                                <option value="system" data-i18n="modal.settings.themeSystem">System</option>
                             </select>
                         </div>
                         <div class="form-group">
@@ -1371,7 +1400,7 @@
                     <!-- Environment Configuration Tab -->
                     <div id="environmentTab" class="settings-tab-content" style="display: none;">
                         <div class="env-config-header">
-                            <p class="env-config-description">
+                            <p class="env-config-description" data-i18n="modal.settings.env.description">
                                 View your current environment configuration.
                                 To change settings, edit your .env file and restart the server.
                             </p>
@@ -1379,7 +1408,7 @@
                                 <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
                                     <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/>
                                 </svg>
-                                Copy Configuration
+                                <span data-i18n="modal.settings.env.copy">Copy Configuration</span>
                             </button>
                         </div>
 
@@ -1452,57 +1481,56 @@
 
                     <!-- Credentials Tab -->
                     <div id="credentialsTab" class="settings-tab-content" style="display: none;">
-                        <h4 class="settings-section-heading">Cloudflare Credentials</h4>
-                        <p class="settings-description">Saved to <code>.env</code> — shared by the MCP server and HTTP server. A connection test is required before saving.</p>
+                        <h4 class="settings-section-heading" data-i18n="settings.credentials.title">Cloudflare Credentials</h4>
+                        <p class="settings-description" data-i18n-html="settings.credentials.description">Saved to <code>.env</code> — shared by the MCP server and HTTP server. A connection test is required before saving.</p>
                         <div class="credentials-form">
                             <div class="credential-field">
-                                <label for="cred-api-token">API Token</label>
+                                <label for="cred-api-token" data-i18n="settings.credentials.apiToken">API Token</label>
                                 <div class="token-input-group">
-                                    <input type="password" id="cred-api-token" class="form-control" placeholder="Cloudflare API Token" autocomplete="off" spellcheck="false">
-                                    <button type="button" class="btn-icon toggle-reveal" data-target="cred-api-token" title="Show / Hide" data-i18n="common.show">Show</button>
+                                    <input type="password" id="cred-api-token" class="form-control" placeholder="Cloudflare API Token" data-i18n-placeholder="settings.credentials.apiTokenPlaceholder" autocomplete="off" spellcheck="false">
+                                    <button type="button" class="btn-icon toggle-reveal" data-target="cred-api-token" title="Show / Hide" data-i18n-title="settings.credentials.showHide" data-i18n="common.show">Show</button>
                                 </div>
-                                <small class="form-text">Required. Must have D1:Edit and Vectorize:Edit permissions.</small>
+                                <small class="form-text" data-i18n="settings.credentials.apiTokenHelp">Required. Must have D1:Edit and Vectorize:Edit permissions.</small>
                             </div>
                             <div class="credential-field">
-                                <label for="cred-account-id">Account ID</label>
+                                <label for="cred-account-id" data-i18n="settings.credentials.accountId">Account ID</label>
                                 <div class="token-input-group">
-                                    <input type="password" id="cred-account-id" class="form-control" placeholder="Cloudflare Account ID" autocomplete="off" spellcheck="false">
-                                    <button type="button" class="btn-icon toggle-reveal" data-target="cred-account-id" title="Show / Hide" data-i18n="common.show">Show</button>
+                                    <input type="password" id="cred-account-id" class="form-control" placeholder="Cloudflare Account ID" data-i18n-placeholder="settings.credentials.accountIdPlaceholder" autocomplete="off" spellcheck="false">
+                                    <button type="button" class="btn-icon toggle-reveal" data-target="cred-account-id" title="Show / Hide" data-i18n-title="settings.credentials.showHide" data-i18n="common.show">Show</button>
                                 </div>
                             </div>
                             <div class="credential-field">
-                                <label for="cred-d1-id">D1 Database ID</label>
-                                <input type="text" id="cred-d1-id" class="form-control" placeholder="D1 Database ID" autocomplete="off" spellcheck="false">
+                                <label for="cred-d1-id" data-i18n="settings.credentials.d1Id">D1 Database ID</label>
+                                <input type="text" id="cred-d1-id" class="form-control" placeholder="D1 Database ID" data-i18n-placeholder="settings.credentials.d1Id" autocomplete="off" spellcheck="false">
                             </div>
                             <div class="credential-field">
-                                <label for="cred-vectorize">Vectorize Index Name</label>
-                                <input type="text" id="cred-vectorize" class="form-control" placeholder="e.g. mcp-memory-index" autocomplete="off" spellcheck="false">
+                                <label for="cred-vectorize" data-i18n="settings.credentials.vectorizeName">Vectorize Index Name</label>
+                                <input type="text" id="cred-vectorize" class="form-control" placeholder="e.g. mcp-memory-index" data-i18n-placeholder="settings.credentials.vectorizePlaceholder" autocomplete="off" spellcheck="false">
                             </div>
                         </div>
                         <hr class="settings-divider">
 
-                        <h4 class="settings-section-heading">Sync Configuration</h4>
+                        <h4 class="settings-section-heading" data-i18n="settings.credentials.syncTitle">Sync Configuration</h4>
                         <div class="credential-field">
-                            <label for="cred-sync-owner">Cloudflare Sync Owner</label>
+                            <label for="cred-sync-owner" data-i18n="settings.credentials.syncOwner">Cloudflare Sync Owner</label>
                             <select id="cred-sync-owner" class="form-select">
-                                <option value="http">HTTP server only (recommended)</option>
-                                <option value="both">Both servers</option>
-                                <option value="mcp">MCP server only</option>
+                                <option value="http" data-i18n="settings.credentials.syncOwnerHttp">HTTP server only (recommended)</option>
+                                <option value="both" data-i18n="settings.credentials.syncOwnerBoth">Both servers</option>
+                                <option value="mcp" data-i18n="settings.credentials.syncOwnerMcp">MCP server only</option>
                             </select>
                             <small class="form-text">
-                                <strong>HTTP server only</strong> — Claude Desktop uses SQLite-Vec directly (fast, no Cloudflare token needed there).
-                                The HTTP server handles all background sync via <code>.env</code>.<br>
-                                <strong>Both</strong> — each server maintains its own sync queue (legacy default).<br>
-                                <strong>MCP only</strong> — HTTP server skips sync, MCP server syncs.
+                                <span data-i18n-html="settings.credentials.syncHelpHttp"><strong>HTTP server only</strong> — <code>mcp-memory-server</code> works on the local database and leaves the sync to the HTTP server. Claude Desktop with <code>memory server</code> ignores this setting and syncs its own memories.</span><br>
+                                <span data-i18n-html="settings.credentials.syncHelpBoth"><strong>Both</strong> — each server maintains its own sync queue (legacy default).</span><br>
+                                <span data-i18n-html="settings.credentials.syncHelpMcp"><strong>MCP only</strong> — HTTP server skips sync, MCP server syncs.</span>
                             </small>
                         </div>
 
                         <div id="credTestResult" class="cred-test-result" style="display:none;"></div>
                         <div class="credentials-actions">
-                            <button type="button" id="credTestBtn" class="btn btn-secondary">Test Connection</button>
-                            <button type="button" id="credSaveBtn" class="btn btn-primary" disabled>Save &amp; Restart</button>
+                            <button type="button" id="credTestBtn" class="btn btn-secondary" data-i18n="settings.credentials.testButton">Test Connection</button>
+                            <button type="button" id="credSaveBtn" class="btn btn-primary" data-i18n="settings.quality.save" disabled>Save &amp; Restart</button>
                         </div>
-                        <p class="settings-hint">Token shown as partial reveal. Use Show to see the full value.</p>
+                        <p class="settings-hint" data-i18n="settings.credentials.hint">Token shown as partial reveal. Use Show to see the full value.</p>
                     </div>
 
                     <!-- Quality Tab -->
@@ -1513,8 +1541,8 @@
                                 <label for="quality-provider" data-i18n="settings.quality.provider.label">AI Provider</label>
                                 <select id="quality-provider" class="form-select">
                                     <option value="local" data-i18n="settings.quality.provider.local">Local SLM (Privacy Mode)</option>
+                                    <option value="openai-compatible" data-i18n="settings.quality.provider.openaiCompatible">OpenAI-compatible API</option>
                                     <option value="groq" data-i18n="settings.quality.provider.groq">Groq API</option>
-                                    <option value="gemini" data-i18n="settings.quality.provider.gemini">Gemini API</option>
                                     <option value="auto" data-i18n="settings.quality.provider.auto">Auto (All Available)</option>
                                     <option value="none" data-i18n="settings.quality.provider.none">Implicit Only (No AI)</option>
                                 </select>
@@ -1523,9 +1551,9 @@
                             <div class="setting-item">
                                 <label class="checkbox-label">
                                     <input type="checkbox" id="quality-boost-enabled">
-                                    <span data-i18n="settings.quality.boost.label">Enable Quality-Boosted Search</span>
+                                    <span data-i18n="settings.quality.boost.label">Score memories with AI in the background</span>
                                 </label>
-                                <small class="form-text" data-i18n="settings.quality.boost.help">Rerank search results to prioritize high-quality memories</small>
+                                <small class="form-text" data-i18n-html="settings.quality.boost.help">Does not change the order of search results. A search asks for that with <code>quality_boost</code>.</small>
                             </div>
                             <div class="setting-info">
                                 <div data-i18n="settings.quality.current.label">Current Provider:</div>
@@ -1565,28 +1593,28 @@
 
                     <!-- Server Tab -->
                     <div id="serverTab" class="settings-tab-content" style="display: none;">
-                        <h4 class="settings-section-heading">Server Management</h4>
+                        <h4 class="settings-section-heading" data-i18n="modal.settings.server.title">Server Management</h4>
                         <div class="server-management">
                             <div class="info-row">
-                                <span class="info-label">Server PID:</span>
+                                <span class="info-label" data-i18n="modal.settings.server.pid">Server PID:</span>
                                 <span class="info-value" id="settingsServerPid">-</span>
                             </div>
                             <div class="info-row">
-                                <span class="info-label">Platform:</span>
+                                <span class="info-label" data-i18n="modal.settings.server.platform">Platform:</span>
                                 <span class="info-value" id="settingsServerPlatform">-</span>
                             </div>
                             <div class="info-row">
-                                <span class="info-label">Update Available:</span>
-                                <span class="info-value" id="settingsUpdateAvailable">Not checked yet</span>
+                                <span class="info-label" data-i18n="modal.settings.server.updateAvailable">Update Available:</span>
+                                <span class="info-value" id="settingsUpdateAvailable" data-i18n="modal.settings.server.notChecked">Not checked yet</span>
                             </div>
                             <div class="server-actions">
-                                <button type="button" id="checkUpdatesBtn" class="btn btn-sm btn-secondary">Check for Updates</button>
-                                <button type="button" id="updateServerBtn" class="btn btn-sm btn-primary" style="display:none;">Update &amp; Restart</button>
-                                <button type="button" id="restartServerBtn" class="btn btn-sm btn-warning">Restart Server</button>
+                                <button type="button" id="checkUpdatesBtn" class="btn btn-sm btn-secondary" data-i18n="modal.settings.server.checkUpdates">Check for Updates</button>
+                                <button type="button" id="updateServerBtn" class="btn btn-sm btn-primary" style="display:none;" data-i18n="modal.settings.server.updateRestart">Update &amp; Restart</button>
+                                <button type="button" id="restartServerBtn" class="btn btn-sm btn-warning" data-i18n="modal.settings.server.restart">Restart Server</button>
                             </div>
                             <div id="serverActionStatus" class="server-action-status" style="display:none;">
                                 <div class="action-spinner"></div>
-                                <span id="serverActionText">Processing...</span>
+                                <span id="serverActionText" data-i18n="modal.settings.server.processing">Processing...</span>
                             </div>
                         </div>
                     </div>
@@ -1602,45 +1630,33 @@
         <div id="viewBackupsModal" class="modal-overlay">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h3>Backup History</h3>
-                    <button class="modal-close" aria-label="Close">&times;</button>
+                    <h3 data-i18n="modal.backups.title">Backup History</h3>
+                    <button class="modal-close" aria-label="Close" data-i18n-aria="modal.close">&times;</button>
                 </div>
                 <div class="modal-body">
                     <div id="backupsSummary" class="backup-summary"></div>
                     <div id="backupsList" class="backups-list">
-                        <p class="loading-text">Loading backups...</p>
+                        <p class="loading-text" data-i18n="modal.backups.loading">Loading backups...</p>
                     </div>
                 </div>
                 <div class="modal-footer">
-                    <button type="button" id="viewBackupsCloseButton" class="btn btn-secondary">Close</button>
+                    <button type="button" id="viewBackupsCloseButton" class="btn btn-secondary" data-i18n="modal.backups.close">Close</button>
                 </div>
             </div>
-        </div>
-
-        <!-- Loading Overlay -->
-        <div id="loadingOverlay" class="loading-overlay">
-            <div class="loading-spinner"></div>
-            <p data-i18n="status.loading">Loading...</p>
         </div>
 
         <!-- Server Restart Overlay -->
         <div id="restartOverlay" class="restart-overlay" style="display:none;">
             <div class="restart-content">
                 <div class="restart-spinner"></div>
-                <h3>Server Restarting...</h3>
-                <p id="restartStatus">Waiting for server to come back online...</p>
+                <h3 data-i18n="modal.settings.server.restarting">Server Restarting...</h3>
+                <p id="restartStatus" data-i18n="modal.settings.server.waiting">Waiting for server to come back online...</p>
                 <p class="restart-countdown">Reconnecting in <span id="restartCountdown">5</span>s</p>
             </div>
         </div>
 
         <!-- Toast Notifications -->
         <div id="toastContainer" class="toast-container"></div>
-    </div>
-
-    <!-- Connection Status Indicator -->
-    <div id="connectionStatus" class="connection-status">
-        <div class="status-indicator"></div>
-        <span class="status-text" data-i18n="status.connected">Connected</span>
     </div>
 
     <!-- Memory Viewer Modal -->
@@ -1653,7 +1669,7 @@
             <div class="modal-body">
                 <div class="document-info">
                     <h3 id="memoryViewerFilename" data-i18n="status.loading">Loading...</h3>
-                    <p id="memoryViewerStats" class="text-muted">0 chunks found</p>
+                    <p id="memoryViewerStats" class="text-muted" data-i18n="modal.memoryViewer.chunksFound" data-count="0">0 chunks found</p>
                 </div>
                 <div class="memory-chunks-container">
                     <div id="memoryChunksList" class="memory-chunks-list">
@@ -1671,33 +1687,34 @@
     <div id="authModal" class="modal-overlay">
         <div class="modal-content">
             <div class="modal-header">
-                <h3>Authentication Required</h3>
+                <h3 data-i18n="modal.auth.title">Authentication Required</h3>
             </div>
             <div class="modal-body">
-                <p>The dashboard requires authentication to access memory operations.</p>
+                <p data-i18n="modal.auth.description">The dashboard requires authentication to access memory operations.</p>
 
                 <div class="auth-options">
                     <div class="auth-option">
-                        <h4>API Key</h4>
-                        <input type="password" id="apiKeyInput" placeholder="Enter your API key" autocomplete="off" spellcheck="false" />
-                        <button id="authWithApiKey" class="btn btn-primary">Authenticate</button>
+                        <h4 data-i18n="modal.auth.apiKeyTitle">API Key</h4>
+                        <input type="password" id="apiKeyInput" placeholder="Enter your API key" data-i18n-placeholder="modal.auth.apiKeyPlaceholder" autocomplete="off" spellcheck="false" />
+                        <button id="authWithApiKey" class="btn btn-primary" data-i18n="modal.auth.authenticate">Authenticate</button>
                     </div>
 
                     <div class="auth-option">
-                        <h4>OAuth</h4>
-                        <p>Use OAuth for team collaboration.</p>
-                        <button id="authWithOAuth" class="btn btn-secondary">Login with OAuth</button>
+                        <h4 data-i18n="modal.auth.oauthTitle">OAuth</h4>
+                        <p data-i18n="modal.auth.oauthDescription">Use OAuth for team collaboration.</p>
+                        <button id="authWithOAuth" class="btn btn-secondary" data-i18n="modal.auth.oauthLogin">Login with OAuth</button>
                     </div>
                 </div>
 
                 <div class="auth-footer">
-                    <p><strong>For local development:</strong> Set <code>MCP_ALLOW_ANONYMOUS_ACCESS=true</code> in your environment. This grants full read+write access without credentials.</p>
+                    <p data-i18n-html="modal.auth.localDevNote"><strong>For local development:</strong> Set <code>MCP_ALLOW_ANONYMOUS_ACCESS=true</code> in your environment. This grants full read+write access without credentials.</p>
                 </div>
             </div>
         </div>
     </div>
 
-    <script src="static/app.js?v=delta-sync-ui-1"></script>
-    <link rel="stylesheet" href="static/style.css?v=delta-sync-ui-1">
+    <script src="static/status-island.js?v=status-island-1"></script>
+    <script src="static/app.js?v=status-island-1"></script>
+    <link rel="stylesheet" href="static/style.css?v=status-island-1">
 </body>
 </html>

@@ -89,15 +89,36 @@ except ImportError:
     SENTENCE_TRANSFORMERS_AVAILABLE = False
     SentenceTransformer = None  # type: ignore
 
-from .base import MemoryStorage
-from .milvus_expr import escape_expr_value
+from .base import (
+    CONFLICT_CHANGED,
+    MemoryStorage,
+    UntaggedCountChanged,
+    _matches_tag_filter,
+)
+from .semantic_dedup import (
+    NEAR_IDENTICAL_DEFAULT,
+    SUPERSEDE_REASON,
+    SemanticMatch,
+    annotate_store_message,
+    chunk_family_hash,
+    apply_semantic_dedup_config,
+    supersede_rollback_result,
+    verdict_for_match,
+)
+from .milvus_expr import drain_query_iterator, escape_expr_value
+from .read_policy import should_raise_read_error
 from .shared import (
     _embedding_cache_get, _embedding_cache_put,
-    _sanitize_log_value, _escape_like, _tags_to_string, _string_to_tags,
-    _safe_json_loads,
+    _exclude_versioned_parent,
+    _escape_like, _tags_to_string, _string_to_tags,
+    _safe_json_loads, _versioned_conflict_exclusion,
+    _precomputed_store_vector, _store_with_vector,
 )
+from ..compat import _sanitize_log_value
 from ..models.memory import Memory, MemoryQueryResult
+from ..models.ontology import SEARCH_HIDDEN_TYPES, coerce_memory_type
 from ..utils.hashing import generate_content_hash
+from .preconditions import UNSUPPORTED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +171,22 @@ _MAX_TAGS_FOR_SEARCH = 100
 # -- Storage implementation --------------------------------------------------
 
 
+def _deleted_rows(result: Any) -> Optional[int]:
+    """How many rows a ``MilvusClient.delete`` call removed, if it says.
+
+    pymilvus returns ``{"delete_count": n, "cost": c}`` (an ``OmitZeroDict``,
+    whose zeros are still readable), or a list of primary keys from servers
+    before 2.3.2. Anything else is ``None``: unknown, treated as a delete that
+    went through, which is what every caller assumed before this check.
+    """
+    if isinstance(result, dict):
+        count = result.get("delete_count")
+        return int(count) if isinstance(count, int) else None
+    if isinstance(result, (list, tuple)):
+        return len(result)
+    return None
+
+
 class MilvusMemoryStorage(MemoryStorage):
     """Milvus-backed storage implementation.
 
@@ -169,6 +206,22 @@ class MilvusMemoryStorage(MemoryStorage):
         SentenceTransformer model name. ``all-MiniLM-L6-v2`` (384-dim) by
         default — matches the rest of the project.
     """
+
+    # Whether the live collection has a ``store`` field (#1879). Class-level
+    # defaults so instances built without ``__init__`` read as a legacy
+    # collection; ``_ensure_collection`` sets the instance value.
+    _has_store = False
+    # Whether author identity is materialized as a scalar field (#2310).
+    # Legacy collections have only the metadata/tag representations.
+    _has_agent_id = False
+    # A named-store call against a legacy collection is refused with one
+    # warning per instance, not one per call.
+    _legacy_store_warned = False
+    # Whether the paired graph collection carries ``store`` (#2119). None until
+    # probed. Every read path confines now, and a legacy collection refuses a
+    # named store, so the flag can be claimed (#1958).
+    _graph_has_store: Optional[bool] = None
+    get_by_hash_is_store_scoped = True
 
     @property
     def max_content_length(self) -> Optional[int]:
@@ -223,6 +276,16 @@ class MilvusMemoryStorage(MemoryStorage):
         # when this is False. Set in ``_ensure_collection``.
         self._has_content_lower = False
 
+        # Whether the live collection has a ``store`` field. New collections
+        # do; older ones have no column to confine on, so a named-store
+        # hash-addressed call fails closed there (#1879).
+        self._has_store = False
+
+        # Whether author identity has its scalar materialization (#2310).
+        # Older collections keep metadata/tags but cannot filter them exactly
+        # before paging, so agent-scoped list/count calls fail closed there.
+        self._has_agent_id = False
+
         # Whether the collection has a BM25 function index on ``content``.
         # New collections get one automatically; pre-existing collections
         # without the ``sparse_vector`` field fall back to vector-only search.
@@ -250,17 +313,9 @@ class MilvusMemoryStorage(MemoryStorage):
         # to invoke the client — one lock is both enough and necessary.
         self._write_lock = asyncio.Lock()
 
-        # Semantic deduplication — mirrors sqlite_vec knobs/env vars so
-        # backends behave identically from the service layer's perspective.
-        self.semantic_dedup_enabled = (
-            os.getenv("MCP_SEMANTIC_DEDUP_ENABLED", "true").lower() == "true"
-        )
-        self.semantic_dedup_time_window = int(
-            os.getenv("MCP_SEMANTIC_DEDUP_TIME_WINDOW_HOURS", "24")
-        )
-        self.semantic_dedup_threshold = float(
-            os.getenv("MCP_SEMANTIC_DEDUP_THRESHOLD", "0.85")
-        )
+        # Semantic deduplication — same MCP_SEMANTIC_DEDUP_* knobs as sqlite_vec,
+        # including the supersede mode (#1938).
+        apply_semantic_dedup_config(self)
 
         # For a Lite-style file URI, make sure the parent directory exists.
         # For HTTP(S) URIs we skip this — the path component is not a filesystem path.
@@ -348,6 +403,22 @@ class MilvusMemoryStorage(MemoryStorage):
             datatype=DataType.VARCHAR,
             max_length=_MILVUS_VARCHAR_MAX,
         )
+        # The store a memory belongs to (#1879). A row written without the
+        # key lands in "default", like an unnamed store on the other backends.
+        schema.add_field(
+            field_name="store",
+            datatype=DataType.VARCHAR,
+            max_length=_ID_MAX_LEN,
+            default_value="default",
+        )
+        # Materialized from metadata.agent_id so Milvus can filter before
+        # pagination. Tags remain an independent compatibility channel (#2310).
+        schema.add_field(
+            field_name="agent_id",
+            datatype=DataType.VARCHAR,
+            max_length=_MILVUS_VARCHAR_MAX,
+            nullable=True,
+        )
         schema.add_field(
             field_name="tags",
             datatype=DataType.VARCHAR,
@@ -419,6 +490,8 @@ class MilvusMemoryStorage(MemoryStorage):
             index_params=index_params,
         )
         self._has_content_lower = True
+        self._has_store = True
+        self._has_agent_id = True
         logger.info(
             "Created Milvus collection '%s' (dim=%s)",
             self.collection_name, self.embedding_dimension,
@@ -454,6 +527,10 @@ class MilvusMemoryStorage(MemoryStorage):
             return None
         return self._extract_vector_dim(info)
 
+    async def get_db_embedding_dimension(self) -> Optional[int]:
+        """Return the vector dimension recorded in the live collection."""
+        return self._get_existing_db_embedding_dimension()
+
     def _validate_existing_collection(self) -> None:
         """Warn if the on-disk collection's vector dim disagrees with our model.
 
@@ -485,6 +562,24 @@ class MilvusMemoryStorage(MemoryStorage):
                 "Collection '%s' lacks the 'content_lower' field — "
                 "get_by_exact_content will fall back to a slower client-side "
                 "scan. Recreate the collection to pick up server-side filtering.",
+                self.collection_name,
+            )
+
+        self._has_store = "store" in field_names
+        if not self._has_store:
+            logger.warning(
+                "Collection '%s' lacks the 'store' field — a get, update or "
+                "delete by hash confined to a named store is refused. Recreate "
+                "the collection to pick up store confinement.",
+                self.collection_name,
+            )
+
+        self._has_agent_id = "agent_id" in field_names
+        if not self._has_agent_id:
+            logger.warning(
+                "Collection '%s' lacks the 'agent_id' field — agent-scoped "
+                "list and count calls are refused. Recreate the collection "
+                "to enable agent_id filtering.",
                 self.collection_name,
             )
 
@@ -750,7 +845,12 @@ class MilvusMemoryStorage(MemoryStorage):
                     "Milvus Lite reconnect succeeded; %s retried OK", method_name,
                 )
                 return result
-            logger.exception("Milvus RPC failed on %s: %s", method_name, exc)
+            logger.error(
+                "Milvus RPC failed on %s: %s\n%s",
+                method_name,
+                _sanitize_log_value(exc),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             raise
 
     @staticmethod
@@ -775,7 +875,20 @@ class MilvusMemoryStorage(MemoryStorage):
         updated_iso = memory.updated_at_iso or self._iso_from_epoch(updated_at)
         return created_at, created_iso, updated_at, updated_iso
 
-    def _memory_to_entity(self, memory: Memory, embedding: List[float]) -> Dict[str, Any]:
+    @staticmethod
+    def _materialized_agent_id(metadata: Dict[str, Any]) -> Optional[str]:
+        """Return the canonical scalar author value for a Milvus row.
+
+        ``Memory.agent_id`` is metadata-backed. Keep exact string semantics;
+        tag-only authorship remains queryable through the independent
+        ``agent:<id>`` predicate rather than being collapsed into one scalar.
+        """
+        value = (metadata or {}).get("agent_id")
+        return value if isinstance(value, str) and value else None
+
+    def _memory_to_entity(
+        self, memory: Memory, embedding: List[float], store: Optional[str] = "default"
+    ) -> Dict[str, Any]:
         created_at, created_iso, updated_at, updated_iso = self._resolve_timestamps(memory)
         content = memory.content or ""
         entity: Dict[str, Any] = {
@@ -792,7 +905,204 @@ class MilvusMemoryStorage(MemoryStorage):
         }
         if self._has_content_lower:
             entity["content_lower"] = content.lower()
+        if self._has_store:
+            entity["store"] = store or "default"
+        if self._has_agent_id:
+            entity["agent_id"] = self._materialized_agent_id(memory.metadata)
         return entity
+
+    # -- Store confinement (#1879) --------------------------------------------
+
+    def _store_scope(self, store: Optional[str]) -> Tuple[bool, Optional[str]]:
+        """Resolve ``store`` for a hash-addressed call to ``(refused, confine_to)``.
+
+        ``None`` and ``"all"`` are unscoped. On a collection with the ``store``
+        field every other value confines, ``"default"`` included. A legacy
+        collection has nothing to confine on: ``"default"`` stays unscoped
+        there, as it does in ``remote_http`` against an older hub, and a named
+        store is refused rather than served from every store.
+        """
+        if store is None or store == "all":
+            return False, None
+        if self._has_store:
+            return False, store
+        if store == "default":
+            return False, None
+        if not self._legacy_store_warned:
+            self._legacy_store_warned = True
+            logger.warning(
+                "Collection '%s' has no 'store' field; refusing a call confined "
+                "to store %s and every later one. Recreate the collection.",
+                self.collection_name, _sanitize_log_value(store),
+            )
+        return True, None
+
+    async def _graph_collection_has_store(self) -> bool:
+        """Whether ``{collection}_graph`` carries the ``store`` field (#2119).
+
+        Probed once. A graph collection created before #2119 has none, so an
+        edge cannot be attributed to a partition and a named-store graph view
+        fails closed rather than showing every one.
+        """
+        if self._graph_has_store is not None:
+            return self._graph_has_store
+        graph_collection = f"{self.collection_name}_graph"
+        try:
+            described = await self._call_client(
+                "describe_collection", collection_name=graph_collection
+            )
+            fields = {field.get("name") for field in described.get("fields", [])}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Could not describe graph collection '%s': %s",
+                _sanitize_log_value(graph_collection),
+                _sanitize_log_value(exc),
+            )
+            return False
+        self._graph_has_store = "store" in fields
+        if not self._graph_has_store:
+            logger.warning(
+                "Graph collection '%s' has no 'store' field; a store-scoped "
+                "graph view is refused until it is recreated (#2123).",
+                _sanitize_log_value(graph_collection),
+            )
+        return self._graph_has_store
+
+    @staticmethod
+    def _store_filter(confine_to: Optional[str]) -> Optional[str]:
+        """``store == "<name>"`` for a confined read, or None when unscoped (#1958)."""
+        if confine_to is None:
+            return None
+        return f'store == "{escape_expr_value(confine_to)}"'
+
+    def _agent_id_filter(self, agent_id: Optional[str]) -> Optional[str]:
+        """Exact scalar-or-tag predicate, or None when no author was requested."""
+        if agent_id is None:
+            return None
+        if not self._has_agent_id:
+            raise NotImplementedError(
+                "This Milvus collection has no 'agent_id' field; recreate the "
+                "collection to enable agent_id filtering."
+            )
+        safe_agent_id = escape_expr_value(agent_id)
+        tag_filter, matched = self._tag_like_clauses(
+            [f"agent:{agent_id}"], joiner="or"
+        )
+        scalar_filter = f'agent_id == "{safe_agent_id}"'
+        if not matched:
+            return scalar_filter
+        return f"({scalar_filter} or {tag_filter})"
+
+    def _row_fields(self, base: Tuple[str, ...]) -> List[str]:
+        """``base`` plus ``store`` when the collection has it."""
+        fields = list(base)
+        if self._has_store:
+            fields.append("store")
+        return fields
+
+    @staticmethod
+    def _row_store(row: Dict[str, Any]) -> str:
+        return row.get("store") or "default"
+
+    async def _fetch_live_row(
+        self, content_hash: str, include_embedding: bool = False
+    ) -> Optional[Tuple[Memory, str]]:
+        """Return the live memory under ``content_hash`` and the store it is in.
+
+        With ``include_embedding`` the stored vector comes back on
+        ``Memory.embedding``, so a write that keeps the content can write it
+        back instead of embedding the content again (#1966).
+        """
+        fields = self._OUTPUT_FIELDS
+        if include_embedding:
+            fields = self._OUTPUT_FIELDS_WITH_VECTOR
+        try:
+            rows = await self._call_client(
+                "get",
+                collection_name=self.collection_name,
+                ids=[content_hash],
+                output_fields=self._row_fields(fields),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "Failed to get memory %s: %s",
+                _sanitize_log_value(content_hash), _sanitize_log_value(exc),
+            )
+            return None
+
+        if not rows:
+            return None
+        memory = self._entity_to_memory(rows[0], include_embedding=include_embedding)
+        # Soft-deleted rows carry ``metadata.deleted_at``. Milvus can't filter a
+        # JSON sub-field in the ``get`` expression, so drop the tombstone here to
+        # match the other backends (sqlite_vec at mixins/retrieve.py, cloudflare
+        # since #1255): get_by_hash returns only live memories. is_deleted() has
+        # its own lookup that still sees the tombstone.
+        if memory is None or memory.metadata.get("deleted_at") is not None:
+            return None
+        return memory, self._row_store(rows[0])
+
+    async def _stored_vector(
+        self, content_hash: str
+    ) -> Tuple[bool, Optional[List[float]]]:
+        """Read the vector stored under ``content_hash`` on a legacy collection.
+
+        Returns ``(live, vector)``. ``live`` is False when the row is gone or
+        carries a soft-delete tombstone, as every other read of a memory
+        here treats it (``_fetch_live_row``). A failed read is reported as
+        live with no vector, so the caller embeds the content again, as it
+        did before #1966. Never raises.
+        """
+        try:
+            rows = await self._call_client(
+                "get",
+                collection_name=self.collection_name,
+                ids=[content_hash],
+                output_fields=["vector", "metadata"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to read the vector of %s: %s",
+                _sanitize_log_value(content_hash), _sanitize_log_value(exc),
+            )
+            return True, None
+        if not rows or not self._row_is_live(rows[0]):
+            return False, None
+        return True, self._coerce_vector(rows[0])
+
+    async def _get_for_write(
+        self, content_hash: str, store: Optional[str], include_embedding: bool = False
+    ) -> Tuple[Optional[Memory], str]:
+        """Read the row a hash-addressed write will replace, with its store.
+
+        Milvus ``upsert`` replaces the whole row, so the row's own store is
+        written back with it and an update never moves a memory between
+        stores. A legacy collection has no store to carry.
+
+        With ``include_embedding`` the row's vector is read too (on a legacy
+        collection with a second ``get``, since ``get_by_hash`` does not
+        carry it; a row tombstoned by then reads as not found), so the
+        caller can write it back without an embedding call between the read
+        and the upsert (#1966).
+        """
+        if not self._has_store:
+            memory = await self.get_by_hash(content_hash, store)
+            if memory is not None and include_embedding and not memory.embedding:
+                live, vector = await self._stored_vector(content_hash)
+                if not live:
+                    return None, "default"
+                memory.embedding = vector
+            return memory, "default"
+        refused, confine = self._store_scope(store)
+        found = None if refused else await self._fetch_live_row(
+            content_hash, include_embedding=include_embedding
+        )
+        if found is None:
+            return None, "default"
+        memory, row_store = found
+        if confine is not None and row_store != confine:
+            return None, "default"
+        return memory, row_store
 
     def _entity_to_memory(
         self,
@@ -916,6 +1226,19 @@ class MilvusMemoryStorage(MemoryStorage):
         return "(" + f" {joiner} ".join(tag_clauses) + ")", True
 
     @staticmethod
+    def _search_visible_filter() -> str:
+        """``memory_type not in [...]`` over the search-hidden types (#2117).
+
+        Search and recall add it when the caller gives no tags. An untyped row
+        is stored with ``memory_type == ""``, so it stays visible.
+        """
+        hidden = ", ".join(
+            f'"{escape_expr_value(memory_type)}"'
+            for memory_type in sorted(SEARCH_HIDDEN_TYPES)
+        )
+        return f"memory_type not in [{hidden}]"
+
+    @staticmethod
     def _combine_filter(*parts: Optional[str]) -> str:
         """AND-combine non-empty filter fragments into a single filter string."""
         keep = [p for p in parts if p]
@@ -950,6 +1273,23 @@ class MilvusMemoryStorage(MemoryStorage):
     # Conflict = cosine similarity > 0.95 AND Levenshtein divergence > 0.20
     _CONFLICT_SIMILARITY_THRESHOLD = 0.95
     _CONFLICT_DIVERGENCE_THRESHOLD = 0.20
+    # Live nearest neighbours compared per new memory, as sqlite_vec's LIMIT 5.
+    _CONFLICT_CANDIDATES = 5
+
+    @staticmethod
+    def _hit_is_live(hit: Dict[str, Any]) -> bool:
+        """Whether a search hit is neither superseded nor soft-deleted.
+
+        Same rule as ``_is_recallable_memory``, read from the hit's serialized
+        metadata, which the ANN filter cannot reach (#2169).
+        """
+        entity = hit.get("entity") or {}
+        raw = entity.get("metadata", "")
+        metadata = raw if isinstance(raw, dict) else _safe_json_loads(raw, "milvus_conflict_hit")
+        return (
+            metadata.get("superseded_by") in (None, "")
+            and metadata.get("deleted_at") is None
+        )
 
     # Cached graph storage instance for conflict operations. Avoids creating
     # a new MilvusClient + gRPC connection on every store() call.
@@ -998,40 +1338,80 @@ class MilvusMemoryStorage(MemoryStorage):
             )
 
     async def _detect_conflicts(
-        self, new_hash: str, new_content: str, embedding: List[float]
+        self,
+        new_hash: str,
+        new_content: str,
+        embedding: List[float],
+        exclude_hash: Optional[str] = None,
+        store: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Detect conflicting active memories for a newly stored memory.
 
         Mirrors sqlite_vec's _detect_conflicts logic:
         Conflict = cosine similarity > 0.95 AND text divergence > 0.20.
         Returns list of conflict info dicts.
+
+        ``store`` confines the search to one partition, as sqlite_vec does, so a
+        conflict is never raised across stores. The graph edge for a cross-store
+        pair is refused anyway (#2119/#2122), which would otherwise leave a
+        ``conflict:unresolved`` tag with no partner and no way to clear it.
         """
         from difflib import SequenceMatcher
 
         if not self._ensure_initialized():
             return []
 
-        # Find top-5 nearest memories (excluding self)
+        # Find the top-5 live nearest memories (excluding self), confined to the
+        # store. sqlite_vec drops superseded and deleted rows in SQL before its
+        # LIMIT 5. Here both markers live in the serialized metadata column,
+        # which the ANN filter cannot read, so stale hits are dropped after the
+        # search and the window grows until five live candidates are found, as
+        # _search_live_hits does for recall (#2169). Hits come back most similar
+        # first, so once one falls below the threshold no later one can pass.
         try:
-            results = await self._call_client(
-                "search",
-                collection_name=self.collection_name,
-                data=[embedding],
-                anns_field="vector",
-                filter=f'id != "{new_hash}"',
-                limit=5,
-                output_fields=["id", "content"],
-                search_params={"metric_type": "COSINE"},
-            )
+            refused, confine = self._store_scope(store)
+            if refused:
+                return []
+            filters = [f'id != "{new_hash}"']
+            if exclude_hash is not None:
+                filters.append(f'id != "{exclude_hash}"')
+            store_clause = self._store_filter(confine)
+            if store_clause is not None:
+                filters.append(store_clause)
+            filter_expr = " and ".join(filters)
+
+            wanted = self._CONFLICT_CANDIDATES
+            fetch_n = wanted
+            live_hits: List[Dict[str, Any]] = []
+            while True:
+                results = await self._call_client(
+                    "search",
+                    collection_name=self.collection_name,
+                    data=[embedding],
+                    anns_field="vector",
+                    filter=filter_expr,
+                    limit=fetch_n,
+                    output_fields=["id", "content", "metadata"],
+                    search_params={"metric_type": "COSINE"},
+                )
+                hits = results[0] if results else []
+                live_hits = [hit for hit in hits if self._hit_is_live(hit)]
+                if len(live_hits) >= wanted or len(hits) < fetch_n:
+                    break
+                if float(hits[-1].get("distance", 0.0)) < self._CONFLICT_SIMILARITY_THRESHOLD:
+                    break
+                if fetch_n >= _MILVUS_MAX_LIMIT:
+                    break
+                fetch_n = min(fetch_n * 2, _MILVUS_MAX_LIMIT)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Conflict detection search failed: %s", _sanitize_log_value(exc))
             return []
 
-        if not results or not results[0]:
+        if not live_hits:
             return []
 
         conflicts = []
-        for hit in results[0]:
+        for hit in live_hits[:wanted]:
             # Milvus COSINE metric returns similarity directly as distance
             similarity = float(hit.get("distance", 0.0))
             if similarity < self._CONFLICT_SIMILARITY_THRESHOLD:
@@ -1084,18 +1464,6 @@ class MilvusMemoryStorage(MemoryStorage):
         except Exception:  # noqa: BLE001
             new_mem = None
 
-        # Tag new_hash once if needed
-        if new_mem and "conflict:unresolved" not in new_mem.tags:
-            try:
-                new_tags = list(new_mem.tags) + ["conflict:unresolved"]
-                await self.update_memory_metadata(
-                    content_hash=new_hash,
-                    updates={"tags": new_tags},
-                    preserve_timestamps=True,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Failed to tag conflict on %s: %s", new_hash[:8], _sanitize_log_value(exc))
-
         # Batch-fetch all existing_hash memories to avoid N+1 queries
         existing_hashes = [c["existing_hash"] for c in conflicts]
         mem_map: Dict[str, Any] = {}
@@ -1114,6 +1482,7 @@ class MilvusMemoryStorage(MemoryStorage):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Batch fetch for conflict tagging failed: %s", _sanitize_log_value(exc))
 
+        recorded = 0
         for c in conflicts:
             existing_hash = c["existing_hash"]
             metadata = {
@@ -1123,7 +1492,7 @@ class MilvusMemoryStorage(MemoryStorage):
 
             # Store bidirectional contradicts edge
             try:
-                await graph.store_association(
+                written = await graph.store_association(
                     source_hash=new_hash,
                     target_hash=existing_hash,
                     similarity=c["similarity"],
@@ -1139,6 +1508,17 @@ class MilvusMemoryStorage(MemoryStorage):
                 )
                 continue
 
+            # A refused edge writes nothing (store_association returns False,
+            # e.g. a cross-store pair, #2119). A tag without an edge is never
+            # listed by get_conflicts, so nothing could clear it (#2168).
+            if not written:
+                logger.warning(
+                    "Conflict edge %s↔%s was not written; not tagging the pair",
+                    new_hash[:8], existing_hash[:8],
+                )
+                continue
+            recorded += 1
+
             # Tag existing memory with conflict:unresolved
             existing_mem = mem_map.get(existing_hash)
             if existing_mem and "conflict:unresolved" not in existing_mem.tags:
@@ -1152,9 +1532,245 @@ class MilvusMemoryStorage(MemoryStorage):
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Failed to tag conflict on %s: %s", existing_hash[:8], _sanitize_log_value(exc))
 
+        # Tag new_hash once, and only when at least one edge was written.
+        if recorded and new_mem and "conflict:unresolved" not in new_mem.tags:
+            try:
+                new_tags = list(new_mem.tags) + ["conflict:unresolved"]
+                await self.update_memory_metadata(
+                    content_hash=new_hash,
+                    updates={"tags": new_tags},
+                    preserve_timestamps=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to tag conflict on %s: %s", new_hash[:8], _sanitize_log_value(exc))
+
         logger.info(
-            "Recorded %d conflict(s) for %s", len(conflicts), new_hash[:8]
+            "Recorded %d of %d conflict(s) for %s", recorded, len(conflicts), new_hash[:8]
         )
+
+    # -- conflict:unresolved cleanup (#1840 on sqlite_vec, #2169 here) --------
+    #
+    # A current memory keeps conflict:unresolved only while one of its
+    # contradicts partners is current too. The tag is cleared right after a
+    # delete or supersede that removed the last current partner, and
+    # reconcile_conflict_tags() catches what that does not reach (bulk
+    # deletes, direct metadata supersedes, tags written before this fix).
+    # Superseded and deleted rows keep their own tags as history. Milvus has
+    # no transactions, so the inline clearing is best effort, after the write.
+
+    async def _contradicts_partners(self, content_hash: str) -> List[str]:
+        """Hashes linked to ``content_hash`` by a contradicts edge, either direction.
+
+        Raises on a failed scan, so a caller never mistakes an unreadable graph
+        for "no partner left" and clears a tag that is still valid.
+        """
+        graph = await self._get_graph_storage()
+        h = escape_expr_value(content_hash)
+        rows = await graph._drain_edges(
+            f'relationship_type == "contradicts" and '
+            f'(source_hash == "{h}" or target_hash == "{h}")',
+            ["source_hash", "target_hash"],
+        )
+        partners: Dict[str, None] = {}
+        for row in rows:
+            for key in ("source_hash", "target_hash"):
+                other = row.get(key)
+                if other and other != content_hash:
+                    partners[other] = None
+        return list(partners)
+
+    async def _fetch_memories(self, hashes: List[str]) -> Dict[str, Memory]:
+        """Read rows by id, tombstoned ones included; callers decide liveness.
+
+        Strong consistency, because the conflict checks run right after writes.
+        """
+        found: Dict[str, Memory] = {}
+        ids = list(dict.fromkeys(h for h in hashes if h))
+        for start in range(0, len(ids), 1000):
+            rows = await self._call_client(
+                "get",
+                collection_name=self.collection_name,
+                ids=ids[start:start + 1000],
+                output_fields=list(self._OUTPUT_FIELDS),
+                consistency_level="Strong",
+            )
+            for row in rows or []:
+                memory = self._entity_to_memory(row)
+                if memory:
+                    found[memory.content_hash] = memory
+        return found
+
+    async def _clear_stale_conflict_tags(self, hashes: List[str]) -> int:
+        """Drop conflict:unresolved from current ``hashes`` with no current partner.
+
+        Clear-only: it never adds the tag. Leaves updated_at alone, as
+        _record_conflicts does. Best effort: a failed read clears nothing and a
+        failed write is logged; reconcile_conflict_tags() picks either up.
+        """
+        cleared = 0
+        for content_hash in dict.fromkeys(h for h in hashes if h):
+            try:
+                if await self._drop_conflict_tag(content_hash):
+                    cleared += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to clear conflict tag on %s: %s",
+                    _sanitize_log_value(content_hash[:8]), _sanitize_log_value(exc),
+                )
+        return cleared
+
+    async def _drop_conflict_tag(self, content_hash: str) -> bool:
+        """Remove conflict:unresolved from one memory if it is still stale.
+
+        Every check is made again here, right before the write, so a decision
+        taken earlier (a reconcile scan, a partner list read before a delete)
+        cannot clear a tag that became valid in between. The tag list written
+        back is the row's latest one minus the conflict tag, read in the same
+        step as the upsert, so a tag edit made while the caller was scanning is
+        kept. What remains is the read-upsert gap every Milvus metadata write
+        has; there is no transaction to close it.
+        """
+        if not await self._conflict_tag_is_stale(content_hash):
+            return False
+        return await self._upsert_without_conflict_tag(content_hash)
+
+    def _carries_live_conflict_tag(self, memory: Optional[Memory]) -> bool:
+        """A current (not superseded, not deleted) memory tagged conflict:unresolved."""
+        return (
+            memory is not None
+            and self._is_recallable_memory(memory)
+            and "conflict:unresolved" in memory.tags
+        )
+
+    async def _has_current_partner(self, content_hash: str) -> bool:
+        """Whether any contradicts partner of ``content_hash`` is current. Raises on a failed read."""
+        partners = await self._contradicts_partners(content_hash)
+        if not partners:
+            return False
+        # The scan can still show an edge that was just relabelled or deleted.
+        graph = await self._get_graph_storage()
+        edges = await graph.edges_between(
+            content_hash, partners, ["source_hash", "target_hash", "relationship_type"]
+        )
+        linked = {
+            h for edge in edges
+            if edge["relationship_type"] == "contradicts"
+            for h in (edge["source_hash"], edge["target_hash"])
+        }
+        memories = await self._fetch_memories([p for p in partners if p in linked])
+        return any(self._is_recallable_memory(p) for p in memories.values())
+
+    async def _conflict_tag_is_stale(self, content_hash: str) -> bool:
+        """The memory is current, tagged, and has no current partner left."""
+        memory = (await self._fetch_memories([content_hash])).get(content_hash)
+        if not self._carries_live_conflict_tag(memory):
+            return False
+        return not await self._has_current_partner(content_hash)
+
+    async def _upsert_without_conflict_tag(self, content_hash: str) -> bool:
+        """Read the latest row and write it back without conflict:unresolved."""
+        existing, row_store = await self._get_for_write(
+            content_hash, None, include_embedding=True
+        )
+        if not self._carries_live_conflict_tag(existing):
+            return False
+        updates = {"tags": [t for t in existing.tags if t != "conflict:unresolved"]}
+        merged, err = self._merge_updates(existing, updates)
+        if merged is None:
+            raise ValueError(err)
+        embedding = existing.embedding or self._generate_embedding(existing.content)
+        timestamps = self._compute_update_timestamps(
+            existing, updates, preserve_timestamps=True
+        )
+        entity = self._build_update_entity(existing, merged, timestamps, embedding, row_store)
+        await self._call_client("upsert", collection_name=self.collection_name, data=[entity])
+        return True
+
+    async def _clear_partner_conflict_tags(
+        self, replaced: List[str], also: Tuple[str, ...] = ()
+    ) -> int:
+        """After ``replaced`` stopped being current, clear their partners' stale tags.
+
+        ``also`` names rows to check as well, such as a new version that
+        inherited the tag from the row it replaces.
+        """
+        candidates: List[str] = list(also)
+        for content_hash in replaced:
+            candidates.extend(await self._conflict_partners_or_none(content_hash))
+        return await self._clear_stale_conflict_tags(candidates)
+
+    async def _conflict_partners_or_none(self, content_hash: str) -> List[str]:
+        """``_contradicts_partners``, or [] with a warning when the graph is unreadable.
+
+        For cleanup callers: an unreadable graph clears nothing and leaves the
+        tags to reconcile_conflict_tags().
+        """
+        try:
+            return await self._contradicts_partners(content_hash)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Conflict partners of %s unreadable; tags left for reconcile: %s",
+                _sanitize_log_value(content_hash[:8]), _sanitize_log_value(exc),
+            )
+            return []
+
+    async def reconcile_conflict_tags(self, dry_run: bool = True) -> Dict[str, Any]:
+        """Clear conflict:unresolved from current memories with no current partner.
+
+        Catches what the inline cleanup does not reach: tags written before
+        #2169, bulk deletes, direct metadata supersedes, and partners whose
+        cleanup failed. Reads the tagged rows and every contradicts edge with
+        QueryIterator, so neither stops at the 16384-row query cap (#1785).
+        dry_run=True (default) only reports. Same result shape as sqlite_vec.
+        """
+        if not self._ensure_initialized():
+            return {"supported": False}
+        tagged = await self._tagged_current_memories()
+        partners = await self._contradicts_map() if tagged else {}
+        stale = await self._stale_conflict_hashes(tagged, partners)
+        # Each row is checked again and written from its latest tags, so a row
+        # edited or newly conflicting since the scan is not overwritten.
+        cleared = 0 if dry_run else await self._clear_stale_conflict_tags(stale)
+        return {
+            "supported": True,
+            "dry_run": dry_run,
+            "found": len(stale),
+            "cleared": cleared,
+            "hashes": [content_hash[:12] for content_hash in stale[:20]],
+        }
+
+    async def _tagged_current_memories(self) -> List[Memory]:
+        """Every current memory tagged conflict:unresolved, read with QueryIterator."""
+        tag_filter, _ = self._tag_like_clauses(["conflict:unresolved"], joiner="or")
+        rows = await self._drain_rows(tag_filter, list(self._OUTPUT_FIELDS))
+        memories = (self._entity_to_memory(row) for row in rows)
+        return [memory for memory in memories if self._carries_live_conflict_tag(memory)]
+
+    async def _contradicts_map(self) -> Dict[str, set]:
+        """Partners of every memory, from all contradicts edges in either direction."""
+        graph = await self._get_graph_storage()
+        edges = await graph._drain_edges(
+            'relationship_type == "contradicts"', ["source_hash", "target_hash"],
+        )
+        partners: Dict[str, set] = {}
+        for edge in edges:
+            src, tgt = edge.get("source_hash"), edge.get("target_hash")
+            if src and tgt and src != tgt:
+                partners.setdefault(src, set()).add(tgt)
+                partners.setdefault(tgt, set()).add(src)
+        return partners
+
+    async def _stale_conflict_hashes(
+        self, tagged: List[Memory], partners: Dict[str, set]
+    ) -> List[str]:
+        """Hashes among ``tagged`` with no current partner in ``partners``."""
+        wanted = set().union(*(partners.get(m.content_hash, set()) for m in tagged))
+        fetched = await self._fetch_memories(list(wanted))
+        live = {h for h, m in fetched.items() if self._is_recallable_memory(m)}
+        return [
+            m.content_hash for m in tagged
+            if not (partners.get(m.content_hash, set()) & live)
+        ]
 
     async def get_conflicts(self) -> List[Dict[str, Any]]:
         """Return unresolved conflict pairs from the graph collection.
@@ -1229,6 +1845,12 @@ class MilvusMemoryStorage(MemoryStorage):
             mem_b = mem_map.get(tgt)
             if not mem_a or not mem_b:
                 continue
+            # A superseded or soft-deleted side is no longer a current fact, as
+            # sqlite_vec's query requires of both sides. Listing the pair would
+            # invite a resolve that rewrites the loser's superseded_by and so
+            # breaks its version chain (#2169).
+            if not (self._is_recallable_memory(mem_a) and self._is_recallable_memory(mem_b)):
+                continue
             if (
                 "conflict:unresolved" not in mem_a.tags
                 and "conflict:unresolved" not in mem_b.tags
@@ -1250,19 +1872,143 @@ class MilvusMemoryStorage(MemoryStorage):
 
         return results
 
+    async def reference_candidates(self, prefix: str, store: str) -> list[str]:
+        """Resolve a hex prefix among live, current rows in the requested store."""
+        refused, confine = self._store_scope(store)
+        if refused:
+            return []
+        expr = self._combine_filter(
+            f'id like "{escape_expr_value(prefix)}%"', self._store_filter(confine)
+        )
+        rows = await self._drain_live_rows(expr, ["id"])
+        return [row["id"] for row in rows if not self._row_is_superseded(row)][:2]
+
+    async def apply_reference(
+        self, old: str, new: str, store: str, reference: dict
+    ) -> bool:
+        """Serialize explicit replacements with versioned and semantic writes."""
+        async with self._versioned_lineage_lock():
+            for key in (old, new):
+                memory = await self.get_by_hash(key, store=store)
+                if not memory or (memory.metadata or {}).get("superseded_by"):
+                    return False
+            if reference["scope"] == "partial":
+                graph = await self._get_graph_storage()
+                return await graph.store_association(
+                    old, new, 1.0, ["explicit"], metadata=reference,
+                    relationship_type="partially_superseded_by",
+                )
+            linked, _ = await self.update_memory_metadata(
+                old, {"metadata": {"superseded_by": new}},
+                preserve_timestamps=True, store=store,
+            )
+            if linked:
+                await self._clear_partner_conflict_tags([old], also=(new,))
+            return linked
+
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Batch outgoing corrections for a search page."""
+        graph = await self._get_graph_storage()
+        return await graph._query_edges(
+            "source_hash", hashes, ["partially_superseded_by"], store
+        )
+
+    async def dismiss_conflict(self, hash_a: str, hash_b: str) -> Tuple[bool, str]:
+        """Dismiss a conflict that is not one: keep both memories, close the pair.
+
+        Same outcome as on sqlite_vec: the contradicts edges become ``related``
+        ones that record the dismissal, and each memory loses
+        conflict:unresolved unless it still contradicts another current memory.
+        """
+        if not self._ensure_initialized():
+            return False, "Milvus storage not initialized"
+        async with self._versioned_lineage_lock():
+            return await self._dismiss_listed_pair(hash_a, hash_b)
+
+    async def _dismiss_listed_pair(self, hash_a: str, hash_b: str) -> Tuple[bool, str]:
+        """The body of dismiss_conflict(). The caller holds the lineage lock."""
+        try:
+            edges = await self._listed_conflict_edges(hash_a, hash_b)
+            if not edges:
+                return False, f"No unresolved conflict between {hash_a} and {hash_b}"
+            graph = await self._get_graph_storage()
+            await graph.relabel_edges(
+                edges,
+                "related",
+                {"dismissed_from": "contradicts", "dismissed_at": time.time()},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("dismiss_conflict error: %s", _sanitize_log_value(exc))
+            return False, f"Failed to dismiss conflict: {exc}"
+        message = f"Conflict dismissed: {hash_a[:8]} and {hash_b[:8]} both stay current"
+        await self._clear_stale_conflict_tags([hash_a, hash_b])
+        if await self._any_stale_conflict_tag([hash_a, hash_b]):
+            message += (
+                ". A conflict:unresolved tag could not be cleared; "
+                "memory_quality maintain with dry_run=false clears it"
+            )
+        logger.info("%s", _sanitize_log_value(message))
+        return True, message
+
+    async def _any_stale_conflict_tag(self, hashes: List[str]) -> bool:
+        """Whether a tag survived the cleanup. A failed read counts as yes."""
+        try:
+            for content_hash in hashes:
+                if await self._conflict_tag_is_stale(content_hash):
+                    return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Cannot check conflict tags: %s", _sanitize_log_value(exc))
+            return True
+        return False
+
+    async def _listed_conflict_edges(
+        self, hash_a: str, hash_b: str
+    ) -> List[Dict[str, Any]]:
+        """The contradicts edges of a listed pair, else []. Raises on a failed read."""
+        memories = await self._fetch_memories([hash_a, hash_b])
+        current = [m for m in memories.values() if self._is_recallable_memory(m)]
+        tagged = any("conflict:unresolved" in m.tags for m in current)
+        if len(current) != 2 or not tagged:
+            return []
+        graph = await self._get_graph_storage()
+        edges = await graph.edges_between(hash_a, [hash_b])
+        return [e for e in edges if e["relationship_type"] == "contradicts"]
+
     async def resolve_conflict(
-        self, winner_hash: str, loser_hash: str
+        self, winner_hash: str, loser_hash: str, only_if_open: bool = False
     ) -> Tuple[bool, str]:
         """Resolve a conflict: mark loser as superseded, boost winner.
 
         - Loser gets metadata 'superseded_by' = winner_hash
         - Winner gets quality_score boosted to max(current, 0.8)
-        - Both have 'conflict:unresolved' tag removed
+        - The loser's 'conflict:unresolved' tag is removed. The winner keeps
+          it while it still contradicts another current memory, and the
+          loser's other partners lose it once they have none left, as on
+          sqlite_vec (#1840, #2169)
         - The contradicts edge is deleted from the graph
+
+        With only_if_open a pair that is no longer listed is left alone and the
+        message is CONFLICT_CHANGED. The lineage lock keeps a dismissal in this
+        process out between the check and the writes. Milvus has no transaction,
+        so another process on the same server can still get in between.
         """
         if not self._ensure_initialized():
             return False, "Milvus storage not initialized"
+        async with self._versioned_lineage_lock():
+            if only_if_open:
+                try:
+                    if not await self._listed_conflict_edges(winner_hash, loser_hash):
+                        return False, CONFLICT_CHANGED
+                except Exception as exc:  # noqa: BLE001
+                    return False, f"Failed to check the conflict: {exc}"
+            return await self._supersede_loser(winner_hash, loser_hash)
 
+    async def _supersede_loser(
+        self, winner_hash: str, loser_hash: str
+    ) -> Tuple[bool, str]:
+        """The writes of resolve_conflict(). The caller holds the lineage lock."""
         # Verify both exist
         winner = await self.get_by_hash(winner_hash)
         loser = await self.get_by_hash(loser_hash)
@@ -1272,48 +2018,57 @@ class MilvusMemoryStorage(MemoryStorage):
             return False, f"Loser memory {loser_hash} not found"
 
         # Mark loser as superseded
-        loser_meta = dict(loser.metadata or {})
-        loser_meta["superseded_by"] = winner_hash
         loser_tags = [t for t in loser.tags if t != "conflict:unresolved"]
-        try:
-            ok, msg = await self.update_memory_metadata(
-                content_hash=loser_hash,
-                updates={"tags": loser_tags, "metadata": loser_meta},
-                preserve_timestamps=True,
-            )
-            if not ok:
-                return False, f"Failed to update loser: {msg}"
-        except Exception as exc:
-            return False, f"Failed to update loser: {exc}"
+        error = await self._write_resolved(
+            "loser", loser, {"superseded_by": winner_hash}, tags=loser_tags
+        )
+        if error:
+            return False, error
 
         # Boost winner confidence / quality
-        winner_meta = dict(winner.metadata or {})
-        winner_meta["quality_score"] = max(
-            winner_meta.get("quality_score", 0.5), 0.8
+        quality = max((winner.metadata or {}).get("quality_score", 0.5), 0.8)
+        error = await self._write_resolved(
+            "winner", winner, {"quality_score": quality}
         )
-        winner_tags = [t for t in winner.tags if t != "conflict:unresolved"]
-        try:
-            ok, msg = await self.update_memory_metadata(
-                content_hash=winner_hash,
-                updates={"tags": winner_tags, "metadata": winner_meta},
-                preserve_timestamps=True,
-            )
-            if not ok:
-                return False, f"Failed to update winner: {msg}"
-        except Exception as exc:
-            return False, f"Failed to update winner: {exc}"
+        if error:
+            return False, error
 
-        # Delete the contradicts edge from graph
-        try:
-            graph = await self._get_graph_storage()
-            await graph.delete_association(winner_hash, loser_hash)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed to delete conflict edge (non-fatal): %s", _sanitize_log_value(exc))
+        await self._delete_conflict_edge(winner_hash, loser_hash)
+
+        # With the edge gone, the winner keeps the tag only for another current
+        # partner; the loser's other partners are checked the same way.
+        await self._clear_partner_conflict_tags([loser_hash], also=(winner_hash,))
 
         logger.info(
             "Conflict resolved: %s wins over %s", winner_hash[:8], loser_hash[:8]
         )
         return True, f"Conflict resolved: {winner_hash[:8]} supersedes {loser_hash[:8]}"
+
+    async def _write_resolved(
+        self, role: str, memory: Memory, metadata: Dict[str, Any], **updates: Any
+    ) -> Optional[str]:
+        """Write one side of a resolve. Returns the failure text, or None."""
+        updates["metadata"] = {**(memory.metadata or {}), **metadata}
+        try:
+            ok, msg = await self.update_memory_metadata(
+                content_hash=memory.content_hash,
+                updates=updates,
+                preserve_timestamps=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            ok, msg = False, str(exc)
+        return None if ok else f"Failed to update {role}: {msg}"
+
+    async def _delete_conflict_edge(self, winner_hash: str, loser_hash: str) -> None:
+        """Remove the pair's edges after a resolve. A failure is only logged."""
+        try:
+            graph = await self._get_graph_storage()
+            await graph.delete_association(winner_hash, loser_hash)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to delete conflict edge (non-fatal): %s",
+                _sanitize_log_value(exc),
+            )
 
     # -- Semantic dedup ------------------------------------------------------
 
@@ -1327,15 +2082,43 @@ class MilvusMemoryStorage(MemoryStorage):
             return 0.0
         return dot / (norm_a * norm_b)
 
+    def _semantic_dedup_filter(self, cutoff: float, store: str) -> Optional[str]:
+        """Recent-memory dedup filter, or ``None`` when the store is refused."""
+        refused, confine = self._store_scope(store)
+        if refused:
+            return None
+        filter_expr = f"created_at >= {cutoff}"
+        if confine is not None:
+            filter_expr += f' and store == "{escape_expr_value(confine)}"'
+        return filter_expr
+
+    def _row_outside_dedup_store(self, row: Dict[str, Any], store: Optional[str]) -> bool:
+        """True when a candidate belongs to a different store than the write."""
+        if not store:
+            return False
+        refused, confine = self._store_scope(store)
+        if refused:
+            return True
+        if confine is None:
+            return False
+        return self._row_store(row) != confine
+
     async def _check_semantic_duplicate(
         self,
         content: str,
         time_window_hours: int,
         similarity_threshold: float,
+        current_only: bool = False,
+        exclude_original_hash: Optional[str] = None,
+        store: str = "default",
     ) -> Tuple[bool, Optional[str]]:
         """Look for a recently stored memory that is semantically similar.
 
-        Returns ``(is_duplicate, existing_hash)``.
+        Returns ``(is_duplicate, existing_hash)``. A ``SemanticMatch`` also
+        carries the cosine and the matched text. ``current_only`` skips rows
+        that are already superseded and keeps the closest remaining hit, so a
+        supersede does not re-point history. The default leaves the first hit
+        at or above the threshold, which is the reject-mode behaviour.
 
         Uses ``query()`` (brute-force scan) instead of ``search()`` (ANN) to
         guarantee visibility of data in growing segments on Milvus Lite.  ANN
@@ -1356,14 +2139,10 @@ class MilvusMemoryStorage(MemoryStorage):
             return False, None
 
         try:
-            rows = await self._call_client(
-                "query",
-                collection_name=self.collection_name,
-                filter=f"created_at >= {cutoff}",
-                output_fields=["id", "vector", "created_at"],
-                limit=50,
-                consistency_level="Strong",
-            )
+            filter_expr = self._semantic_dedup_filter(cutoff, store)
+            if filter_expr is None:
+                return SemanticMatch(False, None)
+            rows = await self._dedup_candidate_rows(filter_expr, exhaustive=current_only)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Semantic dedup query failed: %s", _sanitize_log_value(exc))
             return False, None
@@ -1376,18 +2155,336 @@ class MilvusMemoryStorage(MemoryStorage):
         if norm_embedding == 0:
             return False, None
 
+        return self._choose_semantic_hit(
+            rows, embedding, norm_embedding, similarity_threshold, current_only,
+            exclude_original_hash=exclude_original_hash,
+            store=store,
+        )
+
+    _DEDUP_SAMPLE_LIMIT = 50
+
+    async def _dedup_candidate_rows(self, filter_expr: str, exhaustive: bool) -> List[Dict[str, Any]]:
+        """Rows inside the dedup window that may match the new write.
+
+        Reject mode keeps the historical 50-row sample: any hit over the
+        threshold refuses the write. Supersede mode must pick the closest
+        live memory, and the query neither ranks by similarity nor skips
+        deleted or superseded rows, so it reads every row in the window.
+        """
+        fields = self._row_fields(("id", "vector", "created_at", "content", "metadata"))
+        if not exhaustive:
+            return await self._call_client(
+                "query",
+                collection_name=self.collection_name,
+                filter=filter_expr,
+                output_fields=fields,
+                limit=self._DEDUP_SAMPLE_LIMIT,
+                consistency_level="Strong",
+            )
+        return await self._scan_dedup_rows(filter_expr, fields)
+
+    async def _scan_dedup_rows(self, filter_expr: str, fields: List[str]) -> List[Dict[str, Any]]:
+        """Every row matching ``filter_expr`` via ``QueryIterator``."""
+        async with self._write_lock:
+            if self.client is None:
+                raise RuntimeError("MilvusMemoryStorage was not initialized")
+            return await self._scan_with_lite_retry(
+                self._drain_dedup_rows, filter_expr, fields,
+            )
+
+    def _drain_dedup_rows(self, filter_expr: str, fields: List[str]) -> List[Dict[str, Any]]:
+        """Sync drain of the dedup window, deduplicated by ``id``."""
+        assert self.client is not None
+        iterator = self.client.query_iterator(
+            collection_name=self.collection_name,
+            filter=filter_expr,
+            output_fields=list(fields),
+            batch_size=self._QUERY_ITER_BATCH,
+        )
+        return drain_query_iterator(iterator)
+
+    @staticmethod
+    def _row_cosine(row: Dict[str, Any], embedding: List[float], norm_embedding: float) -> Optional[float]:
+        """Cosine similarity of one query row, or None when either vector is empty."""
+        row_vec = row.get("vector")
+        if not row_vec or norm_embedding == 0:
+            return None
+        norm_row = math.sqrt(sum(x * x for x in row_vec))
+        if norm_row == 0:
+            return None
+        dot = sum(x * y for x, y in zip(embedding, row_vec))
+        return dot / (norm_embedding * norm_row)
+
+    def _supersede_target_excluded(self, row: Dict[str, Any], exclude_original_hash: Optional[str]) -> bool:
+        """True when this row must not be the memory a supersede replaces.
+
+        Already-superseded rows stay history. Chunks that share
+        ``original_hash`` are siblings of the write in progress.
+        """
+        if self._row_is_superseded(row):
+            return True
+        if not exclude_original_hash:
+            return False
+        raw = row.get("metadata", "")
+        metadata = raw if isinstance(raw, dict) else _safe_json_loads(raw or "", "milvus_dedup_sibling")
+        return metadata.get("original_hash") == exclude_original_hash
+
+    def _scored_dedup_rows(
+        self,
+        rows: List[Dict[str, Any]],
+        embedding: List[float],
+        norm_embedding: float,
+        similarity_threshold: float,
+        current_only: bool,
+        exclude_original_hash: Optional[str] = None,
+        store: Optional[str] = None,
+    ):
+        """Rows at or above the dedup threshold.
+
+        Soft-deleted rows are never a match: sqlite-vec already excludes
+        ``deleted_at``, and ``get_by_hash`` hides them here. A deleted hit
+        would reject a new write, or supersede it and then roll the new row
+        back when the link recheck cannot see the tombstone. Superseded rows
+        are skipped only in supersede mode, which replaces the live fact.
+        Chunks of the same split write share ``original_hash`` and are not
+        supersede targets for each other.
+        """
+        scored = []
         for row in rows:
-            row_vec = row.get("vector")
-            if not row_vec:
+            if not self._row_is_live(row):
                 continue
-            norm_row = math.sqrt(sum(x * x for x in row_vec))
-            if norm_row == 0:
+            if self._row_outside_dedup_store(row, store):
                 continue
-            dot = sum(x * y for x, y in zip(embedding, row_vec))
-            similarity = dot / (norm_embedding * norm_row)
-            if similarity >= similarity_threshold:
-                return True, row.get("id")
-        return False, None
+            if current_only and self._supersede_target_excluded(row, exclude_original_hash):
+                continue
+            similarity = self._row_cosine(row, embedding, norm_embedding)
+            if similarity is None or similarity < similarity_threshold:
+                continue
+            scored.append((similarity, row))
+        return scored
+
+    def _choose_semantic_hit(
+        self,
+        rows: List[Dict[str, Any]],
+        embedding: List[float],
+        norm_embedding: float,
+        similarity_threshold: float,
+        current_only: bool,
+        exclude_original_hash: Optional[str] = None,
+        store: Optional[str] = None,
+    ) -> SemanticMatch:
+        """Pick the dedup hit. Reject mode keeps the first row over the threshold."""
+        scored = self._scored_dedup_rows(
+            rows, embedding, norm_embedding, similarity_threshold, current_only,
+            exclude_original_hash=exclude_original_hash,
+            store=store,
+        )
+        if not scored:
+            return SemanticMatch(False, None)
+        if not current_only:
+            similarity, row = scored[0]
+            return SemanticMatch(True, row.get("id"), similarity, row.get("content"))
+        similarity, row = max(scored, key=lambda item: item[0])
+        return SemanticMatch(True, row.get("id"), similarity, row.get("content"))
+
+    async def _semantic_dedup_verdict(self, memory: Memory, store: str = "default"):
+        """Reject, supersede, or proceed for one Milvus ``store()``."""
+        mode = getattr(self, "semantic_dedup_mode", "reject")
+        cutoff = getattr(self, "semantic_dedup_near_identical_threshold", NEAR_IDENTICAL_DEFAULT)
+        exclude_original_hash = chunk_family_hash(memory.metadata, mode)
+        result = await self._check_semantic_duplicate(
+            memory.content,
+            time_window_hours=self.semantic_dedup_time_window,
+            similarity_threshold=self.semantic_dedup_threshold,
+            current_only=(mode == "supersede"),
+            exclude_original_hash=exclude_original_hash,
+            store=store,
+        )
+        is_duplicate, existing_hash = result[0], result[1]
+        matched = getattr(result, "matched_content", None)
+        if is_duplicate and existing_hash and matched is None:
+            existing = await self.get_by_hash(existing_hash, store=store)
+            matched = existing.content if existing is not None else None
+        return verdict_for_match(
+            mode=mode,
+            near_identical_threshold=cutoff,
+            is_duplicate=bool(is_duplicate),
+            existing_hash=existing_hash,
+            similarity=getattr(result, "similarity", None),
+            matched_content=matched,
+            new_content=memory.content,
+        )
+
+    def _versioned_lineage_lock(self) -> asyncio.Lock:
+        """The in-process lock ``update_memory_versioned`` already uses.
+
+        Semantic supersede shares it so a versioned update and a dedup
+        supersede cannot both claim the same current row.
+        """
+        lock = getattr(self, "_versioned_update_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._versioned_update_lock = lock
+        return lock
+
+    async def _link_semantic_supersede(
+        self, old_hash: str, new_hash: str, store: str = "default"
+    ) -> bool:
+        """Mark ``old_hash`` superseded by ``new_hash`` if it is still current.
+
+        ``update_memory_metadata`` upserts ``superseded_by`` with no
+        compare-and-swap. Two stores can both match the same row and both
+        insert before either links. The versioned-update lock plus a recheck
+        makes the second link fail closed: it does not overwrite
+        ``superseded_by``, and the caller drops the new row.
+        """
+        async with self._versioned_lineage_lock():
+            return await self._link_semantic_supersede_locked(old_hash, new_hash, store)
+
+    async def _link_semantic_supersede_locked(
+        self, old_hash: str, new_hash: str, store: str = "default"
+    ) -> bool:
+        """``_link_semantic_supersede`` body. Caller holds the versioned-update lock.
+
+        A row already superseded by ``new_hash`` counts as linked. Two saves
+        of the same updated text insert the same hash, so the second one
+        finds its own replacement already in place. Reporting that as a
+        failure would make the caller delete the row the old memory now
+        points to.
+        """
+        existing = await self.get_by_hash(old_hash, store=store)
+        if existing is None:
+            logger.debug(
+                "semantic supersede skipped for %s: no longer current",
+                _sanitize_log_value(old_hash[:8]),
+            )
+            return False
+        superseded_by = (existing.metadata or {}).get("superseded_by")
+        if superseded_by == new_hash:
+            logger.debug(
+                "semantic supersede of %s already points at %s",
+                _sanitize_log_value(old_hash[:8]),
+                _sanitize_log_value(new_hash[:8]),
+            )
+            return True
+        if superseded_by is not None:
+            logger.debug(
+                "semantic supersede skipped for %s: no longer current",
+                _sanitize_log_value(old_hash[:8]),
+            )
+            return False
+        return await self._write_semantic_supersede(old_hash, new_hash, store)
+
+    async def _is_superseded_by(
+        self, old_hash: str, new_hash: str, store: str = "default"
+    ) -> Optional[bool]:
+        """Whether ``old_hash`` names ``new_hash`` as its replacement; None if unknown."""
+        try:
+            existing = await self.get_by_hash(old_hash, store=store)
+        except Exception as exc:  # noqa: BLE001 — an unknown link keeps the row
+            logger.warning(
+                "semantic supersede recheck failed for %s: %s",
+                _sanitize_log_value(old_hash[:8]),
+                _sanitize_log_value(exc),
+            )
+            return None
+        return (
+            existing is not None
+            and (existing.metadata or {}).get("superseded_by") == new_hash
+        )
+
+    async def _write_semantic_supersede(
+        self, old_hash: str, new_hash: str, store: str = "default"
+    ) -> bool:
+        """Upsert the lineage keys. Caller holds the versioned-update lock."""
+        updates = {
+            "metadata": {
+                "superseded_by": new_hash,
+                "evolution_reason": SUPERSEDE_REASON,
+            }
+        }
+        try:
+            linked, link_message = await self.update_memory_metadata(
+                old_hash, updates, preserve_timestamps=True, store=store,
+            )
+        except Exception as exc:  # noqa: BLE001 — caller rolls the new row back
+            logger.error(
+                "semantic supersede link failed for %s: %s",
+                _sanitize_log_value(old_hash[:8]),
+                _sanitize_log_value(exc),
+            )
+            return False
+        if not linked:
+            logger.error(
+                "semantic supersede link failed for %s: %s",
+                _sanitize_log_value(old_hash[:8]),
+                _sanitize_log_value(link_message),
+            )
+            return False
+        # Same cleanup as a versioned update (#2169, as #1840).
+        await self._clear_partner_conflict_tags([old_hash], also=(new_hash,))
+        return True
+
+    async def _semantic_dedup_gate(
+        self, memory: Memory, store: str, skip_semantic_dedup: bool
+    ):
+        """Return ``(reject_message, supersede_hash)``. Either value may be None."""
+        if not self.semantic_dedup_enabled or skip_semantic_dedup:
+            return None, None
+        verdict = await self._semantic_dedup_verdict(memory, store)
+        if verdict.reject_message is not None:
+            return verdict.reject_message, None
+        return None, verdict.supersede_hash
+
+    async def _commit_semantic_supersede(
+        self, old_hash: Optional[str], new_hash: str, store: str = "default"
+    ):
+        """Link the lineage, or return the ``(False, message)`` store() should use."""
+        if not old_hash:
+            return None
+        async with self._versioned_lineage_lock():
+            return await self._commit_semantic_supersede_locked(old_hash, new_hash, store)
+
+    async def _commit_semantic_supersede_locked(
+        self, old_hash: str, new_hash: str, store: str = "default"
+    ):
+        """``_commit_semantic_supersede`` body. Caller holds the versioned-update lock.
+
+        The row is only deleted when the old memory does not point at it.
+        Another process can link the same hash between the failed link and
+        the delete, so the link is read again first.
+        """
+        linked = await self._link_semantic_supersede_locked(old_hash, new_hash, store)
+        if linked:
+            return None
+        relinked = await self._is_superseded_by(old_hash, new_hash, store)
+        if relinked:
+            return None
+        if relinked is None:
+            return supersede_rollback_result(old_hash, False)
+        removed = await self._cleanup_unlinked_version(new_hash)
+        return supersede_rollback_result(old_hash, removed)
+
+    async def _insert_and_supersede(
+        self, entity: Dict[str, Any], old_hash: str, new_hash: str, store: str
+    ):
+        """Insert a superseding row and link it, one save at a time.
+
+        Two saves of the same updated text in this process would otherwise
+        both pass the exact-hash check and insert the same id twice. Under
+        the lock the second save sees the first row and is an exact duplicate.
+        Returns ``(False, message)`` on failure, else None.
+        """
+        async with self._versioned_lineage_lock():
+            if await self.get_by_hash(new_hash) is not None:
+                return False, "Duplicate content detected (exact match)"
+            await self._call_client(
+                "insert",
+                collection_name=self.collection_name,
+                data=[entity],
+            )
+            logger.info("Stored memory %s", _sanitize_log_value(new_hash))
+            return await self._commit_semantic_supersede_locked(old_hash, new_hash, store)
 
     # -- Store ---------------------------------------------------------------
 
@@ -1395,10 +2492,9 @@ class MilvusMemoryStorage(MemoryStorage):
                     recreate: Optional[bool] = None) -> Tuple[bool, str]:
         # `recreate` accepted for BaseStorage parity (#1560) and intentionally unused:
         # Milvus keeps no tombstones / sync event log, so there is no delete to refuse.
-        # `store` accepted for BaseStorage parity (multi-store, issue #133).
-        # The Milvus backend is single-collection and does not partition by
-        # store yet, so the value is intentionally not used (matches
-        # get_all_memories/count_all_memories/search_memories here).
+        # `store` is written to the row's scalar field when the collection
+        # has one (#1879); a legacy collection has nowhere to keep it. Scoped
+        # read paths either filter on that field or fail closed (#1958).
         # Explicit invariant log: if this ever reports True, something
         # outside ``close()`` has nulled out the client and that is a bug.
         logger.debug("store() entry — self.client is None: %r", self.client is None)
@@ -1410,35 +2506,50 @@ class MilvusMemoryStorage(MemoryStorage):
             if existing is not None:
                 return False, "Duplicate content detected (exact match)"
 
-            if self.semantic_dedup_enabled and not skip_semantic_dedup:
-                is_dup, hit_hash = await self._check_semantic_duplicate(
-                    memory.content,
-                    time_window_hours=self.semantic_dedup_time_window,
-                    similarity_threshold=self.semantic_dedup_threshold,
-                )
-                if is_dup:
-                    return False, f"Duplicate content detected (semantically similar to {hit_hash})"
-
-            try:
-                embedding = self._generate_embedding(memory.content)
-            except Exception as exc:  # noqa: BLE001
-                logger.error("Failed to embed memory %s: %s", _sanitize_log_value(memory.content_hash), _sanitize_log_value(exc))
-                return False, f"Failed to generate embedding: {exc}"
-
-            entity = self._memory_to_entity(memory, embedding)
-
-            await self._call_client(
-                "insert",
-                collection_name=self.collection_name,
-                data=[entity],
+            rejection, supersede_hash = await self._semantic_dedup_gate(
+                memory, store, skip_semantic_dedup
             )
+            if rejection is not None:
+                return False, rejection
 
-            logger.info("Stored memory %s", _sanitize_log_value(memory.content_hash))
+            # ``update_memory_versioned`` embeds the new content before it
+            # reads the old row, so the call does not sit between that read
+            # and the write (#1966).
+            embedding = _precomputed_store_vector.get()
+            if embedding is None:
+                try:
+                    embedding = self._generate_embedding(memory.content)
+                except Exception as exc:  # noqa: BLE001
+                    logger.error(
+                        "Failed to embed memory %s: %s",
+                        _sanitize_log_value(memory.content_hash), _sanitize_log_value(exc),
+                    )
+                    return False, f"Failed to generate embedding: {exc}"
+
+            entity = self._memory_to_entity(memory, embedding, store)
+
+            if supersede_hash:
+                failed = await self._insert_and_supersede(
+                    entity, supersede_hash, memory.content_hash, store
+                )
+                if failed is not None:
+                    return failed
+            else:
+                await self._call_client(
+                    "insert",
+                    collection_name=self.collection_name,
+                    data=[entity],
+                )
+                logger.info("Stored memory %s", _sanitize_log_value(memory.content_hash))
 
             # --- Conflict detection (post-commit) ---
             try:
                 conflict_infos = await self._detect_conflicts(
-                    memory.content_hash, memory.content, embedding
+                    memory.content_hash,
+                    memory.content,
+                    embedding,
+                    supersede_hash or _versioned_conflict_exclusion.get(),
+                    store=store,
                 )
                 if conflict_infos:
                     await self._record_conflicts(memory.content_hash, conflict_infos)
@@ -1449,14 +2560,19 @@ class MilvusMemoryStorage(MemoryStorage):
                 logger.warning("Conflict detection failed (non-fatal): %s", _sanitize_log_value(e))
                 conflict_msg = ""
 
-            return True, f"Memory stored successfully{conflict_msg}"
+            message = f"Memory stored successfully{conflict_msg}"
+            return True, annotate_store_message(message, supersede_hash)
 
         except Exception as exc:  # noqa: BLE001 — contract requires (bool, str) not a raise
-            logger.error("Failed to store memory: %s\n%s", _sanitize_log_value(exc), traceback.format_exc())
+            logger.error(
+                "Failed to store memory: %s\n%s",
+                _sanitize_log_value(exc),
+                _sanitize_log_value(traceback.format_exc()),
+            )
             return False, f"Failed to store memory: {exc}"
 
     async def _prepare_batch_entity(
-        self, memory: Memory
+        self, memory: Memory, store: Optional[str] = "default"
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         """Build a single batch entity or return a failure message for it."""
         try:
@@ -1466,7 +2582,7 @@ class MilvusMemoryStorage(MemoryStorage):
             embedding = self._generate_embedding(memory.content)
         except Exception as exc:  # noqa: BLE001 — report per-item, don't abort the batch
             return None, f"Failed to prepare memory: {exc}"
-        return self._memory_to_entity(memory, embedding), None
+        return self._memory_to_entity(memory, embedding, store), None
 
     async def _flush_batch_insert(
         self,
@@ -1494,8 +2610,7 @@ class MilvusMemoryStorage(MemoryStorage):
         self, memories: List[Memory], store: str = "default", recreate: Optional[bool] = None
     ) -> List[Tuple[bool, str]]:
         # `recreate` accepted for BaseStorage parity (#1560), unused — see store().
-        # `store` accepted for BaseStorage parity (multi-store, issue #133).
-        # Single-collection backend — see store() for the full rationale.
+        # `store` is written as in store().
         if not memories:
             return []
         if not self._ensure_initialized():
@@ -1506,7 +2621,7 @@ class MilvusMemoryStorage(MemoryStorage):
         insert_indices: List[int] = []
 
         for idx, memory in enumerate(memories):
-            entity, err = await self._prepare_batch_entity(memory)
+            entity, err = await self._prepare_batch_entity(memory, store)
             if entity is None:
                 results[idx] = (False, err or "Failed to prepare memory")
             else:
@@ -1708,6 +2823,7 @@ class MilvusMemoryStorage(MemoryStorage):
         end_time: Optional[float] = None,
         store: Optional[str] = None,
         as_of: Optional[float] = None,
+        memory_type: Optional[str] = None,
     ) -> List[MemoryQueryResult]:
         # `store` accepted for BaseStorage parity (multi-store, issue #133).
         # Single-collection backend — see store() for the full rationale.
@@ -1722,11 +2838,26 @@ class MilvusMemoryStorage(MemoryStorage):
         if query_embedding is None:
             return []
 
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return []
+
         tag_filter, ok = self._build_tag_filter(tags)
         if not ok:
             return []
+        tag_filter = self._combine_filter(tag_filter, self._store_filter(confine_to))
+        if memory_type:
+            # In the search expression, so the limit counts only this type.
+            tag_filter = self._combine_filter(
+                tag_filter, f'memory_type == "{escape_expr_value(memory_type)}"'
+            )
 
         fetch_n = self._retrieve_fetch_limit(n_results, tag_filter)
+        if not tags and not memory_type:
+            # A tag or type filter is the explicit ask for hidden types
+            # (#2117). This clause removes few rows, so it does not raise the
+            # over-fetch.
+            tag_filter = self._combine_filter(tag_filter, self._search_visible_filter())
         if self._has_bm25:
             hits = await self._run_hybrid_search(query, query_embedding, tag_filter, fetch_n)
         else:
@@ -1848,19 +2979,45 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             return False, "Milvus storage not initialized"
 
-        existing = await self.get_by_hash(content_hash)
+        existing, row_store = await self._get_for_write(content_hash, store)
         if existing is None:
             return False, f"Memory with hash {content_hash} not found"
 
+        # Confined, the store is part of the delete itself (#1879), so the
+        # check above and the removal agree on which row goes.
+        _, confine = self._store_scope(store)
+        if confine is not None:
+            target: Dict[str, Any] = {
+                "filter": (
+                    f'id == "{escape_expr_value(content_hash)}" '
+                    f'and store == "{escape_expr_value(row_store)}"'
+                )
+            }
+        else:
+            target = {"ids": [content_hash]}
+
         try:
-            await self._call_client(
+            result = await self._call_client(
                 "delete",
                 collection_name=self.collection_name,
-                ids=[content_hash],
+                **target,
             )
         except Exception as exc:  # noqa: BLE001
             logger.error("Failed to delete memory %s: %s", _sanitize_log_value(content_hash), _sanitize_log_value(exc))
             return False, f"Failed to delete memory: {exc}"
+
+        # The delete can match nothing: between the read above and this call
+        # another client may have removed the row, or removed it and stored
+        # the same content in a different store, which the confined filter
+        # rightly leaves alone. Then nothing went, and the access record and
+        # graph edges belong to the row that is there now, so they stay.
+        if _deleted_rows(result) == 0:
+            where = f" in store '{row_store}'" if confine is not None else ""
+            logger.info(
+                "Memory %s was not deleted: no row%s at delete time",
+                _sanitize_log_value(content_hash), _sanitize_log_value(where),
+            )
+            return False, f"Memory with hash {content_hash} not found{where}"
 
         logger.info("Deleted memory %s", _sanitize_log_value(content_hash))
         # Clean up access tracking record
@@ -1873,7 +3030,10 @@ class MilvusMemoryStorage(MemoryStorage):
                 )
             except Exception:  # noqa: BLE001
                 pass  # non-fatal
+        # Read the conflict partners before the edges go (#2169, as #1840).
+        conflict_partners = await self._conflict_partners_or_none(content_hash)
         await self._delete_graph_edges([content_hash])
+        await self._clear_stale_conflict_tags(conflict_partners)
         return True, f"Successfully deleted memory {content_hash}"
 
     async def delete_memory(self, content_hash: str) -> bool:
@@ -1907,11 +3067,15 @@ class MilvusMemoryStorage(MemoryStorage):
         if not tags:
             return 0, "No tags provided", []
 
-        tag_filter, matched = self._tag_like_clauses(tags, joiner="or")
-        if not matched:
-            return 0, f"No memories found matching any of the {len(tags)} tags", []
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return 0, f"Store-scoped delete is not supported by this collection", []
 
-        hashes = await self._collect_hashes(tag_filter, any_of_tags=tags)
+        # ``like`` is case-sensitive, so _collect_hashes compares the tags (#2399).
+        hashes = await self._collect_hashes(
+            self._combine_filter('tags != ""', self._store_filter(confine_to)),
+            any_of_tags=tags,
+        )
         if not hashes:
             return 0, f"No memories found matching any of the {len(tags)} tags", []
 
@@ -1982,6 +3146,15 @@ class MilvusMemoryStorage(MemoryStorage):
         )
         return count, f"Deleted {count} memories from {start_date} to {end_date}{suffix}"
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete."""
+        if not self._ensure_initialized():
+            raise RuntimeError("Milvus storage not initialized")
+        before_ts = datetime.combine(before_date, datetime.min.time()).timestamp()
+        return len(await self._collect_hashes(
+            f"created_at < {before_ts}", require_live=True,
+        ))
+
     async def delete_before_date(
         self,
         before_date: date,
@@ -2006,6 +3179,7 @@ class MilvusMemoryStorage(MemoryStorage):
         count, _ = await self._delete_matching_parts(
             filter_expr,
             f"Deleted {{count}} memories before {before_date}{suffix}",
+            require_live=True,
             any_of_tags=[tag] if tag else None,
         )
         return count, f"Deleted {count} memories before {before_date}{suffix}"
@@ -2016,10 +3190,11 @@ class MilvusMemoryStorage(MemoryStorage):
         success_template: str,
         require_live: bool = False,
         any_of_tags: Optional[List[str]] = None,
+        expected_count: Optional[int] = None,
     ) -> Tuple[int, str]:
         count, hashes = await self._delete_matching_parts(
             filter_expr, success_template, require_live=require_live,
-            any_of_tags=any_of_tags,
+            any_of_tags=any_of_tags, expected_count=expected_count,
         )
         if count > 0:
             return count, success_template.format(count=count)
@@ -2031,10 +3206,14 @@ class MilvusMemoryStorage(MemoryStorage):
         _success_template: str,
         require_live: bool = False,
         any_of_tags: Optional[List[str]] = None,
+        expected_count: Optional[int] = None,
     ) -> Tuple[int, List[str]]:
         hashes = await self._collect_hashes(
             filter_expr, require_live=require_live, any_of_tags=any_of_tags,
         )
+        # Checked on the ids that are about to go, before the first delete.
+        if expected_count is not None and len(hashes) != expected_count:
+            raise UntaggedCountChanged(expected_count, len(hashes))
         if not hashes:
             return 0, []
         deleted: List[str] = []
@@ -2064,14 +3243,13 @@ class MilvusMemoryStorage(MemoryStorage):
         a ``like`` pattern, and Milvus has not handled escaped wildcards the
         same way in every server version (milvus-io/milvus#43864). On a read an
         over-match shows one extra row; on a delete it removes one, so the
-        delete paths do not rely on the server alone (#1684).
+        delete paths do not rely on the server alone (#1684). The re-check
+        ignores letter case, as ``delete_memories()`` does (#2399).
         """
         output_fields = ["id"]
         if require_live:
             output_fields.append("metadata")
-        wanted = None
         if any_of_tags is not None:
-            wanted = {t.strip() for t in any_of_tags if isinstance(t, str) and t.strip()}
             output_fields.append("tags")
         rows = await self._drain_rows(filter_expr, output_fields)
         return [
@@ -2079,7 +3257,10 @@ class MilvusMemoryStorage(MemoryStorage):
             for row in rows
             if row.get("id")
             and (not require_live or self._row_is_live(row))
-            and (wanted is None or not wanted.isdisjoint(_string_to_tags(row.get("tags"))))
+            and (
+                any_of_tags is None
+                or _matches_tag_filter(_string_to_tags(row.get("tags")), any_of_tags, "any")
+            )
         ]
 
     # -- Reads ---------------------------------------------------------------
@@ -2088,29 +3269,16 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             return None
 
-        try:
-            rows = await self._call_client(
-                "get",
-                collection_name=self.collection_name,
-                ids=[content_hash],
-                output_fields=list(self._OUTPUT_FIELDS),
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.error(
-                "Failed to get memory %s: %s",
-                _sanitize_log_value(content_hash), _sanitize_log_value(exc),
-            )
+        refused, confine = self._store_scope(store)
+        if refused:
             return None
-
-        if not rows:
+        found = await self._fetch_live_row(content_hash)
+        if found is None:
             return None
-        memory = self._entity_to_memory(rows[0])
-        # Soft-deleted rows carry ``metadata.deleted_at``. Milvus can't filter a
-        # JSON sub-field in the ``get`` expression, so drop the tombstone here to
-        # match the other backends (sqlite_vec at mixins/retrieve.py, cloudflare
-        # since #1255): get_by_hash returns only live memories. is_deleted() has
-        # its own lookup that still sees the tombstone.
-        if memory is not None and memory.metadata.get("deleted_at") is not None:
+        memory, row_store = found
+        # A memory in another store reads as not found, as on sqlite_vec and
+        # cloudflare (#1879).
+        if confine is not None and row_store != confine:
             return None
         return memory
 
@@ -2126,25 +3294,65 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             return []
 
+        refused, _ = self._store_scope(store)
+        if refused:
+            return []
+
         if not self._has_content_lower:
-            return await self._get_by_exact_content_fallback(content)
+            return await self._get_by_exact_content_fallback(content, store=store)
 
         needle = _escape_like(content.lower())
         if not needle:
             return []
         safe = escape_expr_value(needle)
-        filter_expr = f'content_lower like "%{safe}%"'
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return []
+        filter_expr = self._combine_filter(
+            f'content_lower like "%{safe}%"', self._store_filter(confine_to)
+        )
         return await self._query_memories(
             filter_expr=filter_expr,
             limit=None,
             sort_desc_key="created_at",
         )
 
-    async def _get_by_exact_content_fallback(self, content: str) -> List[Memory]:
-        """Client-side scan for collections without ``content_lower`` field."""
-        memories = await self.get_all_memories()
+    async def _get_by_exact_content_fallback(
+        self,
+        content: str,
+        store: Optional[str] = None,
+        agent_id: Optional[str] = None,
+    ) -> List[Memory]:
+        """Client-side scan for collections without ``content_lower`` field.
+
+        ``store`` and ``agent_id`` are forwarded so the scan stays within the
+        caller's partition and author scope (#1958, #2310).
+        """
+        memories = await self.get_all_memories(store=store, agent_id=agent_id)
         needle = content.lower()
         return [m for m in memories if needle in (m.content or "").lower()]
+
+    async def get_stores(self) -> List[str]:
+        """Every store that currently holds a live row (#1958 review).
+
+        The base implementation returns ``["default"]``, which was harmless while
+        ``get_all_memories(store="default")`` meant "everything". Now that it
+        confines, an export walking that list would silently skip every named
+        store, so the distinct ``store`` values are read from the collection.
+        """
+        if not self._ensure_initialized():
+            return ["default"]
+        if not self._has_store:
+            return ["default"]
+        try:
+            rows = await self._drain_rows("", self._row_fields(("id", "metadata")))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("get_stores failed: %s", _sanitize_log_value(exc))
+            return ["default"]
+        # Tombstoned rows carry no live memory, so their store is not populated
+        # (review on #2133). _row_is_live reads the metadata tombstone.
+        stores = {self._row_store(row) for row in rows if self._row_is_live(row)}
+        return sorted(stores) if stores else ["default"]
 
     async def cleanup_duplicates(self) -> Tuple[int, str]:
         # With content_hash as the primary key, Milvus rejects duplicate PKs
@@ -2256,6 +3464,7 @@ class MilvusMemoryStorage(MemoryStorage):
         merged: Tuple[List[str], Optional[str], Dict[str, Any]],
         timestamps: Tuple[Optional[float], Optional[str], float, str],
         embedding: List[float],
+        store: str = "default",
     ) -> Dict[str, Any]:
         new_tags, new_type, new_metadata = merged
         created_at, created_at_iso, updated_at, updated_at_iso = timestamps
@@ -2283,6 +3492,14 @@ class MilvusMemoryStorage(MemoryStorage):
         }
         if self._has_content_lower:
             entity["content_lower"] = content.lower()
+        if self._has_store:
+            # ``upsert`` replaces the whole row: without the row's own store
+            # the field would fall back to "default" (#1879).
+            entity["store"] = store
+        if self._has_agent_id:
+            # Keep the scalar in step with the merged metadata on every
+            # full-row upsert; tag-only attribution stays in ``tags`` (#2310).
+            entity["agent_id"] = self._materialized_agent_id(new_metadata)
         return entity
 
     async def update_memory_metadata(
@@ -2290,11 +3507,18 @@ class MilvusMemoryStorage(MemoryStorage):
         content_hash: str,
         updates: Dict[str, Any],
         preserve_timestamps: bool = True,
+        store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
+        if if_metadata is not None:
+            # Never apply a conditional update unconditionally (#2269).
+            return False, UNSUPPORTED_MESSAGE
         if not self._ensure_initialized():
             return False, "Milvus storage not initialized"
 
-        existing = await self.get_by_hash(content_hash)
+        existing, row_store = await self._get_for_write(
+            content_hash, store, include_embedding=True
+        )
         if existing is None:
             return False, f"Memory with hash {content_hash} not found"
 
@@ -2304,12 +3528,18 @@ class MilvusMemoryStorage(MemoryStorage):
 
         timestamps = self._compute_update_timestamps(existing, updates, preserve_timestamps)
 
-        try:
-            embedding = self._generate_embedding(existing.content)
-        except Exception as exc:  # noqa: BLE001
-            return False, f"Failed to generate embedding for upsert: {exc}"
+        # The content does not change here, so neither does its vector: write
+        # the stored one back, as mark_superseded_batch does, and keep the
+        # embedding call out of the read-upsert window (#1966). A row whose
+        # vector did not come back is re-embedded.
+        embedding = existing.embedding
+        if not embedding:
+            try:
+                embedding = self._generate_embedding(existing.content)
+            except Exception as exc:  # noqa: BLE001
+                return False, f"Failed to generate embedding for upsert: {exc}"
 
-        entity = self._build_update_entity(existing, merged, timestamps, embedding)
+        entity = self._build_update_entity(existing, merged, timestamps, embedding, row_store)
 
         try:
             await self._call_client(
@@ -2345,6 +3575,26 @@ class MilvusMemoryStorage(MemoryStorage):
         )
         return success
 
+    async def _is_current_or_versioned_ancestor(
+        self, candidate_hash: str, current_hash: str, store: str
+    ) -> bool:
+        """Return whether a row is the current version or one of its ancestors."""
+        visited = set()
+        while candidate_hash not in visited:
+            if candidate_hash == current_hash:
+                return True
+            visited.add(candidate_hash)
+            candidate = await self.get_by_hash(candidate_hash, store=store)
+            if candidate is None:
+                return False
+            successor = (candidate.metadata or {}).get("superseded_by")
+            if successor == current_hash:
+                return True
+            if not isinstance(successor, str):
+                return False
+            candidate_hash = successor
+        return False
+
     async def update_memory_versioned(
         self,
         content_hash: str,
@@ -2352,6 +3602,7 @@ class MilvusMemoryStorage(MemoryStorage):
         new_tags: Optional[List[str]] = None,
         new_memory_type: Optional[str] = None,
         reason: Optional[str] = None,
+        store: Optional[str] = None,
     ) -> Tuple[bool, str, Optional[str]]:
         """Non-destructive versioned update: store a new revision, supersede the old.
 
@@ -2369,7 +3620,15 @@ class MilvusMemoryStorage(MemoryStorage):
                 self._versioned_update_lock = lock
 
             async with lock:
-                existing = await self.get_by_hash(content_hash)
+                # The new content is known before the old row is read, so its
+                # vector is computed here and not between the read and the
+                # writes below (#1966).
+                try:
+                    new_embedding = self._generate_embedding(new_content)
+                except Exception as exc:  # noqa: BLE001
+                    return False, f"Failed to generate embedding: {exc}", None
+
+                existing, row_store = await self._get_for_write(content_hash, store)
                 if existing is None:
                     return False, f"Memory {content_hash} not found", None
                 if (existing.metadata or {}).get("superseded_by") is not None:
@@ -2378,8 +3637,10 @@ class MilvusMemoryStorage(MemoryStorage):
                 resolved_tags = (
                     list(new_tags) if new_tags is not None else list(existing.tags or [])
                 )
+                # Caller-supplied type is coerced, inherited type kept as stored.
                 resolved_type = (
-                    new_memory_type if new_memory_type is not None else existing.memory_type
+                    coerce_memory_type(new_memory_type) if new_memory_type is not None
+                    else existing.memory_type
                 )
 
                 # The new version inherits the old row's custom metadata; lineage
@@ -2389,16 +3650,34 @@ class MilvusMemoryStorage(MemoryStorage):
                 inherited_metadata.pop("evolution_reason", None)
 
                 new_hash = generate_content_hash(new_content)
-                new_memory = Memory(
-                    content=new_content,
-                    content_hash=new_hash,
-                    tags=resolved_tags,
-                    memory_type=resolved_type,
-                    metadata=inherited_metadata,
-                )
-                store_ok, store_msg = await self.store(
-                    new_memory, skip_semantic_dedup=True,
-                )
+                salt = 0
+                while True:
+                    new_memory = Memory(
+                        content=new_content,
+                        content_hash=new_hash,
+                        tags=resolved_tags,
+                        memory_type=resolved_type,
+                        metadata=inherited_metadata,
+                    )
+                    with (
+                        _exclude_versioned_parent(content_hash),
+                        _store_with_vector(new_embedding),
+                    ):
+                        # The new version stays in the old row's store, as on
+                        # sqlite_vec (mixins/metadata.py).
+                        store_ok, store_msg = await self.store(
+                            new_memory, skip_semantic_dedup=True, store=row_store
+                        )
+                    if store_ok or store_msg != "Duplicate content detected (exact match)":
+                        break
+                    # Only an earlier row in this version chain may be bypassed.
+                    # An independent memory with the same text stays untouched.
+                    if not await self._is_current_or_versioned_ancestor(
+                        new_hash, content_hash, row_store
+                    ):
+                        break
+                    salt += 1
+                    new_hash = generate_content_hash(f"{new_content}\0{content_hash}\0{salt}")
                 if not store_ok:
                     return False, f"Failed to store new version: {store_msg}", None
 
@@ -2408,6 +3687,7 @@ class MilvusMemoryStorage(MemoryStorage):
                 try:
                     linked, link_message = await self.update_memory_metadata(
                         content_hash, meta_updates, preserve_timestamps=True,
+                        store=row_store,
                     )
                 except Exception as link_exc:  # noqa: BLE001
                     cleaned = await self._cleanup_unlinked_version(new_hash)
@@ -2422,12 +3702,21 @@ class MilvusMemoryStorage(MemoryStorage):
                         message += "; rollback may have left an orphan"
                     return False, message, None
 
+                # The old version no longer keeps its conflicts alive, and the
+                # new one may have inherited the tag with it (#2169, as #1840).
+                await self._clear_partner_conflict_tags([content_hash], also=(new_hash,))
                 logger.info(
                     "Memory evolved: %s → %s",
                     _sanitize_log_value(content_hash[:8]),
                     _sanitize_log_value(new_hash[:8]),
                 )
-                return True, "Memory versioned successfully", new_hash
+                versioned_message = "Memory versioned successfully"
+                store_note = store_msg.removeprefix("Memory stored successfully").strip()
+                if store_note:
+                    versioned_message += f" {store_note}"
+                elif not store_msg.startswith("Memory stored successfully"):
+                    versioned_message += f" ({store_msg})"
+                return True, versioned_message, new_hash
 
         except Exception as exc:  # noqa: BLE001
             logger.error("update_memory_versioned error: %s", _sanitize_log_value(exc))
@@ -2484,17 +3773,21 @@ class MilvusMemoryStorage(MemoryStorage):
         # -- Step 1: Batch fetch all existing records in one call --
         hashes = [m.content_hash for m in memories]
         existing_map: Dict[str, Memory] = {}
+        store_map: Dict[str, str] = {}
         try:
             fetched = await self._call_client(
                 "get",
                 collection_name=self.collection_name,
                 ids=hashes,
-                output_fields=list(self._OUTPUT_FIELDS),
+                output_fields=self._row_fields(self._OUTPUT_FIELDS_WITH_VECTOR),
             )
             for row in (fetched or []):
-                mem = self._entity_to_memory(row)
-                if mem:
+                mem = self._entity_to_memory(row, include_embedding=True)
+                # Skip tombstones, as _fetch_live_row does: a soft-deleted
+                # memory is "not found" here, not written back and counted.
+                if mem and mem.metadata.get("deleted_at") is None:
                     existing_map[mem.content_hash] = mem
+                    store_map[mem.content_hash] = self._row_store(row)
         except Exception as exc:  # noqa: BLE001
             logger.error("update_memories_batch: batch fetch failed: %s", _sanitize_log_value(exc))
             return results
@@ -2529,19 +3822,30 @@ class MilvusMemoryStorage(MemoryStorage):
         if not valid_items:
             return results
 
-        # -- Step 3: Batch embedding generation --
-        contents = [existing.content or "" for (_, existing, _, _) in valid_items]
-        try:
-            if not self.embedding_model:
-                raise RuntimeError("Embedding model not loaded")
-            raw_embeddings = self.embedding_model.encode(contents, convert_to_numpy=True)
-            embeddings = [
-                e.tolist() if hasattr(e, "tolist") else list(e)
-                for e in raw_embeddings
-            ]
-        except Exception as exc:  # noqa: BLE001
-            logger.error("update_memories_batch: batch embedding failed: %s", _sanitize_log_value(exc))
-            return results
+        # -- Step 3: Vectors --
+        # The content does not change, so the stored vectors are written back
+        # (#1966); only rows whose vector did not come back are embedded, in
+        # one batch call.
+        embeddings: List[Optional[List[float]]] = [
+            existing.embedding or None for (_, existing, _, _) in valid_items
+        ]
+        missing = [i for i, e in enumerate(embeddings) if e is None]
+        if missing:
+            contents = [valid_items[i][1].content or "" for i in missing]
+            try:
+                if not self.embedding_model:
+                    raise RuntimeError("Embedding model not loaded")
+                raw_embeddings = self.embedding_model.encode(
+                    contents, convert_to_numpy=True
+                )
+                for i, e in zip(missing, raw_embeddings):
+                    embeddings[i] = e.tolist() if hasattr(e, "tolist") else list(e)
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "update_memories_batch: batch embedding failed: %s",
+                    _sanitize_log_value(exc),
+                )
+                return results
 
         # -- Step 4: Build entities --
         entities: List[Dict[str, Any]] = []
@@ -2552,7 +3856,10 @@ class MilvusMemoryStorage(MemoryStorage):
                 existing, updates, preserve_timestamps
             )
             embedding = embeddings[i]
-            entity = self._build_update_entity(existing, merged, timestamps, embedding)
+            entity = self._build_update_entity(
+                existing, merged, timestamps, embedding,
+                store_map.get(existing.content_hash, "default"),
+            )
             entities.append(entity)
             entity_indices.append(idx)
 
@@ -2600,17 +3907,21 @@ class MilvusMemoryStorage(MemoryStorage):
 
         # -- Batch fetch all losers (including vectors to avoid re-encoding) --
         existing_map: Dict[str, Memory] = {}
+        store_map: Dict[str, str] = {}
         try:
             fetched = await self._call_client(
                 "get",
                 collection_name=self.collection_name,
                 ids=loser_hashes,
-                output_fields=list(self._OUTPUT_FIELDS_WITH_VECTOR),
+                output_fields=self._row_fields(self._OUTPUT_FIELDS_WITH_VECTOR),
             )
             for row in (fetched or []):
                 mem = self._entity_to_memory(row, include_embedding=True)
-                if mem:
+                # Skip tombstones, as _fetch_live_row does (sqlite-vec's
+                # _supersede_with_event matches ``deleted_at IS NULL``).
+                if mem and mem.metadata.get("deleted_at") is None:
                     existing_map[mem.content_hash] = mem
+                    store_map[mem.content_hash] = self._row_store(row)
         except Exception as exc:  # noqa: BLE001
             logger.error("mark_superseded_batch: batch fetch failed: %s", _sanitize_log_value(exc))
             return 0
@@ -2635,6 +3946,7 @@ class MilvusMemoryStorage(MemoryStorage):
 
         # Build entities with superseded_by in metadata, reusing existing vectors
         entities: List[Dict[str, Any]] = []
+        marked_hashes: List[str] = []
         for loser_hash, existing, winner_hash in valid_losers:
             # Only pass the new field — _merge_updates handles merging internally
             updates: Dict[str, Any] = {"metadata": {"superseded_by": winner_hash}}
@@ -2663,8 +3975,12 @@ class MilvusMemoryStorage(MemoryStorage):
                     )
                     continue
 
-            entity = self._build_update_entity(existing, merged, timestamps, embedding)
+            entity = self._build_update_entity(
+                existing, merged, timestamps, embedding,
+                store_map.get(loser_hash, "default"),
+            )
             entities.append(entity)
+            marked_hashes.append(loser_hash)
 
         if not entities:
             return 0
@@ -2682,6 +3998,8 @@ class MilvusMemoryStorage(MemoryStorage):
 
         marked = len(entities)
         logger.info("mark_superseded_batch: marked %d memories as superseded", marked)
+        # The losers no longer keep their conflicts alive (#2169, as #1840).
+        await self._clear_partner_conflict_tags(marked_hashes)
         return marked
 
     # -- search_memories / retrieve_with_quality_boost / recall_memory --------
@@ -2785,6 +4103,8 @@ class MilvusMemoryStorage(MemoryStorage):
                 return []
 
             fetch_n = self._retrieve_fetch_limit(n_results, time_filter)
+            # recall_memory() takes no tags: hidden types stay out (#2117).
+            time_filter = self._combine_filter(time_filter, self._search_visible_filter())
             if self._has_bm25:
                 hits = await self._run_hybrid_search(
                     query, query_embedding, time_filter, fetch_n
@@ -2799,56 +4119,37 @@ class MilvusMemoryStorage(MemoryStorage):
         results = await self.retrieve(query, n_results)
         return [r.memory for r in results]
 
-    async def search_memories(
-        self,
-        query: Optional[str] = None,
-        mode: str = "semantic",
-        time_expr: Optional[str] = None,
-        after: Optional[str] = None,
-        before: Optional[str] = None,
-        tags: Optional[List[str]] = None,
-        tag_match: str = "any",
-        quality_boost: float = 0.0,
-        limit: int = 10,
-        include_debug: bool = False,
-        include_superseded: bool = False,
-        ranking_weights: Optional[Dict[str, float]] = None,
-        store: str = "default",  # interface parity (issue #133); single-collection, not partitioned
-        agent_id: Optional[str] = None,
-        as_of: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Unified memory search with Milvus-native filtering.
+    # -- search_memories building blocks (#1958 split) -----------------------
+    #
+    # The search entry point used to hold validation, time parsing, filter
+    # building, three execution modes and the response construction in one
+    # 277-line body. It exceeded the complexity budget, which blocked the store
+    # confinement (#1958) that had to be added inside it. Each block below is
+    # one of those steps; behaviour is unchanged.
 
-        Pushes time and tag filters into Milvus filter expressions for
-        server-side filtering instead of Python-side post-filtering.
-        Supports all modes: semantic, exact, hybrid, ranked.
-
-        ``agent_id`` is accepted because the MCP search handler always passes
-        it (issue #1650). Filtering by agent is not implemented for Milvus, so
-        a non-None value returns an error result, like the other failures here.
-
-        Issue #1724: as_of is a point-in-time bound (same format as the base
-        class). It is applied as a best-effort post-filter: Milvus tracks
-        superseded_by in metadata but not the replacement moment, so
-        superseded rows are conservatively excluded from as_of queries.
-        """
-        if agent_id is not None:
-            return {"memories": [], "total": 0, "query": query, "mode": mode,
-                    "error": "agent_id filtering is not implemented for the Milvus backend "
-                             "(sqlite-vec only in this phase). See PR #1297."}
-        if not self._ensure_initialized():
-            return {"memories": [], "total": 0, "query": query, "mode": mode,
-                    "error": "Milvus storage not initialized"}
-
-        # Validate inputs
+    @staticmethod
+    def _validate_search_call(mode: str, quality_boost: float) -> Optional[str]:
+        """Validate mode and ranking inputs before touching storage."""
         if mode not in ("semantic", "exact", "hybrid", "ranked"):
-            return {"memories": [], "total": 0, "query": query, "mode": mode,
-                    "error": f"Invalid mode: {mode}. Must be 'semantic', 'exact', 'hybrid', or 'ranked'"}
+            return (
+                f"Invalid mode: {mode}. Must be 'semantic', 'exact', 'hybrid', "
+                f"or 'ranked'"
+            )
         if not 0.0 <= quality_boost <= 1.0:
-            return {"memories": [], "total": 0, "query": query, "mode": mode,
-                    "error": f"Invalid quality_boost: {quality_boost}"}
+            return f"Invalid quality_boost: {quality_boost}"
+        return None
 
-        # -- Parse time filters --
+    @staticmethod
+    def _search_time_window(
+        time_expr: Optional[str],
+        after: Optional[str],
+        before: Optional[str],
+    ) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+        """Resolve ``time_expr`` or the ``after``/``before`` bounds.
+
+        Returns ``(start, end, error)``. An unparseable ``time_expr`` is ignored
+        with a warning, as before; a bad ``after``/``before`` fails the call.
+        """
         start_time: Optional[float] = None
         end_time: Optional[float] = None
 
@@ -2857,36 +4158,54 @@ class MilvusMemoryStorage(MemoryStorage):
                 from ..utils.time_parser import parse_time_expression
                 start_time, end_time = parse_time_expression(time_expr)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Failed to parse time_expr '%s', ignoring time filter: %s", time_expr, _sanitize_log_value(exc))
+                logger.warning(
+                    "Failed to parse time_expr '%s', ignoring time filter: %s",
+                    _sanitize_log_value(time_expr), _sanitize_log_value(exc),
+                )
+            return start_time, end_time, None
 
-        if not time_expr:
-            if after:
-                try:
-                    from ..utils.time_parser import parse_boundary  # inline import
-                    start_time = parse_boundary(after)
-                except ValueError:
-                    return {"memories": [], "total": 0, "query": query, "mode": mode,
-                            "error": f"Invalid after date: {after}"}
-            if before:
-                try:
-                    from ..utils.time_parser import parse_boundary  # inline import
-                    end_time = parse_boundary(before)
-                except ValueError:
-                    return {"memories": [], "total": 0, "query": query, "mode": mode,
-                            "error": f"Invalid before date: {before}"}
-
-        # Issue #1724: point-in-time bound, parsed like the base class. Invalid
-        # values fail the call rather than silently returning present-time data.
-        as_of_ts: Optional[float] = None
-        if as_of is not None:
+        if after:
             try:
-                from ..utils.time_parser import parse_as_of  # inline import
-                as_of_ts = parse_as_of(as_of)
+                from ..utils.time_parser import parse_boundary  # inline import
+                start_time = parse_boundary(after)
             except ValueError:
-                return {"memories": [], "total": 0, "query": query, "mode": mode,
-                        "error": f"Invalid as_of date format: {as_of}. Use YYYY, YYYY-MM, or an ISO date/datetime"}
+                return None, None, f"Invalid after date: {after}"
+        if before:
+            try:
+                from ..utils.time_parser import parse_boundary  # inline import
+                end_time = parse_boundary(before)
+            except ValueError:
+                return None, None, f"Invalid before date: {before}"
+        return start_time, end_time, None
 
-        # -- Build Milvus filter expression (push filters server-side) --
+    @staticmethod
+    def _search_as_of(as_of: Optional[str]) -> Tuple[Optional[float], Optional[str]]:
+        """Point-in-time bound (#1724). An invalid value fails the call."""
+        if as_of is None:
+            return None, None
+        try:
+            from ..utils.time_parser import parse_as_of  # inline import
+            return parse_as_of(as_of), None
+        except ValueError:
+            return None, (
+                f"Invalid as_of date format: {as_of}. Use YYYY, YYYY-MM, or an "
+                f"ISO date/datetime"
+            )
+
+    def _search_filter(
+        self,
+        start_time: Optional[float],
+        end_time: Optional[float],
+        tags: Optional[List[str]],
+        tag_match: str,
+        store: Optional[str],
+        agent_id: Optional[str],
+    ) -> Tuple[str, Optional[str]]:
+        """Build the server-side filter, including the store confinement.
+
+        Returns ``(combined_filter, error)``. The store clause goes last so the
+        partition narrows whatever the caller asked for (#1958).
+        """
         filter_parts: List[str] = []
         if start_time is not None:
             filter_parts.append(f"created_at >= {start_time}")
@@ -2899,141 +4218,196 @@ class MilvusMemoryStorage(MemoryStorage):
             if matched:
                 filter_parts.append(tag_expr)
 
-        combined_filter = " and ".join(filter_parts) if filter_parts else ""
+        try:
+            agent_filter = self._agent_id_filter(agent_id)
+        except NotImplementedError as exc:
+            return "", str(exc)
+        if agent_filter:
+            filter_parts.append(agent_filter)
 
-        # -- Execute search based on mode --
-        results: List[MemoryQueryResult] = []
-        pre_filter_count = 0
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return "", "Store-scoped search is not supported by this collection"
+        store_clause = self._store_filter(confine_to)
+        if store_clause:
+            filter_parts.append(store_clause)
 
-        if mode == "exact":
-            if not query:
-                return {"memories": [], "total": 0, "query": query, "mode": mode,
-                        "error": "query required for exact mode"}
+        return " and ".join(filter_parts) if filter_parts else "", None
 
-            if self._has_content_lower and combined_filter:
-                # Push all filters (content + time + tags) to Milvus in one query
-                # Escape like wildcards first, as get_by_exact_content does, so
-                # "_" and "%" in the query match literally (#1684).
-                needle = escape_expr_value(_escape_like(query.lower()))
-                content_filter = f'content_lower like "%{needle}%"'
-                final_filter = (
-                    f"({combined_filter}) and ({content_filter})"
-                    if combined_filter else content_filter
-                )
-                matched_memories = await self._query_memories(
-                    filter_expr=final_filter,
-                    limit=None,
-                    sort_desc_key="created_at",
-                )
-                results = [
-                    MemoryQueryResult(memory=m, relevance_score=1.0, debug_info=None)
-                    for m in matched_memories
+    async def _search_exact(
+        self,
+        query: Optional[str],
+        combined_filter: str,
+        start_time: Optional[float],
+        end_time: Optional[float],
+        tags: Optional[List[str]],
+        tag_match: str,
+        store: Optional[str],
+        agent_id: Optional[str],
+    ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
+        """``mode="exact"``: one pushed-down content query, or a post-filtered fallback.
+
+        ``combined_filter`` carries the search-hidden clause when there are no
+        tags (#2117); the fallback scan cannot push it down and drops them here.
+        """
+        if not query:
+            return [], 0, "query required for exact mode"
+
+        if self._has_content_lower and combined_filter:
+            # Push all filters (content + time + tags + store) to Milvus in one
+            # query. Escape like wildcards first, as get_by_exact_content does,
+            # so "_" and "%" in the query match literally (#1684).
+            needle = escape_expr_value(_escape_like(query.lower()))
+            content_filter = f'content_lower like "%{needle}%"'
+            final_filter = (
+                f"({combined_filter}) and ({content_filter})"
+                if combined_filter else content_filter
+            )
+            matched_memories = await self._query_memories(
+                filter_expr=final_filter,
+                limit=None,
+                sort_desc_key="created_at",
+            )
+        else:
+            matched_memories = await self._get_by_exact_content_fallback(
+                query, store=store, agent_id=agent_id
+            )
+            if start_time is not None:
+                matched_memories = [
+                    m for m in matched_memories
+                    if m.created_at and m.created_at >= start_time
                 ]
-                pre_filter_count = len(results)
-            else:
-                # Fallback: fetch by content, then post-filter
-                matched_memories = await self.get_by_exact_content(query)
-                results = [
-                    MemoryQueryResult(memory=m, relevance_score=1.0, debug_info=None)
-                    for m in matched_memories
+            if end_time is not None:
+                matched_memories = [
+                    m for m in matched_memories
+                    if m.created_at and m.created_at <= end_time
                 ]
-                pre_filter_count = len(results)
-                if start_time is not None:
-                    results = [r for r in results if r.memory.created_at and r.memory.created_at >= start_time]
-                if end_time is not None:
-                    results = [r for r in results if r.memory.created_at and r.memory.created_at <= end_time]
-                if tags:
-                    if tag_match == "all":
-                        results = [r for r in results if all(t in r.memory.tags for t in tags)]
-                    else:
-                        results = [r for r in results if any(t in r.memory.tags for t in tags)]
-
-        elif mode in ("semantic", "hybrid", "ranked"):
-            if mode == "ranked" and not query:
-                return {"memories": [], "total": 0, "query": query, "mode": mode,
-                        "error": "query required for ranked mode"}
-            if not query and not combined_filter:
-                return {"memories": [], "total": 0, "query": query, "mode": mode,
-                        "error": "At least one filter required (query, time, or tags)"}
-
-            if query:
-                # ranked over-fetches like quality_boost, then multi-signal reranks
-                fetch_limit = limit * 3 if (quality_boost > 0 or mode == "ranked") else limit
-                query_embedding = self._embed_query(query)
-                if query_embedding is None:
-                    return {"memories": [], "total": 0, "query": query, "mode": mode,
-                            "error": "Failed to generate query embedding"}
-
-                fetch_n = self._retrieve_fetch_limit(fetch_limit, combined_filter)
-                if self._has_bm25:
-                    hits = await self._run_hybrid_search(
-                        query, query_embedding, combined_filter, fetch_n
-                    )
-                else:
-                    hits = await self._run_search(query_embedding, combined_filter, fetch_n)
-
-                results = self._rank_and_trim(hits, query, len(hits), 0.0)
-                pre_filter_count = len(results)
-
-                # Apply quality boost reranking
-                if quality_boost > 0:
-                    semantic_weight = 1.0 - quality_boost
-                    for r in results:
-                        orig = r.relevance_score
-                        r.relevance_score = (
-                            semantic_weight * orig + quality_boost * r.memory.quality_score
-                        )
-                    results.sort(key=lambda r: r.relevance_score, reverse=True)
-
-                # Apply multi-signal ranked reranking (time decay + access + quality)
-                if mode == "ranked" and results:
-                    from ..reasoning.ranked_search import apply_ranked_rerank, RankedSearchWeights
-                    weights = RankedSearchWeights.from_dict(ranking_weights)
-                    results = apply_ranked_rerank(results, weights=weights)
-            else:
-                # Time/tag only. Milvus has no server-side ORDER BY, so a single
-                # query(limit=...) returned whichever rows the server scanned
-                # first, which in practice are the oldest. Read the matching set
-                # newest first, as sqlite_vec does, and let the superseded filter
-                # and the limit below trim it (#1782).
-                # Bound by as_of server-side too: the newest-first slice below
-                # would otherwise keep only rows newer than as_of, which
-                # _post_filter_as_of then drops, leaving nothing.
-                scan_filter = combined_filter
-                if as_of_ts is not None:
-                    scan_filter = self._combine_filter(
-                        combined_filter, f"created_at <= {as_of_ts}"
-                    )
-                try:
-                    matched_memories = await self._query_memories(
-                        filter_expr=scan_filter,
-                        limit=None,
-                        sort_desc_key="created_at",
-                    )
-                    results = [
-                        MemoryQueryResult(memory=mem, relevance_score=0.5, debug_info=None)
-                        for mem in matched_memories
+            if tags:
+                if tag_match == "all":
+                    matched_memories = [
+                        m for m in matched_memories if all(t in m.tags for t in tags)
                     ]
-                    pre_filter_count = len(results)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("search_memories: query failed: %s", _sanitize_log_value(exc))
+                else:
+                    matched_memories = [
+                        m for m in matched_memories if any(t in m.tags for t in tags)
+                    ]
+            else:
+                matched_memories = [
+                    m for m in matched_memories
+                    if m.memory_type not in SEARCH_HIDDEN_TYPES
+                ]
 
-        # Issue #1724: always load the replacement lineage (needed by the
-        # status flags below, independently of as_of), then apply the
-        # point-in-time bound, then the plain superseded filter.
+        results = [
+            MemoryQueryResult(memory=m, relevance_score=1.0, debug_info=None)
+            for m in matched_memories
+        ]
+        return results, len(results), None
+
+    async def _search_semantic(
+        self,
+        query: str,
+        mode: str,
+        limit: int,
+        combined_filter: str,
+        quality_boost: float,
+        ranking_weights: Optional[dict],
+        visible_filter: str = "",
+    ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
+        """The query path: vector (or hybrid) search, then optional reranking.
+
+        ``visible_filter`` (#2117) joins the search filter but, unlike the
+        caller's own filters, does not raise the over-fetch.
+        """
+        # ranked over-fetches like quality_boost, then multi-signal reranks
+        fetch_limit = limit * 3 if (quality_boost > 0 or mode == "ranked") else limit
+        query_embedding = self._embed_query(query)
+        if query_embedding is None:
+            return [], 0, "Failed to generate query embedding"
+
+        fetch_n = self._retrieve_fetch_limit(fetch_limit, combined_filter)
+        combined_filter = self._combine_filter(combined_filter, visible_filter)
+        if self._has_bm25:
+            hits = await self._run_hybrid_search(
+                query, query_embedding, combined_filter, fetch_n
+            )
+        else:
+            hits = await self._run_search(query_embedding, combined_filter, fetch_n)
+
+        results = self._rank_and_trim(hits, query, len(hits), 0.0)
+        pre_filter_count = len(results)
+
+        if quality_boost > 0:
+            semantic_weight = 1.0 - quality_boost
+            for r in results:
+                orig = r.relevance_score
+                r.relevance_score = (
+                    semantic_weight * orig + quality_boost * r.memory.quality_score
+                )
+            results.sort(key=lambda r: r.relevance_score, reverse=True)
+
+        if mode == "ranked" and results:
+            from ..reasoning.ranked_search import apply_ranked_rerank, RankedSearchWeights
+            weights = RankedSearchWeights.from_dict(ranking_weights)
+            results = apply_ranked_rerank(results, weights=weights)
+
+        return results, pre_filter_count, None
+
+    async def _search_scan(
+        self, combined_filter: str, as_of_ts: Optional[float]
+    ) -> Tuple[List[MemoryQueryResult], int]:
+        """Time/tag only: read the matching set newest first.
+
+        Milvus has no server-side ``ORDER BY``, so a single ``query(limit=...)``
+        returned whichever rows the server scanned first, which in practice are
+        the oldest (#1782). ``as_of`` is bound server-side too, because the
+        newest-first slice would otherwise keep only rows newer than ``as_of``
+        and ``_post_filter_as_of`` would then drop them all.
+        """
+        scan_filter = combined_filter
+        if as_of_ts is not None:
+            scan_filter = self._combine_filter(
+                combined_filter, f"created_at <= {as_of_ts}"
+            )
+        try:
+            matched_memories = await self._query_memories(
+                filter_expr=scan_filter,
+                limit=None,
+                sort_desc_key="created_at",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("search_memories: query failed: %s", _sanitize_log_value(exc))
+            return [], 0
+        results = [
+            MemoryQueryResult(memory=mem, relevance_score=0.5, debug_info=None)
+            for mem in matched_memories
+        ]
+        return results, len(results)
+
+    def _search_response(
+        self,
+        results: List[MemoryQueryResult],
+        pre_filter_count: int,
+        query: Optional[str],
+        mode: str,
+        as_of_ts: Optional[float],
+        include_superseded: bool,
+        limit: int,
+        include_debug: bool,
+        *,
+        debug_context: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Apply the lineage/as_of/superseded filters, trim, and build the response."""
+        # Issue #1724: always load the replacement lineage (needed for the status
+        # flags below, independently of as_of), then the point-in-time bound,
+        # then the plain superseded filter.
         for r in results:
             r.superseded_by = r.memory.metadata.get("superseded_by") or None
         if as_of_ts is not None:
             results = self._post_filter_as_of(results, as_of_ts)
-
-        # Filter superseded
         if not include_superseded:
             results = [r for r in results if not r.memory.metadata.get("superseded_by")]
-
-        # Limit
         results = results[:limit]
 
-        # Build response
         memories = []
         for r in results:
             mem_dict = r.memory.to_dict()
@@ -3054,20 +4428,187 @@ class MilvusMemoryStorage(MemoryStorage):
             "query": query,
             "mode": mode,
         }
-
         if include_debug:
             response["debug"] = {
-                "time_filter": {"time_expr": time_expr, "after": after, "before": before,
-                                "start_timestamp": start_time, "end_timestamp": end_time},
-                "tag_filter": tags,
-                "quality_boost": quality_boost,
-                "milvus_filter": combined_filter,
+                **debug_context,
                 "pre_filter_count": pre_filter_count,
                 "post_filter_count": len(memories),
                 "limit": limit,
             }
-
         return response
+
+    def _search_request_filter(
+        self,
+        request: Dict[str, Any],
+        start_time: Optional[float],
+        end_time: Optional[float],
+    ) -> Tuple[str, Optional[str]]:
+        """Build the caller's filter and the optional tag fallback intersection."""
+        combined_filter, error = self._search_filter(
+            start_time,
+            end_time,
+            request["tags"],
+            request["tag_match"],
+            request["store"],
+            request["agent_id"],
+        )
+        if error:
+            return combined_filter, error
+
+        if not request["query"] and request["fallback_tags"]:
+            fallback_filter, matched = self._tag_like_clauses(
+                request["fallback_tags"], joiner="or"
+            )
+            if not matched:
+                return "", "No valid fallback tags"
+            combined_filter = self._combine_filter(combined_filter, fallback_filter)
+        return combined_filter, None
+
+    async def _search_impl(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Run one search call. The public method only adapts its signature."""
+        def _error(message: str) -> Dict[str, Any]:
+            return {"memories": [], "total": 0, "query": request["query"],
+                    "mode": request["mode"], "error": message}
+
+        error = self._validate_search_call(
+            request["mode"], request["quality_boost"]
+        )
+        if error:
+            return _error(error)
+        if not self._ensure_initialized():
+            return _error("Milvus storage not initialized")
+
+        start_time, end_time, error = self._search_time_window(
+            request["time_expr"], request["after"], request["before"]
+        )
+        if error:
+            return _error(error)
+        as_of_ts, error = self._search_as_of(request["as_of"])
+        if error:
+            return _error(error)
+        combined_filter, error = self._search_request_filter(request, start_time, end_time)
+        if error:
+            return _error(error)
+
+        # A tag filter is the explicit ask for search-hidden types (#2117).
+        visible_filter = "" if request["tags"] else self._search_visible_filter()
+        results, pre_filter_count, error = await self._dispatch_search(
+            request, combined_filter, visible_filter, start_time, end_time, as_of_ts
+        )
+        if error:
+            return _error(error)
+
+        return self._search_response(
+            results, pre_filter_count, request["query"], request["mode"], as_of_ts,
+            request["include_superseded"], request["limit"], request["include_debug"],
+            debug_context={
+                "time_filter": {
+                    "time_expr": request["time_expr"], "after": request["after"],
+                    "before": request["before"], "start_timestamp": start_time,
+                    "end_timestamp": end_time,
+                },
+                "tag_filter": request["tags"],
+                "quality_boost": request["quality_boost"],
+                "milvus_filter": self._combine_filter(combined_filter, visible_filter),
+            },
+        )
+
+    async def _dispatch_search(
+        self,
+        request: Dict[str, Any],
+        combined_filter: str,
+        visible_filter: str,
+        start_time: Optional[float],
+        end_time: Optional[float],
+        as_of_ts: Optional[float],
+    ) -> Tuple[List[MemoryQueryResult], int, Optional[str]]:
+        """Pick the execution path for ``mode`` and run it.
+
+        ``combined_filter`` is what the caller asked for; ``visible_filter``
+        leaves search-hidden types out (#2117) and joins it on every path.
+        """
+        mode = request["mode"]
+        query = request["query"]
+
+        if mode == "exact":
+            return await self._search_exact(
+                query,
+                self._combine_filter(combined_filter, visible_filter),
+                start_time,
+                end_time,
+                request["tags"],
+                request["tag_match"],
+                request["store"],
+                request["agent_id"],
+            )
+        if mode == "ranked" and not query:
+            return [], 0, "query required for ranked mode"
+        if not query and not combined_filter:
+            return [], 0, "At least one filter required (query, time, or tags)"
+        if query:
+            return await self._search_semantic(
+                query, mode, request["limit"], combined_filter,
+                request["quality_boost"], request["ranking_weights"],
+                visible_filter=visible_filter,
+            )
+        results, pre_filter_count = await self._search_scan(
+            self._combine_filter(combined_filter, visible_filter), as_of_ts
+        )
+        return results, pre_filter_count, None
+
+    async def search_memories(
+        self,
+        query: Optional[str] = None,
+        mode: str = "semantic",
+        time_expr: Optional[str] = None,
+        after: Optional[str] = None,
+        before: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        tag_match: str = "any",
+        quality_boost: float = 0.0,
+        limit: int = 10,
+        include_debug: bool = False,
+        include_superseded: bool = False,
+        ranking_weights: Optional[Dict[str, float]] = None,
+        store: str = "default",
+        agent_id: Optional[str] = None,
+        as_of: Optional[str] = None,
+        fallback_tags: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Unified memory search with Milvus-native filtering.
+
+        Pushes time and tag filters into Milvus filter expressions for
+        server-side filtering instead of Python-side post-filtering.
+        Supports all modes: semantic, exact, hybrid, ranked.
+        ``fallback_tags`` adds an any-match group to a tag-only fallback.
+
+        ``agent_id`` is pushed into the Milvus filter before candidate
+        selection, matching native list/count filtering. Collections created
+        before the scalar field fail closed with an explanatory error.
+
+        Issue #1724: as_of is a point-in-time bound (same format as the base
+        class). It is applied as a best-effort post-filter: Milvus tracks
+        superseded_by in metadata but not the replacement moment, so
+        superseded rows are conservatively excluded from as_of queries.
+        """
+        return await self._search_impl({
+            "agent_id": agent_id,
+            "query": query,
+            "mode": mode,
+            "limit": limit,
+            "tags": tags,
+            "tag_match": tag_match,
+            "fallback_tags": fallback_tags,
+            "time_expr": time_expr,
+            "after": after,
+            "before": before,
+            "as_of": as_of,
+            "quality_boost": quality_boost,
+            "ranking_weights": ranking_weights,
+            "include_superseded": include_superseded,
+            "include_debug": include_debug,
+            "store": store,
+        })
 
     # -- Low-priority optional overrides -------------------------------------
 
@@ -3108,13 +4649,8 @@ class MilvusMemoryStorage(MemoryStorage):
             return 0
 
         try:
-            rows = await self._call_client(
-                "query",
-                collection_name=self.collection_name,
-                filter=tag_filter,
-                output_fields=["count(*)"],
-            )
-            return self._extract_count(rows)
+            # The paged tag listing drops tombstones, so its total does too.
+            return len(await self._drain_live_rows(tag_filter, ["id"]))
         except Exception as exc:  # noqa: BLE001
             logger.error("count_memories_by_tag failed: %s", _sanitize_log_value(exc))
             return 0
@@ -3141,11 +4677,20 @@ class MilvusMemoryStorage(MemoryStorage):
             logger.error("count_untagged_memories failed: %s", _sanitize_log_value(exc))
             return 0
 
-    async def delete_untagged_memories(self) -> Tuple[int, str]:
+    async def delete_untagged_memories(
+        self, expected_count: Optional[int] = None
+    ) -> Tuple[int, str]:
         """Delete every memory that has no tags.
 
         Deletion is hard here (see the module docstring), so unlike SQLite
         there is no tombstone to sync — the rows are removed outright.
+
+        ``expected_count`` is re-checked against the ids collected for this
+        delete, before the first ``delete`` call goes out, so a concurrent
+        write that strips the last tag off another memory cannot widen the
+        delete past the count the caller confirmed. There is no transaction
+        to hold it in here, but the window closes to the gap between the
+        collect and the first chunk.
         """
         if not self._ensure_initialized():
             return 0, "Milvus storage not initialized"
@@ -3154,10 +4699,11 @@ class MilvusMemoryStorage(MemoryStorage):
             _UNTAGGED_FILTER,
             "Successfully deleted {count} memories without tags",
             require_live=True,
+            expected_count=expected_count,
         )
 
-    async def get_type_counts(self) -> Dict[str, int]:
-        """Return memory counts grouped by memory_type.
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Return memory counts grouped by memory_type within the requested store.
 
         Mirrors the SQLite aggregate the analytics endpoint prefers, including
         its mapping of NULL/empty types to ``"untyped"``. Without this the
@@ -3167,9 +4713,12 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             return {}
 
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return {}
         try:
             rows = await self._drain_rows(
-                "", ["id", "memory_type", "metadata"],
+                self._store_filter(confine_to) or "", ["id", "memory_type", "metadata"],
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("get_type_counts failed: %s", _sanitize_log_value(exc))
@@ -3205,26 +4754,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=fields,
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        seen_ids: set = set()
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                for row in batch:
-                    row_id = row.get("id")
-                    if row_id is not None:
-                        if row_id in seen_ids:
-                            continue
-                        seen_ids.add(row_id)
-                    rows.append(row)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     async def _drain_rows(
         self,
@@ -3332,20 +4862,11 @@ class MilvusMemoryStorage(MemoryStorage):
         week_ago = time.time() - 7 * 24 * 60 * 60
 
         try:
-            total_rows = await self._call_client(
-                "query",
-                collection_name=self.collection_name,
-                filter="",
-                output_fields=["count(*)"],
-            )
-            recent_rows = await self._call_client(
-                "query",
-                collection_name=self.collection_name,
-                filter=f"created_at >= {week_ago}",
-                output_fields=["count(*)"],
-            )
-            total = self._extract_count(total_rows)
-            recent = self._extract_count(recent_rows)
+            # Live rows only, like the listings these totals are shown with.
+            # Both figures come from the same scan, so they agree with each other.
+            rows = await self._drain_live_rows("", ["id", "created_at"])
+            total = len(rows)
+            recent = sum(1 for row in rows if row.get("created_at", 0) >= week_ago)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Milvus stats query failed: %s", _sanitize_log_value(exc))
             total = recent = 0
@@ -3395,23 +4916,30 @@ class MilvusMemoryStorage(MemoryStorage):
                     return 0
         return 0
 
-    async def _scan_tags(self) -> List[List[str]]:
+    async def _scan_tags(self, store_filter: Optional[str] = None) -> List[List[str]]:
         """Return the tag list of every stored memory, one entry per memory.
 
         Shared by get_all_tags and get_all_tags_with_counts so the two readers
-        cannot disagree about which tags exist (issue #213).
+        cannot disagree about which tags exist (issue #213). ``store_filter``
+        confines the scan to one partition (#1958).
         """
         if not self._ensure_initialized():
             return []
 
         try:
             # Full scan: one query() stops at 16384 rows without saying so (#1785).
-            rows = await self._drain_rows("", ["tags"])
+            rows = await self._drain_rows(
+                store_filter or "", self._row_fields(("tags",))
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("tag scan failed: %s", _sanitize_log_value(exc))
             return []
 
-        return [_string_to_tags(row.get("tags")) for row in rows]
+        return [
+            _string_to_tags(row.get("tags"))
+            for row in rows
+            if self._row_is_live(row)
+        ]
 
     async def get_all_tags(self) -> List[str]:
         seen: set[str] = set()
@@ -3425,8 +4953,12 @@ class MilvusMemoryStorage(MemoryStorage):
         web/api/memories.py::get_tags calls this without a hasattr guard, so its
         absence surfaced as HTTP 501 on the dashboard Browse tab (issue #213).
         """
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return []
+
         counts: Counter = Counter()
-        for tags in await self._scan_tags():
+        for tags in await self._scan_tags(self._store_filter(confine_to)):
             counts.update(tags)
         return [
             {"tag": tag, "count": count}
@@ -3483,7 +5015,18 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             return []
 
-        time_filter = self._time_window_filter(start_timestamp, end_timestamp)
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return []
+
+        # recall() takes no tags, so search-hidden types are always left out
+        # (#2117). Both paths below, fallbacks included, filter on this.
+        store_filter = self._combine_filter(
+            self._store_filter(confine_to), self._search_visible_filter()
+        )
+        time_filter = self._combine_filter(
+            self._time_window_filter(start_timestamp, end_timestamp), store_filter
+        )
 
         if query:
             query_embedding = self._embed_query(query)
@@ -3500,6 +5043,7 @@ class MilvusMemoryStorage(MemoryStorage):
             start_timestamp=start_timestamp,
             end_timestamp=end_timestamp,
             n_results=n_results,
+            store_filter=store_filter,
         )
         return [
             MemoryQueryResult(
@@ -3571,6 +5115,7 @@ class MilvusMemoryStorage(MemoryStorage):
         start_timestamp: Optional[float],
         end_timestamp: Optional[float],
         n_results: int,
+        store_filter: Optional[str] = None,
     ) -> List[Memory]:
         """Return newest live memories with bounded, newest-first range queries.
 
@@ -3591,67 +5136,32 @@ class MilvusMemoryStorage(MemoryStorage):
         intervals = [(-upper, lower, upper)]
         candidates: Dict[str, Memory] = {}
 
-        def remember_live(memories: List[Memory]) -> None:
-            for memory in memories:
-                if self._is_recallable_memory(memory):
-                    candidates[memory.content_hash] = memory
-            if len(candidates) > max(batch_size, n_results * 4):
-                newest = sorted(
-                    candidates.values(),
-                    key=lambda memory: memory.created_at or 0.0,
-                    reverse=True,
-                )[:n_results]
-                candidates.clear()
-                candidates.update({memory.content_hash: memory for memory in newest})
-
         while intervals:
             _, range_start, range_end = heapq.heappop(intervals)
-            if len(candidates) >= n_results:
-                nth_newest = min(
-                    memory.created_at or 0.0 for memory in candidates.values()
-                )
-                if range_end <= nth_newest:
-                    continue
+            if self._window_is_saturated(candidates, n_results, range_end):
+                continue
 
-            range_filter = self._time_window_filter(range_start, range_end)
-            memories, raw_count = await self._query_time_window(
-                range_filter, batch_size
+            range_filter = self._combine_filter(
+                self._time_window_filter(range_start, range_end), store_filter
             )
-            remember_live(memories)
+            memories, raw_count = await self._query_time_window(range_filter, batch_size)
+            self._remember_live(candidates, memories, n_results, batch_size)
 
             if raw_count < batch_size:
                 continue
 
             timestamps = {memory.created_at or 0.0 for memory in memories}
             if len(timestamps) == 1:
-                timestamp = timestamps.pop()
-                older_end = math.nextafter(timestamp, float("-inf"))
-                newer_start = math.nextafter(timestamp, float("inf"))
-                if range_start <= older_end:
-                    heapq.heappush(intervals, (-older_end, range_start, older_end))
-                if newer_start <= range_end:
-                    heapq.heappush(intervals, (-range_end, newer_start, range_end))
-
-                exact_filter = self._time_window_filter(timestamp, timestamp)
-                async with aclosing(
-                    self._iter_time_window_batches(exact_filter, batch_size)
-                ) as batches:
-                    async for exact, raw_count in batches:
-                        remember_live(exact)
-                        if len(candidates) >= n_results or raw_count < batch_size:
-                            break
+                await self._split_single_timestamp(
+                    intervals, timestamps.pop(), range_start, range_end,
+                    batch_size, store_filter, candidates, n_results,
+                )
                 continue
 
             if range_end - range_start <= 1e-6:
-                if len(candidates) >= n_results:
-                    continue
-                rows = await self._iterate_all_rows(range_filter)
-                fallback_memories = []
-                for row in rows:
-                    memory = self._entity_to_memory(row)
-                    if memory is not None:
-                        fallback_memories.append(memory)
-                remember_live(fallback_memories)
+                await self._dense_range_fallback(
+                    candidates, range_filter, n_results, batch_size,
+                )
                 continue
 
             midpoint = (range_start + range_end) / 2
@@ -3664,6 +5174,88 @@ class MilvusMemoryStorage(MemoryStorage):
             reverse=True,
         )
         return newest[:n_results]
+
+    @staticmethod
+    def _window_is_saturated(
+        candidates: Dict[str, Memory], n_results: int, range_end: float
+    ) -> bool:
+        """Whether this range is older than the nth-newest candidate already found."""
+        if len(candidates) < n_results:
+            return False
+        nth_newest = min(memory.created_at or 0.0 for memory in candidates.values())
+        return range_end <= nth_newest
+
+    def _remember_live(
+        self,
+        candidates: Dict[str, Memory],
+        memories: List[Memory],
+        n_results: int,
+        batch_size: int,
+    ) -> None:
+        """Keep the recallable ones, trimming the pool to the newest ``n_results``."""
+        for memory in memories:
+            if self._is_recallable_memory(memory):
+                candidates[memory.content_hash] = memory
+        if len(candidates) > max(batch_size, n_results * 4):
+            newest = sorted(
+                candidates.values(),
+                key=lambda memory: memory.created_at or 0.0,
+                reverse=True,
+            )[:n_results]
+            candidates.clear()
+            candidates.update({memory.content_hash: memory for memory in newest})
+
+    async def _split_single_timestamp(
+        self,
+        intervals: List[Tuple[float, float, float]],
+        timestamp: float,
+        range_start: float,
+        range_end: float,
+        batch_size: int,
+        store_filter: Optional[str],
+        candidates: Dict[str, Memory],
+        n_results: int,
+    ) -> None:
+        """A saturated range that holds one timestamp: split it and drain that value.
+
+        The range halves cannot shrink further (they bound the same instant), so
+        the iteration over the exact filter is what makes progress.
+        """
+        older_end = math.nextafter(timestamp, float("-inf"))
+        newer_start = math.nextafter(timestamp, float("inf"))
+        if range_start <= older_end:
+            heapq.heappush(intervals, (-older_end, range_start, older_end))
+        if newer_start <= range_end:
+            heapq.heappush(intervals, (-range_end, newer_start, range_end))
+
+        exact_filter = self._combine_filter(
+            self._time_window_filter(timestamp, timestamp), store_filter
+        )
+        async with aclosing(
+            self._iter_time_window_batches(exact_filter, batch_size)
+        ) as batches:
+            async for exact, raw_count in batches:
+                self._remember_live(candidates, exact, n_results, batch_size)
+                if len(candidates) >= n_results or raw_count < batch_size:
+                    break
+
+    async def _dense_range_fallback(
+        self,
+        candidates: Dict[str, Memory],
+        range_filter: str,
+        n_results: int,
+        batch_size: int,
+    ) -> None:
+        """Last resort for an interval too dense to split: read it row by row."""
+        if len(candidates) >= n_results:
+            return
+        rows = await self._iterate_all_rows(range_filter)
+        fallback_memories = []
+        for row in rows:
+            memory = self._entity_to_memory(row)
+            if memory is not None:
+                fallback_memories.append(memory)
+        self._remember_live(candidates, fallback_memories, n_results, batch_size)
 
     async def _iter_time_window_batches(
         self,
@@ -3787,6 +5379,10 @@ class MilvusMemoryStorage(MemoryStorage):
     async def get_recent_memories(self, n: int = 10) -> List[Memory]:
         return await self.get_all_memories(limit=n, offset=0)
 
+    def listing_tag_key(self, tag: str) -> str:
+        """Use the same case-sensitive comparison as the Milvus tag filter."""
+        return tag.strip()
+
     async def get_all_memories(
         self,
         limit: Optional[int] = None,
@@ -3808,15 +5404,11 @@ class MilvusMemoryStorage(MemoryStorage):
         (#1803, #1824). The default keeps every live row for export, sync and
         consolidation.
         """
-        if agent_id is not None:
-            raise NotImplementedError(
-                "agent_id filtering is not implemented for the Milvus backend "
-                "(sqlite-vec only in this phase). See PR #1297."
-            )
         if not self._ensure_initialized():
             return []
 
         filters: List[Optional[str]] = []
+        filters.append(self._agent_id_filter(agent_id))
         if memory_type is not None:
             safe_type = escape_expr_value(memory_type)
             filters.append(f'memory_type == "{safe_type}"')
@@ -3827,6 +5419,11 @@ class MilvusMemoryStorage(MemoryStorage):
                 filters.append(tag_filter)
             else:
                 return []
+
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return []
+        filters.append(self._store_filter(confine_to))
 
         filter_expr = self._combine_filter(*filters)
 
@@ -3849,13 +5446,37 @@ class MilvusMemoryStorage(MemoryStorage):
             drop_superseded=not include_superseded,
         )
 
+    async def get_all_memories_with_store(self) -> List[Tuple[Memory, str]]:
+        """Every row, newest first, paired with the store it belongs to.
+
+        The same scan as ``get_all_memories(limit=None, store=None)``, with
+        ``store`` added to the requested fields, so the entity rebuild checks one
+        list against ``count_all_memories`` and attributes every pair from that
+        same list (#2123). Rows of a collection without the field, and rows
+        written without the key, report ``"default"``, as :meth:`_row_store`
+        does everywhere else. Tombstoned rows are left out, as they are from
+        that count.
+        """
+        if not self._ensure_initialized():
+            return []
+        rows = await self._iterate_all_rows("", with_store=True)
+        pairs: List[Tuple[Memory, str]] = []
+        for row in rows:
+            if not self._row_is_live(row):
+                continue
+            mem = self._entity_to_memory(row)
+            if mem is not None:
+                pairs.append((mem, self._row_store(row)))
+        pairs.sort(key=lambda pair: pair[0].created_at or 0.0, reverse=True)
+        return pairs
+
     async def count_all_memories(
         self,
         memory_type: Optional[str] = None,
         tags: Optional[List[str]] = None,
         tag_match: str = "any",
         stale_days: Optional[int] = None,
-        store: str = "default",  # interface parity (issue #133); single-collection, not partitioned
+        store: str = "default",
         agent_id: Optional[str] = None,
         include_superseded: bool = True,
     ) -> int:
@@ -3863,17 +5484,17 @@ class MilvusMemoryStorage(MemoryStorage):
 
         ``include_superseded=False`` leaves out versions replaced by a newer
         one, matching ``get_all_memories`` so ``memory_list`` totals and
-        ``has_more`` agree with its pages (#1803, #1824).
+        ``has_more`` agree with its pages (#1803, #1824). Tombstoned rows are
+        left out for the same reason: the listings drop them.
+        Destructive maintenance propagates count errors via its read policy.
         """
-        if agent_id is not None:
-            raise NotImplementedError(
-                "agent_id filtering is not implemented for the Milvus backend "
-                "(sqlite-vec only in this phase). See PR #1297."
-            )
         if not self._ensure_initialized():
+            if should_raise_read_error():
+                raise RuntimeError("Milvus memory storage is not initialized")
             return 0
 
         filters: List[Optional[str]] = []
+        filters.append(self._agent_id_filter(agent_id))
         if memory_type is not None:
             safe_type = escape_expr_value(memory_type)
             filters.append(f'memory_type == "{safe_type}"')
@@ -3885,6 +5506,11 @@ class MilvusMemoryStorage(MemoryStorage):
             else:
                 return 0
 
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return 0
+        filters.append(self._store_filter(confine_to))
+
         filter_expr = self._combine_filter(*filters)
 
         # When stale_days is set, perform cross-collection filtering
@@ -3893,28 +5519,18 @@ class MilvusMemoryStorage(MemoryStorage):
                 filter_expr, stale_days, drop_superseded=not include_superseded,
             )
 
-        if not include_superseded:
-            # superseded_by lives in the metadata JSON, which Milvus cannot
-            # filter on, so count(*) would include old versions. Scan the
-            # metadata and count the current ones instead.
-            try:
-                rows = await self._drain_rows(filter_expr, ["id", "metadata"])
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("count_all_memories failed: %s", _sanitize_log_value(exc))
-                return 0
-            return sum(1 for row in rows if not self._row_is_superseded(row))
-
+        # Tombstones and superseded_by both live in the metadata JSON, which
+        # Milvus cannot filter on, so the rows are scanned and counted here.
         try:
-            rows = await self._call_client(
-                "query",
-                collection_name=self.collection_name,
-                filter=filter_expr,
-                output_fields=["count(*)"],
-            )
-            return self._extract_count(rows)
+            rows = await self._drain_live_rows(filter_expr, ["id"])
         except Exception as exc:  # noqa: BLE001
             logger.warning("count_all_memories failed: %s", _sanitize_log_value(exc))
+            if should_raise_read_error():
+                raise
             return 0
+        if include_superseded:
+            return len(rows)
+        return sum(1 for row in rows if not self._row_is_superseded(row))
 
     @staticmethod
     def _row_is_superseded(row: Dict[str, Any]) -> bool:
@@ -3922,56 +5538,70 @@ class MilvusMemoryStorage(MemoryStorage):
         metadata = _safe_json_loads(row.get("metadata", ""), "milvus_superseded_row")
         return bool(metadata.get("superseded_by"))
 
-    async def _count_stale_memories(
-        self, base_filter: str, stale_days: int, drop_superseded: bool = False,
-    ) -> int:
-        """Count memories not accessed in the last ``stale_days`` days.
+    async def _drain_live_rows(
+        self, filter_expr: str, output_fields: List[str],
+    ) -> List[Dict[str, Any]]:
+        """Rows under ``filter_expr`` that carry no soft-delete tombstone.
 
-        Cross-references the ``_access`` side-collection to determine which
-        memories are stale. Memories without an access record fall back to
-        ``created_at`` for staleness determination.
+        The live totals are counted from this one scan. ``count(*)`` cannot look
+        inside the metadata JSON, and pairing it with a second read for the
+        tombstones lets a write between the two reads count a deleted row as
+        live or a live row twice (#2136).
+        """
+        # A full scan per count. A scalar ``deleted`` field would let count(*)
+        # answer this again, should the scan show up on large collections.
+        fields = list(dict.fromkeys([*output_fields, "metadata"]))
+        rows = await self._drain_rows(filter_expr, fields)
+        return [row for row in rows if self._row_is_live(row)]
 
-        Uses QueryIterator for both queries to handle arbitrarily large
-        collections without hitting the single-query limit cap.
+    async def _drain_stale_rows(
+        self, base_filter: str, stale_days: int, drop_superseded: bool,
+    ) -> List[Dict[str, Any]]:
+        """Live rows under ``base_filter`` not accessed in ``stale_days`` days.
+
+        Cross-references the ``_access`` side-collection; a memory without an
+        access record falls back to ``created_at``. Both scans use QueryIterator,
+        so neither is cut at the single-query limit cap.
+
+        The stale count and the stale listing both read through here, so a total
+        and its pages share one definition. Tombstoned and, when asked,
+        superseded rows are dropped before a caller slices, so neither can take
+        a page slot (#2133 review).
         """
         threshold = time.time() - stale_days * 86400
 
         # Drain both collections under a single lock acquisition to avoid deadlock
-        try:
-            async with self._write_lock:
-                if self.client is None:
-                    return 0
-                all_rows = await asyncio.to_thread(
-                    self._drain_main_ids_and_created_at, base_filter, drop_superseded,
+        async with self._write_lock:
+            if self.client is None:
+                return []
+            all_rows = await asyncio.to_thread(
+                self._drain_main_ids_and_created_at, base_filter, True,
+            )
+            active_rows: List[Dict[str, Any]] = []
+            if self._has_access_collection:
+                active_rows = await asyncio.to_thread(
+                    self._drain_active_hashes, threshold,
                 )
-                if drop_superseded:
-                    all_rows = [r for r in all_rows if not self._row_is_superseded(r)]
-                active_rows: List[Dict[str, Any]] = []
-                if self._has_access_collection:
-                    active_rows = await asyncio.to_thread(
-                        self._drain_active_hashes, threshold,
-                    )
+
+        active_hashes = {row.get("id") for row in active_rows if row.get("id")}
+        return [
+            row for row in all_rows
+            if row.get("id")
+            and row["id"] not in active_hashes
+            and row.get("created_at", 0) < threshold
+            and self._row_is_live(row)
+            and not (drop_superseded and self._row_is_superseded(row))
+        ]
+
+    async def _count_stale_memories(
+        self, base_filter: str, stale_days: int, drop_superseded: bool = False,
+    ) -> int:
+        """Count memories not accessed in the last ``stale_days`` days."""
+        try:
+            return len(await self._drain_stale_rows(base_filter, stale_days, drop_superseded))
         except Exception as exc:  # noqa: BLE001
             logger.warning("_count_stale_memories failed: %s", _sanitize_log_value(exc))
             return 0
-
-        if not all_rows:
-            return 0
-
-        # Build active hash set
-        active_hashes = {row.get("id") for row in active_rows if row.get("id")}
-
-        # Count stale: not in active set AND created_at < threshold
-        stale_count = 0
-        for row in all_rows:
-            rid = row.get("id")
-            if rid and rid not in active_hashes:
-                # Not recently accessed — check created_at as fallback
-                created_at = row.get("created_at", 0)
-                if created_at < threshold:
-                    stale_count += 1
-
-        return stale_count
 
     async def _get_stale_memories(
         self,
@@ -3985,44 +5615,15 @@ class MilvusMemoryStorage(MemoryStorage):
     ) -> List[Memory]:
         """Return memories not accessed in the last ``stale_days`` days.
 
-        Mirrors the cross-collection logic in ``_count_stale_memories`` but
-        returns full Memory objects instead of a count.  Pagination
-        (limit/offset) is applied *after* staleness filtering.
+        Reads the same rows as ``_count_stale_memories`` but returns full
+        Memory objects instead of a count.  Pagination (limit/offset) is
+        applied *after* the staleness and live-row filtering.
         """
-        threshold = time.time() - stale_days * 86400
-
-        # Determine stale content_hashes via _access side-collection
         try:
-            async with self._write_lock:
-                if self.client is None:
-                    return []
-                all_rows = await asyncio.to_thread(
-                    self._drain_main_ids_and_created_at, base_filter, drop_superseded,
-                )
-                if drop_superseded:
-                    all_rows = [r for r in all_rows if not self._row_is_superseded(r)]
-                active_rows: List[Dict[str, Any]] = []
-                if self._has_access_collection:
-                    active_rows = await asyncio.to_thread(
-                        self._drain_active_hashes, threshold,
-                    )
+            stale_rows = await self._drain_stale_rows(base_filter, stale_days, drop_superseded)
         except Exception as exc:  # noqa: BLE001
             logger.warning("_get_stale_memories failed: %s", _sanitize_log_value(exc))
             return []
-
-        if not all_rows:
-            return []
-
-        active_hashes = {row.get("id") for row in active_rows if row.get("id")}
-
-        # Collect stale hashes (not recently accessed AND created_at < threshold)
-        stale_rows: List[Dict[str, Any]] = []
-        for row in all_rows:
-            rid = row.get("id")
-            if rid and rid not in active_hashes:
-                created_at = row.get("created_at", 0)
-                if created_at < threshold:
-                    stale_rows.append(row)
 
         if not stale_rows:
             return []
@@ -4061,7 +5662,13 @@ class MilvusMemoryStorage(MemoryStorage):
     ) -> List[Memory]:
         if not self._ensure_initialized():
             return []
-        filter_expr = f"created_at >= {start_time} and created_at <= {end_time}"
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return []
+        filter_expr = self._combine_filter(
+            f"created_at >= {start_time} and created_at <= {end_time}",
+            self._store_filter(confine_to),
+        )
         return await self._query_memories(
             filter_expr=filter_expr,
             limit=None,
@@ -4073,19 +5680,32 @@ class MilvusMemoryStorage(MemoryStorage):
         if not self._ensure_initialized():
             return []
 
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return []
+
         filter_expr = ""
         if days is not None:
             cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
             filter_expr = f"created_at >= {cutoff}"
 
+        filter_expr = self._combine_filter(filter_expr, self._store_filter(confine_to))
+        if not filter_expr:
+            filter_expr = ""
+
         try:
             # Full scan: one query() stops at 16384 rows without saying so (#1785).
-            rows = await self._drain_rows(filter_expr, ["created_at"])
+            rows = await self._drain_rows(
+                filter_expr, self._row_fields(("created_at",))
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("get_memory_timestamps failed: %s", _sanitize_log_value(exc))
             return []
 
-        timestamps = [row["created_at"] for row in rows if row.get("created_at") is not None]
+        timestamps = [
+            row["created_at"] for row in rows
+            if row.get("created_at") is not None and self._row_is_live(row)
+        ]
         return sorted(timestamps, reverse=True)
 
     # ------------------------------------------------------------------
@@ -4191,19 +5811,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=["id", "last_accessed"],
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                rows.extend(batch)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     def _drain_main_ids_and_created_at(
         self, filter_expr: str, include_metadata: bool = False,
@@ -4218,19 +5826,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=fields,
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                rows.extend(batch)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     def _drain_active_hashes(self, threshold: float) -> List[Dict[str, Any]]:
         """Sync helper that drains active (recently accessed) hashes from _access collection."""
@@ -4241,19 +5837,7 @@ class MilvusMemoryStorage(MemoryStorage):
             output_fields=["id"],
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                rows.extend(batch)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     async def get_memory_connections(self) -> Dict[str, int]:
         """Return connection counts per memory hash from the graph collection.
@@ -4294,6 +5878,7 @@ class MilvusMemoryStorage(MemoryStorage):
         self,
         caller: str,
         output_fields: Optional[List[str]] = None,
+        filter_expr: str = "",
     ) -> List[Dict[str, Any]]:
         """Drain every edge from ``{collection_name}_graph``.
 
@@ -4323,6 +5908,7 @@ class MilvusMemoryStorage(MemoryStorage):
                     return []
                 return await asyncio.to_thread(
                     self._drain_graph_edges, graph_collection, output_fields,
+                    filter_expr,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -4357,7 +5943,9 @@ class MilvusMemoryStorage(MemoryStorage):
 
     _GET_BY_ID_CHUNK = 500
 
-    async def _fetch_memories_by_hashes(self, hashes: List[str]) -> List[Memory]:
+    async def _fetch_memories_by_hashes(
+        self, hashes: List[str], store: Optional[str] = None
+    ) -> List[Memory]:
         """Fetch memories by primary key, chunked to bound each RPC's size.
 
         Hashes with no surviving row are silently skipped — callers here treat
@@ -4374,23 +5962,33 @@ class MilvusMemoryStorage(MemoryStorage):
                     "get",
                     collection_name=self.collection_name,
                     ids=chunk,
-                    output_fields=list(self._OUTPUT_FIELDS),
+                    output_fields=self._row_fields(self._OUTPUT_FIELDS),
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Batch hash fetch failed: %s", _sanitize_log_value(exc))
                 continue
             for row in rows or []:
                 memory = self._entity_to_memory(row)
-                if memory is not None and memory.metadata.get("deleted_at") is None:
-                    memories.append(memory)
+                if memory is None or memory.metadata.get("deleted_at") is not None:
+                    continue
+                if store is not None and self._row_store(row) != store:
+                    continue
+                memories.append(memory)
         return memories
 
-    async def _fetch_live_hashes(self, hashes: List[str]) -> set[str]:
+    async def _fetch_live_hashes(
+        self, hashes: List[str], store: Optional[str] = None
+    ) -> set[str]:
         """Return the subset of ``hashes`` with a live memory row.
 
         Graph ranking only needs primary keys and tombstone status, so this uses
         bounded scalar queries instead of loading full memory records for every
         endpoint in a potentially large graph.
+
+        ``store`` also drops rows whose memory currently lives elsewhere. An edge
+        outlives its memory when ``_delete_graph_edges()`` fails, and the hash can
+        be re-stored in another store, so the edge's own store cannot be trusted
+        (#1958 review).
         """
         if not hashes or not self._ensure_initialized():
             return set()
@@ -4404,7 +6002,7 @@ class MilvusMemoryStorage(MemoryStorage):
                     "query",
                     collection_name=self.collection_name,
                     filter=f"id in [{id_list}]",
-                    output_fields=["id", "metadata"],
+                    output_fields=self._row_fields(("id", "metadata")),
                     limit=len(chunk),
                 )
             except Exception as exc:  # noqa: BLE001
@@ -4415,8 +6013,11 @@ class MilvusMemoryStorage(MemoryStorage):
                 continue
             for row in rows or []:
                 row_id = row.get("id")
-                if row_id and self._row_is_live(row):
-                    live.add(row_id)
+                if not row_id or not self._row_is_live(row):
+                    continue
+                if store is not None and self._row_store(row) != store:
+                    continue
+                live.add(row_id)
         return live
 
     async def get_graph_visualization_data(
@@ -4449,8 +6050,21 @@ class MilvusMemoryStorage(MemoryStorage):
         if limit <= 0:
             return empty
 
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return empty
+        edge_filter = ""
+        if confine_to is not None:
+            # Edges carry the store since #2119. A graph collection created
+            # before that has none, so a named store fails closed here instead
+            # of rendering every partition (#1958).
+            if not await self._graph_collection_has_store():
+                return empty
+            edge_filter = self._store_filter(confine_to) or ""
+
         rows = await self._drain_all_graph_edges(
             "get_graph_visualization_data",
+            filter_expr=edge_filter,
             output_fields=[
                 "id", "source_hash", "target_hash",
                 "relationship_type", "similarity", "connection_types",
@@ -4474,6 +6088,9 @@ class MilvusMemoryStorage(MemoryStorage):
             tgt = row.get("target_hash")
             if src and tgt:
                 targets_by_source.setdefault(src, set()).add(tgt)
+                # A directed edge is stored once; without the reverse entry its
+                # target is never a candidate node (same rule as SQLite).
+                targets_by_source.setdefault(tgt, set()).add(src)
 
         candidates = sorted(
             targets_by_source.items(),
@@ -4496,7 +6113,9 @@ class MilvusMemoryStorage(MemoryStorage):
             lookup_hashes = {src for src, _targets in batch}
             for _src, targets in batch:
                 lookup_hashes.update(targets)
-            live_hashes = await self._fetch_live_hashes(sorted(lookup_hashes))
+            live_hashes = await self._fetch_live_hashes(
+                sorted(lookup_hashes), store=confine_to
+            )
 
             for src, targets in batch:
                 if src not in live_hashes:
@@ -4524,7 +6143,9 @@ class MilvusMemoryStorage(MemoryStorage):
         connection_counts = dict(ranked)
         node_hashes = set(connection_counts)
 
-        memories = await self._fetch_memories_by_hashes(sorted(node_hashes))
+        memories = await self._fetch_memories_by_hashes(
+            sorted(node_hashes), store=confine_to
+        )
         memories = [
             memory for memory in memories
             if memory.content_hash in node_hashes
@@ -4577,39 +6198,21 @@ class MilvusMemoryStorage(MemoryStorage):
         self,
         graph_collection: str,
         output_fields: Optional[List[str]] = None,
+        filter_expr: str = "",
     ) -> List[Dict[str, Any]]:
         """Sync helper that drains all edges from the graph collection.
 
         Deduplicates by primary-key ``id`` to defend against the same Milvus
-        Lite double-batch bug handled in :meth:`_drain_query_iterator`.
+        Lite double-batch bug handled in :func:`drain_query_iterator`.
         """
         assert self.client is not None
         iterator = self.client.query_iterator(
             collection_name=graph_collection,
-            filter="",
+            filter=filter_expr,
             output_fields=output_fields or ["id", "source_hash", "target_hash"],
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        seen_ids: set = set()
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                for row in batch:
-                    row_id = row.get("id")
-                    if row_id is not None:
-                        if row_id in seen_ids:
-                            continue
-                        seen_ids.add(row_id)
-                    rows.append(row)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     _QUERY_ITER_BATCH = 1000
     # Milvus filter expressions are strings; chunk candidate-id drains so a large
@@ -4657,6 +6260,10 @@ class MilvusMemoryStorage(MemoryStorage):
         memories: List[Memory] = []
         hydrated = 0
         for row in rows:
+            # Milvus keeps the tombstone inside metadata, so a listing has to
+            # drop it here; every other backend does it in SQL (#2133 review).
+            if not self._row_is_live(row):
+                continue
             mem = self._entity_to_memory(row, include_embedding=include_embeddings)
             if mem is not None:
                 memories.append(mem)
@@ -4705,6 +6312,7 @@ class MilvusMemoryStorage(MemoryStorage):
         self,
         filter_expr: str,
         include_embeddings: bool = False,
+        with_store: bool = False,
     ) -> List[Dict[str, Any]]:
         """Collect every row matching ``filter_expr`` using ``QueryIterator``.
 
@@ -4715,12 +6323,15 @@ class MilvusMemoryStorage(MemoryStorage):
             include_embeddings: If True, request the ``vector`` field in
                 ``output_fields`` so :meth:`_entity_to_memory` can hydrate
                 ``Memory.embedding``.
+            with_store: If True, also request ``store`` when the collection
+                has it, for :meth:`_row_store`.
         """
         async with self._write_lock:
             if self.client is None:
                 raise RuntimeError("MilvusMemoryStorage was not initialized")
             return await self._scan_with_lite_retry(
                 self._drain_query_iterator, filter_expr, include_embeddings,
+                with_store,
             )
 
     async def _scan_with_lite_retry(self, drain, *args):
@@ -4750,6 +6361,7 @@ class MilvusMemoryStorage(MemoryStorage):
         self,
         filter_expr: str,
         include_embeddings: bool = False,
+        with_store: bool = False,
     ) -> List[Dict[str, Any]]:
         """Sync helper that drains a ``QueryIterator`` into a plain list.
 
@@ -4763,32 +6375,15 @@ class MilvusMemoryStorage(MemoryStorage):
             if include_embeddings
             else self._OUTPUT_FIELDS_BASE
         )
+        if with_store:
+            fields = tuple(self._row_fields(fields))
         iterator = self.client.query_iterator(
             collection_name=self.collection_name,
             filter=filter_expr or "",
             output_fields=list(fields),
             batch_size=self._QUERY_ITER_BATCH,
         )
-        rows: List[Dict[str, Any]] = []
-        seen_ids: set = set()
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                for row in batch:
-                    row_id = row.get("id")
-                    if row_id is not None:
-                        if row_id in seen_ids:
-                            continue
-                        seen_ids.add(row_id)
-                    rows.append(row)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001 — teardown must not raise
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     # -- Teardown ------------------------------------------------------------
 

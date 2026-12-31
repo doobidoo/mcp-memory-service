@@ -124,6 +124,7 @@ class TestHealthReportsRealState:
 
         health = await monitor._check_clustering_engine_health()
 
+        assert health["status"] == "healthy"
         assert health["checks"]["clustering_algorithm"] == "dbscan"
         assert health["checks"]["sklearn"] == "available"
 
@@ -135,6 +136,9 @@ class TestHealthReportsRealState:
         monitor = ConsolidationHealthMonitor(_config("dbscan"))
 
         health = await monitor._check_clustering_engine_health()
+        component_health = await monitor._check_component_health("clustering_engine")
 
+        assert health["status"] == "unhealthy"
+        assert component_health["status"] == "unhealthy"
         assert health["checks"]["clustering_algorithm"] != "available"
         assert "unsatisfiable" in health["checks"]["clustering_algorithm"]

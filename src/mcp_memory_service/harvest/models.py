@@ -22,6 +22,12 @@ class HarvestCandidate:
     # Provenance (RFC-harvest-provenance Phase 1)
     harvest_method: str = "heuristic"  # "llm" | "heuristic"
     harvest_model: Optional[str] = None  # "<provider>/<model>" when method == "llm"
+    # Epoch of the transcript message the candidate came from (#1858). None when
+    # the transcript carries no usable timestamp.
+    source_time: Optional[float] = None
+    # Set by SessionHarvester._try_evolve when the closest memory was said later:
+    # the candidate is stored next to it, past semantic dedup (#1858).
+    older_than_match: bool = False
 
 
 @dataclass
@@ -56,6 +62,17 @@ class HarvestConfig:
     # P4: Harvest evolution — evolve existing memories instead of duplicating
     similarity_threshold: float = 0.85  # Cosine similarity to trigger evolution
     min_confidence_to_evolve: float = 0.3  # Skip evolution for very stale memories
+    store: str = "default"
+
+
+def valid_harvest_store(store: object) -> bool:
+    """Accept one writable store, using the same limits as the agent hooks."""
+    return (
+        isinstance(store, str)
+        and store.strip() not in ("", "all")
+        and len(store) <= 128
+        and not any(ord(char) < 32 or ord(char) == 127 for char in store)
+    )
 
 
 def harvest_config_from_env(**overrides) -> HarvestConfig:

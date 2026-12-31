@@ -17,7 +17,15 @@ from typing import Dict, Any
 
 from ..base import MemoryStorage
 from ..mixins.base import _sanitize_log_value
+from ..source_retraction import retract_sources_for_deleted_hashes
 from .resolver import EventView, reduce_events, _winner_key
+from ..ontology_overlay import (
+    ONTOLOGY_HASH_PREFIX,
+    ONTOLOGY_OPS,
+    apply_remote_row,
+    ontology_event_error,
+)
+from ...models import ontology
 
 logger = logging.getLogger(__name__)
 
@@ -106,8 +114,101 @@ def apply_remote_event(storage: MemoryStorage, event: Dict[str, Any]) -> ApplyRe
     the storage connection lock, so it never interleaves with an in-flight local write's
     savepoint on the shared SQLite connection.
     """
+    if event.get("op") in ONTOLOGY_OPS or str(event.get("content_hash", "")).startswith(
+        ONTOLOGY_HASH_PREFIX
+    ):
+        return _apply_ontology_event(storage, event)
     with _sync_lock(storage):
         return _apply_remote_event_locked(storage, event)
+
+
+def _apply_ontology_event(storage: MemoryStorage, event: Dict[str, Any]) -> ApplyResult:
+    """Apply an ontology overlay event (#1897, phase 2).
+
+    Same contract as a memory event: the (agent_id, event_id) identity is
+    immutable, the event is recorded, and the HLC resolver picks the winner
+    among every event for its ``ontology:<kind>:<key>`` hash. The state is a
+    whole row, so the winner simply writes it. None of the memory liveness or
+    content-repair rules apply. A malformed event is refused before it is
+    recorded and is skippable, so it cannot stall a feed. An event with an
+    envelope version this node cannot read is refused and not skippable, as
+    in the memory path, so the cursor does not move past it.
+    """
+    if event.get("schema_version", 1) > KNOWN_SCHEMA_VERSION:
+        return _newer_schema_result(event)
+    error = ontology_event_error(event.get("op"), event.get("content_hash"), event.get("payload"))
+    if error:
+        logger.warning("Rejecting ontology sync event %s: %s",
+                       _sanitize_log_value(event.get("event_id")), _sanitize_log_value(error))
+        return ApplyResult(applied=False, materialized=False,
+                           reason=f"Malformed ontology event: {error}", skippable=True)
+    with _sync_lock(storage):
+        result = _apply_ontology_event_locked(storage, event)
+        if result.materialized:
+            _capture_overlay(storage, _sqlite(storage).conn)
+    if result.materialized:
+        ontology.invalidate_overlay()
+    return result
+
+
+def _newer_schema_result(event: Dict[str, Any]) -> ApplyResult:
+    logger.warning("Rejecting ontology sync event %s: envelope schema_version %s > known %s",
+                   _sanitize_log_value(event.get("event_id")),
+                   _sanitize_log_value(event.get("schema_version")), KNOWN_SCHEMA_VERSION)
+    return ApplyResult(applied=False, materialized=False,
+                       reason=f"unknown envelope schema_version {event.get('schema_version')} "
+                              f"> {KNOWN_SCHEMA_VERSION}")
+
+
+def _capture_overlay(storage: MemoryStorage, conn) -> None:
+    """Refresh an in-memory database's overlay snapshot; file databases are re-read."""
+    source = getattr(storage, "_ontology_overlay", None)
+    if source is not None:
+        source.capture(conn)
+
+
+def _apply_ontology_event_locked(storage: MemoryStorage, event: Dict[str, Any]) -> ApplyResult:
+    s = _sqlite(storage)
+    agent_id, event_id, payload = event["agent_id"], event["event_id"], event["payload"]
+    pre_existing = _event_identity_payload(storage, agent_id, event_id)
+    if pre_existing is not None:
+        if pre_existing == payload:
+            return ApplyResult(applied=True, materialized=False,
+                               reason="Duplicate event (idempotent, no rewrite)")
+        return ApplyResult(applied=False, materialized=False,
+                           reason="Replay with altered payload rejected")
+    try:
+        s.conn.execute("""
+            INSERT INTO sync_events
+            (schema_version, agent_id, event_id, op, content_hash, hlc_physical, hlc_logical,
+             payload, created_at, created_at_iso)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            event.get("schema_version", 1), agent_id, event_id, event["op"], event["content_hash"],
+            event["hlc_physical"], event["hlc_logical"], json.dumps(payload),
+            time.time(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        ))
+        winner = reduce_events(
+            EventView(hlc_physical=r[0], hlc_logical=r[1], agent_id=r[2],
+                      event_id=r[3], op=r[4], content_hash=r[5])
+            for r in s.conn.execute(
+                "SELECT hlc_physical, hlc_logical, agent_id, event_id, op, content_hash "
+                "FROM sync_events WHERE content_hash = ?",
+                (event["content_hash"],),
+            )
+        )
+        _advance_local_hlc(storage, event["hlc_physical"], event["hlc_logical"])
+        won = winner.agent_id == agent_id and winner.event_id == event_id
+        if won:
+            apply_remote_row(s.conn, event["op"], payload)
+        s.conn.commit()
+    except Exception as e:  # noqa: BLE001 - nothing of a failed apply may commit
+        _rollback_apply(s)
+        logger.error("Ontology event apply failed: %s", _sanitize_log_value(e))
+        return ApplyResult(applied=False, materialized=False, reason=f"Ontology apply failed: {e}")
+    return ApplyResult(applied=True, materialized=won,
+                       reason="Remote event won and materialized" if won
+                       else "Remote event lost conflict resolution")
 
 
 def _apply_remote_event_locked(storage: MemoryStorage, event: Dict[str, Any]) -> ApplyResult:
@@ -259,46 +360,51 @@ def _apply_remote_event_locked(storage: MemoryStorage, event: Dict[str, Any]) ->
             _advance_local_hlc(storage, hlc_physical, hlc_logical)
 
             # Step 3: materialize.
-            # - create/delete: only when THIS event wins the whole-event resolution.
+            # - create/update: also restore the winning create when a later metadata
+            #   edit wins overall; liveness alone would revive the superseded row (#1565).
+            # - delete: only when THIS event wins the whole-event resolution.
             # - update_metadata: ALWAYS re-materialize — the rebuild is a deterministic,
             #   order-independent fold over every update_metadata event for the hash
             #   (field-level LWW by HLC), so applying it on each event converges all peers
             #   even when this event is not the overall winner (Greptile P1 convergence).
             is_winner = bool(winner and winner.event_id == event_id and winner.agent_id == agent_id)
-            if is_winner or op == "update_metadata":
+            create_winner = reduce_events(
+                candidate for candidate in competing_events
+                if candidate.op in ("create", "update")
+            )
+            restores_create = (
+                op in ("create", "update")
+                and winner is not None and winner.op == "update_metadata"
+                and create_winner == remote_event_view
+            )
+            if is_winner or restores_create or op == "update_metadata":
                 try:
                     materialized = _materialize_event(storage, event)
+                    if not materialized:
+                        # Commit only the skippable empty create. Any other miss,
+                        # including a tombstone whose citation cleanup returned
+                        # False, rolls back so the retry is not a duplicate.
+                        return _unmaterialized_result(s, op, payload)
+                    if restores_create and not is_winner:
+                        # The create provides the fresh row, store and timestamps; then
+                        # fold only edits belonging to this incarnation onto that seed.
+                        _materialize_update_metadata(s, content_hash, payload)
                     s.conn.commit()  # durability: persist event + materialization (ADR-0019/§8.5)
-                    if materialized:
-                        reason = ("Remote event won and materialized" if is_winner
-                                  else "update_metadata merged (field-level convergence)")
-                        if locals().get("_is_content_repair"):
-                            reason = "Empty-content create repaired with real content (via resolver)"
-                        return ApplyResult(applied=True, materialized=True, reason=reason)
-                    # A win that fails to materialize is NOT applied. A create whose content
-                    # is empty in BOTH the payload and the source table is permanently
-                    # non-materializable — mark it skippable so the orchestrator advances past
-                    # it instead of fail-stopping the whole feed (a few irrecoverable events
-                    # must not block thousands of good ones). Any other materialization miss
-                    # stays a transient failure the sender keeps retrying (Greptile P1).
-                    if op == "create" and not (payload.get("content") or ""):
-                        return ApplyResult(applied=False, materialized=False,
-                                           reason="Create event has no recoverable content — skipped",
-                                           skippable=True)
-                    return ApplyResult(applied=False, materialized=False, reason="Materialization failed")
+                    reason = ("Remote event won and materialized" if is_winner
+                              else "update_metadata merged (field-level convergence)")
+                    if restores_create and not is_winner:
+                        reason = "Winning create restored with later metadata edits"
+                    if locals().get("_is_content_repair"):
+                        reason = "Empty-content create repaired with real content (via resolver)"
+                    return ApplyResult(applied=True, materialized=True, reason=reason)
                 except Exception as e:
                     # Roll back any pending write (e.g. a content-repair UPDATE to
-                    # sync_events) so a transient materialization failure does not leave
-                    # the stored payload mutated — otherwise the next retry would match
-                    # it as a duplicate and never re-attempt the memory write (Greptile
-                    # #1499 apply:181, exception path).
-                    try:
-                        s.conn.rollback()
-                    except Exception:
-                        # Best-effort rollback: if the connection cannot roll back (e.g.
-                        # no open transaction) there is nothing to undo; the original error
-                        # below is what matters.
-                        pass
+                    # sync_events, or a tombstone whose citation cleanup raised)
+                    # so a transient materialization failure does not leave the
+                    # stored payload mutated — otherwise the next retry would match
+                    # it as a duplicate and never re-attempt the memory write
+                    # (Greptile #1499 apply:181, and #1865 citation cleanup).
+                    _rollback_apply(s)
                     logger.error("Materialization failed: %s", _sanitize_log_value(e))
                     return ApplyResult(applied=False, materialized=False, reason=f"Materialization error: {e}")
             else:
@@ -313,9 +419,21 @@ def _apply_remote_event_locked(storage: MemoryStorage, event: Dict[str, Any]) ->
                 if op in ("create", "delete"):
                     try:
                         _reconcile_liveness(_sqlite(storage), content_hash)
-                    except Exception as e:  # noqa: BLE001 - never fail-stop the feed on reconcile
-                        logger.warning("liveness reconcile (loser) failed for %s: %s",
-                                       _sanitize_log_value(content_hash), _sanitize_log_value(e))
+                    except Exception as e:  # noqa: BLE001 - partial liveness write must not commit
+                        # The tombstone or its citation cleanup failed after the
+                        # event row was inserted. Committing would make the retry
+                        # a duplicate that never finishes the cleanup.
+                        _rollback_apply(s)
+                        logger.error(
+                            "liveness reconcile (loser) failed for %s: %s",
+                            _sanitize_log_value(content_hash),
+                            _sanitize_log_value(e),
+                        )
+                        return ApplyResult(
+                            applied=False,
+                            materialized=False,
+                            reason=f"Liveness reconcile failed: {e}",
+                        )
                 # This is a successful apply (a legitimate conflict loser), distinct from a failure.
                 s.conn.commit()
                 return ApplyResult(applied=True, materialized=False, reason="Remote event lost conflict resolution")
@@ -856,6 +974,10 @@ def _reconcile_liveness(s, content_hash: str) -> None:
     the resolver can still re-impose the tombstone (closes Greptile Fonte 1, Order B) and a
     stale recreate_of can never leave a resurrected row (Fonte 2). Writes the deleted_at of
     the dominant delete (deterministic), never time.time(). No-op if no row exists yet.
+
+    A DEAD result also retracts belief and summary citations in this same
+    transaction. Delta sync never calls DeleteMixin, so the tombstone alone
+    would leave those receipts pointing at the deleted hash.
     """
     state, deleted_at = recompute_liveness(_load_hash_events(s, content_hash))
     if state == _ABSENT:
@@ -866,7 +988,11 @@ def _reconcile_liveness(s, content_hash: str) -> None:
             (content_hash,),
         )
         return
-    # _DEAD: stamp the deterministic deleted_at from the dominant delete's payload.
+    _stamp_tombstone(s, content_hash, deleted_at)
+
+
+def _stamp_tombstone(s, content_hash: str, deleted_at) -> None:
+    """Write the dominant delete's timestamp and retract citations with it."""
     if deleted_at is None:
         # Invariant violation: the dominant delete carried no payload deleted_at, so we fall
         # back to wall-clock — which is NON-DETERMINISTIC across peers. This should never be
@@ -881,6 +1007,37 @@ def _reconcile_liveness(s, content_hash: str) -> None:
         "UPDATE memories SET deleted_at = ? WHERE content_hash = ?",
         (deleted_at, content_hash),
     )
+    retract_sources_for_deleted_hashes(s.conn, [content_hash], sync=s)
+
+
+def _rollback_apply(s) -> None:
+    """Undo the open apply transaction. Nothing to do when none is open."""
+    try:
+        s.conn.rollback()
+    except Exception:
+        # Best-effort: if the connection cannot roll back (no open transaction)
+        # there is nothing to undo.
+        pass
+
+
+def _unmaterialized_result(s, op: str, payload: Dict[str, Any]) -> ApplyResult:
+    """Commit a permanently empty create. Roll back every other miss.
+
+    The empty create has to stay in ``sync_events`` so the feed can advance
+    and a later resend of the same identity can repair it. Any other False
+    is transient: a tombstone without its citation cleanup, for example.
+    Committing that row would make the retry a duplicate that never finishes.
+    """
+    if op == "create" and not ((payload or {}).get("content") or ""):
+        s.conn.commit()
+        return ApplyResult(
+            applied=False,
+            materialized=False,
+            reason="Create event has no recoverable content — skipped",
+            skippable=True,
+        )
+    _rollback_apply(s)
+    return ApplyResult(applied=False, materialized=False, reason="Materialization failed")
 
 
 def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
@@ -933,8 +1090,19 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
             # naming the dominant delete revives; a STALE recreate_of stays DEAD in ANY order.
             # Decision is independent of row state and of arrival order (RFC §P1 convergence).
             model_mismatch = bool(embedding_model) and embedding_model != s.embedding_model_name
-            can_embed = bool(content) and not model_mismatch
-            embedding_pending = 0 if can_embed else 1
+            embedding_blob = None
+            if content and not model_mismatch:
+                try:
+                    from sqlite_vec import serialize_float32
+                    embedding_blob = serialize_float32(s._generate_embedding(content))
+                except Exception as emb_err:
+                    logger.warning("apply: embedding generation failed for %s: %s",
+                                   _sanitize_log_value(content_hash), _sanitize_log_value(emb_err))
+
+            # Only generation failures are deferrable. A refusal or database error
+            # must roll back the event, marker change and vector write together.
+            if embedding_blob is not None:
+                s._guard_embedding_write()
 
             # Capture any pre-existing row id so we can clean up its stale embedding BEFORE
             # a replace changes the row id and orphans the old vector (Greptile P2).
@@ -959,7 +1127,7 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created_at if isinstance(created_at, (int, float)) else time.time())),
                 updated_at,
                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(updated_at if isinstance(updated_at, (int, float)) else time.time())),
-                embedding_pending,
+                int(embedding_blob is None),
                 store,
                 # Greptile P1-4: carry superseded_by so a replaced memory stays hidden from
                 # search on the target (retrieve filters on this column, not metadata).
@@ -976,22 +1144,12 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
             if old_id is not None and old_id != new_id:
                 s.conn.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (old_id,))
 
-            if can_embed:
-                try:
-                    from sqlite_vec import serialize_float32
-                    embedding = s._generate_embedding(content)
-                    s.conn.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (new_id,))
-                    s.conn.execute(
-                        "INSERT INTO memory_embeddings (rowid, content_embedding, store) VALUES (?, ?, ?)",
-                        (new_id, serialize_float32(embedding), store),
-                    )
-                except Exception as emb_err:
-                    logger.warning("apply: embedding generation failed for %s: %s",
-                                   _sanitize_log_value(content_hash), _sanitize_log_value(emb_err))
-                    s.conn.execute(
-                        "UPDATE memories SET embedding_pending = 1 WHERE content_hash = ?",
-                        (content_hash,),
-                    )
+            if embedding_blob is not None:
+                s.conn.execute("DELETE FROM memory_embeddings WHERE rowid = ?", (new_id,))
+                s.conn.execute(
+                    "INSERT INTO memory_embeddings (rowid, content_embedding, store) VALUES (?, ?, ?)",
+                    (new_id, embedding_blob, store),
+                )
 
             # Convergence (#1522 P1): the create wrote deleted_at=NULL above. Now fold the
             # whole event set and stamp the deterministic liveness — a stale recreate_of (or a
@@ -1004,8 +1162,11 @@ def _materialize_event(storage: MemoryStorage, event: Dict[str, Any]) -> bool:
         return False
 
     except Exception as e:
+        # Propagate so the caller rolls the event and any partial tombstone
+        # back together. Returning False here used to let the caller commit
+        # both, and the retry then looked like a duplicate.
         logger.error("Error materializing event: %s", _sanitize_log_value(e))
-        return False
+        raise
 
 
 def advance_sync_cursor(storage: MemoryStorage, peer_id: str, last_seq: int) -> None:

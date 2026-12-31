@@ -8,6 +8,7 @@ const { analyzeConversation, detectTopicChanges } = require('./conversation-anal
 const { scoreMemoryRelevance } = require('./memory-scorer');
 const { formatMemoriesForContext } = require('./context-formatter');
 const { getSessionTracker } = require('./session-tracker');
+const { queryHttpMemories, resolveHttpConfig } = require('./memory-client');
 
 /**
  * Dynamic Context Update Manager
@@ -260,20 +261,20 @@ class DynamicContextUpdater {
      */
     async retrieveRelevantMemories(queries, memoryServiceConfig) {
         const allMemories = [];
-        
-        // Import the query function from topic-change hook
-        const { queryMemoryService } = require('../core/topic-change');
+        const { endpoint, apiKey } = resolveHttpConfig(memoryServiceConfig);
 
         for (const queryObj of queries) {
             try {
                 const memories = await this.queryMemoryService(
-                    memoryServiceConfig.endpoint,
-                    memoryServiceConfig.apiKey,
+                    endpoint,
+                    apiKey,
                     queryObj.query,
                     {
                         limit: queryObj.limit,
                         excludeHashes: Array.from(this.loadedMemoryHashes),
-                        allowSelfSignedCerts: memoryServiceConfig.allowSelfSignedCerts === true
+                        allowSelfSignedCerts: memoryServiceConfig?.allowSelfSignedCerts === true,
+                        writeStore: memoryServiceConfig?.writeStore,
+                        readStores: memoryServiceConfig?.readStores
                     }
                 );
 
@@ -293,99 +294,18 @@ class DynamicContextUpdater {
     }
 
     /**
-     * Simplified memory service query (extracted from topic-change.js pattern)
+     * Query the memory service via MemoryClient
      */
     async queryMemoryService(endpoint, apiKey, query, options = {}) {
-        const https = require('https');
-        const { applySelfSignedCertsOption } = require('./tls-options');
-
-        return new Promise((resolve, reject) => {
-            const { limit = 3, excludeHashes = [], allowSelfSignedCerts = false } = options;
-
-            const postData = JSON.stringify({
-                jsonrpc: '2.0',
-                id: Date.now(),
-                method: 'tools/call',
-                params: {
-                    name: 'retrieve_memory',
-                    arguments: { query: query, limit: limit }
-                }
-            });
-
-            const url = new URL('/mcp', endpoint);
-            const isHttps = url.protocol === 'https:';
-            const requestOptions = {
-                hostname: url.hostname,
-                port: url.port,
-                path: url.pathname,
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`,
-                    'Content-Length': Buffer.byteLength(postData)
-                },
-                timeout: 5000
-            };
-
-            applySelfSignedCertsOption(requestOptions, isHttps, allowSelfSignedCerts, '[Dynamic Context]');
-
-            const req = https.request(requestOptions, (res) => {
-                let data = '';
-                res.on('data', (chunk) => { data += chunk; });
-                res.on('end', () => {
-                    try {
-                        const response = JSON.parse(data);
-                        if (response.error) {
-                            console.error('[Dynamic Context] Memory service error:', response.error);
-                            resolve([]);
-                            return;
-                        }
-
-                        const memories = this.parseMemoryResults(response.result);
-                        const filteredMemories = memories.filter(memory => 
-                            !excludeHashes.includes(memory.content_hash)
-                        );
-                        
-                        resolve(filteredMemories);
-                    } catch (parseError) {
-                        console.error('[Dynamic Context] Failed to parse memory response:', parseError.message);
-                        resolve([]);
-                    }
-                });
-            });
-
-            req.on('error', (error) => {
-                console.error('[Dynamic Context] Memory service request failed:', error.message);
-                resolve([]);
-            });
-
-            req.on('timeout', () => {
-                req.destroy();
-                resolve([]);
-            });
-
-            req.write(postData);
-            req.end();
+        const { limit = 3, excludeHashes = [], allowSelfSignedCerts = false, writeStore, readStores } = options;
+        return queryHttpMemories(endpoint, apiKey, query, {
+            limit,
+            excludeHashes,
+            allowSelfSignedCerts,
+            logPrefix: '[Dynamic Context]',
+            writeStore,
+            readStores,
         });
-    }
-
-    /**
-     * Parse memory results from MCP response
-     */
-    parseMemoryResults(result) {
-        try {
-            if (result && result.content && result.content[0] && result.content[0].text) {
-                const text = result.content[0].text;
-                const resultsMatch = text.match(/'results':\s*(\[[\s\S]*?\])/);
-                if (resultsMatch) {
-                    return eval(resultsMatch[1]) || [];
-                }
-            }
-            return [];
-        } catch (error) {
-            console.error('[Dynamic Context] Error parsing memory results:', error.message);
-            return [];
-        }
     }
 
     /**

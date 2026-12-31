@@ -1,26 +1,40 @@
 """EmbeddingsMixin: embedding model initialization, generation, and fallback."""
 
+import asyncio
 import hashlib
+import importlib.util
 import logging
 import math
 import os
 import struct
-import sys
 import traceback
-from typing import List
-
-try:
-    from sentence_transformers import SentenceTransformer
-    SENTENCE_TRANSFORMERS_AVAILABLE = True
-except ImportError:
-    SentenceTransformer = None
-    SENTENCE_TRANSFORMERS_AVAILABLE = False
+from typing import Any, Callable, List, NoReturn, Optional
 
 from ...compat import _sanitize_log_value
 from ...utils.system_detection import get_torch_device
 from ..shared import _embedding_cache_get, _embedding_cache_put, _embedding_cache_size, _embedding_cache_clear
 
 logger = logging.getLogger(__name__)
+
+# Installed or not, answered without importing it: the import pulls in torch and
+# takes seconds, and the ONNX and external backends never need it (#2242).
+SENTENCE_TRANSFORMERS_AVAILABLE = importlib.util.find_spec("sentence_transformers") is not None
+SentenceTransformer = None  # tests put a stand-in here; the real class is never stored
+
+
+def _load_sentence_transformer(model_name: Optional[str] = None) -> Optional[Callable[..., Any]]:
+    """Return the class to build ``model_name`` with, or None if it cannot be imported."""
+    if SentenceTransformer is not None or not SENTENCE_TRANSFORMERS_AVAILABLE:
+        return SentenceTransformer
+    if model_name in _MODEL_CACHE:
+        return type(_MODEL_CACHE[model_name])  # already loaded, so nothing to import
+    try:
+        from sentence_transformers import SentenceTransformer as model_class  # inline import: pulls in torch (#2242)
+    except ImportError as e:
+        logger.warning("sentence-transformers is installed but cannot be imported: %s", _sanitize_log_value(e))
+        return None
+    return model_class
+
 
 # Module-level caches
 _MODEL_CACHE = {}
@@ -125,6 +139,12 @@ class EmbeddingsMixin:
         except Exception as exc:
             logger.debug("Could not read embedding dimension from sqlite_master: %s", _sanitize_log_value(exc))
         return None
+
+    async def get_db_embedding_dimension(self) -> int | None:
+        """Get the embedding dimension from the underlying database, or None if not set/present."""
+        if hasattr(self, '_run_in_thread'):
+            return await self._run_in_thread(self._get_existing_db_embedding_dimension)
+        return self._get_existing_db_embedding_dimension()
 
     async def _initialize_embedding_model(self):
         """Initialize the embedding model (ONNX or SentenceTransformer based on configuration)."""
@@ -267,17 +287,16 @@ class EmbeddingsMixin:
                 except Exception as e:
                     logger.warning("Failed to initialize ONNX embeddings: %s", _sanitize_log_value(e))
 
-            # Check SentenceTransformer availability
-            # Use sys.modules introspection to allow test patches on SENTENCE_TRANSFORMERS_AVAILABLE
-            _st_mod = sys.modules.get(__name__, None)
-            _st_flag = getattr(_st_mod, 'SENTENCE_TRANSFORMERS_AVAILABLE', False) if _st_mod else SENTENCE_TRANSFORMERS_AVAILABLE
-            _st_available = _st_flag or SentenceTransformer is not None
-            if not _st_available:
+            # Loaded before HF_HUB_OFFLINE is set below: huggingface_hub reads it at
+            # import, and an incomplete model cache still has to be downloadable.
+            # In a thread, so that the import blocks neither requests nor the init timeout.
+            model_class = await asyncio.to_thread(_load_sentence_transformer, self.embedding_model_name)
+            if model_class is None:
                 if not (_HASH_FALLBACK_WARNED or getattr(self, '_hash_fallback_warned', False)):
                     logger.warning(
                         "No embedding backend available; using hash embeddings (reduced quality). "
                         "Install ML dependencies for semantic search: pip install mcp-memory-service[ml]. "
-                        "The hash fallback is refused on databases that already contain memories; "
+                        "Populated databases without a hash fallback marker are protected; "
                         "set MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=1 to override for testing."
                     )
                     _HASH_FALLBACK_WARNED = True
@@ -325,7 +344,7 @@ class EmbeddingsMixin:
                         if snapshot_dirs:
                             model_path = os.path.join(snapshots_path, snapshot_dirs[0])
                             logger.info("Loading model from cache: %s", _sanitize_log_value(model_path))
-                            self.embedding_model = SentenceTransformer(model_path, device=device)
+                            self.embedding_model = model_class(model_path, device=device)
                         else:
                             raise FileNotFoundError("No snapshot found")
                     else:
@@ -336,7 +355,7 @@ class EmbeddingsMixin:
                 logger.warning("Model not in cache: %s", _sanitize_log_value(cache_error))
                 try:
                     logger.info("Attempting to download model from Hugging Face...")
-                    self.embedding_model = SentenceTransformer(self.embedding_model_name, device=device)
+                    self.embedding_model = model_class(self.embedding_model_name, device=device)
                 except OSError as download_error:
                     error_msg = str(download_error)
                     if any(phrase in error_msg.lower() for phrase in ['connection', 'network', 'couldn\'t connect', 'huggingface.co']):
@@ -371,7 +390,7 @@ class EmbeddingsMixin:
             except Exception as cache_error:
                 logger.warning("Failed to load from cache: %s", _sanitize_log_value(cache_error))
                 logger.info("Attempting normal model loading...")
-                self.embedding_model = SentenceTransformer(self.embedding_model_name, device=device)
+                self.embedding_model = model_class(self.embedding_model_name, device=device)
 
             test_embedding = self.embedding_model.encode(["test"], convert_to_numpy=True)
             self.embedding_dimension = test_embedding.shape[1]
@@ -388,12 +407,12 @@ class EmbeddingsMixin:
             raise
         except Exception as e:
             logger.error("Failed to initialize embedding model: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             if not (_HASH_FALLBACK_WARNED or getattr(self, '_hash_fallback_warned', False)):
                 logger.warning(
                     "No embedding backend available; using hash embeddings (reduced quality). "
                     "Install ML dependencies for semantic search: pip install mcp-memory-service[ml]. "
-                    "The hash fallback is refused on databases that already contain memories; "
+                    "Populated databases without a hash fallback marker are protected; "
                     "set MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=1 to override for testing."
                 )
                 _HASH_FALLBACK_WARNED = True
@@ -412,14 +431,11 @@ class EmbeddingsMixin:
         counts = []
         for table in ("memories", "memory_embeddings"):
             count = 0
-            try:
-                cursor = self.conn.execute(f"SELECT COUNT(*) FROM {table}")
-                row = cursor.fetchone()
-                if row and row[0]:
-                    count = int(row[0])
-            except Exception as exc:
-                # Missing table (fresh DB) or unreadable — treat as empty for this table.
-                logger.debug("Could not count rows in %s: %s", table, _sanitize_log_value(exc))
+            if self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE",
+                (table,),
+            ).fetchone():
+                count = self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             counts.append(count)
         return counts[0], counts[1]
 
@@ -428,22 +444,51 @@ class EmbeddingsMixin:
         memories, embedding_rows = self._count_existing_rows() if self.conn else (0, 0)
         return f"{memories} memories and {embedding_rows} embedding rows"
 
+    def _has_hash_fallback_marker(self) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM metadata WHERE key = 'hash_fallback' AND value = '1'"
+        ).fetchone() is not None
+
+    async def _revoke_hash_fallback_for_model(self) -> None:
+        """Revoke only after startup checks pass so a rejected model leaves the marker intact."""
+        if not isinstance(self.embedding_model, _HashEmbeddingModel):
+            await self._run_in_thread(self._clear_hash_fallback_marker)
+
+    def _clear_hash_fallback_marker(self) -> None:
+        # Once a model can write, even a populated database with matching
+        # dimensions can no longer be assumed to contain only hash vectors.
+        if not self._has_hash_fallback_marker():
+            return
+        with self.conn:
+            self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+
+    def _guard_embedding_write(self) -> None:
+        """Check provenance inside the write transaction, before changing any rows.
+
+        The caller owns the transaction. Never commit here or recreate a revoked
+        marker: another connection may have switched backends since startup.
+        A busy snapshot must retry the whole transaction, including this check.
+        """
+        if not isinstance(self.embedding_model, _HashEmbeddingModel):
+            self.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+            return
+        if self._has_hash_fallback_marker():
+            return
+        override = os.environ.get('MCP_MEMORY_ALLOW_HASH_EMBEDDINGS', '').strip().lower()
+        if override not in ('1', 'true', 'yes'):
+            self._refuse_hash_fallback(*self._count_existing_rows())
+
     def _hash_fallback_allowed(self) -> bool:
         """Decide whether writing hash pseudo-vectors into this database is safe.
 
         Policy:
           - MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=1/true/yes force-allows the fallback.
           - MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=0/false/no force-refuses it.
-          - Unset: allow only when the database is effectively empty (no existing
-            ``memories`` or ``memory_embeddings`` rows). A database that already
-            contains real memories is protected, because hash pseudo-vectors would
-            silently poison semantic search with no per-row marker to find them later.
+          - Unset: allow an empty database or one marked on its first hash startup.
 
         Raises RuntimeError with an actionable message when the fallback is refused.
         """
         override = os.environ.get('MCP_MEMORY_ALLOW_HASH_EMBEDDINGS', '').strip().lower()
-        if override in ('1', 'true', 'yes'):
-            return True
         if override in ('0', 'false', 'no'):
             raise RuntimeError(
                 "The configured embedding backend is unavailable and "
@@ -454,10 +499,27 @@ class EmbeddingsMixin:
                 "or set MCP_MEMORY_ALLOW_HASH_EMBEDDINGS=1 to override for testing."
             )
 
-        # Default policy: allow only on an effectively-empty database.
-        memories, embedding_rows = self._count_existing_rows() if self.conn else (0, 0)
-        if memories + embedding_rows == 0:
+        if self.conn is None or self._has_hash_fallback_marker():
             return True
+        # Reserve the write lock before checking emptiness: a concurrent writer
+        # must not populate an unmarked database between the check and the mark.
+        with self.conn:
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            memories, embedding_rows = self._count_existing_rows()
+            if memories + embedding_rows == 0:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO metadata (key, value) VALUES ('hash_fallback', '1')"
+                )
+                return True
+            if self._has_hash_fallback_marker():
+                return True
+        if override in ('1', 'true', 'yes'):
+            return True
+        self._refuse_hash_fallback(memories, embedding_rows)
+
+    @staticmethod
+    def _refuse_hash_fallback(memories: int, embedding_rows: int) -> NoReturn:
         raise RuntimeError(
             "The configured embedding backend is unavailable; refusing to write hash "
             f"pseudo-vectors into a database holding {memories} memories and "
@@ -470,10 +532,8 @@ class EmbeddingsMixin:
 
     async def _initialize_hash_embedding_fallback(self):
         """Initialize hash embedding model, matching existing DB dimension if possible."""
-        # Guard: never silently poison a database that already holds real memories.
-        # Called synchronously (a quick COUNT read) — initialization is single-threaded,
-        # and this raises RuntimeError when the fallback is refused.
-        self._hash_fallback_allowed()
+        # The provenance check can wait for a SQLite writer before it records the marker.
+        await self._run_in_thread(self._hash_fallback_allowed)
 
         existing_dim = await self._run_in_thread(self._get_existing_db_embedding_dimension)
         if existing_dim and existing_dim != self.embedding_dimension:

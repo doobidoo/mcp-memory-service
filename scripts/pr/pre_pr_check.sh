@@ -89,7 +89,7 @@ fi
 echo -e "${GREEN}✅${NC} Found $(echo "$STAGED_FILES" | wc -l) staged files"
 
 # Check 2: Run full quality gate
-echo -e "\n${YELLOW}[2/9]${NC} Running quality_gate.sh (complexity, security, PEP 8)..."
+echo -e "\n${YELLOW}[2/9]${NC} Running quality_gate.sh (complexity, security, test coverage, breaking changes)..."
 set +e
 bash scripts/pr/quality_gate.sh --staged --with-pyscn
 QUALITY_GATE_EXIT=$?
@@ -97,13 +97,11 @@ set -e
 if [ $QUALITY_GATE_EXIT -eq 0 ]; then
     check_status "Quality gate (complexity, security, test coverage, breaking changes)" 0
 elif [ $QUALITY_GATE_EXIT -eq 3 ]; then
-    # Gemini CLI missing — the gate ran nothing. Reporting this as a pass made
-    # the whole check meaningless on machines without the CLI.
-    check_status "Quality gate (complexity, security, test coverage, breaking changes)" 3
-    echo -e "${YELLOW}   Complexity and security were not evaluated locally — CI still checks them${NC}"
+    check_status "Model-dependent checks" 3
+    echo -e "${YELLOW}   Radon passed. Security and breaking-change checks were skipped or incomplete.${NC}"
 else
     check_status "Quality gate (complexity, security, test coverage, breaking changes)" 1
-    echo -e "${RED}   See the FINDINGS list above - it names the check that failed${NC}"
+    echo -e "${RED}   See the quality gate output above for details${NC}"
 fi
 
 # True when every given file matches the push paths-ignore list in
@@ -198,6 +196,19 @@ elif [ -n "$TEST_TARGETS" ]; then
     fi
 fi
 
+# Spread a long run over the CPU cores, as CI does. Every worker first has to import
+# the package, so a small selection is faster in one process (measured: 2 s against
+# 7 s for 3 files, 163 s against 103 s for 184). PYTEST_XDIST_AUTO_NUM_WORKERS=N
+# sets the number of workers.
+PARALLEL_ARGS=()
+if [ "$TEST_TARGETS" = ALL ] || [ ${#TEST_ARGS[@]} -gt 50 ]; then
+    if "$PYTHON_BIN" -c "import xdist" 2>/dev/null; then
+        PARALLEL_ARGS=(-n auto)
+    else
+        echo -e "${YELLOW}   pytest-xdist is not installed; running in one process (slower)${NC}"
+    fi
+fi
+
 if [ ${#TEST_ARGS[@]} -eq 0 ]; then
     check_status "Test suite" 3
     check_status "Test coverage" 3
@@ -215,6 +226,7 @@ COVERAGE_OUTPUT=$("${PYTEST_CMD[@]}" "${TEST_ARGS[@]}" -q --tb=short \
     --ignore=tests/integration/test_cli_interfaces.py \
     -m "not benchmark" \
     --timeout=120 \
+    "${PARALLEL_ARGS[@]}" \
     "${COV_ARGS[@]}" 2>&1)
 TEST_EXIT_CODE=$?
 set -e
@@ -275,26 +287,25 @@ else
     bash scripts/ci/validate_imports.sh
 fi
 
-# Check 5: PEP 8 compliance (imports)
-echo -e "\n${YELLOW}[5/9]${NC} Checking import ordering (PEP 8)..."
-IMPORT_ISSUES=0
-for file in $(echo "$STAGED_FILES" | grep '\.py$' | grep -v '^claude-hooks/' || true); do
-    if [ -f "$file" ]; then
-        # Check for inline imports (not at top of file). The trailing space is
-        # load-bearing: without it the pattern also matches any indented line
-        # starting with `importlib`, e.g. `    importlib.util.find_spec(...)`,
-        # and reports it as a misplaced import.
-        if grep -n "^    import \|^        import " "$file" | grep -v "# inline import" > /dev/null; then
-            echo -e "${RED}   Found inline imports in $file (should be at top)${NC}"
-            IMPORT_ISSUES=$((IMPORT_ISSUES + 1))
-        fi
+# Checks 5, 6 and 6.5 look only at Python lines added since origin/main, so an old
+# finding in a touched file does not block. tests/ci/test_check_added_python.py
+# holds a good and a bad example for every rule; add one there before a new rule.
+# check_added_python <rule> <name>: any exit code but 0 fails the check.
+check_added_python() {
+    local output
+    if output=$("$PYTHON_BIN" scripts/ci/check_added_python.py "$1" 2>&1); then
+        check_status "$2" 0
+        return 0
     fi
-done
+    check_status "$2" 1
+    echo "$output" | tail -15 | sed 's/^/     /'
+    return 1
+}
 
-if [ $IMPORT_ISSUES -eq 0 ]; then
-    check_status "Import ordering (PEP 8)" 0
-else
-    check_status "Import ordering (PEP 8)" 1
+# Check 5: Inline imports
+echo -e "\n${YELLOW}[5/9]${NC} Checking added lines for inline imports..."
+if ! check_added_python imports "No inline imports in added lines"; then
+    echo -e "${YELLOW}   Move the import to the top, or end the line with '# inline import'${NC}"
     if [ "$FIX_MODE" = true ]; then
         echo -e "${BLUE}   Running isort to fix imports...${NC}"
         isort $(echo "$STAGED_FILES" | grep '\.py$') 2>/dev/null || true
@@ -302,55 +313,15 @@ else
 fi
 
 # Check 6: No debug code
-echo -e "\n${YELLOW}[6/9]${NC} Checking for debug code..."
-DEBUG_ISSUES=0
-for file in $(echo "$STAGED_FILES" | grep '\.py$' | grep -v '^claude-hooks/' || true); do
-    if [ -f "$file" ]; then
-        # A debugger left behind is always wrong, wherever it sits.
-        DEBUG_PATTERN="import pdb\|breakpoint()"
-
-        # print() only counts as debug code in the library. CLI scripts and
-        # tests print as their normal output, so flagging it there made the
-        # gate unpassable for any change under scripts/ (#188).
-        case "$file" in
-            src/*) DEBUG_PATTERN="$DEBUG_PATTERN\|print(" ;;
-        esac
-
-        if grep -n "$DEBUG_PATTERN" "$file" | grep -v "logger.debug\|# debug\|\"print" > /dev/null 2>&1; then
-            echo -e "${YELLOW}   Found potential debug code in $file${NC}"
-            DEBUG_ISSUES=$((DEBUG_ISSUES + 1))
-        fi
-    fi
-done
-
-if [ $DEBUG_ISSUES -eq 0 ]; then
-    check_status "No debug code" 0
-else
-    check_status "No debug code" 1
-    echo -e "${YELLOW}   Review and remove debug statements (or add '# debug' comment if intentional)${NC}"
+echo -e "\n${YELLOW}[6/9]${NC} Checking added lines for debug code..."
+if ! check_added_python debug "No debug code in added lines"; then
+    echo -e "${YELLOW}   Remove it, or add '# debug' to the line if it is intentional${NC}"
 fi
 
 # Check 6.5: Log injection guard
-echo -e "\n${YELLOW}[6.5/9]${NC} Checking for unsanitized log calls (log-injection guard)..."
-LOG_INJECT_ISSUES=0
-for file in $(echo "$STAGED_FILES" | grep '\.py$' | grep -v '^claude-hooks/' || true); do
-    if [ -f "$file" ]; then
-        # Flag f-string logger calls without _sanitize_log_value — potential log injection
-        HITS=$(grep -En 'logger\.(info|warning|error|debug|critical)\(f"' "$file" \
-               | grep -v '_sanitize_log_value' || true)
-        if [ -n "$HITS" ]; then
-            echo -e "${YELLOW}   Potential log injection in $file:${NC}"
-            echo "$HITS" | head -5 | sed 's/^/     /'
-            LOG_INJECT_ISSUES=$((LOG_INJECT_ISSUES + 1))
-        fi
-    fi
-done
-
-if [ $LOG_INJECT_ISSUES -eq 0 ]; then
-    check_status "Log injection guard (f-string logger calls sanitized)" 0
-else
-    check_status "Log injection guard (f-string logger calls sanitized)" 1
-    echo -e "${RED}   Wrap user-provided values with _sanitize_log_value() from compat.py${NC}"
+echo -e "\n${YELLOW}[6.5/9]${NC} Checking added lines for unsanitized log calls (log-injection guard)..."
+if ! check_added_python logging "Log injection guard (f-string logger calls sanitized)"; then
+    echo -e "${RED}   Wrap each value with _sanitize_log_value() from compat.py, as the outermost call${NC}"
     echo -e "${YELLOW}   Example: logger.info(f\"Stored: {_sanitize_log_value(content)}\")${NC}"
     echo -e "${YELLOW}   See: src/mcp_memory_service/compat.py for the utility function${NC}"
 fi
@@ -391,8 +362,8 @@ else
 fi
 
 # Check 6.9: Internal Markdown links
-# Relative links and own-repo blob/tree links in every tracked .md file must
-# resolve. Whole-tree and offline, so it runs for docs-only changes too; CI runs
+# Relative links and own-repo blob/tree links in every tracked .md file, the
+# archive included, must resolve. Whole-tree and offline, so it runs for docs-only changes too; CI runs
 # the same script in links.yml, which has no paths-ignore.
 echo -e "\n${YELLOW}[6.9/9]${NC} Checking internal Markdown links..."
 set +e
@@ -428,27 +399,54 @@ else
     fi
 fi
 
-# Check 7: Docstring coverage
-echo -e "\n${YELLOW}[7/9]${NC} Checking docstring coverage..."
-MISSING_DOCSTRINGS=0
-for file in $(echo "$STAGED_FILES" | grep '\.py$' | grep -v '^claude-hooks/' || true); do
-    if [ -f "$file" ]; then
-        # Simple heuristic: Check for functions without docstrings
-        FUNC_COUNT=$(grep -c "^def \|^    def " "$file" 2>/dev/null || echo "0")
-        DOCSTRING_COUNT=$(grep -c "\"\"\"" "$file" 2>/dev/null || echo "0")
-
-        if [ "$FUNC_COUNT" -gt 0 ] && [ "$DOCSTRING_COUNT" -eq 0 ]; then
-            echo -e "${YELLOW}   $file has functions but no docstrings${NC}"
-            MISSING_DOCSTRINGS=$((MISSING_DOCSTRINGS + 1))
-        fi
-    fi
-done
-
-if [ $MISSING_DOCSTRINGS -eq 0 ]; then
-    check_status "Docstring coverage" 0
+# Check 6.11: changelog fragment. The same script as changelog.yml, run against the
+# index because the commit does not exist yet. It failed #1884 and #1885 in CI on a
+# fragment without a "- " list item, which nothing here caught. Exit 2 means no
+# origin/main to diff against: skipped, CI still runs it. A maintainer exemption by
+# the skip-changelog label is only visible to CI, so a FAIL here can be one.
+echo -e "\n${YELLOW}[6.11/9]${NC} Checking changelog fragment..."
+set +e
+CL_OUTPUT=$(PYTHON="$PYTHON_BIN" bash scripts/ci/check_changelog_entry.sh --staged origin/main 2>&1)
+CL_EXIT=$?
+set -e
+if [ $CL_EXIT -eq 2 ]; then
+    check_status "Changelog fragment" 3
+    echo -e "${YELLOW}   Could not diff against origin/main - CI still checks it${NC}"
 else
-    check_status "Docstring coverage" 1
-    echo -e "${YELLOW}   Add docstrings to new functions (Args, Returns, Raises)${NC}"
+    check_status "Changelog fragment" "$CL_EXIT"
+    if [ "$CL_EXIT" -ne 0 ]; then
+        echo "$CL_OUTPUT" | sed 's/^/     /'
+    fi
+fi
+
+# Check 6.12: settings documented in Markdown. Unknown variable names and defaults
+# that differ from src/ both fail. Whole-tree and offline like check 6.9, because a
+# changed default breaks documents the pull request does not touch.
+echo -e "\n${YELLOW}[6.12/9]${NC} Checking documented settings against the code..."
+set +e
+SETTINGS_OUTPUT=$("$PYTHON_BIN" scripts/ci/check_doc_settings.py 2>&1)
+SETTINGS_EXIT=$?
+set -e
+check_status "Documented settings match the code" "$SETTINGS_EXIT"
+if [ "$SETTINGS_EXIT" -ne 0 ]; then
+    { echo "$SETTINGS_OUTPUT" | grep '^WRONG' || echo "$SETTINGS_OUTPUT" | tail -15; } | sed 's/^/     /'
+fi
+
+# Check 6.13: line length of added Python lines. AGENTS.md asks for 88 characters;
+# nothing enforced it, so review found it instead (#2448).
+echo -e "\n${YELLOW}[6.13/9]${NC} Checking the length of added Python lines..."
+set +e
+LENGTH_OUTPUT=$("$PYTHON_BIN" scripts/ci/check_line_length.py 2>&1)
+LENGTH_EXIT=$?
+set -e
+if [ $LENGTH_EXIT -eq 2 ]; then
+    check_status "Added Python lines within 88 characters" 3
+    echo -e "${YELLOW}   Could not diff against origin/main${NC}"
+else
+    check_status "Added Python lines within 88 characters" "$LENGTH_EXIT"
+    if [ "$LENGTH_EXIT" -ne 0 ]; then
+        { echo "$LENGTH_OUTPUT" | grep '^LONG' || echo "$LENGTH_OUTPUT" | tail -15; } | sed 's/^/     /'
+    fi
 fi
 
 # Check 8: Final validation summary

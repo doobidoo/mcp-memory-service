@@ -22,14 +22,21 @@ from collections import Counter
 import re
 import hashlib
 
+import numpy as np
+
 from .base import ConsolidationBase, ConsolidationConfig, MemoryCluster
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from ..models.ontology import RUN_LOG_TAG
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
 
 # Tags on memories the service or its hooks write without the user: discovered
-# associations and auto-captured session summaries (Claude Code and opencode
-# hooks). Earlier compression output is matched by COMPRESSION_OUTPUT_TAGS.
-SELF_GENERATED_TAGS = frozenset({'association', 'session-consolidation', 'session-summary'})
+# associations, consolidation run logs and auto-captured session summaries
+# (Claude Code and opencode hooks). Earlier compression output is matched by
+# COMPRESSION_OUTPUT_TAGS.
+SELF_GENERATED_TAGS = frozenset({
+    'association', RUN_LOG_TAG, 'session-consolidation', 'session-summary',
+})
 
 # _aggregate_tags puts both on every pattern this engine writes. 'compressed'
 # alone is not enough: forgetting uses it for shortened user memories too.
@@ -62,7 +69,6 @@ class SemanticCompressionEngine(ConsolidationBase):
     def __init__(self, config: ConsolidationConfig):
         super().__init__(config)
         self.max_summary_length = config.max_summary_length
-        self.preserve_originals = config.preserve_originals
         
         # Word importance patterns
         self._important_patterns = {
@@ -133,10 +139,14 @@ class SemanticCompressionEngine(ConsolidationBase):
         
         # Generate thematic summary
         sentences = self._select_representative_sentences(memories, key_concepts)
+        if not sentences:
+            sentences = self._select_central_excerpt(
+                memories, cluster.centroid_embedding
+            )
         summary = await self._generate_thematic_summary(memories, key_concepts, sentences)
 
-        # Without a source sentence in it, the summary is the generated overview
-        # line alone: a pattern memory with nothing in it. A sentence can be
+        # Without a source excerpt in it, the summary is the generated overview
+        # line alone: a pattern memory with nothing in it. An excerpt can be
         # selected and still be dropped by the length limit, so check the summary.
         if not any(sentence in summary for sentence in sentences):
             self.logger.debug(
@@ -178,7 +188,8 @@ class SemanticCompressionEngine(ConsolidationBase):
                 'temporal_span': temporal_span,
                 'theme_keywords': cluster.theme_keywords,
                 'coherence_score': cluster.coherence_score,
-                'compression_version': '1.0'
+                'compression_version': '1.0',
+                ORIGIN_KEY: CONSOLIDATION,
             },
             embedding=compressed_embedding,
             created_at=datetime.now().timestamp(),
@@ -227,7 +238,7 @@ class SemanticCompressionEngine(ConsolidationBase):
         concepts.update(capitalized)
         
         # Extract frequent meaningful words
-        words = re.findall(r'\b[a-zA-Z]{4,}\b', all_text.lower())
+        words = re.findall(r'\b[^\W\d_]{4,}\b', all_text.lower())
         word_counts = Counter(words)
         
         # Filter out common words
@@ -289,35 +300,70 @@ class SemanticCompressionEngine(ConsolidationBase):
         return filtered_concepts[:15]  # Limit to top 15 thematic concepts
     
     def _select_representative_sentences(self, memories: List[Memory], key_concepts: List[str]) -> List[str]:
-        """Pick sentences that cover key concepts, best coverage first."""
+        """Pick intact source memories covering key concepts, best coverage first.
+
+        A later sentence can qualify an earlier rule without introducing a new
+        concept. Keep each memory together so selection and the length budget
+        cannot detach a statement from its exceptions or conditions.
+        """
         representative_sentences = []
         concept_coverage = set()
         
         for memory in memories:
-            sentences = self._split_into_sentences(memory.content)
-            for sentence in sentences:
-                sentence_concepts = set()
-                sentence_lower = sentence.lower()
-                
-                # Check which concepts this sentence covers
-                for concept in key_concepts:
-                    if concept.lower() in sentence_lower:
-                        sentence_concepts.add(concept)
-                
-                # If this sentence covers new concepts, include it
-                new_concepts = sentence_concepts - concept_coverage
-                if new_concepts and len(sentence) > 20:  # Minimum sentence length
-                    representative_sentences.append({
-                        'sentence': sentence.strip(),
-                        'concepts': sentence_concepts,
-                        'new_concepts': new_concepts,
-                        'score': len(new_concepts) + len(sentence_concepts) * 0.1
-                    })
-                    concept_coverage.update(new_concepts)
-        
-        # Sort by score and select best sentences
+            # Source memories are atomic excerpts, including short caveats and
+            # qualifications in separate paragraphs.
+            excerpt = memory.content.strip()
+            excerpt_lower = excerpt.lower()
+            excerpt_concepts = {
+                concept for concept in key_concepts if concept.lower() in excerpt_lower
+            }
+            new_concepts = excerpt_concepts - concept_coverage
+            if new_concepts and len(excerpt) > 20:
+                representative_sentences.append({
+                    'sentence': excerpt,
+                    'score': len(new_concepts) + len(excerpt_concepts) * 0.1
+                })
+                concept_coverage.update(new_concepts)
+
+        # Sort by score and select best excerpts
         representative_sentences.sort(key=lambda x: x['score'], reverse=True)
         return [s['sentence'] for s in representative_sentences]
+
+    @staticmethod
+    def _select_central_excerpt(
+        memories: List[Memory], centroid: List[float]
+    ) -> List[str]:
+        """Pick the memory closest to the cluster centroid.
+
+        Used when no representative sentence was selected, for example in
+        Chinese or Japanese, where words are not separated by spaces. The list
+        is empty when no memory has an embedding.
+        """
+        def similarity(embedding: List[float]) -> float:
+            norms = np.linalg.norm(embedding) * np.linalg.norm(centroid)
+            return float(np.dot(embedding, centroid) / norms) if norms else 0.0
+
+        scored = [
+            (similarity(memory.embedding), memory.content.strip())
+            for memory in memories
+            if memory.embedding and memory.content.strip()
+        ]
+        if not scored:
+            return []
+        return [max(scored, key=lambda pair: pair[0])[1]]
+
+    def _cluster_overview(
+        self, memories: List[Memory], key_concepts: List[str]
+    ) -> str:
+        """Describe the cluster in one line: size, main concepts and time span."""
+        time_span = self._calculate_temporal_span(memories)
+
+        overview = f"Cluster of {len(memories)} related memories"
+        if key_concepts:
+            overview += f" about {', '.join(key_concepts[:5])}"
+        if time_span['span_days'] > 0:
+            overview += f" spanning {time_span['span_days']} days"
+        return overview + "."
 
     async def _generate_thematic_summary(
         self,
@@ -333,15 +379,7 @@ class SemanticCompressionEngine(ConsolidationBase):
         summary_parts = []
         
         # Add cluster overview
-        memory_count = len(memories)
-        time_span = self._calculate_temporal_span(memories)
-        concept_str = ', '.join(key_concepts[:5])
-        
-        overview = f"Cluster of {memory_count} related memories about {concept_str}"
-        if time_span['span_days'] > 0:
-            overview += f" spanning {time_span['span_days']} days"
-        overview += "."
-        
+        overview = self._cluster_overview(memories, key_concepts)
         summary_parts.append(overview)
         
         # Add key insights from representative sentences
@@ -349,16 +387,16 @@ class SemanticCompressionEngine(ConsolidationBase):
         budget = self.max_summary_length - 100  # Reserve space for conclusion
 
         for sentence in representative_sentences:
-            if used_length + len(sentence) < budget:
+            if used_length + 1 + len(sentence) < budget:
                 summary_parts.append(sentence)
-                used_length += len(sentence)
+                used_length += 1 + len(sentence)
             else:
                 break
         
         # Add concept summary if space allows
-        if used_length < self.max_summary_length - 50:
+        if key_concepts and used_length < self.max_summary_length - 50:
             concept_summary = f"Key concepts: {', '.join(key_concepts[:8])}."
-            if used_length + len(concept_summary) < self.max_summary_length:
+            if used_length + 1 + len(concept_summary) < self.max_summary_length:
                 summary_parts.append(concept_summary)
         
         summary = ' '.join(summary_parts)

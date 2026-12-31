@@ -7,7 +7,7 @@
 #
 # The staged mode is what pre_pr_check.sh calls; it needs no forge access.
 #
-# The complexity and security checks need a text model. By default they talk to a
+# The security and breaking-change checks need a text model. By default they talk to a
 # local OpenAI-compatible endpoint via scripts/pr/lib/llm_prompt.py, which keeps the
 # gate off paid APIs. Set MCP_QUALITY_LLM=gemini to use the Gemini CLI instead.
 # Endpoint configuration lives in that helper's docstring.
@@ -57,20 +57,36 @@ if [ "$MODE" = "pr" ] && ! command -v gh &> /dev/null; then
     exit 1
 fi
 
-# Resolve the analysis backend before running anything, so "no backend" is
-# reported as skipped rather than as a silent pass on every file.
+# Run before resolving the model. A skipped security scan must never hide
+# a complexity violation, including on a partially staged file.
+echo "=== Check 1: Code Complexity ==="
+python_bin="$SCRIPT_DIR/../../.venv/bin/python"
+if [ ! -x "$python_bin" ]; then python_bin="${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python3"; fi
+if [ "$MODE" = "staged" ]; then
+    "$python_bin" "$SCRIPT_DIR/lib/check_complexity.py" --staged
+else
+    # Use commit IDs even for forks, where origin/<branch> need not exist.
+    refs=$(gh pr view "$PR_NUMBER" --json baseRefOid,headRefOid --jq '[.baseRefOid,.headRefOid] | @tsv')
+    read -r base head <<< "$refs"
+    if ! git cat-file -e "$head^{commit}" 2>/dev/null || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+        git fetch origin "$base" "$head"
+    fi
+    merge_base=$(git merge-base "$base" "$head")
+    "$python_bin" "$SCRIPT_DIR/lib/check_complexity.py" --base "$merge_base" --head "$head"
+fi
+
 LLM_BACKEND="${MCP_QUALITY_LLM:-local}"
 
 if [ "$LLM_BACKEND" = "gemini" ]; then
     if ! command -v gemini &> /dev/null; then
         echo "WARNING: MCP_QUALITY_LLM=gemini but the Gemini CLI is not installed."
-        echo "   Skipped, NOT passed: complexity and security were not evaluated."
+        echo "   Skipped, NOT passed: model checks were not evaluated."
         exit $EXIT_SKIPPED
     fi
 elif ! RESOLVED_MODEL=$(python3 "$LLM_HELPER" --resolve-model); then
     echo "WARNING: no usable local analysis model - skipping AI-based quality checks."
     echo "   Tried ${MCP_QUALITY_LLM_URL:-http://127.0.0.1:11437/v1} via $LLM_HELPER."
-    echo "   Skipped, NOT passed: complexity and security were not evaluated."
+    echo "   Skipped, NOT passed: model checks were not evaluated."
     echo "   Check the endpoint/model error above, choose a working MCP_QUALITY_LLM_MODEL,"
     echo "   or point MCP_QUALITY_LLM_URL at a usable endpoint."
     echo "   Set MCP_QUALITY_LLM=gemini to use the Gemini CLI instead."
@@ -82,13 +98,50 @@ else
     LLM_BACKEND="local ($RESOLVED_MODEL)"
 fi
 
-# analyze <prompt> - one model call, empty output on failure so callers stay simple.
+# A failed call used to print nothing, and every check read nothing as clean, so
+# an unreachable or overloaded model passed the gate. Failures are counted here
+# and turn a clean run into SKIPPED (see the summary).
+LLM_FAILURES=$(mktemp)
+trap 'rm -f "$LLM_FAILURES"' EXIT
+# Replies are cached by model and prompt; the prompt holds the whole file, so a
+# rerun on unchanged files makes no model call. Lives in the shared git dir, so
+# all worktrees of a checkout use it.
+# ponytail: never pruned; entries are a few hundred bytes. Prune by age if it grows.
+CACHE_DIR=""
+if git_dir=$(git rev-parse --git-common-dir 2>/dev/null); then
+    CACHE_DIR="$git_dir/quality-gate-cache"
+fi
+
+# analyze <prompt> - one model call; prints the reply, or nothing on failure.
 analyze() {
-    if [ "$LLM_BACKEND" = "gemini" ]; then
-        gemini "$1" 2>&1 || echo ""
-    else
-        printf '%s' "$1" | python3 "$LLM_HELPER" 2>/dev/null || echo ""
+    local key="" reply=""
+    if [ -n "$CACHE_DIR" ]; then
+        # The reviewer is backend + endpoint + model: "local (<model>)" or "gemini",
+        # plus the URL, since one model name can be served by different endpoints.
+        key=$(printf '%s\n%s\n%s' "$LLM_BACKEND" "${MCP_QUALITY_LLM_URL:-}" "$1" \
+            | git hash-object --stdin)
+        # -s, not -f: an empty entry is not an answer.
+        if [ -s "$CACHE_DIR/$key" ]; then
+            cat "$CACHE_DIR/$key"
+            return
+        fi
     fi
+    if [ "$LLM_BACKEND" = "gemini" ]; then
+        reply=$(gemini "$1" 2>/dev/null) || reply=""
+    else
+        reply=$(printf '%s' "$1" | python3 "$LLM_HELPER") || reply=""
+    fi
+    if [ -z "$reply" ]; then
+        echo "failed" >> "$LLM_FAILURES"
+        return
+    fi
+    # Write aside and rename: a gate in another worktree must never read a
+    # half-written entry, and an interrupted write must not leave one behind.
+    if [ -n "$key" ] && mkdir -p "$CACHE_DIR"; then
+        printf '%s\n' "$reply" > "$CACHE_DIR/$key.tmp.$$" \
+            && mv -f "$CACHE_DIR/$key.tmp.$$" "$CACHE_DIR/$key"
+    fi
+    printf '%s\n' "$reply"
 }
 
 if [ "$MODE" = "staged" ]; then
@@ -105,12 +158,10 @@ critical_issues=()
 
 # Get changed files
 echo "Fetching changed files..."
-pr_head_branch=""
 if [ "$MODE" = "staged" ]; then
     all_changed=$(git diff --cached --name-only --diff-filter=ACMR)
 else
     all_changed=$(gh pr diff $PR_NUMBER --name-only)
-    pr_head_branch=$(gh pr view $PR_NUMBER --json headRefName --jq '.headRefName')
 fi
 changed_files=$(echo "$all_changed" | grep '\.py$' || echo "")
 
@@ -121,51 +172,6 @@ fi
 
 echo "Changed Python files:"
 echo "$changed_files"
-echo ""
-
-# Check 1: Code complexity
-# The loops below read from process substitution, not a pipe: a piped `while`
-# runs in a subshell, so exit_code and the warnings array never made it out and
-# these two checks could not fail the gate.
-echo "=== Check 1: Code Complexity ==="
-while IFS= read -r file; do
-    if [ -z "$file" ]; then
-        continue
-    fi
-
-    if [ ! -f "$file" ]; then
-        echo "Skipping $file (file not found in working directory)"
-        continue
-    fi
-
-    # Which functions does this change actually touch? The model scores the whole
-    # file, so without this every change to a file that already holds a complex
-    # function failed the gate -- proximity, not the change (#1118).
-    if [ "$MODE" = "staged" ]; then
-        touched=$(python3 "$SCRIPT_DIR/lib/touched_functions.py" --staged "$file")
-    else
-        touched=$(python3 "$SCRIPT_DIR/lib/touched_functions.py" --range "origin/main...origin/$pr_head_branch" "$file")
-    fi
-
-    if [ -z "$touched" ]; then
-        echo "Skipping $file (no function bodies touched)"
-        continue
-    fi
-
-    echo "Analyzing: $file"
-    result=$(analyze "Analyze code complexity. Rate each function 1-10 (1=simple, 10=very complex). Report ONLY functions with score >7 in format 'FunctionName: Score X - Reason'. File content:
-
-$(cat "$file")")
-
-    # The documented budget is grade A-B, complexity <= 8, so 8 is acceptable and
-    # only 9 and 10 are findings. Findings on functions this diff did not touch
-    # are dropped: they are the file's pre-existing state, and the author of an
-    # unrelated change is not the person to refactor them.
-    scoped=$(printf '%s' "$result" | python3 "$SCRIPT_DIR/lib/scope_findings.py" $touched) && {
-        warnings+=("High complexity in $file: $scoped")
-        exit_code=1
-    }
-done < <(echo "$changed_files")
 echo ""
 
 # Check 2: Security scan
@@ -253,7 +259,7 @@ api_paths=(src/mcp_memory_service/tools src/mcp_memory_service/web/api)
 if [ "$MODE" = "staged" ]; then
     api_changes=$(git diff --cached -- "${api_paths[@]}" 2>/dev/null || echo "")
 else
-    api_changes=$(git diff "origin/main...origin/$pr_head_branch" -- "${api_paths[@]}" 2>/dev/null || echo "")
+    api_changes=$(git diff "$merge_base" "$head" -- "${api_paths[@]}" 2>/dev/null || echo "")
 fi
 
 if [ ! -z "$api_changes" ]; then
@@ -341,6 +347,15 @@ fi
 # Report results
 echo "=== Quality Gate Summary ==="
 echo ""
+
+llm_failed=$(wc -l < "$LLM_FAILURES" | tr -d ' ')
+if [ "$llm_failed" -gt 0 ] && [ $exit_code -eq 0 ]; then
+    echo "WARNING: $llm_failed model call(s) got no usable reply (error above, or no reply"
+    echo "   within MCP_QUALITY_LLM_TIMEOUT=${MCP_QUALITY_LLM_TIMEOUT:-600}s)."
+    echo "   Skipped, NOT passed: model checks were not fully evaluated."
+    echo "   Rerun when the endpoint is less busy; answered calls are cached."
+    exit $EXIT_SKIPPED
+fi
 
 if [ $exit_code -eq 0 ]; then
     echo "ALL CHECKS PASSED"

@@ -1,24 +1,34 @@
 """
 AI-powered quality evaluator with multi-tier fallback.
-Coordinates between local SLM, Groq, Gemini, and implicit signals.
+Coordinates between local SLM, Groq, and implicit signals.
 """
 
 import asyncio
 import logging
-from typing import List, Optional
+from typing import List, Optional, TYPE_CHECKING
 import httpx
 import re
 from .config import QualityConfig
-from .onnx_ranker import get_onnx_ranker_model, ONNXRankerModel
 from .implicit_signals import ImplicitSignalsEvaluator
+from .ranker_loader import get_onnx_ranker_model
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+
+if TYPE_CHECKING:
+    from .onnx_ranker import ONNXRankerModel
 
 logger = logging.getLogger(__name__)
 
 # Roughly approximates the local ranker's 512-token input window without
 # depending on a provider-specific tokenizer.
 OPENAI_COMPAT_CONTENT_PREVIEW_CHARS = 2000
+
+# Groq calls in flight at once, per evaluator. The bridge is synchronous and
+# used to run on the event loop; it now runs on a worker thread, and this bound
+# keeps one evaluator's store batch (MCP_QUALITY_BATCH_SIZE, default 32) from
+# bursting into Groq's rate limit. Separate evaluators (the async scorer, and
+# each /evaluate request's QualityScorer) each have their own.
+GROQ_MAX_CONCURRENT_CALLS = 1
 
 _SCORE_NUMBER_PATTERN = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 
@@ -75,10 +85,31 @@ def _parse_score_response(response_text: str) -> float:
     return score
 
 
+def _ranker_lacks_its_query(ranker: "ONNXRankerModel", query: str) -> bool:
+    """True when ``ranker`` scores query relevance and there is no query to score.
+
+    A cross-encoder (ms-marco-MiniLM-L-6-v2, the default local model) rates how
+    well a document answers a query, so without one it has nothing to score:
+    score_quality returns 0.0, and the CPU batch path substitutes " " and
+    returns a near-zero relevance. Callers that evaluate a memory on its own
+    pass "" (the /evaluate endpoint without a body since #797, store-time async
+    scoring), so with the model loaded such memories scored at or near 0.0
+    (#2155). Treating the model as unavailable for that call lets the next
+    configured tier (Groq under 'auto'), otherwise implicit signals, score it.
+    A classifier (nvidia-quality-classifier-deberta) ignores the query and is
+    unaffected.
+    """
+    # Anything not declared a cross-encoder keeps the old path; getattr covers
+    # test doubles that define no model_config at all.
+    model_type = getattr(ranker, 'model_config', {}).get('type')
+    is_cross_encoder = model_type == 'cross-encoder'
+    return is_cross_encoder and not (query and query.strip())
+
+
 class QualityEvaluator:
     """
     Multi-tier AI quality evaluator with fallback chain.
-    Tries: Local ONNX → OpenAI-compatible → Groq → Gemini → Implicit Signals
+    Tries: Local ONNX → OpenAI-compatible → Groq → Implicit Signals
     """
 
     def __init__(self, config: Optional[QualityConfig] = None):
@@ -92,10 +123,11 @@ class QualityEvaluator:
         self.config.validate()
 
         # Initialize tier components
-        self._onnx_ranker: Optional[ONNXRankerModel] = None
+        self._onnx_ranker: Optional["ONNXRankerModel"] = None
         self._onnx_models: dict = {}  # For fallback mode (multiple models)
         self._implicit_evaluator = ImplicitSignalsEvaluator()
         self._groq_bridge = None
+        self._groq_semaphore = asyncio.Semaphore(GROQ_MAX_CONCURRENT_CALLS)
         self._httpx_client: Optional[httpx.AsyncClient] = None
         self._initialized = False
         self._init_lock = asyncio.Lock()
@@ -260,12 +292,18 @@ class QualityEvaluator:
                     msmarco_s = components.get('ms_marco_score', 'N/A')
 
                     logger.info(
-                        f"Fallback score: {score:.3f} ({decision}) - "
-                        f"DeBERTa: {deberta_s}, MS-MARCO: {msmarco_s}"
+                        "Fallback score: %.3f (%s) - DeBERTa: %s, MS-MARCO: %s",
+                        score, decision, deberta_s, msmarco_s
                     )
                 except Exception as e:
                     logger.error("Fallback scoring failed: %s, falling back to single model", _sanitize_log_value(str(e)))
                     score = None
+            elif self._onnx_ranker and _ranker_lacks_its_query(self._onnx_ranker, query):
+                logger.debug(
+                    "Local model %s needs a query and none was given; skipping it",
+                    _sanitize_log_value(self.config.local_model)
+                )
+                score = None
             # Single model mode (existing code)
             elif self._onnx_ranker:
                 try:
@@ -298,17 +336,7 @@ class QualityEvaluator:
                 logger.warning("Groq scoring failed: %s", _sanitize_log_value(str(e)))
                 score = None
 
-        # Tier 4: Gemini API (if available and previous tiers failed)
-        if score is None and self.config.can_use_gemini:
-            try:
-                score = await self._score_with_gemini(query, memory)
-                provider_used = 'gemini'
-                logger.debug("Gemini score: %.3f", score)
-            except Exception as e:
-                logger.warning("Gemini scoring failed: %s", _sanitize_log_value(str(e)))
-                score = None
-
-        # Tier 5: Implicit signals (always available as fallback)
+        # Tier 4: Implicit signals (always available as fallback)
         if score is None:
             score = self._implicit_evaluator.evaluate_quality(memory, query)
             provider_used = 'implicit_signals'
@@ -324,7 +352,7 @@ class QualityEvaluator:
         Evaluate quality for multiple memories in a single batch.
 
         Uses batched ONNX inference for local tiers. Non-ONNX tiers
-        (Groq/Gemini/implicit) fall back to sequential evaluation.
+        (Groq/implicit) fall back to sequential evaluation.
 
         Args:
             query: Search query for context
@@ -349,8 +377,9 @@ class QualityEvaluator:
                     return self._score_with_fallback_batch(query, memories)
                 except Exception as e:
                     logger.error("Batch fallback scoring failed: %s", _sanitize_log_value(str(e)))
-            # Single model mode
-            elif self._onnx_ranker:
+            # Single model mode. Without a query a cross-encoder cannot score;
+            # the sequential path below skips it per memory.
+            elif self._onnx_ranker and not _ranker_lacks_its_query(self._onnx_ranker, query):
                 try:
                     pairs = [(query, m.content) for m in memories]
                     scores = self._onnx_ranker.score_quality_batch(pairs)
@@ -535,13 +564,17 @@ class QualityEvaluator:
 
         last_error = None
         for model in models:
-            result = self._groq_bridge.call_model(
-                prompt=prompt,
-                model=model,
-                max_tokens=50,
-                temperature=0,
-                system_message="You are a quality scorer. Respond only with a number between 0.0 and 1.0."
-            )
+            # call_model is synchronous (the sync groq client): run it on a
+            # worker thread so the event loop keeps serving other requests.
+            async with self._groq_semaphore:
+                result = await asyncio.to_thread(
+                    self._groq_bridge.call_model,
+                    prompt=prompt,
+                    model=model,
+                    max_tokens=50,
+                    temperature=0,
+                    system_message="You are a quality scorer. Respond only with a number between 0.0 and 1.0."
+                )
 
             if result["status"] != "success":
                 error_msg = result.get("error", "Unknown error")
@@ -562,23 +595,6 @@ class QualityEvaluator:
                 continue
 
         raise RuntimeError(f"All Groq models rate-limited: {last_error}")
-
-    async def _score_with_gemini(self, query: str, memory: Memory) -> float:
-        """
-        Score quality using Gemini API.
-
-        Args:
-            query: Search query
-            memory: Memory to score
-
-        Returns:
-            Quality score between 0.0 and 1.0
-        """
-        # Placeholder for Gemini integration
-        # This would use Gemini CLI or API similar to Groq
-        # TODO: use _create_scoring_prompt(query, memory.content) to handle empty queries
-        logger.warning("Gemini scoring not yet implemented")
-        raise NotImplementedError("Gemini scoring tier not yet implemented")
 
     def _score_with_fallback(
         self,
@@ -622,7 +638,8 @@ class QualityEvaluator:
         deberta_threshold = self.config.deberta_threshold
         if deberta_score >= deberta_threshold:
             logger.debug(
-                f"DeBERTa confident ({deberta_score:.3f} >= {deberta_threshold}), using DeBERTa"
+                "DeBERTa confident (%.3f >= %s), using DeBERTa",
+                deberta_score, deberta_threshold
             )
             return deberta_score, {
                 'final_score': deberta_score,
@@ -659,8 +676,8 @@ class QualityEvaluator:
         ms_marco_threshold = self.config.ms_marco_threshold
         if ms_marco_score >= ms_marco_threshold:
             logger.info(
-                f"Technical content rescue: MS-MARCO {ms_marco_score:.3f} >= {ms_marco_threshold} "
-                f"(DeBERTa was {deberta_score:.3f})"
+                "Technical content rescue: MS-MARCO %.3f >= %s (DeBERTa was %.3f)",
+                ms_marco_score, ms_marco_threshold, deberta_score
             )
             return ms_marco_score, {
                 'final_score': ms_marco_score,
@@ -671,7 +688,8 @@ class QualityEvaluator:
 
         # Step 5: Both agree it's low quality, use DeBERTa
         logger.debug(
-            f"Both agree low quality: DeBERTa={deberta_score:.3f}, MS-MARCO={ms_marco_score:.3f}"
+            "Both agree low quality: DeBERTa=%.3f, MS-MARCO=%.3f",
+            deberta_score, ms_marco_score
         )
         return deberta_score, {
             'final_score': deberta_score,

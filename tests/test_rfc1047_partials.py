@@ -1,20 +1,24 @@
 """Tests for RFC 1047 §3 and §7 partial closures.
 
 A. Contradiction search in scheduler
-B. Threshold trigger for consolidation
 C. Resource URI for bootstrap profile
 
-These tests verify the logic without importing MemoryServer directly
-(circular import). They test the functions that WILL be added.
+The scheduler tests call the real job method on a real sqlite-vec storage with
+stubbed embeddings; they do not cover its registration. The resource URI tests
+still check local copies of the logic.
 """
 
-import asyncio
-import json
 import logging
-import time
-from unittest.mock import AsyncMock, MagicMock, patch
+import os
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import pytest_asyncio
+
+from mcp_memory_service.models.memory import Memory
+from mcp_memory_service.server import MemoryServer
+from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
+from mcp_memory_service.utils.hashing import generate_content_hash
 
 
 # =============================================================================
@@ -22,177 +26,66 @@ import pytest
 # =============================================================================
 
 
+@pytest_asyncio.fixture
+async def storage(temp_db_path, monkeypatch):
+    s = SqliteVecMemoryStorage(os.path.join(temp_db_path, "scheduler.db"))
+    await s.initialize()
+    # Same vector for every text, so texts that differ enough count as a conflict.
+    vector = [1.0] + [0.0] * (s.embedding_dimension - 1)
+    monkeypatch.setattr(s, "_generate_embedding", lambda *a, **kw: vector)
+    yield s
+    await s.close()
+
+
+async def _store(storage, content):
+    memory = Memory(content=content, content_hash=generate_content_hash(content))
+    ok, message = await storage.store(memory, skip_semantic_dedup=True)
+    assert ok, message
+
+
+async def _run_check(storage, caplog):
+    """Run the scheduled job and return its warnings about the contradiction check."""
+    server = MemoryServer(storage=storage)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        await server._scheduled_contradiction_check()
+    messages = [r.getMessage() for r in caplog.records]
+    return [m for m in messages if "contradiction" in m.lower()]
+
+
 class TestContradictionScheduler:
     """§3: Scheduler runs contradiction check alongside distill."""
 
     @pytest.mark.asyncio
-    async def test_scheduled_contradiction_check_calls_conflicts(self):
-        """Scheduler contradiction check calls handle_memory_conflicts."""
-        # Simulate the method that should exist on the server
-        conflicts_handler = AsyncMock(return_value=[
-            MagicMock(text='{"conflicts": []}')
-        ])
-        storage_init = AsyncMock()
+    async def test_silent_without_conflicts(self, storage, caplog):
+        """No open conflict: neither a report nor a failure is logged (#2529)."""
+        await _store(storage, "The project database is PostgreSQL 15")
+        assert await storage.get_conflicts() == []
 
-        # This is the function we'll implement
-        async def _scheduled_contradiction_check(server):
-            await server._ensure_storage_initialized()
-            result = await server.handle_memory_conflicts({})
-            # Parse result
-            if result and hasattr(result[0], 'text'):
-                data = json.loads(result[0].text)
-                conflicts = data.get("conflicts", [])
-                unresolved = [c for c in conflicts if c.get("status") != "resolved"]
-                if unresolved:
-                    logging.getLogger(__name__).warning(
-                        f"Contradiction check: {len(unresolved)} unresolved conflict(s)"
-                    )
-
-        server = MagicMock()
-        server._ensure_storage_initialized = storage_init
-        server.handle_memory_conflicts = conflicts_handler
-
-        await _scheduled_contradiction_check(server)
-        conflicts_handler.assert_called_once_with({})
+        assert await _run_check(storage, caplog) == []
 
     @pytest.mark.asyncio
-    async def test_contradiction_check_logs_warning_on_unresolved(self, caplog):
-        """If unresolved conflicts exist, logs WARNING with count."""
-        conflicts_handler = AsyncMock(return_value=[
-            MagicMock(text='{"conflicts": [{"hash1": "a", "hash2": "b", "status": "unresolved"}]}')
-        ])
+    async def test_warns_with_count_on_open_conflict(self, storage, caplog):
+        """An open conflict is reported with its count (#2529)."""
+        await _store(storage, "The project database is PostgreSQL 15")
+        await _store(storage, "We moved everything over to MySQL last week")
+        assert len(await storage.get_conflicts()) == 1
 
-        async def _scheduled_contradiction_check(server):
-            await server._ensure_storage_initialized()
-            result = await server.handle_memory_conflicts({})
-            if result and hasattr(result[0], 'text'):
-                data = json.loads(result[0].text)
-                conflicts = data.get("conflicts", [])
-                unresolved = [c for c in conflicts if c.get("status") != "resolved"]
-                if unresolved:
-                    logging.getLogger("mcp_memory_service").warning(
-                        f"Contradiction check: {len(unresolved)} unresolved conflict(s)"
-                    )
-
-        server = MagicMock()
-        server._ensure_storage_initialized = AsyncMock()
-        server.handle_memory_conflicts = conflicts_handler
-
-        with caplog.at_level(logging.WARNING, logger="mcp_memory_service"):
-            await _scheduled_contradiction_check(server)
-
-        assert any("1 unresolved" in r.message for r in caplog.records)
+        assert await _run_check(storage, caplog) == [
+            "Contradiction check: 1 unresolved conflict(s)"
+        ]
 
     @pytest.mark.asyncio
-    async def test_contradiction_check_silent_when_no_conflicts(self, caplog):
-        """If no conflicts, no WARNING logged."""
-        conflicts_handler = AsyncMock(return_value=[
-            MagicMock(text='{"conflicts": []}')
-        ])
+    async def test_storage_failure_is_logged_not_raised(
+        self, storage, caplog, monkeypatch
+    ):
+        """A failing storage must not break the scheduler job."""
+        failing = AsyncMock(side_effect=RuntimeError("database is locked"))
+        monkeypatch.setattr(storage, "get_conflicts", failing)
 
-        async def _scheduled_contradiction_check(server):
-            await server._ensure_storage_initialized()
-            result = await server.handle_memory_conflicts({})
-            if result and hasattr(result[0], 'text'):
-                data = json.loads(result[0].text)
-                conflicts = data.get("conflicts", [])
-                unresolved = [c for c in conflicts if c.get("status") != "resolved"]
-                if unresolved:
-                    logging.getLogger("mcp_memory_service").warning(
-                        f"Contradiction check: {len(unresolved)} unresolved conflict(s)"
-                    )
-
-        server = MagicMock()
-        server._ensure_storage_initialized = AsyncMock()
-        server.handle_memory_conflicts = conflicts_handler
-
-        with caplog.at_level(logging.WARNING, logger="mcp_memory_service"):
-            await _scheduled_contradiction_check(server)
-
-        assert not any("unresolved" in r.message for r in caplog.records)
-
-
-# =============================================================================
-# B. Threshold Trigger for Consolidation (§3)
-# =============================================================================
-
-
-class TestThresholdConsolidation:
-    """§3: memory_store triggers consolidation when threshold reached."""
-
-    @pytest.mark.asyncio
-    async def test_threshold_triggers_background_consolidation(self):
-        """When counter >= threshold and last_consolidation > min_interval, triggers."""
-        background_called = False
-
-        async def _check_consolidation_threshold(counter, last_at, threshold, min_interval):
-            nonlocal background_called
-            if counter >= threshold and (time.time() - last_at) > min_interval:
-                background_called = True
-                return True
-            return False
-
-        result = await _check_consolidation_threshold(
-            counter=50,
-            last_at=time.time() - 86401,  # >24h ago
-            threshold=50,
-            min_interval=86400
-        )
-        assert result is True
-        assert background_called is True
-
-    @pytest.mark.asyncio
-    async def test_threshold_not_triggered_if_recent_consolidation(self):
-        """If consolidation ran recently (<min_interval), don't trigger."""
-        background_called = False
-
-        async def _check_consolidation_threshold(counter, last_at, threshold, min_interval):
-            nonlocal background_called
-            if counter >= threshold and (time.time() - last_at) > min_interval:
-                background_called = True
-                return True
-            return False
-
-        result = await _check_consolidation_threshold(
-            counter=100,
-            last_at=time.time() - 3600,  # 1h ago — too recent
-            threshold=50,
-            min_interval=86400
-        )
-        assert result is False
-        assert background_called is False
-
-    @pytest.mark.asyncio
-    async def test_threshold_not_triggered_if_below_count(self):
-        """If counter < threshold, don't trigger even if interval passed."""
-        background_called = False
-
-        async def _check_consolidation_threshold(counter, last_at, threshold, min_interval):
-            nonlocal background_called
-            if counter >= threshold and (time.time() - last_at) > min_interval:
-                background_called = True
-                return True
-            return False
-
-        result = await _check_consolidation_threshold(
-            counter=10,
-            last_at=time.time() - 86401,
-            threshold=50,
-            min_interval=86400
-        )
-        assert result is False
-        assert background_called is False
-
-    @pytest.mark.asyncio
-    async def test_background_consolidation_uses_incremental(self):
-        """Background consolidation calls consolidate with time_horizon='incremental'."""
-        consolidate_handler = AsyncMock(return_value=[])
-
-        async def _background_consolidation(handler):
-            await handler({"time_horizon": "incremental"})
-
-        await _background_consolidation(consolidate_handler)
-        consolidate_handler.assert_called_once_with({"time_horizon": "incremental"})
+        assert await _run_check(storage, caplog) == [
+            "Scheduled contradiction_check failed (non-fatal): database is locked"
+        ]
 
 
 # =============================================================================

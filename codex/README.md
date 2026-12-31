@@ -65,6 +65,7 @@ Edit the installed `memory-service/config.json`; see
   "apiKey": "",
   "projectName": "my-project",
   "autoCapture": true,
+  "contextualCapture": false,
   "sessionSummary": true
 }
 ```
@@ -76,6 +77,16 @@ Environment overrides:
 | `CODEX_MEMORY_CONFIG` | Absolute path to an alternative JSON configuration |
 | `CODEX_MEMORY_ENDPOINT` | HTTP API base URL |
 | `CODEX_MEMORY_API_KEY` | Client API key, sent as `X-API-Key` |
+
+Store partitions: `writeStore` is where auto-capture and session summaries
+are stored (default `"default"`). `readStores` lists the stores searched for
+session-start context; when omitted it defaults to `["default", writeStore]`.
+With a store-scoped API key, set `writeStore` to a store the key may write
+(for example `"codex"`) so captures do not land in the shared `default`
+store. An invalid `writeStore` (including `"all"`, which is not a supported store)
+skips capture with a warning instead of falling back to `"default"`, so a
+typo cannot write private captures into the shared store. Invalid
+`readStores` fall back to the default list, also with a warning.
 
 Environment overrides win over file configuration. The server-side `MCP_API_KEY`
 is not read automatically. TLS certificates are verified normally.
@@ -104,6 +115,10 @@ when both exist, only the response messages are used.
 
 - **`#skip`** in a user message excludes that turn, including the assistant's reply.
 - **`#remember`** forces capture of that user message even below the length threshold.
+- `contextualCapture: true` opts in to pairing a short user reply with the immediately
+  preceding assistant final response when their combined text matches a capture pattern.
+  The stored content includes the session ID, both turn indices, and available timestamps.
+  This makes one bounded capture without an LLM call; the setting is off by default.
 - `autoCapture: false` disables individual captures.
 - `sessionSummary: false` disables incremental summaries. Disable both for retrieval only.
 

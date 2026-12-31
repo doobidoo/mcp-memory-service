@@ -24,7 +24,7 @@ from hashlib import sha256
 from threading import Lock
 
 # Reuse the canonical log-injection guard (compat imports nothing, so there
-# is no import cycle; db_utils.py, health_check.py and others already import
+# is no import cycle; health_check.py and others already import
 # from it): the tool name reaching the warnings below is client-controlled,
 # so newlines/CR/ESC must not reach the log stream (CodeQL py/log-injection).
 from ..compat import _sanitize_log_value
@@ -61,7 +61,7 @@ def resolve_caller_identity(header_value: str | None, client_host: str | None) -
     """Resolve the rate-limit identity for one tool call.
 
     Never reads tool arguments: the header comes from the transport layer
-    (``X-Agent-ID``), read before any argument rewriting. Chain:
+    (``X-Agent-ID``), independently of agent request context. Chain:
     header -> socket peer IP -> one per-process bucket.
     """
 

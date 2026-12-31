@@ -383,6 +383,7 @@ class MigrationsMixin:
                         if strict_dimension_check:
                             raise RuntimeError(mismatch_msg)
                         logger.warning("%s (continuing: strict dimension check disabled)", mismatch_msg)
+                    await self._revoke_hash_fallback_for_model()
                     self._initialized = True
                     logger.info("SQLite-vec storage initialized successfully (existing database) with embedding dimension: %s", self.embedding_dimension)
                     return
@@ -537,6 +538,7 @@ class MigrationsMixin:
             if hasattr(self, '_seed_last_hlc_on_first_boot'):
                 await self._run_in_thread(self._seed_last_hlc_on_first_boot, self.conn)
 
+            await self._revoke_hash_fallback_for_model()
             self._initialized = True
 
             logger.info("SQLite-vec storage initialized successfully with embedding dimension: %s", self.embedding_dimension)
@@ -544,5 +546,5 @@ class MigrationsMixin:
         except Exception as e:
             error_msg = f"Failed to initialize SQLite-vec storage: {str(e)}"
             logger.error("Failed to initialize SQLite-vec storage: %s", _sanitize_log_value(e))
-            logger.error(traceback.format_exc())
+            logger.error("%s", _sanitize_log_value(traceback.format_exc()))
             raise RuntimeError(error_msg)

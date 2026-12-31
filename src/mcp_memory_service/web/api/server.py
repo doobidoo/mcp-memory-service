@@ -18,12 +18,15 @@ Server management endpoints for the HTTP interface.
 Provides server status, version checking, updates, and restart capabilities.
 """
 
+import contextlib
 import os
 import sys
 import time
 import asyncio
 import logging
 import platform
+import importlib.util
+import shutil
 import subprocess
 from typing import Optional, List, Tuple
 from datetime import datetime, timezone
@@ -46,6 +49,11 @@ logger = logging.getLogger(__name__)
 
 # Constants
 RESTART_DELAY_SECONDS = 3
+# Exit code that tells the Windows wrapper (run_http_server_background.ps1) "relaunch me now";
+# keep in sync with $RestartExitCode there. 75 is sysexits' EX_TEMPFAIL, not used by Python or uv.
+SUPERVISED_RESTART_EXIT_CODE = 75
+# Set to "1" by the wrapper for the server it launches, so a restart can exit and let it relaunch.
+SUPERVISED_ENV_VAR = "MCP_WRAPPER_SUPERVISED"
 GIT_TIMEOUT_SECONDS = 30
 PIP_TIMEOUT_SECONDS = 300
 
@@ -59,11 +67,12 @@ class ServerStatusResponse(BaseModel):
     version: str
     uptime_seconds: float
     uptime_formatted: str
-    pid: int
-    platform: str
-    platform_version: str
-    python_version: str
     timestamp: str
+    # Host details: admin scope only (GHSA-hm53-3f6c-cm5h), None otherwise.
+    pid: Optional[int] = None
+    platform: Optional[str] = None
+    platform_version: Optional[str] = None
+    python_version: Optional[str] = None
 
 
 class VersionCheckResponse(BaseModel):
@@ -106,6 +115,7 @@ class UpdateResponse(BaseModel):
     restart_scheduled: bool
     pre_restart_pid: Optional[int] = Field(None, description="PID of the process scheduling the restart; clients compare to verify a real restart occurred")
     pre_restart_version: Optional[str] = Field(None, description="Version of the running process before restart")
+    backup_filename: Optional[str] = Field(None, description="Database backup taken before the pull; None when the storage backend has no local database file")
 
 
 # Helper functions
@@ -175,9 +185,84 @@ def _run_git_command(args: List[str], timeout: int = GIT_TIMEOUT_SECONDS) -> Tup
     return _run_command(['git'] + args, timeout, "Git")
 
 
+def _update_git_source() -> Tuple[str, str]:
+    """
+    Return ``(remote, branch)`` that both the update check and the update use.
+
+    Configurable so installs whose remote is named differently (codeberg,
+    upstream, ...) or that track a non-main branch are checked against, and
+    updated from, the same ref. Defaults preserve the historical origin/main.
+    """
+    return (
+        os.getenv('MCP_UPDATE_GIT_REMOTE', 'origin'),
+        os.getenv('MCP_UPDATE_GIT_BRANCH', 'main'),
+    )
+
+
+async def _backup_before_update() -> Tuple[Optional[str], str]:
+    """
+    Back up the database before the update changes the checkout.
+
+    A new release can migrate the database on the restart that follows, so the
+    backup is the way back. Returns ``(backup_filename, note)``; the filename is
+    None when the storage backend has no local database file to back up. Any
+    other failure raises HTTP 500 before git pull runs.
+    """
+    from ...backup.scheduler import get_backup_service
+
+    try:
+        backup_service = get_backup_service()
+        if backup_service.db_path is None:
+            return None, "No database backup was made: this storage backend has no local database file."
+        result = await backup_service.create_backup(description="Automatic backup before server update")
+    except Exception as e:
+        result = {'success': False, 'error': f"{type(e).__name__}: {e}"}
+
+    if not result.get('success'):
+        error = result.get('error', 'Unknown error')
+        logger.error("AUDIT: Server update aborted — database backup failed: %s", _sanitize_log_value(error))
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Database backup before the update failed: {error}. "
+                "The checkout was NOT changed (git pull was not run)."
+            ),
+        )
+    return result['filename'], f"Database backed up to {result['filename']}."
+
+
+def _find_uv() -> Optional[str]:
+    """The uv that launched this server (``uv run`` exports it as ``UV``), else uv on PATH."""
+    uv_path = os.environ.get("UV")
+    if uv_path and os.path.isfile(uv_path):
+        return uv_path
+    return shutil.which("uv")
+
+
+def _pip_command(args: List[str]) -> Optional[Tuple[List[str], str]]:
+    """
+    Return ``(command, tool_name)`` that runs ``pip <args>`` for the running interpreter.
+
+    Prefers ``python -m pip``. Environments created by ``uv venv`` ship without
+    pip, so fall back to ``uv pip``, pinned to ``sys.executable`` (uv would
+    otherwise pick whichever environment it finds). Returns None when neither
+    is available.
+    """
+    if importlib.util.find_spec("pip") is not None:
+        return [sys.executable, '-m', 'pip'] + list(args), "Pip"
+    uv_path = _find_uv()
+    if uv_path:
+        return [uv_path, 'pip'] + list(args[:1]) + ['--python', sys.executable] + list(args[1:]), "uv"
+    return None
+
+
 def _run_pip_command(args: List[str], timeout: int = PIP_TIMEOUT_SECONDS) -> Tuple[str, bool]:
-    """Run a pip command and return output."""
-    return _run_command([sys.executable, '-m', 'pip'] + args, timeout, "Pip")
+    """Run a pip (or ``uv pip``) command for the running interpreter and return output."""
+    resolved = _pip_command(args)
+    if resolved is None:
+        return "Neither pip nor uv was found for the running Python interpreter.", False
+    command, tool_name = resolved
+    return _run_command(command, timeout, tool_name)
 
 
 def _format_uptime(seconds: float) -> str:
@@ -192,32 +277,68 @@ def _format_uptime(seconds: float) -> str:
         return f"{seconds/86400:.1f} days"
 
 
+def _get_restart_args() -> List[str]:
+    """
+    Return command arguments for restarting the server process.
+
+    Rebuilds the command from sys.orig_argv (Python 3.10+) to preserve the
+    original invocation (e.g. `python -m uvicorn ...` and interpreter options),
+    falling back to sys.argv when orig_argv is missing.
+    """
+    orig_argv = getattr(sys, "orig_argv", None)
+    if orig_argv:
+        return [sys.executable] + list(orig_argv[1:])
+    return [sys.executable] + list(sys.argv)
+
+
+def _is_supervised() -> bool:
+    """True when the Windows wrapper launched this process and will relaunch it on exit."""
+    return os.environ.get(SUPERVISED_ENV_VAR) == "1"
+
+
+def _exit_process(code: int) -> None:
+    """End the process now.
+
+    sys.exit() inside a BackgroundTask only raises SystemExit, which Starlette
+    logs as an ASGI exception while the server keeps serving, so exit with
+    os._exit() after flushing what a buffered stdout would otherwise lose.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(OSError, ValueError):
+            stream.flush()
+    os._exit(code)
+
+
 async def _restart_server_delayed():
     """Restart the server after a delay to allow HTTP response to complete."""
     await asyncio.sleep(RESTART_DELAY_SECONDS)
 
     logger.warning("AUDIT: Server process restart initiated")
 
+    args = _get_restart_args()
+
     try:
-        if sys.platform == 'win32':
-            # Windows: Start a new process, then exit
+        if sys.platform != 'win32':
+            # Linux/Mac: Replace process with execv
+            os.execv(sys.executable, args)
+        elif _is_supervised():
+            # Under the Windows wrapper: exit with the restart code; the wrapper
+            # relaunches once the port is free, so no unmanaged replacement.
+            _exit_process(SUPERVISED_RESTART_EXIT_CODE)
+        else:
+            # Windows, unsupervised: start a new process, then exit
             subprocess.Popen(
-                [sys.executable] + sys.argv,
+                args,
                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
             )
-        else:
-            # Linux/Mac: Replace process with execv
-            os.execv(sys.executable, [sys.executable] + sys.argv)
-
-        # Exit current process (Windows only reaches here)
-        sys.exit(0)
+            _exit_process(0)
     except PermissionError:
         logger.error("Failed to restart server: insufficient permissions")
     except FileNotFoundError:
         logger.error("Failed to restart server: executable not found: %s", _sanitize_log_value(sys.executable))
     except Exception as e:
         logger.error("Failed to restart server: %s - %s", _sanitize_log_value(type(e).__name__), _sanitize_log_value(e))
-        sys.exit(1)
+        _exit_process(1)
 
 
 # Endpoints
@@ -228,20 +349,27 @@ async def get_server_status(
     """
     Get server status information.
 
-    Returns current version, uptime, process ID, platform details, and Python version.
-    Requires read access.
+    Returns current version and uptime. Requires read access. Process ID,
+    platform, kernel and Python version are host fingerprinting data and are
+    returned to admin callers only (GHSA-hm53-3f6c-cm5h), matching the policy
+    of /api/health/detailed (GHSA-73hc-m4hx-79pj).
     """
     uptime = time.time() - _startup_time
+    host = {}
+    if user.has_scope("admin"):
+        host = dict(
+            pid=os.getpid(),
+            platform=platform.system(),
+            platform_version=platform.version(),
+            python_version=platform.python_version(),
+        )
 
     return ServerStatusResponse(
         version=__version__,
         uptime_seconds=uptime,
         uptime_formatted=_format_uptime(uptime),
-        pid=os.getpid(),
-        platform=platform.system(),
-        platform_version=platform.version(),
-        python_version=platform.python_version(),
-        timestamp=datetime.now(timezone.utc).isoformat()
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        **host,
     )
 
 
@@ -256,12 +384,7 @@ async def check_for_updates(
     Returns number of commits behind and list of commit messages.
     Requires admin access.
     """
-    # The remote name and branch are configurable so installs whose remote is
-    # named differently (codeberg, upstream, ...) or tracks a non-main branch can
-    # still check for updates without editing the source. Defaults preserve the
-    # historical origin/main behavior.
-    remote = os.getenv('MCP_UPDATE_GIT_REMOTE', 'origin')
-    branch = os.getenv('MCP_UPDATE_GIT_BRANCH', 'main')
+    remote, branch = _update_git_source()
     upstream_ref = f'{remote}/{branch}'
 
     # Try to fetch latest changes
@@ -367,7 +490,9 @@ async def update_server(
     """
     Update server from git and restart.
 
-    Performs git pull, pip install, and schedules restart.
+    Backs up the database, pulls MCP_UPDATE_GIT_REMOTE/MCP_UPDATE_GIT_BRANCH
+    (default origin/main, the ref /version/check compares against), runs pip
+    install, and schedules restart.
     Returns 202 Accepted with output from each step.
     Requires admin access and explicit confirmation.
     """
@@ -410,8 +535,25 @@ async def update_server(
                 ),
             )
 
-    # Step 1: Git pull
-    git_output, git_success = _run_git_command(['pull', 'origin', 'main'])
+    # Resolve the installer before touching the checkout, so a pip-less env
+    # without uv fails cleanly instead of leaving a pulled-but-not-installed tree.
+    if _pip_command(['install']) is None:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "Neither pip nor uv was found for the running Python interpreter. "
+                "The checkout was NOT changed (git pull was not run). "
+                "Install pip or uv in this environment and retry."
+            ),
+        )
+
+    # Back up last, directly before the pull, so a request refused by the
+    # checks above leaves no backup file behind.
+    backup_filename, backup_note = await _backup_before_update()
+
+    # Step 1: Git pull from the ref /version/check compares against
+    remote, branch = _update_git_source()
+    git_output, git_success = _run_git_command(['pull', remote, branch])
 
     if not git_success:
         logger.error("AUDIT: Server update aborted — git pull failed: %s", _sanitize_log_value(git_output))
@@ -440,10 +582,11 @@ async def update_server(
 
     return UpdateResponse(
         status="success",
-        message=f"Update completed successfully, server restarting in {RESTART_DELAY_SECONDS} seconds",
+        message=f"Update completed successfully, server restarting in {RESTART_DELAY_SECONDS} seconds. {backup_note}",
         git_output=git_output,
         pip_output=pip_output,
         restart_scheduled=True,
         pre_restart_pid=os.getpid(),
         pre_restart_version=__version__,
+        backup_filename=backup_filename,
     )

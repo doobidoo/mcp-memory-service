@@ -23,9 +23,9 @@ The Knowledge Graph Dashboard provides an interactive visualization of your memo
 **Key Capabilities:**
 - **Visual Exploration**: Interactive force-directed and concentric-ring layouts with zoom, pan,
   drag, and animated re-centering
-- **Typed Relationships**: 6 semantic relationship types for rich knowledge graphs
+- **Typed Relationships**: Semantic relationship types for rich knowledge graphs
 - **Analytics**: Bar chart showing distribution of relationship types
-- **Multi-Language**: Full UI localization in 10 languages
+- **Multi-Language**: Full UI localization in 11 languages
 - **Dark Mode**: Seamless integration with dashboard theme
 - **Performance**: Tested with 2,730 relationships
 
@@ -78,7 +78,7 @@ A Chart.js bar chart displays the breakdown of relationship types in your knowle
 
 ### Multi-Language Support
 
-The dashboard UI is fully localized in 10 languages:
+The dashboard UI is fully localized in 11 languages:
 
 | Language | Code | Knowledge Graph keys |
 |----------|------|----------------------|
@@ -92,6 +92,7 @@ The dashboard UI is fully localized in 10 languages:
 | Portuguese (Brazil) | pt | 22 keys |
 | Indonesian | id | 22 keys |
 | Hindi | hi | 22 keys |
+| Russian | ru | 22 keys |
 
 **Historical:** 154 translation keys (22 per language across the 7 languages available at
 the time) were added in v9.2.0. That count is kept for the release notes only.
@@ -100,7 +101,7 @@ The Indonesian catalog carries all 424 keys from `en.json`, and
 
 ## Relationship Types
 
-The Knowledge Graph supports 6 semantic relationship types:
+The Knowledge Graph supports typed relationships, including these six:
 
 ### Asymmetric Relationships
 
@@ -163,8 +164,6 @@ memory launch
 2. Click **Analytics** in the top navigation bar
 3. Select **Knowledge Graph** from the dropdown or sidebar
 
-**Direct URL:** http://localhost:8000/analytics/knowledge-graph
-
 ## Using the Graph Visualization
 
 ### Basic Interactions
@@ -220,6 +219,8 @@ Both controls filter by how connected a memory is, but they count different thin
 
 - **Min Connections** runs on the server. It counts each memory's distinct linked memories across the whole database (entity links excluded) and loads only those with at least N, up to the node limit. Changing it reloads the graph.
 - **Min Degree** runs in your browser. It counts a node's neighbours within the loaded graph after the memory-type pills (such as `observation` or `decision`) have been applied, so nodes that were not loaded and memory types you have hidden do not count, and a mutual pair counts once. It hides nodes below the value instantly, without a reload. At 1 the filter is off.
+
+The memory-type pills and Min Degree hide nodes in place: the remaining nodes keep their positions. Your browser remembers which types you have hidden. While a memory has the focus, its type cannot be hidden.
 
 Degree is counted once, before any node is hidden by the slider. A node linked to three leaves therefore stays at Min Degree 2 even though the leaves, each with one neighbour, are hidden.
 
@@ -282,28 +283,32 @@ curl http://localhost:8000/api/analytics/graph-visualization
       "id": "abc123...",
       "content": "Implemented JWT authentication",
       "type": "decision",
-      "created_at": "2026-01-15T10:30:00Z"
+      "created_at": 1768473000.0
     },
     {
       "id": "def456...",
       "content": "Fixed token expiration bug",
       "type": "error",
-      "created_at": "2026-01-16T14:20:00Z"
+      "created_at": 1768573200.0
     }
   ],
-  "links": [
+  "edges": [
     {
       "source": "def456...",
       "target": "abc123...",
       "relationship_type": "fixes"
     }
-  ]
+  ],
+  "meta": {
+    "total_nodes": 2,
+    "total_edges": 1
+  }
 }
 ```
 
 **Fields:**
 - **nodes**: Array of memory objects with id, content, type, created_at
-- **links**: Array of relationship objects with source, target, relationship_type
+- **edges**: Array of relationship objects with source, target, relationship_type
 
 **Use Case:** Render the force-directed graph in D3.js
 
@@ -323,7 +328,7 @@ curl -H "X-API-Key: your-api-key" \
 **Problem:** Graph shows "No relationships found" or empty screen
 
 **Solutions:**
-1. **Check for relationships**: Use MCP tool `get_memory_subgraph` to verify relationships exist
+1. **Check for relationships**: Use MCP tool `memory_graph` (action `subgraph`) to verify relationships exist
    ```bash
    # Via Claude Code/Desktop
    "Show me the subgraph for memory abc123..."
@@ -355,18 +360,6 @@ curl -H "X-API-Key: your-api-key" \
 
 **Solution:**
 1. Run migration: `python scripts/migration/add_relationship_type_column.py`
-2. Update existing relationships via MCP tools:
-   ```python
-   # Via Python API
-   from mcp_memory_service.storage.factory import create_storage
-
-   storage = create_storage("sqlite_vec")
-   storage.update_relationship_type(
-       source_hash="abc123...",
-       target_hash="def456...",
-       relationship_type="causes"
-   )
-   ```
 
 ### Dark Mode Issues
 
@@ -384,7 +377,7 @@ curl -H "X-API-Key: your-api-key" \
 **Cause:** Language not fully implemented or browser language detection issue
 
 **Solution:**
-1. **Check language support**: Only 8 languages supported (en, zh, de, es, fr, ja, ko, id)
+1. **Check language support**: 11 languages (en, zh, de, es, fr, ja, ko, pt, id, hi, ru)
 2. **Manual selection**: Select language in dashboard settings
 3. **Fallback**: Falls back to English if translation missing
 
@@ -413,8 +406,8 @@ curl -H "X-API-Key: your-api-key" \
 4. **Pagination**: Load graph in chunks (planned for v9.3.0)
 
 **Current implementation:**
-- All relationships loaded at once
-- No server-side filtering (coming in v9.3.0)
+- Graph loaded in one request (no pagination)
+- Server-side filtering by min_connections, limit and store
 - Client-side rendering only
 
 ## Future Roadmap

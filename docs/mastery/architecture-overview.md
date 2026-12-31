@@ -6,7 +6,7 @@ This document summarizes the Memory Service architecture, components, data flow,
 
 - Clients: Claude Desktop/Code, VS Code, Cursor, Continue, and other MCP-compatible clients.
 - Protocol Layer:
-  - MCP stdio server: `src/mcp_memory_service/server.py` (uses `mcp.server.Server`).
+  - MCP stdio server: `src/mcp_memory_service/server_impl.py` (uses `mcp.server.Server`).
   - FastAPI MCP server: `src/mcp_memory_service/mcp_server.py` (via `FastMCP`, exposes streamable HTTP for remote access).
 - Core Domain:
   - Models: `src/mcp_memory_service/models/memory.py` defining `Memory` and `MemoryQueryResult`.
@@ -22,28 +22,28 @@ This document summarizes the Memory Service architecture, components, data flow,
   - Entry points: `memory`, `memory-server`, `mcp-memory-server` (pyproject scripts).
   - Implementation: `src/mcp_memory_service/cli/main.py` (server, status, ingestion commands).
 - Config and Env:
-  - Central config: `src/mcp_memory_service/config.py` (paths, backend selection, HTTP/HTTPS, mDNS, consolidation, hostname tagging, Cloudflare settings).
+  - Central config: `src/mcp_memory_service/config/` (paths, backend selection, HTTP/HTTPS, mDNS, consolidation, hostname tagging, Cloudflare settings).
 - Consolidation (optional): associations, clustering, compression, forgetting; initialized lazily when enabled.
 
 ## Data Flow
 
 1. Client invokes MCP tool/prompt (stdio or FastMCP HTTP transport).
-2. Server resolves the configured backend via `config.py` and lazy/eager initializes storage.
+2. Server resolves the configured backend via `config/` and lazy/eager initializes storage.
 3. For SQLite-vec:
    - Embeddings generated via `sentence-transformers` (or ONNX disabled path) and stored alongside content and metadata in SQLite; vector search via `vec0` virtual table.
-   - WAL mode + busy timeouts for concurrent access; many clients share one HTTP server instead (see integration/multi-client.md).
+   - WAL mode + busy timeouts for concurrent access; many clients share one HTTP server instead (see [Multi-Client Setup](../integrations/multi-client.md)).
 4. For Cloudflare: Vectorize (vectors), D1 (metadata), R2 (large content); HTTPx for API calls.
 5. For Hybrid: reads served from local SQLite-vec; writes mirror to a secondary backend (Cloudflare or remote HTTP), with Cloudflare-only steps capability-gated via a background sync task (see `MCP_HYBRID_SYNC_OWNER`).
 6. Results map back to `Memory`/`MemoryQueryResult` and are returned to the MCP client.
 
 ## MCP Integration Patterns
 
-- Stdio MCP (`server.py`):
+- Stdio MCP (`server_impl.py`):
   - Uses `mcp.server.Server` and registers tools/prompts for memory operations, diagnostics, and analysis.
   - Client-aware logging (`DualStreamHandler`) to keep JSON wire clean for Claude Desktop; richer stdout for LM Studio.
 
 - FastMCP (`mcp_server.py`):
-  - Wraps storage via `lifespan` context; exposes core tools like `memory_store`, `memory_search`, `memory_list`, `memory_delete`, `memory_health` using `@mcp.tool()`.
+  - Wraps storage via `lifespan` context; exposes core tools like `store_memory`, `retrieve_memory`, `list_memories`, `delete_memory`, `check_database_health` using `@mcp.tool()`.
   - Designed for remote/HTTP access and Claude Code compatibility via `streamable-http` transport.
 
 ## Storage Layer Abstraction

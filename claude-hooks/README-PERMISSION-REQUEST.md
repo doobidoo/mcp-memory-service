@@ -93,7 +93,7 @@ show, describe, inspect
 ```
 
 **Examples:**
-- `mcp__memory__retrieve_memory` → Auto-approved
+- `mcp__memory__memory_search` → Auto-approved
 - `mcp__browser__get_screenshot` → Auto-approved
 - `mcp__Context7__query-docs` → Auto-approved
 
@@ -155,8 +155,8 @@ To add organization-specific patterns:
 
 ```
 User: "Retrieve my recent memories"
-→ Claude calls mcp__memory__retrieve_memory
-→ Hook: Auto-approved (safe pattern: retrieve)
+→ Claude calls mcp__memory__memory_search
+→ Hook: Auto-approved (safe pattern: search)
 → Tool executes immediately
 
 User: "Delete old memories"
@@ -189,7 +189,7 @@ User: "Search the codebase and recall relevant memories"
 
 Output format:
 ```
-[PermissionRequest Hook] Tool: retrieve_memory, Server: memory, Decision: allow
+[PermissionRequest Hook] Tool: memory_search, Server: memory, Decision: allow
 [PermissionRequest Hook] Tool: delete_memory, Server: memory, Decision: prompt
 ```
 
@@ -197,7 +197,7 @@ Output format:
 
 ```bash
 # Test with sample payload
-echo '{"tool_name": "mcp__memory__retrieve_memory", "server_name": "memory"}' | \
+echo '{"tool_name": "mcp__memory__memory_search", "server_name": "memory"}' | \
   node ~/.claude/hooks/core/permission-request.js
 ```
 

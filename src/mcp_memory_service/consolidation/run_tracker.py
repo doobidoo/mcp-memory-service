@@ -14,6 +14,30 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
+def read_last_run_at(db_path: Optional[Path], horizon: str) -> Optional[float]:
+    """Return *horizon*'s last_run_at as unix timestamp, or None if never run.
+
+    Read-only: creates neither the file nor the table and takes no lock, so a
+    dry run can read the saved progress without a RunTracker (#2271).
+    """
+    if db_path is None or not Path(db_path).exists():
+        return None
+    conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT last_run_at FROM consolidation_runs WHERE horizon = ?",
+            (horizon,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        # No consolidation_runs table yet: nothing was ever recorded.
+        return None
+    finally:
+        conn.close()
+    if row and row[0]:
+        return datetime.fromisoformat(row[0]).timestamp()
+    return None
+
+
 class RunTracker:
     """Track consolidation run timestamps per horizon.
 
@@ -48,17 +72,7 @@ class RunTracker:
 
     async def get_last_run_at(self, horizon: str) -> Optional[float]:
         """Return last_run_at as unix timestamp, or None if never run."""
-        conn = sqlite3.connect(str(self._db_path))
-        try:
-            row = conn.execute(
-                "SELECT last_run_at FROM consolidation_runs WHERE horizon = ?",
-                (horizon,),
-            ).fetchone()
-            if row and row[0]:
-                return datetime.fromisoformat(row[0]).timestamp()
-            return None
-        finally:
-            conn.close()
+        return read_last_run_at(self._db_path, horizon)
 
     async def record_run(
         self, horizon: str, items_processed: int, status: str = "success"

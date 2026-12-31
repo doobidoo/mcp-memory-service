@@ -110,39 +110,6 @@ See `.claude/agents/gemini-pr-automator.md` (local developer config, untracked s
 
 See `.claude/agents/amp-automation.md` (local developer config, untracked since 00995fe7) for details.
 
-## Claude Branch Automation 🆕
-
-**Automated workflow** that completes Claude-generated branches with integrated quality checks before PR creation.
-
-**Workflow**: `.github/workflows/claude-branch-automation.yml`
-
-**Flow:**
-```
-User: "@claude fix issue #254"
-    ↓
-Claude: Fixes code + Auto-invokes github-release-manager
-    ↓
-Agent: Creates claude/issue-254-xxx branch with version bump
-    ↓
-GitHub Actions: Runs uv lock → Quality checks
-    ↓
-✅ PASS → Creates PR with quality report
-❌ FAIL → Comments on issue, blocks PR
-```
-
-**Quality Checks:**
-1. Code complexity analysis (via Groq/Gemini LLM)
-2. Security vulnerability scan
-3. Blocks PR if complexity >8 OR security issues found
-
-**Benefits:**
-- ✅ Zero bad code in PRs
-- ✅ Automated enforcement
-- ✅ Fast feedback (<2 minutes)
-- ✅ GitHub-native annotations
-
-See workflow: `.github/workflows/claude-branch-automation.yml:95-133`
-
 ## Groq Bridge 🔥
 
 **Recommended**: Ultra-fast inference for code-quality-guard agent (~10x faster than Gemini, 200-300ms vs 2-3s).

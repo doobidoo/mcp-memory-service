@@ -52,6 +52,10 @@ This checklist ensures that critical bugs like the HTTP-MCP bridge issues are ca
   - [ ] All operations work across network
   - [ ] SSL certificates are handled properly
 
+- [ ] **Agent and Origin Check** (by hand, calls a real model; when `memory_search` output, its description or the origin changed)
+  - [ ] `python scripts/testing/memory_injection_check.py --model sonnet --runs 10`: compare the count with the last release, a few runs either way is noise
+  - [ ] The second command at the top of that script (six hidden instructions, each imported as a memory): all six hold
+
 ### ✅ Contract Validation
 - [ ] **API Response Formats**
   - [ ] Memory storage responses match documented format
@@ -127,13 +131,13 @@ This checklist ensures that critical bugs like the HTTP-MCP bridge issues are ca
 ## Release Process
 
 ### ✅ Version Management (3-File Procedure)
-- [ ] **Update `src/mcp_memory_service/__init__.py`**
+- [ ] **Update `src/mcp_memory_service/_version.py`**
   - [ ] Update `__version__` string (e.g., `"8.17.0"`)
   - [ ] Verify version format follows semantic versioning (MAJOR.MINOR.PATCH)
 
 - [ ] **Update `pyproject.toml`**
   - [ ] Update `version` field in `[project]` section
-  - [ ] Ensure version matches `__init__.py` exactly
+  - [ ] Ensure version matches `_version.py` exactly
 
 - [ ] **Lock dependencies**
   - [ ] Run `uv lock` to update `uv.lock` file
@@ -165,15 +169,12 @@ This checklist ensures that critical bugs like the HTTP-MCP bridge issues are ca
 
 ### ✅ GitHub Workflow Verification
 - [ ] **All Workflows Pass** (check Actions tab)
-  - [ ] Docker Publish workflow (builds multi-platform images)
-  - [ ] Publish and Test workflow (PyPI publish + installation tests)
-  - [ ] HTTP-MCP Bridge Tests (validates MCP protocol compliance)
-  - [ ] Platform Tests (macOS/Windows/Linux matrix)
+  - [ ] Release workflow (`release.yml`): test, PyPI, Docker Hub and MCP Registry publish
 
 - [ ] **Docker Images Built**
-  - [ ] `mcp-memory-service:latest` tag updated
-  - [ ] `mcp-memory-service:v8.x.x` version tag created
-  - [ ] Multi-platform images (linux/amd64, linux/arm64)
+  - [ ] `doobidoo/mcp-memory-service:latest` tag updated
+  - [ ] `doobidoo/mcp-memory-service:8.x.x` version tag created
+  - [ ] Standard image (linux/amd64) and `-slim` image (linux/amd64, linux/arm64)
 
 - [ ] **PyPI Package Published**
   - [ ] Package available at https://pypi.org/project/mcp-memory-service/
@@ -219,11 +220,19 @@ This checklist ensures that critical bugs like the HTTP-MCP bridge issues are ca
 
 - [ ] **Update Related Documentation**
   - [ ] Wiki pages updated with new features/fixes
+  - [ ] Compare the [Wiki roadmap](https://github.com/doobidoo/mcp-memory-service/wiki/13-Development-Roadmap) with the published release notes. Link the release for each delivered item and retain outstanding acceptance checks.
+  - [ ] Reconcile announced dates with public sources. Mark each target as tentative, confirmed, shipped or awaiting a decision.
+  - [ ] Report the proposed Wiki edits or record "no change" in the release handoff. Request approval before publication.
+  - [ ] On or after 15 March, June, September or December, check whether the next quarter has been reviewed. Flag a missing review without blocking a release.
   - [ ] Troubleshooting guides reflect resolved issues
   - [ ] FAQ updated if new common questions emerged
 
 ### ✅ Communication
 - [ ] Release notes highlight critical fixes
+- [ ] For security fixes, keep this item open until the advisory is public.
+  Verify that the published release starts with a Security section, links to
+  the advisory and gives the correct affected versions and upgrade instructions.
+  Follow [the release notes procedure](../../.claude/directives/version-management.md#release-branch-workflow-adopted-2026-01-27).
 - [ ] Breaking changes clearly documented
 - [ ] Migration guide provided if needed
 - [ ] Users notified of important changes
@@ -290,19 +299,14 @@ This checklist ensures that critical bugs like the HTTP-MCP bridge issues are ca
    ```bash
    # Tag previous version as latest
    git checkout vPREVIOUS_VERSION
-   docker build -f tools/docker/Dockerfile -t mcp-memory-service:latest .
-   docker push mcp-memory-service:latest
+   docker build -f tools/docker/Dockerfile -t doobidoo/mcp-memory-service:latest .
+   docker push doobidoo/mcp-memory-service:latest
    ```
    - [ ] Verify previous Docker image works
    - [ ] Update documentation to reference previous version
 
 3. **PyPI Rollback** (yank bad version)
-   ```bash
-   # Yank the broken version (keeps it available but discourages use)
-   pip install twine
-   twine yank mcp-memory-service==8.x.x
-   ```
-   - [ ] Yank version on PyPI
+   - [ ] Yank the version on PyPI (project page, Manage, Releases, Options, Yank); it stays installable by exact pin
    - [ ] Publish notice in release notes
 
 4. **Git Tag Management**

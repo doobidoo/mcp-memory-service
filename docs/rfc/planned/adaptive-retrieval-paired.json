@@ -1,0 +1,2646 @@
+{
+  "sha256": "ead250e6f00479fb4d3aff4e7a57f443b60e263c90cf496cddeeaa5374324e75",
+  "repeats": 20,
+  "results": {
+    "0-multipart-A": {
+      "ids": [
+        "bench:decision-1",
+        "bench:config-2",
+        "bench:decision-2",
+        "bench:arch-2",
+        "bench:decision-4",
+        "bench:config-5",
+        "bench:config-4",
+        "bench:config-1",
+        "bench:learning-5",
+        "bench:arch-4"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:decision-1",
+          "bench:config-2",
+          "bench:decision-2",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:config-5",
+          "bench:config-4",
+          "bench:config-1",
+          "bench:learning-5",
+          "bench:arch-4",
+          "bench:bugfix-5",
+          "bench:learning-4",
+          "bench:learning-6",
+          "bench:learning-2",
+          "bench:arch-3",
+          "bench:decision-3",
+          "bench:learning-1",
+          "bench:bugfix-6",
+          "bench:learning-3",
+          "bench:config-6",
+          "bench:arch-1",
+          "bench:bugfix-1",
+          "bench:config-3",
+          "bench:bugfix-2",
+          "bench:decision-5",
+          "bench:arch-6",
+          "bench:arch-5",
+          "bench:decision-6",
+          "bench:bugfix-4",
+          "bench:bugfix-3"
+        ]
+      ],
+      "modes": [
+        [
+          "semantic"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10546,
+      "p50": 3.35,
+      "p95": 3.659,
+      "stable": true
+    },
+    "0-multipart-B": {
+      "ids": [
+        "bench:config-2",
+        "bench:decision-2",
+        "bench:decision-1",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-5",
+        "bench:config-1",
+        "bench:learning-5",
+        "bench:config-4",
+        "bench:arch-4"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:config-2",
+          "bench:decision-2",
+          "bench:decision-1",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:config-5",
+          "bench:config-1",
+          "bench:learning-5",
+          "bench:config-4",
+          "bench:arch-4",
+          "bench:bugfix-1",
+          "bench:learning-4",
+          "bench:config-6",
+          "bench:learning-1",
+          "bench:bugfix-6",
+          "bench:config-3",
+          "bench:bugfix-5",
+          "bench:learning-6",
+          "bench:learning-2",
+          "bench:arch-3",
+          "bench:decision-3",
+          "bench:learning-3",
+          "bench:arch-1",
+          "bench:bugfix-2",
+          "bench:decision-5",
+          "bench:arch-6",
+          "bench:arch-5",
+          "bench:decision-6",
+          "bench:bugfix-4",
+          "bench:bugfix-3"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10544,
+      "p50": 4.317,
+      "p95": 5.864,
+      "stable": true
+    },
+    "0-multipart-C": {
+      "ids": [
+        "bench:config-2",
+        "bench:decision-2",
+        "bench:decision-1",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-5",
+        "bench:config-1",
+        "bench:learning-5",
+        "bench:config-4",
+        "bench:arch-4"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:config-2",
+          "bench:decision-2",
+          "bench:decision-1",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:config-5",
+          "bench:config-1",
+          "bench:learning-5",
+          "bench:config-4",
+          "bench:arch-4",
+          "bench:bugfix-1",
+          "bench:learning-4",
+          "bench:config-6",
+          "bench:learning-1",
+          "bench:bugfix-6",
+          "bench:config-3",
+          "bench:bugfix-5",
+          "bench:learning-6",
+          "bench:learning-2",
+          "bench:arch-3",
+          "bench:decision-3",
+          "bench:learning-3",
+          "bench:arch-1",
+          "bench:bugfix-2",
+          "bench:decision-5",
+          "bench:arch-6",
+          "bench:arch-5",
+          "bench:decision-6",
+          "bench:bugfix-4",
+          "bench:bugfix-3"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10544,
+      "p50": 4.39,
+      "p95": 5.308,
+      "stable": true
+    },
+    "0-multipart-D": {
+      "ids": [
+        "bench:decision-2",
+        "bench:config-2",
+        "bench:decision-1",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-5",
+        "bench:config-1",
+        "bench:arch-4",
+        "bench:config-6",
+        "bench:learning-4"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:decision-1",
+          "bench:decision-2",
+          "bench:decision-4",
+          "bench:config-2",
+          "bench:arch-2",
+          "bench:learning-5",
+          "bench:config-5",
+          "bench:arch-4",
+          "bench:learning-4",
+          "bench:bugfix-6",
+          "bench:config-1",
+          "bench:config-3",
+          "bench:config-6",
+          "bench:config-4",
+          "bench:bugfix-5"
+        ],
+        [
+          "bench:config-2",
+          "bench:decision-2",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:decision-1",
+          "bench:config-5",
+          "bench:config-1",
+          "bench:config-6",
+          "bench:bugfix-1",
+          "bench:config-4",
+          "bench:learning-1",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:bugfix-6",
+          "bench:config-3"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10657,
+      "p50": 7.403,
+      "p95": 8.731,
+      "stable": true
+    },
+    "0-multipart-D_serial": {
+      "ids": [
+        "bench:decision-2",
+        "bench:config-2",
+        "bench:decision-1",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-5",
+        "bench:config-1",
+        "bench:arch-4",
+        "bench:config-6",
+        "bench:learning-4"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:decision-1",
+          "bench:decision-2",
+          "bench:decision-4",
+          "bench:config-2",
+          "bench:arch-2",
+          "bench:learning-5",
+          "bench:config-5",
+          "bench:arch-4",
+          "bench:learning-4",
+          "bench:bugfix-6",
+          "bench:config-1",
+          "bench:config-3",
+          "bench:config-6",
+          "bench:config-4",
+          "bench:bugfix-5"
+        ],
+        [
+          "bench:config-2",
+          "bench:decision-2",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:decision-1",
+          "bench:config-5",
+          "bench:config-1",
+          "bench:config-6",
+          "bench:bugfix-1",
+          "bench:config-4",
+          "bench:learning-1",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:bugfix-6",
+          "bench:config-3"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10657,
+      "p50": 7.607,
+      "p95": 9.36,
+      "stable": true
+    },
+    "1-multipart-A": {
+      "ids": [
+        "bench:config-4",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:decision-3",
+        "bench:config-2",
+        "bench:learning-6",
+        "bench:arch-3",
+        "bench:decision-2",
+        "bench:config-6",
+        "bench:learning-5"
+      ],
+      "scores": [
+        1,
+        1.0,
+        0.8772153153380493
+      ],
+      "ranks": [
+        [
+          "bench:config-4",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:decision-3",
+          "bench:config-2",
+          "bench:learning-6",
+          "bench:arch-3",
+          "bench:decision-2",
+          "bench:config-6",
+          "bench:learning-5",
+          "bench:config-5",
+          "bench:arch-6",
+          "bench:arch-1",
+          "bench:learning-2",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:decision-1",
+          "bench:decision-5",
+          "bench:arch-5",
+          "bench:learning-3",
+          "bench:bugfix-2",
+          "bench:decision-6",
+          "bench:config-3",
+          "bench:bugfix-4",
+          "bench:learning-1",
+          "bench:bugfix-5",
+          "bench:bugfix-6",
+          "bench:bugfix-3",
+          "bench:config-1",
+          "bench:bugfix-1"
+        ]
+      ],
+      "modes": [
+        [
+          "semantic"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10534,
+      "p50": 3.299,
+      "p95": 3.757,
+      "stable": true
+    },
+    "1-multipart-B": {
+      "ids": [
+        "bench:config-4",
+        "bench:decision-3",
+        "bench:config-6",
+        "bench:config-3",
+        "bench:learning-3",
+        "bench:bugfix-3",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-2",
+        "bench:learning-6"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:config-6",
+          "bench:config-3",
+          "bench:learning-3",
+          "bench:bugfix-3",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:config-2",
+          "bench:learning-6",
+          "bench:arch-3",
+          "bench:decision-2",
+          "bench:learning-5",
+          "bench:config-5",
+          "bench:arch-6",
+          "bench:arch-1",
+          "bench:learning-2",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:decision-1",
+          "bench:decision-5",
+          "bench:arch-5",
+          "bench:bugfix-2",
+          "bench:decision-6",
+          "bench:bugfix-4",
+          "bench:learning-1",
+          "bench:bugfix-5",
+          "bench:bugfix-6",
+          "bench:config-1",
+          "bench:bugfix-1"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10532,
+      "p50": 3.897,
+      "p95": 4.582,
+      "stable": true
+    },
+    "1-multipart-C": {
+      "ids": [
+        "bench:config-4",
+        "bench:decision-3",
+        "bench:config-6",
+        "bench:config-3",
+        "bench:learning-3",
+        "bench:bugfix-3",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-2",
+        "bench:learning-6"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:config-6",
+          "bench:config-3",
+          "bench:learning-3",
+          "bench:bugfix-3",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:config-2",
+          "bench:learning-6",
+          "bench:arch-3",
+          "bench:decision-2",
+          "bench:learning-5",
+          "bench:config-5",
+          "bench:arch-6",
+          "bench:arch-1",
+          "bench:learning-2",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:decision-1",
+          "bench:decision-5",
+          "bench:arch-5",
+          "bench:bugfix-2",
+          "bench:decision-6",
+          "bench:bugfix-4",
+          "bench:learning-1",
+          "bench:bugfix-5",
+          "bench:bugfix-6",
+          "bench:config-1",
+          "bench:bugfix-1"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10532,
+      "p50": 3.83,
+      "p95": 5.049,
+      "stable": true
+    },
+    "1-multipart-D": {
+      "ids": [
+        "bench:config-4",
+        "bench:decision-3",
+        "bench:config-3",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-2",
+        "bench:learning-6",
+        "bench:arch-4",
+        "bench:decision-2",
+        "bench:config-6"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:config-6",
+          "bench:config-3",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:learning-6",
+          "bench:arch-3",
+          "bench:config-2",
+          "bench:arch-6",
+          "bench:learning-2",
+          "bench:config-5",
+          "bench:arch-1",
+          "bench:arch-4",
+          "bench:decision-2"
+        ],
+        [
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:learning-3",
+          "bench:bugfix-3",
+          "bench:config-3",
+          "bench:decision-4",
+          "bench:arch-5",
+          "bench:arch-4",
+          "bench:learning-5",
+          "bench:config-2",
+          "bench:arch-2",
+          "bench:decision-2",
+          "bench:learning-6",
+          "bench:bugfix-2",
+          "bench:decision-1"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10622,
+      "p50": 7.21,
+      "p95": 8.329,
+      "stable": true
+    },
+    "1-multipart-D_serial": {
+      "ids": [
+        "bench:config-4",
+        "bench:decision-3",
+        "bench:config-3",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-2",
+        "bench:learning-6",
+        "bench:arch-4",
+        "bench:decision-2",
+        "bench:config-6"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:config-6",
+          "bench:config-3",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:learning-6",
+          "bench:arch-3",
+          "bench:config-2",
+          "bench:arch-6",
+          "bench:learning-2",
+          "bench:config-5",
+          "bench:arch-1",
+          "bench:arch-4",
+          "bench:decision-2"
+        ],
+        [
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:learning-3",
+          "bench:bugfix-3",
+          "bench:config-3",
+          "bench:decision-4",
+          "bench:arch-5",
+          "bench:arch-4",
+          "bench:learning-5",
+          "bench:config-2",
+          "bench:arch-2",
+          "bench:decision-2",
+          "bench:learning-6",
+          "bench:bugfix-2",
+          "bench:decision-1"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10622,
+      "p50": 7.133,
+      "p95": 8.832,
+      "stable": true
+    },
+    "2-multipart-A": {
+      "ids": [
+        "bench:arch-1",
+        "bench:decision-5",
+        "bench:learning-4",
+        "bench:arch-3",
+        "bench:config-2",
+        "bench:config-3",
+        "bench:bugfix-6",
+        "bench:learning-2",
+        "bench:bugfix-5",
+        "bench:arch-2"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:arch-1",
+          "bench:decision-5",
+          "bench:learning-4",
+          "bench:arch-3",
+          "bench:config-2",
+          "bench:config-3",
+          "bench:bugfix-6",
+          "bench:learning-2",
+          "bench:bugfix-5",
+          "bench:arch-2",
+          "bench:arch-6",
+          "bench:config-6",
+          "bench:decision-3",
+          "bench:config-1",
+          "bench:learning-5",
+          "bench:arch-4",
+          "bench:config-5",
+          "bench:decision-4",
+          "bench:config-4",
+          "bench:learning-6",
+          "bench:decision-2",
+          "bench:bugfix-1",
+          "bench:decision-1",
+          "bench:learning-1",
+          "bench:learning-3",
+          "bench:arch-5",
+          "bench:bugfix-2",
+          "bench:decision-6",
+          "bench:bugfix-4",
+          "bench:bugfix-3"
+        ]
+      ],
+      "modes": [
+        [
+          "semantic"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10545,
+      "p50": 3.426,
+      "p95": 4.015,
+      "stable": true
+    },
+    "2-multipart-B": {
+      "ids": [
+        "bench:arch-1",
+        "bench:decision-5",
+        "bench:config-3",
+        "bench:arch-3",
+        "bench:learning-4",
+        "bench:bugfix-5",
+        "bench:bugfix-6",
+        "bench:learning-3",
+        "bench:arch-4",
+        "bench:config-6"
+      ],
+      "scores": [
+        1,
+        1.0,
+        0.9469024295259745
+      ],
+      "ranks": [
+        [
+          "bench:arch-1",
+          "bench:decision-5",
+          "bench:config-3",
+          "bench:arch-3",
+          "bench:learning-4",
+          "bench:bugfix-5",
+          "bench:bugfix-6",
+          "bench:learning-3",
+          "bench:arch-4",
+          "bench:config-6",
+          "bench:decision-1",
+          "bench:learning-5",
+          "bench:learning-6",
+          "bench:config-1",
+          "bench:decision-3",
+          "bench:learning-1",
+          "bench:config-5",
+          "bench:bugfix-3",
+          "bench:config-2",
+          "bench:config-4",
+          "bench:learning-2",
+          "bench:arch-2",
+          "bench:arch-6",
+          "bench:decision-4",
+          "bench:decision-2",
+          "bench:bugfix-1",
+          "bench:arch-5",
+          "bench:bugfix-2",
+          "bench:decision-6",
+          "bench:bugfix-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10543,
+      "p50": 4.161,
+      "p95": 4.96,
+      "stable": true
+    },
+    "2-multipart-C": {
+      "ids": [
+        "bench:arch-1",
+        "bench:decision-5",
+        "bench:config-3",
+        "bench:arch-3",
+        "bench:learning-4",
+        "bench:bugfix-5",
+        "bench:bugfix-6",
+        "bench:learning-3",
+        "bench:arch-4",
+        "bench:config-6"
+      ],
+      "scores": [
+        1,
+        1.0,
+        0.9469024295259745
+      ],
+      "ranks": [
+        [
+          "bench:arch-1",
+          "bench:decision-5",
+          "bench:config-3",
+          "bench:arch-3",
+          "bench:learning-4",
+          "bench:bugfix-5",
+          "bench:bugfix-6",
+          "bench:learning-3",
+          "bench:arch-4",
+          "bench:config-6",
+          "bench:decision-1",
+          "bench:learning-5",
+          "bench:learning-6",
+          "bench:config-1",
+          "bench:decision-3",
+          "bench:learning-1",
+          "bench:config-5",
+          "bench:bugfix-3",
+          "bench:config-2",
+          "bench:config-4",
+          "bench:learning-2",
+          "bench:arch-2",
+          "bench:arch-6",
+          "bench:decision-4",
+          "bench:decision-2",
+          "bench:bugfix-1",
+          "bench:arch-5",
+          "bench:bugfix-2",
+          "bench:decision-6",
+          "bench:bugfix-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10543,
+      "p50": 3.851,
+      "p95": 5.266,
+      "stable": true
+    },
+    "2-multipart-D": {
+      "ids": [
+        "bench:config-3",
+        "bench:arch-1",
+        "bench:arch-3",
+        "bench:learning-3",
+        "bench:learning-4",
+        "bench:bugfix-5",
+        "bench:bugfix-6",
+        "bench:config-6",
+        "bench:learning-5",
+        "bench:config-1"
+      ],
+      "scores": [
+        0,
+        0.6666666666666666,
+        0.4776237035032179
+      ],
+      "ranks": [
+        [
+          "bench:decision-5",
+          "bench:arch-3",
+          "bench:config-3",
+          "bench:learning-3",
+          "bench:learning-1",
+          "bench:arch-1",
+          "bench:bugfix-3",
+          "bench:learning-4",
+          "bench:bugfix-5",
+          "bench:bugfix-6",
+          "bench:config-2",
+          "bench:config-6",
+          "bench:config-1",
+          "bench:learning-5",
+          "bench:config-5"
+        ],
+        [
+          "bench:arch-1",
+          "bench:arch-4",
+          "bench:config-3",
+          "bench:decision-1",
+          "bench:arch-3",
+          "bench:learning-3",
+          "bench:learning-4",
+          "bench:learning-6",
+          "bench:bugfix-6",
+          "bench:bugfix-5",
+          "bench:decision-3",
+          "bench:config-6",
+          "bench:learning-5",
+          "bench:config-5",
+          "bench:config-1"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10465,
+      "p50": 7.405,
+      "p95": 7.828,
+      "stable": true
+    },
+    "2-multipart-D_serial": {
+      "ids": [
+        "bench:config-3",
+        "bench:arch-1",
+        "bench:arch-3",
+        "bench:learning-3",
+        "bench:learning-4",
+        "bench:bugfix-5",
+        "bench:bugfix-6",
+        "bench:config-6",
+        "bench:learning-5",
+        "bench:config-1"
+      ],
+      "scores": [
+        0,
+        0.6666666666666666,
+        0.4776237035032179
+      ],
+      "ranks": [
+        [
+          "bench:decision-5",
+          "bench:arch-3",
+          "bench:config-3",
+          "bench:learning-3",
+          "bench:learning-1",
+          "bench:arch-1",
+          "bench:bugfix-3",
+          "bench:learning-4",
+          "bench:bugfix-5",
+          "bench:bugfix-6",
+          "bench:config-2",
+          "bench:config-6",
+          "bench:config-1",
+          "bench:learning-5",
+          "bench:config-5"
+        ],
+        [
+          "bench:arch-1",
+          "bench:arch-4",
+          "bench:config-3",
+          "bench:decision-1",
+          "bench:arch-3",
+          "bench:learning-3",
+          "bench:learning-4",
+          "bench:learning-6",
+          "bench:bugfix-6",
+          "bench:bugfix-5",
+          "bench:decision-3",
+          "bench:config-6",
+          "bench:learning-5",
+          "bench:config-5",
+          "bench:config-1"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10465,
+      "p50": 7.263,
+      "p95": 8.277,
+      "stable": true
+    },
+    "3-multipart-A": {
+      "ids": [
+        "bench:bugfix-6",
+        "bench:config-6",
+        "bench:config-3",
+        "bench:bugfix-2",
+        "bench:decision-3",
+        "bench:config-1",
+        "bench:learning-3",
+        "bench:learning-1",
+        "bench:bugfix-5",
+        "bench:decision-2"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:bugfix-6",
+          "bench:config-6",
+          "bench:config-3",
+          "bench:bugfix-2",
+          "bench:decision-3",
+          "bench:config-1",
+          "bench:learning-3",
+          "bench:learning-1",
+          "bench:bugfix-5",
+          "bench:decision-2",
+          "bench:config-2",
+          "bench:decision-6",
+          "bench:config-5",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:learning-6",
+          "bench:arch-1",
+          "bench:decision-1",
+          "bench:arch-5",
+          "bench:bugfix-1",
+          "bench:decision-5",
+          "bench:config-4",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:bugfix-3",
+          "bench:learning-5",
+          "bench:learning-2",
+          "bench:arch-3",
+          "bench:arch-6",
+          "bench:bugfix-4"
+        ]
+      ],
+      "modes": [
+        [
+          "semantic"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10549,
+      "p50": 3.372,
+      "p95": 4.078,
+      "stable": true
+    },
+    "3-multipart-B": {
+      "ids": [
+        "bench:config-6",
+        "bench:bugfix-6",
+        "bench:config-3",
+        "bench:bugfix-5",
+        "bench:learning-3",
+        "bench:config-1",
+        "bench:decision-6",
+        "bench:config-4",
+        "bench:bugfix-2",
+        "bench:learning-1"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:config-6",
+          "bench:bugfix-6",
+          "bench:config-3",
+          "bench:bugfix-5",
+          "bench:learning-3",
+          "bench:config-1",
+          "bench:decision-6",
+          "bench:config-4",
+          "bench:bugfix-2",
+          "bench:learning-1",
+          "bench:bugfix-3",
+          "bench:learning-5",
+          "bench:config-2",
+          "bench:config-5",
+          "bench:arch-2",
+          "bench:arch-5",
+          "bench:decision-3",
+          "bench:decision-2",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:learning-6",
+          "bench:arch-1",
+          "bench:decision-1",
+          "bench:bugfix-1",
+          "bench:decision-5",
+          "bench:decision-4",
+          "bench:learning-2",
+          "bench:arch-3",
+          "bench:arch-6",
+          "bench:bugfix-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10547,
+      "p50": 4.084,
+      "p95": 5.261,
+      "stable": true
+    },
+    "3-multipart-C": {
+      "ids": [
+        "bench:config-6",
+        "bench:bugfix-6",
+        "bench:config-3",
+        "bench:bugfix-5",
+        "bench:learning-3",
+        "bench:config-1",
+        "bench:decision-6",
+        "bench:config-4",
+        "bench:bugfix-2",
+        "bench:learning-1"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:config-6",
+          "bench:bugfix-6",
+          "bench:config-3",
+          "bench:bugfix-5",
+          "bench:learning-3",
+          "bench:config-1",
+          "bench:decision-6",
+          "bench:config-4",
+          "bench:bugfix-2",
+          "bench:learning-1",
+          "bench:bugfix-3",
+          "bench:learning-5",
+          "bench:config-2",
+          "bench:config-5",
+          "bench:arch-2",
+          "bench:arch-5",
+          "bench:decision-3",
+          "bench:decision-2",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:learning-6",
+          "bench:arch-1",
+          "bench:decision-1",
+          "bench:bugfix-1",
+          "bench:decision-5",
+          "bench:decision-4",
+          "bench:learning-2",
+          "bench:arch-3",
+          "bench:arch-6",
+          "bench:bugfix-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10547,
+      "p50": 4.228,
+      "p95": 5.443,
+      "stable": true
+    },
+    "3-multipart-D": {
+      "ids": [
+        "bench:config-3",
+        "bench:bugfix-2",
+        "bench:config-1",
+        "bench:bugfix-5",
+        "bench:learning-1",
+        "bench:config-5",
+        "bench:decision-3",
+        "bench:bugfix-6",
+        "bench:config-6",
+        "bench:learning-3"
+      ],
+      "scores": [
+        0,
+        0.3333333333333333,
+        0.758586654365518
+      ],
+      "ranks": [
+        [
+          "bench:config-6",
+          "bench:learning-3",
+          "bench:decision-6",
+          "bench:config-4",
+          "bench:config-3",
+          "bench:bugfix-2",
+          "bench:learning-1",
+          "bench:arch-2",
+          "bench:bugfix-3",
+          "bench:config-2",
+          "bench:config-1",
+          "bench:config-5",
+          "bench:arch-5",
+          "bench:bugfix-5",
+          "bench:decision-3"
+        ],
+        [
+          "bench:bugfix-6",
+          "bench:config-3",
+          "bench:bugfix-5",
+          "bench:config-1",
+          "bench:learning-5",
+          "bench:bugfix-2",
+          "bench:learning-4",
+          "bench:decision-2",
+          "bench:learning-2",
+          "bench:config-5",
+          "bench:decision-3",
+          "bench:learning-1",
+          "bench:bugfix-4",
+          "bench:decision-5",
+          "bench:decision-1"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10408,
+      "p50": 7.316,
+      "p95": 9.052,
+      "stable": true
+    },
+    "3-multipart-D_serial": {
+      "ids": [
+        "bench:config-3",
+        "bench:bugfix-2",
+        "bench:config-1",
+        "bench:bugfix-5",
+        "bench:learning-1",
+        "bench:config-5",
+        "bench:decision-3",
+        "bench:bugfix-6",
+        "bench:config-6",
+        "bench:learning-3"
+      ],
+      "scores": [
+        0,
+        0.3333333333333333,
+        0.758586654365518
+      ],
+      "ranks": [
+        [
+          "bench:config-6",
+          "bench:learning-3",
+          "bench:decision-6",
+          "bench:config-4",
+          "bench:config-3",
+          "bench:bugfix-2",
+          "bench:learning-1",
+          "bench:arch-2",
+          "bench:bugfix-3",
+          "bench:config-2",
+          "bench:config-1",
+          "bench:config-5",
+          "bench:arch-5",
+          "bench:bugfix-5",
+          "bench:decision-3"
+        ],
+        [
+          "bench:bugfix-6",
+          "bench:config-3",
+          "bench:bugfix-5",
+          "bench:config-1",
+          "bench:learning-5",
+          "bench:bugfix-2",
+          "bench:learning-4",
+          "bench:decision-2",
+          "bench:learning-2",
+          "bench:config-5",
+          "bench:decision-3",
+          "bench:learning-1",
+          "bench:bugfix-4",
+          "bench:decision-5",
+          "bench:decision-1"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10408,
+      "p50": 7.464,
+      "p95": 8.591,
+      "stable": true
+    },
+    "4-multipart-A": {
+      "ids": [
+        "bench:bugfix-5",
+        "bench:config-1",
+        "bench:bugfix-1",
+        "bench:bugfix-2",
+        "bench:decision-2",
+        "bench:learning-1",
+        "bench:config-2",
+        "bench:config-5",
+        "bench:config-3",
+        "bench:bugfix-6"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:bugfix-5",
+          "bench:config-1",
+          "bench:bugfix-1",
+          "bench:bugfix-2",
+          "bench:decision-2",
+          "bench:learning-1",
+          "bench:config-2",
+          "bench:config-5",
+          "bench:config-3",
+          "bench:bugfix-6",
+          "bench:arch-2",
+          "bench:learning-5",
+          "bench:decision-1",
+          "bench:learning-4",
+          "bench:arch-4",
+          "bench:bugfix-4",
+          "bench:decision-5",
+          "bench:arch-5",
+          "bench:decision-4",
+          "bench:config-6",
+          "bench:bugfix-3",
+          "bench:config-4",
+          "bench:arch-1",
+          "bench:learning-2",
+          "bench:learning-3",
+          "bench:arch-6",
+          "bench:decision-3",
+          "bench:arch-3",
+          "bench:learning-6",
+          "bench:decision-6"
+        ]
+      ],
+      "modes": [
+        [
+          "semantic"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10530,
+      "p50": 3.373,
+      "p95": 4.431,
+      "stable": true
+    },
+    "4-multipart-B": {
+      "ids": [
+        "bench:bugfix-5",
+        "bench:config-1",
+        "bench:bugfix-1",
+        "bench:learning-1",
+        "bench:bugfix-2",
+        "bench:decision-2",
+        "bench:config-2",
+        "bench:config-5",
+        "bench:bugfix-4",
+        "bench:bugfix-3"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:bugfix-5",
+          "bench:config-1",
+          "bench:bugfix-1",
+          "bench:learning-1",
+          "bench:bugfix-2",
+          "bench:decision-2",
+          "bench:config-2",
+          "bench:config-5",
+          "bench:bugfix-4",
+          "bench:bugfix-3",
+          "bench:config-3",
+          "bench:learning-3",
+          "bench:arch-2",
+          "bench:learning-5",
+          "bench:decision-5",
+          "bench:decision-4",
+          "bench:config-6",
+          "bench:bugfix-6",
+          "bench:decision-1",
+          "bench:learning-4",
+          "bench:config-4",
+          "bench:arch-4",
+          "bench:arch-5",
+          "bench:decision-3",
+          "bench:arch-3",
+          "bench:decision-6",
+          "bench:learning-6",
+          "bench:arch-1",
+          "bench:learning-2",
+          "bench:arch-6"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10528,
+      "p50": 4.144,
+      "p95": 4.959,
+      "stable": true
+    },
+    "4-multipart-C": {
+      "ids": [
+        "bench:bugfix-5",
+        "bench:config-1",
+        "bench:bugfix-1",
+        "bench:learning-1",
+        "bench:bugfix-2",
+        "bench:decision-2",
+        "bench:config-2",
+        "bench:config-5",
+        "bench:bugfix-4",
+        "bench:bugfix-3"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:bugfix-5",
+          "bench:config-1",
+          "bench:bugfix-1",
+          "bench:learning-1",
+          "bench:bugfix-2",
+          "bench:decision-2",
+          "bench:config-2",
+          "bench:config-5",
+          "bench:bugfix-4",
+          "bench:bugfix-3",
+          "bench:config-3",
+          "bench:learning-3",
+          "bench:arch-2",
+          "bench:learning-5",
+          "bench:decision-5",
+          "bench:decision-4",
+          "bench:config-6",
+          "bench:bugfix-6",
+          "bench:decision-1",
+          "bench:learning-4",
+          "bench:config-4",
+          "bench:arch-4",
+          "bench:arch-5",
+          "bench:decision-3",
+          "bench:arch-3",
+          "bench:decision-6",
+          "bench:learning-6",
+          "bench:arch-1",
+          "bench:learning-2",
+          "bench:arch-6"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10528,
+      "p50": 3.999,
+      "p95": 4.884,
+      "stable": true
+    },
+    "4-multipart-D": {
+      "ids": [
+        "bench:bugfix-1",
+        "bench:bugfix-5",
+        "bench:config-1",
+        "bench:learning-1",
+        "bench:bugfix-2",
+        "bench:bugfix-3",
+        "bench:config-5",
+        "bench:config-2",
+        "bench:arch-2",
+        "bench:decision-2"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:bugfix-5",
+          "bench:config-1",
+          "bench:bugfix-1",
+          "bench:bugfix-4",
+          "bench:bugfix-2",
+          "bench:config-3",
+          "bench:bugfix-3",
+          "bench:learning-1",
+          "bench:learning-3",
+          "bench:config-5",
+          "bench:learning-5",
+          "bench:decision-1",
+          "bench:bugfix-6",
+          "bench:config-2",
+          "bench:arch-2"
+        ],
+        [
+          "bench:bugfix-1",
+          "bench:learning-1",
+          "bench:decision-2",
+          "bench:bugfix-5",
+          "bench:bugfix-2",
+          "bench:config-2",
+          "bench:config-1",
+          "bench:config-5",
+          "bench:bugfix-3",
+          "bench:decision-5",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:config-6",
+          "bench:decision-3",
+          "bench:config-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10517,
+      "p50": 6.916,
+      "p95": 7.877,
+      "stable": true
+    },
+    "4-multipart-D_serial": {
+      "ids": [
+        "bench:bugfix-1",
+        "bench:bugfix-5",
+        "bench:config-1",
+        "bench:learning-1",
+        "bench:bugfix-2",
+        "bench:bugfix-3",
+        "bench:config-5",
+        "bench:config-2",
+        "bench:arch-2",
+        "bench:decision-2"
+      ],
+      "scores": [
+        1,
+        1.0,
+        1.0
+      ],
+      "ranks": [
+        [
+          "bench:bugfix-5",
+          "bench:config-1",
+          "bench:bugfix-1",
+          "bench:bugfix-4",
+          "bench:bugfix-2",
+          "bench:config-3",
+          "bench:bugfix-3",
+          "bench:learning-1",
+          "bench:learning-3",
+          "bench:config-5",
+          "bench:learning-5",
+          "bench:decision-1",
+          "bench:bugfix-6",
+          "bench:config-2",
+          "bench:arch-2"
+        ],
+        [
+          "bench:bugfix-1",
+          "bench:learning-1",
+          "bench:decision-2",
+          "bench:bugfix-5",
+          "bench:bugfix-2",
+          "bench:config-2",
+          "bench:config-1",
+          "bench:config-5",
+          "bench:bugfix-3",
+          "bench:decision-5",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:config-6",
+          "bench:decision-3",
+          "bench:config-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10517,
+      "p50": 7.434,
+      "p95": 8.913,
+      "stable": true
+    },
+    "5-multipart-A": {
+      "ids": [
+        "bench:arch-5",
+        "bench:arch-4",
+        "bench:learning-3",
+        "bench:bugfix-2",
+        "bench:learning-2",
+        "bench:learning-1",
+        "bench:arch-6",
+        "bench:arch-2",
+        "bench:learning-6",
+        "bench:bugfix-1"
+      ],
+      "scores": [
+        1,
+        1.0,
+        0.9469024295259745
+      ],
+      "ranks": [
+        [
+          "bench:arch-5",
+          "bench:arch-4",
+          "bench:learning-3",
+          "bench:bugfix-2",
+          "bench:learning-2",
+          "bench:learning-1",
+          "bench:arch-6",
+          "bench:arch-2",
+          "bench:learning-6",
+          "bench:bugfix-1",
+          "bench:config-1",
+          "bench:decision-4",
+          "bench:config-2",
+          "bench:config-5",
+          "bench:learning-4",
+          "bench:arch-1",
+          "bench:config-6",
+          "bench:config-3",
+          "bench:arch-3",
+          "bench:decision-3",
+          "bench:config-4",
+          "bench:decision-5",
+          "bench:bugfix-5",
+          "bench:bugfix-6",
+          "bench:decision-2",
+          "bench:decision-1",
+          "bench:decision-6",
+          "bench:bugfix-4",
+          "bench:learning-5",
+          "bench:bugfix-3"
+        ]
+      ],
+      "modes": [
+        [
+          "semantic"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10540,
+      "p50": 3.047,
+      "p95": 3.929,
+      "stable": true
+    },
+    "5-multipart-B": {
+      "ids": [
+        "bench:learning-3",
+        "bench:arch-5",
+        "bench:learning-2",
+        "bench:learning-1",
+        "bench:bugfix-2",
+        "bench:arch-2",
+        "bench:arch-6",
+        "bench:bugfix-1",
+        "bench:config-3",
+        "bench:decision-5"
+      ],
+      "scores": [
+        1,
+        0.6666666666666666,
+        0.5307212739772434
+      ],
+      "ranks": [
+        [
+          "bench:learning-3",
+          "bench:arch-5",
+          "bench:learning-2",
+          "bench:learning-1",
+          "bench:bugfix-2",
+          "bench:arch-2",
+          "bench:arch-6",
+          "bench:bugfix-1",
+          "bench:config-3",
+          "bench:decision-5",
+          "bench:config-4",
+          "bench:decision-1",
+          "bench:config-1",
+          "bench:config-2",
+          "bench:config-6",
+          "bench:config-5",
+          "bench:bugfix-3",
+          "bench:bugfix-4",
+          "bench:bugfix-5",
+          "bench:arch-4",
+          "bench:learning-6",
+          "bench:decision-4",
+          "bench:learning-4",
+          "bench:arch-1",
+          "bench:arch-3",
+          "bench:decision-3",
+          "bench:bugfix-6",
+          "bench:decision-2",
+          "bench:decision-6",
+          "bench:learning-5"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10538,
+      "p50": 4.278,
+      "p95": 4.841,
+      "stable": true
+    },
+    "5-multipart-C": {
+      "ids": [
+        "bench:learning-3",
+        "bench:arch-5",
+        "bench:learning-2",
+        "bench:learning-1",
+        "bench:bugfix-2",
+        "bench:arch-2",
+        "bench:arch-6",
+        "bench:bugfix-1",
+        "bench:config-3",
+        "bench:decision-5"
+      ],
+      "scores": [
+        1,
+        0.6666666666666666,
+        0.5307212739772434
+      ],
+      "ranks": [
+        [
+          "bench:learning-3",
+          "bench:arch-5",
+          "bench:learning-2",
+          "bench:learning-1",
+          "bench:bugfix-2",
+          "bench:arch-2",
+          "bench:arch-6",
+          "bench:bugfix-1",
+          "bench:config-3",
+          "bench:decision-5",
+          "bench:config-4",
+          "bench:decision-1",
+          "bench:config-1",
+          "bench:config-2",
+          "bench:config-6",
+          "bench:config-5",
+          "bench:bugfix-3",
+          "bench:bugfix-4",
+          "bench:bugfix-5",
+          "bench:arch-4",
+          "bench:learning-6",
+          "bench:decision-4",
+          "bench:learning-4",
+          "bench:arch-1",
+          "bench:arch-3",
+          "bench:decision-3",
+          "bench:bugfix-6",
+          "bench:decision-2",
+          "bench:decision-6",
+          "bench:learning-5"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10538,
+      "p50": 4.031,
+      "p95": 4.872,
+      "stable": true
+    },
+    "5-multipart-D": {
+      "ids": [
+        "bench:learning-3",
+        "bench:arch-5",
+        "bench:arch-2",
+        "bench:learning-1",
+        "bench:bugfix-2",
+        "bench:config-3",
+        "bench:config-4",
+        "bench:decision-1",
+        "bench:decision-5",
+        "bench:config-2"
+      ],
+      "scores": [
+        0,
+        0.3333333333333333,
+        0.2960819109658652
+      ],
+      "ranks": [
+        [
+          "bench:learning-3",
+          "bench:learning-2",
+          "bench:bugfix-1",
+          "bench:arch-6",
+          "bench:config-3",
+          "bench:arch-2",
+          "bench:arch-5",
+          "bench:bugfix-2",
+          "bench:learning-1",
+          "bench:decision-1",
+          "bench:config-2",
+          "bench:decision-5",
+          "bench:config-6",
+          "bench:config-1",
+          "bench:config-4"
+        ],
+        [
+          "bench:learning-3",
+          "bench:arch-5",
+          "bench:learning-1",
+          "bench:bugfix-2",
+          "bench:arch-2",
+          "bench:config-4",
+          "bench:bugfix-3",
+          "bench:config-3",
+          "bench:arch-4",
+          "bench:config-5",
+          "bench:decision-5",
+          "bench:decision-1",
+          "bench:bugfix-4",
+          "bench:config-1",
+          "bench:config-2"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10776,
+      "p50": 7.294,
+      "p95": 8.279,
+      "stable": true
+    },
+    "5-multipart-D_serial": {
+      "ids": [
+        "bench:learning-3",
+        "bench:arch-5",
+        "bench:arch-2",
+        "bench:learning-1",
+        "bench:bugfix-2",
+        "bench:config-3",
+        "bench:config-4",
+        "bench:decision-1",
+        "bench:decision-5",
+        "bench:config-2"
+      ],
+      "scores": [
+        0,
+        0.3333333333333333,
+        0.2960819109658652
+      ],
+      "ranks": [
+        [
+          "bench:learning-3",
+          "bench:learning-2",
+          "bench:bugfix-1",
+          "bench:arch-6",
+          "bench:config-3",
+          "bench:arch-2",
+          "bench:arch-5",
+          "bench:bugfix-2",
+          "bench:learning-1",
+          "bench:decision-1",
+          "bench:config-2",
+          "bench:decision-5",
+          "bench:config-6",
+          "bench:config-1",
+          "bench:config-4"
+        ],
+        [
+          "bench:learning-3",
+          "bench:arch-5",
+          "bench:learning-1",
+          "bench:bugfix-2",
+          "bench:arch-2",
+          "bench:config-4",
+          "bench:bugfix-3",
+          "bench:config-3",
+          "bench:arch-4",
+          "bench:config-5",
+          "bench:decision-5",
+          "bench:decision-1",
+          "bench:bugfix-4",
+          "bench:config-1",
+          "bench:config-2"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10776,
+      "p50": 7.465,
+      "p95": 8.152,
+      "stable": true
+    },
+    "6-multipart-A": {
+      "ids": [
+        "bench:arch-2",
+        "bench:decision-4",
+        "bench:arch-6",
+        "bench:learning-6",
+        "bench:learning-4",
+        "bench:learning-1",
+        "bench:config-5",
+        "bench:arch-4",
+        "bench:decision-1",
+        "bench:arch-5"
+      ],
+      "scores": [
+        0,
+        0.5,
+        0.7526136409516658
+      ],
+      "ranks": [
+        [
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:arch-6",
+          "bench:learning-6",
+          "bench:learning-4",
+          "bench:learning-1",
+          "bench:config-5",
+          "bench:arch-4",
+          "bench:decision-1",
+          "bench:arch-5",
+          "bench:arch-3",
+          "bench:decision-5",
+          "bench:arch-1",
+          "bench:config-2",
+          "bench:learning-2",
+          "bench:bugfix-6",
+          "bench:decision-2",
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:config-1",
+          "bench:config-3",
+          "bench:bugfix-2",
+          "bench:bugfix-3",
+          "bench:learning-3",
+          "bench:decision-6",
+          "bench:config-6",
+          "bench:bugfix-5",
+          "bench:bugfix-1",
+          "bench:bugfix-4",
+          "bench:learning-5"
+        ]
+      ],
+      "modes": [
+        [
+          "semantic"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10545,
+      "p50": 3.282,
+      "p95": 4.671,
+      "stable": true
+    },
+    "6-multipart-B": {
+      "ids": [
+        "bench:learning-1",
+        "bench:arch-6",
+        "bench:arch-5",
+        "bench:arch-2",
+        "bench:decision-4",
+        "bench:bugfix-2",
+        "bench:bugfix-3",
+        "bench:config-1",
+        "bench:learning-6",
+        "bench:decision-1"
+      ],
+      "scores": [
+        1,
+        0.6666666666666666,
+        0.9495662644168644
+      ],
+      "ranks": [
+        [
+          "bench:learning-1",
+          "bench:arch-6",
+          "bench:arch-5",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:bugfix-2",
+          "bench:bugfix-3",
+          "bench:config-1",
+          "bench:learning-6",
+          "bench:decision-1",
+          "bench:bugfix-6",
+          "bench:bugfix-5",
+          "bench:bugfix-4",
+          "bench:bugfix-1",
+          "bench:learning-4",
+          "bench:config-5",
+          "bench:arch-4",
+          "bench:arch-3",
+          "bench:decision-5",
+          "bench:arch-1",
+          "bench:config-2",
+          "bench:learning-2",
+          "bench:decision-2",
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:config-3",
+          "bench:learning-3",
+          "bench:decision-6",
+          "bench:config-6",
+          "bench:learning-5"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10543,
+      "p50": 4.231,
+      "p95": 5.041,
+      "stable": true
+    },
+    "6-multipart-C": {
+      "ids": [
+        "bench:learning-1",
+        "bench:arch-6",
+        "bench:arch-5",
+        "bench:arch-2",
+        "bench:decision-4",
+        "bench:bugfix-2",
+        "bench:bugfix-3",
+        "bench:config-1",
+        "bench:learning-6",
+        "bench:decision-1"
+      ],
+      "scores": [
+        1,
+        0.6666666666666666,
+        0.9495662644168644
+      ],
+      "ranks": [
+        [
+          "bench:learning-1",
+          "bench:arch-6",
+          "bench:arch-5",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:bugfix-2",
+          "bench:bugfix-3",
+          "bench:config-1",
+          "bench:learning-6",
+          "bench:decision-1",
+          "bench:bugfix-6",
+          "bench:bugfix-5",
+          "bench:bugfix-4",
+          "bench:bugfix-1",
+          "bench:learning-4",
+          "bench:config-5",
+          "bench:arch-4",
+          "bench:arch-3",
+          "bench:decision-5",
+          "bench:arch-1",
+          "bench:config-2",
+          "bench:learning-2",
+          "bench:decision-2",
+          "bench:config-4",
+          "bench:decision-3",
+          "bench:config-3",
+          "bench:learning-3",
+          "bench:decision-6",
+          "bench:config-6",
+          "bench:learning-5"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10543,
+      "p50": 4.118,
+      "p95": 4.655,
+      "stable": true
+    },
+    "6-multipart-D": {
+      "ids": [
+        "bench:arch-6",
+        "bench:decision-4",
+        "bench:arch-5",
+        "bench:arch-2",
+        "bench:learning-6",
+        "bench:arch-4",
+        "bench:decision-1",
+        "bench:learning-1",
+        "bench:bugfix-3",
+        "bench:bugfix-2"
+      ],
+      "scores": [
+        0,
+        0.5,
+        0.8978715960024525
+      ],
+      "ranks": [
+        [
+          "bench:arch-6",
+          "bench:arch-5",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:learning-6",
+          "bench:arch-3",
+          "bench:learning-2",
+          "bench:config-5",
+          "bench:arch-4",
+          "bench:learning-4",
+          "bench:arch-1",
+          "bench:learning-3",
+          "bench:decision-3",
+          "bench:decision-1",
+          "bench:config-2"
+        ],
+        [
+          "bench:learning-1",
+          "bench:bugfix-3",
+          "bench:bugfix-2",
+          "bench:arch-6",
+          "bench:config-1",
+          "bench:decision-4",
+          "bench:learning-6",
+          "bench:arch-2",
+          "bench:arch-5",
+          "bench:bugfix-6",
+          "bench:decision-1",
+          "bench:bugfix-4",
+          "bench:bugfix-1",
+          "bench:bugfix-5",
+          "bench:arch-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10660,
+      "p50": 7.307,
+      "p95": 8.155,
+      "stable": true
+    },
+    "6-multipart-D_serial": {
+      "ids": [
+        "bench:arch-6",
+        "bench:decision-4",
+        "bench:arch-5",
+        "bench:arch-2",
+        "bench:learning-6",
+        "bench:arch-4",
+        "bench:decision-1",
+        "bench:learning-1",
+        "bench:bugfix-3",
+        "bench:bugfix-2"
+      ],
+      "scores": [
+        0,
+        0.5,
+        0.8978715960024525
+      ],
+      "ranks": [
+        [
+          "bench:arch-6",
+          "bench:arch-5",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:learning-6",
+          "bench:arch-3",
+          "bench:learning-2",
+          "bench:config-5",
+          "bench:arch-4",
+          "bench:learning-4",
+          "bench:arch-1",
+          "bench:learning-3",
+          "bench:decision-3",
+          "bench:decision-1",
+          "bench:config-2"
+        ],
+        [
+          "bench:learning-1",
+          "bench:bugfix-3",
+          "bench:bugfix-2",
+          "bench:arch-6",
+          "bench:config-1",
+          "bench:decision-4",
+          "bench:learning-6",
+          "bench:arch-2",
+          "bench:arch-5",
+          "bench:bugfix-6",
+          "bench:decision-1",
+          "bench:bugfix-4",
+          "bench:bugfix-1",
+          "bench:bugfix-5",
+          "bench:arch-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10660,
+      "p50": 7.28,
+      "p95": 8.953,
+      "stable": true
+    },
+    "7-multipart-A": {
+      "ids": [
+        "bench:decision-2",
+        "bench:bugfix-4",
+        "bench:config-6",
+        "bench:config-2",
+        "bench:config-4",
+        "bench:learning-5",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:bugfix-1",
+        "bench:bugfix-5"
+      ],
+      "scores": [
+        0,
+        0.5,
+        0.8932547230000344
+      ],
+      "ranks": [
+        [
+          "bench:decision-2",
+          "bench:bugfix-4",
+          "bench:config-6",
+          "bench:config-2",
+          "bench:config-4",
+          "bench:learning-5",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:bugfix-1",
+          "bench:bugfix-5",
+          "bench:config-5",
+          "bench:decision-5",
+          "bench:decision-1",
+          "bench:arch-3",
+          "bench:bugfix-2",
+          "bench:learning-4",
+          "bench:arch-1",
+          "bench:learning-1",
+          "bench:config-3",
+          "bench:bugfix-6",
+          "bench:arch-4",
+          "bench:learning-6",
+          "bench:learning-2",
+          "bench:config-1",
+          "bench:decision-3",
+          "bench:learning-3",
+          "bench:bugfix-3",
+          "bench:decision-6",
+          "bench:arch-5",
+          "bench:arch-6"
+        ]
+      ],
+      "modes": [
+        [
+          "semantic"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10551,
+      "p50": 3.172,
+      "p95": 4.773,
+      "stable": true
+    },
+    "7-multipart-B": {
+      "ids": [
+        "bench:decision-2",
+        "bench:config-6",
+        "bench:config-2",
+        "bench:bugfix-4",
+        "bench:bugfix-1",
+        "bench:learning-5",
+        "bench:config-4",
+        "bench:learning-1",
+        "bench:decision-4",
+        "bench:bugfix-5"
+      ],
+      "scores": [
+        1,
+        0.75,
+        0.8485833840018
+      ],
+      "ranks": [
+        [
+          "bench:decision-2",
+          "bench:config-6",
+          "bench:config-2",
+          "bench:bugfix-4",
+          "bench:bugfix-1",
+          "bench:learning-5",
+          "bench:config-4",
+          "bench:learning-1",
+          "bench:decision-4",
+          "bench:bugfix-5",
+          "bench:config-5",
+          "bench:arch-2",
+          "bench:bugfix-2",
+          "bench:config-1",
+          "bench:bugfix-3",
+          "bench:decision-5",
+          "bench:arch-3",
+          "bench:learning-6",
+          "bench:decision-3",
+          "bench:decision-1",
+          "bench:decision-6",
+          "bench:learning-4",
+          "bench:arch-1",
+          "bench:config-3",
+          "bench:bugfix-6",
+          "bench:arch-4",
+          "bench:learning-2",
+          "bench:learning-3",
+          "bench:arch-5",
+          "bench:arch-6"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10549,
+      "p50": 4.299,
+      "p95": 5.05,
+      "stable": true
+    },
+    "7-multipart-C": {
+      "ids": [
+        "bench:decision-2",
+        "bench:config-6",
+        "bench:config-2",
+        "bench:bugfix-4",
+        "bench:bugfix-1",
+        "bench:learning-5",
+        "bench:config-4",
+        "bench:learning-1",
+        "bench:decision-4",
+        "bench:bugfix-5"
+      ],
+      "scores": [
+        1,
+        0.75,
+        0.8485833840018
+      ],
+      "ranks": [
+        [
+          "bench:decision-2",
+          "bench:config-6",
+          "bench:config-2",
+          "bench:bugfix-4",
+          "bench:bugfix-1",
+          "bench:learning-5",
+          "bench:config-4",
+          "bench:learning-1",
+          "bench:decision-4",
+          "bench:bugfix-5",
+          "bench:config-5",
+          "bench:arch-2",
+          "bench:bugfix-2",
+          "bench:config-1",
+          "bench:bugfix-3",
+          "bench:decision-5",
+          "bench:arch-3",
+          "bench:learning-6",
+          "bench:decision-3",
+          "bench:decision-1",
+          "bench:decision-6",
+          "bench:learning-4",
+          "bench:arch-1",
+          "bench:config-3",
+          "bench:bugfix-6",
+          "bench:arch-4",
+          "bench:learning-2",
+          "bench:learning-3",
+          "bench:arch-5",
+          "bench:arch-6"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 1,
+      "bytes": 10549,
+      "p50": 4.159,
+      "p95": 4.859,
+      "stable": true
+    },
+    "7-multipart-D": {
+      "ids": [
+        "bench:decision-2",
+        "bench:config-2",
+        "bench:config-6",
+        "bench:bugfix-5",
+        "bench:config-5",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-4",
+        "bench:bugfix-1",
+        "bench:bugfix-4"
+      ],
+      "scores": [
+        0,
+        0.25,
+        0.6207412960974641
+      ],
+      "ranks": [
+        [
+          "bench:config-6",
+          "bench:bugfix-4",
+          "bench:decision-2",
+          "bench:learning-5",
+          "bench:config-4",
+          "bench:config-2",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:arch-3",
+          "bench:config-5",
+          "bench:learning-2",
+          "bench:decision-1",
+          "bench:learning-6",
+          "bench:bugfix-5",
+          "bench:arch-1"
+        ],
+        [
+          "bench:bugfix-1",
+          "bench:learning-1",
+          "bench:decision-2",
+          "bench:bugfix-5",
+          "bench:bugfix-2",
+          "bench:config-2",
+          "bench:config-1",
+          "bench:config-5",
+          "bench:bugfix-3",
+          "bench:decision-5",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:config-6",
+          "bench:decision-3",
+          "bench:config-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10536,
+      "p50": 6.963,
+      "p95": 7.969,
+      "stable": true
+    },
+    "7-multipart-D_serial": {
+      "ids": [
+        "bench:decision-2",
+        "bench:config-2",
+        "bench:config-6",
+        "bench:bugfix-5",
+        "bench:config-5",
+        "bench:decision-4",
+        "bench:arch-2",
+        "bench:config-4",
+        "bench:bugfix-1",
+        "bench:bugfix-4"
+      ],
+      "scores": [
+        0,
+        0.25,
+        0.6207412960974641
+      ],
+      "ranks": [
+        [
+          "bench:config-6",
+          "bench:bugfix-4",
+          "bench:decision-2",
+          "bench:learning-5",
+          "bench:config-4",
+          "bench:config-2",
+          "bench:decision-4",
+          "bench:arch-2",
+          "bench:arch-3",
+          "bench:config-5",
+          "bench:learning-2",
+          "bench:decision-1",
+          "bench:learning-6",
+          "bench:bugfix-5",
+          "bench:arch-1"
+        ],
+        [
+          "bench:bugfix-1",
+          "bench:learning-1",
+          "bench:decision-2",
+          "bench:bugfix-5",
+          "bench:bugfix-2",
+          "bench:config-2",
+          "bench:config-1",
+          "bench:config-5",
+          "bench:bugfix-3",
+          "bench:decision-5",
+          "bench:arch-2",
+          "bench:decision-4",
+          "bench:config-6",
+          "bench:decision-3",
+          "bench:config-4"
+        ]
+      ],
+      "modes": [
+        [
+          "hybrid"
+        ],
+        [
+          "hybrid"
+        ]
+      ],
+      "fallback": 0,
+      "calls": 2,
+      "bytes": 10536,
+      "p50": 7.296,
+      "p95": 8.222,
+      "stable": true
+    }
+  }
+}

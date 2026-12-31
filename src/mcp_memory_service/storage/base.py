@@ -19,14 +19,68 @@ Licensed under the MIT License. See LICENSE file in the project root for full li
 """
 import asyncio
 import logging
+import string
 import time
 from abc import ABC, abstractmethod
+from collections import Counter
 from typing import List, Optional, Dict, Any, Sequence, Tuple, Set
 from datetime import datetime, timezone, timedelta, date
 from ..compat import _sanitize_log_value
 from ..models.memory import Memory, MemoryQueryResult
+from ..models.ontology import SEARCH_HIDDEN_TYPES
 
 logger = logging.getLogger(__name__)
+
+_ASCII_LOWER_TABLE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _without_search_hidden(results: list[MemoryQueryResult]) -> list[MemoryQueryResult]:
+    """Drop search-hidden types (#2117) from a path that reads without a limit.
+
+    The exact and time-only searches load every match and truncate afterwards,
+    so dropping here, before the truncation, still fills the limit.
+    """
+    return [r for r in results if r.memory.memory_type not in SEARCH_HIDDEN_TYPES]
+
+
+def _matches_tag_filter(
+    memory_tags: list[str] | None, tags: list[str], tag_match: str
+) -> bool:
+    """Whether a memory's tags satisfy a tag filter, ignoring letter case.
+
+    The SQL tag filters use ``LIKE``, which ignores case, and the MCP tools
+    lowercase the tags they are asked for. Stored tags can still be mixed-case
+    (document ingestion keeps them as typed), so a plain ``in`` here would drop
+    memories the SQL filters find. ``delete_memories()`` and the backends'
+    ``delete_by_tags()`` use it too, so a dry run lists what the delete removes.
+    """
+    present = {tag.lower() for tag in memory_tags or []}
+    found = (isinstance(tag, str) and tag.strip().lower() in present for tag in tags)
+    return all(found) if tag_match == "all" else any(found)
+
+
+def _filter_fallback_tags(
+    results: list[MemoryQueryResult],
+    query: Optional[str],
+    fallback_tags: Optional[list[str]],
+) -> list[MemoryQueryResult]:
+    """Intersect a tag-only fallback's results with any query-derived tag."""
+    if not query and fallback_tags:
+        return [
+            result for result in results
+            if _matches_tag_filter(result.memory.tags, fallback_tags, "any")
+        ]
+    return results
+
+
+class StorageError(RuntimeError):
+    """A read could not be carried out, as opposed to finding nothing.
+
+    Raised by ``SqliteVecMemoryStorage.retrieve()`` when the backend is not
+    initialized, has no embedding model, cannot embed the query, or fails
+    during the query. An empty result (``[]``) means the search ran and
+    matched nothing. Issue #1467.
+    """
 
 
 class EmbeddingModelMismatchError(RuntimeError):
@@ -36,6 +90,29 @@ class EmbeddingModelMismatchError(RuntimeError):
         super().__init__(message)
         self.local_model = local_model
         self.remote_model = remote_model
+
+
+# What resolve_conflict(only_if_open=True) returns when the pair is no longer open.
+CONFLICT_CHANGED = "The conflict was dismissed or resolved since it was listed"
+
+
+class UntaggedCountChanged(RuntimeError):
+    """Raised when the untagged set is no longer the size the caller confirmed.
+
+    ``delete-untagged`` is guarded by a confirmation count, and the count and
+    the delete are two awaits apart: another request can strip the last tag
+    off a memory in between, which would widen the delete past what the user
+    agreed to. The backends re-check the size where the rows are selected for
+    deletion - inside the connection lock and the transaction on SQLite - and
+    raise this before anything is written.
+    """
+
+    def __init__(self, expected: int, actual: int):
+        super().__init__(
+            f"Untagged memory count changed from {expected} to {actual} before the delete"
+        )
+        self.expected = expected
+        self.actual = actual
 
 
 class RecreateRefused(str):
@@ -210,7 +287,7 @@ class MemoryStorage(ABC):
         return final_results
 
     @abstractmethod
-    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = None, as_of: Optional[float] = None) -> List[MemoryQueryResult]:
+    async def retrieve(self, query: str, n_results: int = 5, tags: Optional[List[str]] = None, min_confidence: float = 0.0, include_superseded: bool = False, start_time: Optional[float] = None, end_time: Optional[float] = None, store: Optional[str] = None, as_of: Optional[float] = None, memory_type: Optional[str] = None) -> List[MemoryQueryResult]:
         """Retrieve memories by semantic search.
 
         Args:
@@ -225,6 +302,10 @@ class MemoryStorage(ABC):
             as_of: Optional epoch seconds for a point-in-time query (issue
                   #1724): only memories with created_at <= as_of that had not
                   yet been superseded at as_of are returned. None disables.
+            memory_type: Optional type to keep, applied in the query before
+                  the limit, so rarer types are not crowded out by nearer
+                  memories of other types. Asking for a search-hidden type
+                  (#2117) returns it, whatever its tags.
         """
         pass
 
@@ -232,9 +313,27 @@ class MemoryStorage(ABC):
         """Return unresolved conflict pairs. Default: empty (no conflict support)."""
         return []
 
-    async def resolve_conflict(self, winner_hash: str, loser_hash: str) -> Tuple[bool, str]:
-        """Resolve a conflict. Default: not supported."""
+    async def resolve_conflict(
+        self, winner_hash: str, loser_hash: str, only_if_open: bool = False
+    ) -> Tuple[bool, str]:
+        """Resolve a conflict. Default: not supported.
+
+        With only_if_open the pair must still be an open conflict; otherwise
+        nothing changes and the message is CONFLICT_CHANGED. For callers that act
+        on an earlier get_conflicts() result.
+        """
         return False, "Conflict resolution not supported by this backend"
+
+    async def dismiss_conflict(self, hash_a: str, hash_b: str) -> Tuple[bool, str]:
+        """Close a conflict that is not one. Default: not supported."""
+        return False, "Conflict dismissal not supported by this backend"
+
+    async def reconcile_conflict_tags(self, dry_run: bool = True) -> Dict[str, Any]:
+        """Clear conflict:unresolved from current memories with no current partner (#1840).
+
+        Default: not supported. Reported as such, not as a clean result.
+        """
+        return {"supported": False}
 
     async def retrieve_with_quality_boost(
         self,
@@ -520,11 +619,12 @@ class MemoryStorage(ABC):
         """
         raise NotImplementedError("Subclasses must implement get_by_exact_content")
 
-    # Whether get_by_hash honors ``store`` (confines the lookup to that
-    # partition). Backends that accept ``store`` but ignore it leave this
-    # False, so a store-scoped hash-addressed operation must fail closed on
-    # them until the storage layer enforces ``store`` everywhere (follow-up
-    # issue). Overridden True on sqlite_vec and hybrid.
+    # Whether get_by_hash, delete and update_memory_metadata confine to
+    # ``store``. True on sqlite_vec, hybrid, cloudflare and milvus; remote_http
+    # sets it at runtime from the peer's ``store_scoped_access`` and refuses a
+    # named store until then. A per-store credential is accepted only where
+    # this is True (store_grant_target, require_store_scope). The default stays
+    # False so a backend that has not said it confines is not trusted to.
     get_by_hash_is_store_scoped: bool = False
 
     @abstractmethod
@@ -603,7 +703,8 @@ class MemoryStorage(ABC):
         Args:
             content_hash: Specific memory hash to delete (ignores other filters if provided)
             tags: List of tags to filter by
-            tag_match: "any" to match ANY tag, "all" to match ALL tags (default: "any")
+            tag_match: "any" to match ANY tag, "all" to match ALL tags (default: "any").
+                Both ignore letter case.
             before: Delete memories created before this ISO date (YYYY-MM-DD)
             after: Delete memories created after this ISO date (YYYY-MM-DD)
             dry_run: If True, preview deletions without executing (default: False)
@@ -755,59 +856,51 @@ class MemoryStorage(ABC):
             # Deletion must never skip pending rows (they would silently survive and reappear
             # in search after embedding repair). Pending exclusion belongs on SEARCH paths only.
             if not use_optimized:
-                all_memories = await self.get_all_memories(store=store)
+                    from ..utils.time_parser import parse_boundary
 
-                for memory in all_memories:
-                    # Tag filter
-                    if tags:
-                        if tag_match == "any":
-                            # Match ANY tag
-                            if not any(tag in memory.tags for tag in tags):
-                                continue
-                        else:  # tag_match == "all"
-                            # Match ALL tags
-                            if not all(tag in memory.tags for tag in tags):
-                                continue
-
-                    # Time filters
-                    if before or after:
-                        # Parse memory creation time
+                    start_time = None
+                    end_time = None
+                    if after:
                         try:
-                            memory_date = datetime.fromisoformat(memory.created_at_iso.replace('Z', '+00:00')).date()
-                        except Exception:
-                            # Skip memories with invalid timestamps
+                            start_time = parse_boundary(after)
+                        except ValueError as e:
+                            return {
+                                "success": False,
+                                "deleted_count": 0,
+                                "deleted_hashes": [],
+                                "dry_run": dry_run,
+                                "error": f"Invalid after date format: {after}. Use YYYY-MM-DD",
+                            }
+                    if before:
+                        try:
+                            end_time = parse_boundary(before)
+                        except ValueError as e:
+                            return {
+                                "success": False,
+                                "deleted_count": 0,
+                                "deleted_hashes": [],
+                                "dry_run": dry_run,
+                                "error": f"Invalid before date format: {before}. Use YYYY-MM-DD",
+                            }
+
+                    all_memories = await self.get_all_memories(store=store)
+
+                    for memory in all_memories:
+                        # Tag filter
+                        if tags and not _matches_tag_filter(memory.tags, tags, tag_match):
                             continue
 
-                        if before:
-                            try:
-                                before_date = datetime.fromisoformat(before).date()
-                                if memory_date >= before_date:
-                                    continue
-                            except ValueError:
-                                return {
-                                    "success": False,
-                                    "deleted_count": 0,
-                                    "deleted_hashes": [],
-                                    "dry_run": dry_run,
-                                    "error": f"Invalid before date format: {before}. Use YYYY-MM-DD"
-                                }
+                        # Time filters
+                        created_at = memory.created_at
+                        if created_at is None:
+                            continue
+                        if start_time is not None and created_at <= start_time:
+                            continue
+                        if end_time is not None and created_at >= end_time:
+                            continue
 
-                        if after:
-                            try:
-                                after_date = datetime.fromisoformat(after).date()
-                                if memory_date <= after_date:
-                                    continue
-                            except ValueError:
-                                return {
-                                    "success": False,
-                                    "deleted_count": 0,
-                                    "deleted_hashes": [],
-                                    "dry_run": dry_run,
-                                    "error": f"Invalid after date format: {after}. Use YYYY-MM-DD"
-                                }
-
-                    # Memory passed all filters
-                    filtered_memories.append(memory)
+                        # Memory passed all filters
+                        filtered_memories.append(memory)
 
             # Dry run: return what would be deleted
             if dry_run:
@@ -873,7 +966,14 @@ class MemoryStorage(ABC):
         pass
 
     @abstractmethod
-    async def update_memory_metadata(self, content_hash: str, updates: Dict[str, Any], preserve_timestamps: bool = True) -> Tuple[bool, str]:
+    async def update_memory_metadata(
+        self,
+        content_hash: str,
+        updates: Dict[str, Any],
+        preserve_timestamps: bool = True,
+        store: Optional[str] = None,
+        if_metadata: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
         """
         Update memory metadata without recreating the entire memory entry.
 
@@ -881,6 +981,15 @@ class MemoryStorage(ABC):
             content_hash: Hash of the memory to update
             updates: Dictionary of metadata fields to update
             preserve_timestamps: Whether to preserve original created_at timestamp
+            store: Confine the update to this store; a memory in another store
+                is reported as not found. ``None`` or ``"all"`` is unscoped.
+            if_metadata: Apply the update only while each of these metadata
+                keys still equals the given value (``None`` means the key is
+                absent). When the check fails, nothing is written and the
+                message is ``preconditions.failure_message(...)``. Backends
+                that cannot evaluate the check together with the write must
+                refuse with ``preconditions.UNSUPPORTED_MESSAGE`` and never
+                apply the update unconditionally.
 
         Returns:
             Tuple of (success, message)
@@ -947,6 +1056,12 @@ class MemoryStorage(ABC):
                 final_results.append(res)
         return final_results
 
+    async def partial_references(
+        self, hashes: set[str], store: Optional[str]
+    ) -> list[dict]:
+        """Return outgoing partial corrections, or none without graph support."""
+        return []
+
     async def mark_superseded_batch(self, pairs: list[tuple[str, str]]) -> int:
         """Mark memories as superseded in a single batch operation.
 
@@ -958,6 +1073,15 @@ class MemoryStorage(ABC):
             Number of memories successfully marked.
         """
         # Default: no-op. Concrete backends override with real implementation.
+        return 0
+
+    async def prune_orphaned_graph_edges(self) -> int:
+        """Delete graph edges whose memory is deleted or missing.
+
+        Returns:
+            Number of edges deleted. The default is 0, for backends that do
+            not prune their graph.
+        """
         return 0
 
     async def get_stats(self) -> Dict[str, Any]:
@@ -1016,6 +1140,10 @@ class MemoryStorage(ABC):
     async def search(self, query: str, n_results: int = 5) -> List[MemoryQueryResult]:
         """Search memories. Default implementation uses retrieve."""
         return await self.retrieve(query, n_results)
+
+    def listing_tag_key(self, tag: str) -> str:
+        """Return the comparison key used when get_all_memories filters tags."""
+        return tag.strip().translate(_ASCII_LOWER_TABLE)
 
     # NOTE: ``include_embeddings`` is a new kwarg (see #881). The three
     # overriding subclasses (sqlite_vec, hybrid, cloudflare) still carry
@@ -1104,6 +1232,27 @@ class MemoryStorage(ABC):
         memories = await self.search_by_tag(tags)
         return len(memories)
 
+    async def count_memories_before_date(self, before_date: date) -> int:
+        """Count what ``delete_before_date`` without a tag would delete.
+
+        A failed read raises. Returning 0 would tell the caller nothing matches.
+        """
+        raise NotImplementedError(
+            "count_memories_before_date not supported by this backend"
+        )
+
+    async def count_untagged_memories(self) -> int:
+        """Count memories with no tags (NULL, empty string, or whitespace only)."""
+        raise NotImplementedError("count_untagged_memories not supported by this backend")
+
+    async def delete_untagged_memories(self, expected_count: Optional[int] = None) -> Tuple[int, str]:
+        """Delete memories with no tags. Returns (affected_count, message)."""
+        raise NotImplementedError("delete_untagged_memories not supported by this backend")
+
+    async def get_db_embedding_dimension(self) -> Optional[int]:
+        """Get the embedding dimension configured in the underlying database table/collection."""
+        return None
+
     # NOTE: ``include_embeddings`` — see ``get_all_memories`` above.
     # Subclass signatures updated in the follow-up PR.
     async def get_memories_by_time_range(
@@ -1173,6 +1322,22 @@ class MemoryStorage(ABC):
 
         return sorted(timestamps, reverse=True)
 
+    async def get_type_counts(self, store: Optional[str] = None) -> Dict[str, int]:
+        """Count live memories per memory type.
+
+        Memories without a type count as "untyped". This default only samples
+        up to 1000 memories. Backends that can aggregate override it.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping memory type names to counts.
+        """
+        logger.warning("Memory type counts come from a sample of up to 1000 memories")
+        memories = await self.get_all_memories(store=store, limit=1000)
+        return dict(Counter(memory.memory_type or "untyped" for memory in memories))
+
     async def get_relationship_type_distribution(self) -> Dict[str, int]:
         """
         Get distribution of relationship types in the knowledge graph.
@@ -1182,6 +1347,15 @@ class MemoryStorage(ABC):
             Example: {"causes": 45, "fixes": 23, "related": 102, ...}
         """
         return {}
+
+    async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
+        """Count live memories with at least one drawable memory-to-memory edge.
+
+        Unlike ``get_graph_visualization_data`` this ignores ``limit``, so the
+        dashboard can say how much of the store the graph can show at all.
+        Returns None when the backend cannot tell.
+        """
+        return None
 
     async def get_graph_visualization_data(
         self,
@@ -1333,6 +1507,7 @@ class MemoryStorage(ABC):
         store: Optional[str] = "default",
         agent_id: Optional[str] = None,
         as_of: Optional[str] = None,
+        fallback_tags: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Unified memory search with flexible modes and filters.
@@ -1348,6 +1523,7 @@ class MemoryStorage(ABC):
             after: Return memories created after this ISO date (YYYY-MM-DD)
             before: Return memories created before this ISO date (YYYY-MM-DD)
             tags: Filter to memories with any of these tags
+            fallback_tags: Additional any-match tag group for tag-only fallback
             quality_boost: Quality weight for reranking 0.0-1.0 (0.0=pure semantic, 1.0=pure quality)
             limit: Maximum number of results to return (default: 10)
             include_debug: Include debug information in response (default: False)
@@ -1511,11 +1687,14 @@ class MemoryStorage(ABC):
                         "error": "query required for ranked mode"
                     }
                 from ..reasoning.ranked_search import apply_ranked_rerank, RankedSearchWeights
-                # Over-fetch without pre-filtering: the shared tail applies
-                # tag_match and time filters uniformly (fixes #1028 review).
+                # Over-fetch; the shared tail applies tag_match and time filters
+                # uniformly (fixes #1028 review). Tags still go down: retrieve()
+                # keeps any-tag rows, a superset of either tag_match, and a tag
+                # filter is what lets search-hidden types through (#2117).
                 oversample = limit * 5 if (tags or start_time or end_time or agent_id) else limit * 3
                 candidates = await self.retrieve(
                     query, n_results=oversample,
+                    tags=tags,
                     include_superseded=include_superseded,
                     store=store,
                     as_of=as_of_ts,
@@ -1554,6 +1733,8 @@ class MemoryStorage(ABC):
                     results = self._post_filter_as_of(results, as_of_ts)
                 elif not include_superseded:
                     results = await self._drop_superseded(results, store=store)
+                if not tags:
+                    results = _without_search_hidden(results)
                 pre_filter_count = len(results)
 
             elif mode in ("semantic", "hybrid"):
@@ -1596,6 +1777,7 @@ class MemoryStorage(ABC):
                                 include_superseded=include_superseded,
                                 store=store,
                                 as_of=as_of_ts,
+                                tags=tags,
                             )
                         else:
                             # Fall back to semantic if hybrid disabled in config
@@ -1668,6 +1850,9 @@ class MemoryStorage(ABC):
                         # Issue #1803: hide superseded versions, as retrieve() does.
                         results = await self._drop_superseded(results, store=store)
                         pre_filter_count = len(results)
+                    if not tags:
+                        results = _without_search_hidden(results)
+                        pre_filter_count = len(results)
 
             # Apply time filters
             if start_time is not None or end_time is not None:
@@ -1691,17 +1876,10 @@ class MemoryStorage(ABC):
 
             # Apply tag filters
             if tags:
-                filtered_results = []
-                for result in results:
-                    if tag_match == "all":
-                        # Match ALL tags (AND)
-                        if all(tag in result.memory.tags for tag in tags):
-                            filtered_results.append(result)
-                    else:
-                        # Match ANY tag (OR) — default
-                        if any(tag in result.memory.tags for tag in tags):
-                            filtered_results.append(result)
-                results = filtered_results
+                results = [
+                    result for result in results
+                    if _matches_tag_filter(result.memory.tags, tags, tag_match)
+                ]
 
             # Apply agent_id filter (unified metadata.agent_id OR tag agent:<id>)
             if agent_id is not None:
@@ -1712,6 +1890,8 @@ class MemoryStorage(ABC):
                         f"agent:{agent_id}" in (result.memory.tags or [])):
                         filtered_results.append(result)
                 results = filtered_results
+
+            results = _filter_fallback_tags(results, query, fallback_tags)
 
             # Limit results
             results = results[:limit]

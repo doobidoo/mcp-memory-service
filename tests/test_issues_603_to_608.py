@@ -10,9 +10,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from mcp_memory_service.models.memory import Memory
+from mcp_memory_service.models.ontology import coerce_memory_type
 from mcp_memory_service.consolidation.base import ConsolidationBase, ConsolidationConfig
 from mcp_memory_service.consolidation.decay import ExponentialDecayCalculator, RelevanceScore
-
+from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
+from mcp_memory_service.utils.hashing import generate_content_hash
 
 # ---------------------------------------------------------------------------
 # #603 — invalid memory_type "learning_note" should not exist
@@ -22,9 +24,8 @@ class TestIssue603LearningNoteType:
     """memory_type='learning_note' is not in the ontology; it should be 'learning'."""
 
     def test_learning_note_is_coerced_to_observation(self):
-        """Verify the ontology rejects 'learning_note' (pre-fix behaviour)."""
-        m = Memory(content="test", content_hash="abc", memory_type="learning_note")
-        assert m.memory_type == "observation"
+        """Verify the ontology rejects 'learning_note' on a new write."""
+        assert coerce_memory_type("learning_note") == "observation"
 
     def test_learning_is_valid_type(self):
         """'learning' must be accepted as-is by the ontology."""
@@ -124,13 +125,39 @@ class TestIssue605PreserveTimestamps:
         sig = inspect.signature(HybridMemoryStorage.update_memories_batch)
         assert "preserve_timestamps" in sig.parameters
 
-    def test_update_memory_metadata_preserves_on_pure_metadata_change(self):
-        """update_memory_metadata with preserve_timestamps=True should check structural changes."""
-        import inspect
-        from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
+    @pytest.mark.asyncio
+    async def test_update_memory_metadata_preserves_on_pure_metadata_change(
+        self, temp_db_path
+    ):
+        """preserve_timestamps=True: only a structural change advances updated_at."""
+        storage = SqliteVecMemoryStorage(f"{temp_db_path}/test.db")
+        await storage.initialize()
+        try:
+            memory = Memory(
+                content="issue 605",
+                content_hash=generate_content_hash("issue 605"),
+                tags=["a"],
+            )
+            assert (await storage.store(memory))[0]
+            storage.conn.execute("UPDATE memories SET updated_at = 1000.0")
+            storage.conn.commit()
 
-        source = inspect.getsource(SqliteVecMemoryStorage.update_memory_metadata)
-        assert "structural_change" in source
+            async def updated_at_after(updates):
+                ok, message = await storage.update_memory_metadata(
+                    memory.content_hash, updates
+                )
+                assert ok, message
+                return storage.conn.execute(
+                    "SELECT updated_at FROM memories"
+                ).fetchone()[0]
+
+            assert (
+                await updated_at_after({"metadata": {"note": "x"}, "tags": ["a"]})
+                == 1000.0
+            )
+            assert await updated_at_after({"tags": ["b"]}) > 1000.0
+        finally:
+            await storage.close()
 
 
 # ---------------------------------------------------------------------------

@@ -8,11 +8,18 @@
     "searchTags": [],
     "includeProjectTag": false,
     "allowSelfSignedCerts": false,
+    "writeStore": "default",
+    "readStores": null,
     "projectQueries": [
       "{project} architecture decisions",
       "{project} recent work",
       "{project} open issues"
-    ]
+    ],
+    "autoStart": {
+      "enabled": false,
+      "command": ["memory", "launch"],
+      "startTimeoutMs": 5000
+    }
   },
   "output": {
     "verbose": true,

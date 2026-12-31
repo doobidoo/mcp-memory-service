@@ -21,9 +21,12 @@ ML dependencies (torch, transformers) at CLI startup time. Lifecycle commands
 making them start in under 3 seconds instead of 24+ seconds.
 """
 
-import click
-import sys
+import codecs
 import os
+import sys
+from typing import Optional
+
+import click
 
 
 def _get_version():
@@ -45,12 +48,13 @@ def _get_version():
         return "0.0.0.dev0"
 
 
-# Lazy command map for ingestion-related commands.
-# These commands pull in heavier dependencies and are imported only when needed.
+# Lazy command map: these commands are imported only when invoked
+# (ingestion pulls in heavier dependencies).
 LAZY_COMMANDS = {
     "ingest-document": ("mcp_memory_service.cli.ingestion", "ingest_document"),
     "ingest-directory": ("mcp_memory_service.cli.ingestion", "ingest_directory"),
     "list-formats": ("mcp_memory_service.cli.ingestion", "list_formats"),
+    "oauth": ("mcp_memory_service.cli.oauth", "oauth"),
 }
 
 
@@ -72,7 +76,7 @@ class LazyCLIGroup(click.Group):
             return None
 
         module_name, attr_name = lazy_target
-        import importlib
+        import importlib  # inline import: keep optional dependencies lazy
         module = importlib.import_module(module_name)
         return getattr(module, attr_name)
 
@@ -90,7 +94,7 @@ def cli(ctx):
 
     # Backward compatibility: if no subcommand provided, default to server
     if ctx.invoked_subcommand is None:
-        import warnings
+        import warnings  # inline import: keep optional dependencies lazy
         warnings.warn(
             "Running 'memory' without a subcommand is deprecated. "
             "Please use 'memory server' explicitly. "
@@ -125,7 +129,7 @@ def server(debug, http, http_host, http_port, sse, streamable_http, sse_host, ss
         os.environ['MCP_MEMORY_STORAGE_BACKEND'] = storage_backend
 
     if debug:
-        import logging
+        import logging  # inline import: keep optional dependencies lazy
         logging.basicConfig(level=logging.DEBUG)
 
     if http_host is not None:
@@ -150,17 +154,16 @@ def server(debug, http, http_host, http_port, sse, streamable_http, sse_host, ss
     if http:
         port = int(os.environ.get('MCP_HTTP_PORT', '8000'))
         host = os.environ.get('MCP_HTTP_HOST', '127.0.0.1')
-        base_url = f"http://{host}:{port}"
+        from .lifecycle import _resolve_server_tls, _run_foreground
+        tls = _resolve_server_tls()
+        base_url = f"{tls.scheme}://{host}:{port}"
 
-        click.echo("Starting HTTP REST API server with dashboard...")
         click.echo(f"Dashboard will be available at: {base_url}")
-        click.echo(f"API docs at: {base_url}/docs")
+        click.echo(f"API docs at: {base_url}/api/docs")
         click.echo("")
 
         try:
-            from ..web.app import app
-            import uvicorn
-            uvicorn.run(app, host=host, port=port, log_level="info" if not debug else "debug")
+            _run_foreground(host, port, debug, tls)
         except ImportError as e:
             click.echo(f"Error: Missing dependencies for HTTP server: {e}", err=True)
             click.echo("Install with: pip install 'mcp-memory-service[full]'", err=True)
@@ -181,7 +184,7 @@ async def _deep_round_trip(storage, problems):
     Appends any failure descriptions to ``problems`` and echoes each step.
     Returns True only if every step succeeded.
     """
-    import time
+    import time  # inline import: keep optional dependencies lazy
     from ..models.memory import Memory
     from ..utils.hashing import generate_content_hash
 
@@ -257,7 +260,7 @@ async def _deep_round_trip(storage, problems):
               help='Run a real store→search→delete round trip to verify memories can be stored and retrieved.')
 def status(storage_backend, deep):
     """Show memory database status and verify the embedding backend is healthy."""
-    import asyncio
+    import asyncio  # inline import: keep optional dependencies lazy
 
     async def show_status():
         problems = []
@@ -286,16 +289,13 @@ def status(storage_backend, deep):
             model_dim = getattr(storage, 'embedding_dimension', None)
 
             db_dim = 'n/a'
-            if hasattr(storage, '_get_existing_db_embedding_dimension'):
+            if hasattr(storage, 'get_db_embedding_dimension'):
                 try:
-                    if hasattr(storage, '_run_in_thread'):
-                        db_dim = await storage._run_in_thread(storage._get_existing_db_embedding_dimension)
-                    else:
-                        db_dim = storage._get_existing_db_embedding_dimension()
+                    val = await storage.get_db_embedding_dimension()
+                    if val is not None:
+                        db_dim = val
                 except Exception as e:
                     db_dim = f"error ({e})"
-                if db_dim is None:
-                    db_dim = 'n/a'
 
             click.echo("\n🔡 Embedding:")
             click.echo(f"   Backend class: {backend_class}")
@@ -363,11 +363,131 @@ def _resolve_db_path():
     return os.path.join(base, 'sqlite_vec.db')
 
 
+def _ontology_db_path(db_path: Optional[str]) -> str:
+    """The server's database path, or the explicit override (#2126).
+
+    Resolved through ``config`` rather than ``_resolve_db_path()``: that helper
+    reads only the two SQLite path variables, so with ``MCP_MEMORY_BASE_DIR``
+    selecting the server's data directory it would point at the OS default and
+    either miss the database or change an unrelated one (Greptile on #2128).
+    """
+    if db_path:
+        return db_path
+    from ..config import SQLITE_VEC_PATH, STORAGE_BACKEND  # noqa: PLC0415 - lazy
+
+    if not SQLITE_VEC_PATH:
+        click.echo(
+            f"❌ No SQLite database for the '{STORAGE_BACKEND}' backend; the "
+            "ontology overlay lives in sqlite_vec. Pass --db-path or use the "
+            "REST API on the running server.",
+            err=True,
+        )
+        sys.exit(1)
+    return str(SQLITE_VEC_PATH)
+
+
+def _open_ontology(db_path: str):
+    """Register the overlay source so validation sees the database's own types.
+
+    Without this, a fresh CLI process knows only the built-in types and the
+    environment, so `add contract --parent legal` would reject `legal` even
+    though `add legal` had just written it (Greptile on #2128).
+    """
+    import sqlite3  # inline import: keeps the module import list small
+    from ..models import ontology
+    from ..storage.ontology_overlay import OverlaySource
+
+    conn = sqlite3.connect(db_path)
+    source = OverlaySource(db_path)
+    ontology.set_overlay_source(source)
+    return conn, source, ontology
+
+
+@cli.group("ontology")
+def ontology_cmd():
+    """Inspect and extend the ontology stored in the database (#2126).
+
+    The overlay needs no restart: a running server picks a new type up on its
+    next ontology_version check, which is why this exists — the alternative
+    (MCP_CUSTOM_MEMORY_TYPES) is process-wide and needs a restart.
+    """
+
+
+@ontology_cmd.command("add")
+@click.argument("name")
+@click.option("--parent", default=None,
+              help="Base type to extend. Omit to add a new base type.")
+@click.option('--db-path', default=None, help='Path to SQLite database (auto-detected if omitted)')
+def ontology_add(name, parent, db_path):
+    """Register a memory type, e.g. `memory ontology add lesson`."""
+    import sqlite3  # inline import: keep optional dependencies lazy
+    from ..storage.mixins.base import append_sync_event
+    from ..storage.ontology_overlay import upsert_memory_type, validate_memory_type_entry
+
+    db_path = _ontology_db_path(db_path)
+    if not os.path.exists(db_path):
+        click.echo(f"❌ Database not found: {db_path}", err=True)
+        sys.exit(1)
+
+    conn, source, ontology = _open_ontology(db_path)
+    try:
+        try:
+            ontology.invalidate_overlay()
+            canonical, canonical_parent = validate_memory_type_entry(name, parent)
+            # Same emit the storage passes, so a synced cluster receives the type
+            # in the same transaction (Greptile on #2128).
+            upsert_memory_type(conn, canonical, canonical_parent, append_sync_event)
+        except (ValueError, sqlite3.OperationalError) as e:
+            click.echo(f"❌ {e}", err=True)
+            sys.exit(1)
+    finally:
+        ontology.clear_overlay_source(source)
+        conn.close()
+
+    where = f"subtype of '{canonical_parent}'" if canonical_parent else "base type"
+    click.echo(f"✅ Registered memory type '{canonical}' ({where}).")
+    click.echo("   Running servers pick it up on their next ontology version check.")
+
+
+@ontology_cmd.command("list")
+@click.option('--db-path', default=None, help='Path to SQLite database (auto-detected if omitted)')
+def ontology_list(db_path):
+    """List the types added to the ontology, with their parent type."""
+    import sqlite3  # inline import: keep optional dependencies lazy
+    from ..storage.ontology_overlay import read_memory_type_overlay
+
+    db_path = _ontology_db_path(db_path)
+    if not os.path.exists(db_path):
+        click.echo(f"❌ Database not found: {db_path}", err=True)
+        sys.exit(1)
+
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            rows = [
+                (key, parent)
+                for key, parent, live in read_memory_type_overlay(conn)
+                if live
+            ]
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as e:
+        click.echo(f"❌ Cannot read the ontology: {e}", err=True)
+        sys.exit(1)
+
+    if not rows:
+        click.echo("No types added to the ontology yet. The built-in taxonomy still applies.")
+        return
+    click.echo(f"{len(rows)} type(s) added to the built-in taxonomy:\n")
+    for key, parent in sorted(rows):
+        click.echo(f"   {key}" + (f"  (subtype of {parent})" if parent else "  (base type)"))
+
+
 @cli.command("check-db")
 @click.option('--db-path', default=None, help='Path to SQLite database (auto-detected if omitted)')
 def check_db(db_path):
     """Check schema version and pending migrations (read-only)."""
-    import sqlite3
+    import sqlite3  # inline import: keep optional dependencies lazy
     from pathlib import Path
     from ..storage.migration_runner import MigrationRunner
 
@@ -415,7 +535,7 @@ def check_db(db_path):
 @click.option('--dry-run', is_flag=True, help='Show what would be applied without executing')
 def migrate(db_path, dry_run):
     """Apply pending schema migrations."""
-    import sqlite3
+    import sqlite3  # inline import: keep optional dependencies lazy
     from pathlib import Path
     from ..storage.migration_runner import MigrationRunner
 
@@ -586,12 +706,34 @@ def logs(lines):
     _logs.main(args=args, prog_name="memory logs", standalone_mode=False)
 
 
+def _tolerate_unencodable_output() -> None:
+    """Escape what stdout and stderr cannot encode instead of raising (#2214).
+
+    On Windows a pipe or a redirected file gets the ANSI code page (cp1252),
+    which has none of the symbols the commands print, so the first one raised
+    UnicodeEncodeError. The stream keeps its encoding, because whoever reads it
+    decodes with that one: only the characters it lacks become escapes such as
+    ``\\u2705``. A UTF stream is left alone, and so is a replaced one that has no
+    reconfigure (click's test runner, captured output).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            encoding = codecs.lookup(stream.encoding).name
+        except (LookupError, TypeError):
+            encoding = ""
+        if not encoding.startswith("utf"):
+            stream.reconfigure(errors="backslashreplace")
+
+
 # ─── Compatibility entry points ───────────────────────────────────────────────
 
 def memory_server_main():
     """Compatibility entry point for memory-server command."""
-    import argparse
-    import warnings
+    _tolerate_unencodable_output()
+    import argparse  # inline import: keep optional dependencies lazy
+    import warnings  # inline import: keep optional dependencies lazy
 
     warnings.warn(
         "The 'memory-server' command is deprecated. Please use 'memory server' instead. "
@@ -623,6 +765,7 @@ def memory_server_main():
 
 def main():
     """Main entry point for the CLI."""
+    _tolerate_unencodable_output()
     try:
         cli()
     except KeyboardInterrupt:

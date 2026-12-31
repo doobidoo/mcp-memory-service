@@ -441,7 +441,8 @@ async def test_bounded_response_drops_the_debug_block_before_a_memory():
     header = memory_handlers._build_memory_search_header(result, 1, False) + "\n\n"
     warning = "Summarization unavailable: disabled. Returning raw results.\n\n"
     block = _format_memory({'content': 'memory-0', 'content_hash': 'hash-0',
-                            'created_at': '2026-01-01T00:00:00Z', 'tags': []}, 1)
+                            'created_at': '2026-01-01T00:00:00Z', 'tags': [],
+                            'origin': 'unknown (not recorded)'}, 1)
     cap = len(warning) + len(header) + len(block) + 2  # the memory fits, nothing else
     assert len(memory_handlers._format_memory_search_debug(result)) > cap
 
@@ -491,7 +492,8 @@ async def test_truncated_response_respects_the_limit_without_a_warning():
     result = _timed_result(2)
     header = memory_handlers._build_memory_search_header(result, 2, False) + "\n\n"
     block = _format_memory({'content': memories[0]['content'], 'content_hash': 'hash-0',
-                            'created_at': '2026-01-01T00:00:00Z', 'tags': []}, 1)
+                            'created_at': '2026-01-01T00:00:00Z', 'tags': [],
+                            'origin': 'unknown (not recorded)'}, 1)
     notice = ("[!] RESPONSE TRUNCATED: Showing 1 of 2 results.\n"
               "1 result(s) omitted. Use a narrower query or hash-based retrieval.\n\n")
     cap = len(header) + len(notice) + len(block) + 2  # one memory fits, nothing else

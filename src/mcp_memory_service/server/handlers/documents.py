@@ -27,14 +27,13 @@ from mcp import types
 logger = logging.getLogger(__name__)
 
 
-def _sanitize_log_value(value: object) -> str:
-    """Sanitize a user-provided value for safe inclusion in log messages."""
-    return str(value).replace("\n", "\\n").replace("\r", "\\r").replace("\x1b", "\\x1b")
-
+from ...compat import _sanitize_log_value
+from ...config.documents import resolve_document_chunk_settings
+from ...models.origin import DOCUMENT, with_origin
 
 async def handle_memory_ingest(server, arguments: dict) -> List[types.TextContent]:
     """Unified handler for document/directory ingestion."""
-    import json
+    import json  # inline import: keep optional dependencies lazy
 
     file_path = arguments.get("file_path")
     directory_path = arguments.get("directory_path")
@@ -64,8 +63,13 @@ async def handle_ingest_document(server, arguments: dict) -> List[types.TextCont
         from pathlib import Path
         from ...ingestion import get_loader_for_file
         from ...models.memory import Memory
+        from ...models.ontology import coerce_memory_type
         from ...utils import create_memory_from_chunk
-        import time
+        import time  # inline import: keep optional dependencies lazy
+
+        chunk_size, chunk_overlap = resolve_document_chunk_settings(
+            arguments.get("chunk_size"), arguments.get("chunk_overlap")
+        )
 
         # Initialize storage lazily when needed
         storage = await server._ensure_storage_initialized()
@@ -80,8 +84,6 @@ async def handle_ingest_document(server, arguments: dict) -> List[types.TextCont
         except (OSError, ValueError):
             file_path = raw_path
         tags = normalize_tags(arguments.get("tags", []))
-        chunk_size = arguments.get("chunk_size", 1000)
-        chunk_overlap = arguments.get("chunk_overlap", 200)
         memory_type = arguments.get("memory_type", "document")
         store = arguments.get("store", "default")
 
@@ -95,7 +97,7 @@ async def handle_ingest_document(server, arguments: dict) -> List[types.TextCont
                 text=f"Error: File not found: {file_path}"
             )]
 
-        loader = get_loader_for_file(file_path)
+        loader = get_loader_for_file(file_path, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         if loader is None:
             from ...ingestion import SUPPORTED_FORMATS
             supported_exts = ", ".join(f".{ext}" for ext in SUPPORTED_FORMATS.keys())
@@ -103,10 +105,6 @@ async def handle_ingest_document(server, arguments: dict) -> List[types.TextCont
                 type="text",
                 text=f"Error: Unsupported file format: {file_path.suffix}. Supported formats: {supported_exts}"
             )]
-
-        # Configure loader
-        loader.chunk_size = chunk_size
-        loader.chunk_overlap = chunk_overlap
 
         chunks_processed = 0
         chunks_stored = 0
@@ -133,8 +131,8 @@ async def handle_ingest_document(server, arguments: dict) -> List[types.TextCont
                     content=chunk.content,
                     content_hash=generate_content_hash(chunk.content),
                     tags=list(set(all_tags)),  # Remove duplicates
-                    memory_type=memory_type,
-                    metadata=chunk.metadata
+                    memory_type=coerce_memory_type(memory_type),
+                    metadata=with_origin(chunk.metadata, DOCUMENT)
                 )
 
                 # Store the memory
@@ -182,12 +180,16 @@ async def handle_ingest_directory(server, arguments: dict) -> List[types.TextCon
     """Handle directory ingestion requests."""
     try:
         from pathlib import Path
-        import time
+        import time  # inline import: keep optional dependencies lazy
         from ...services.memory_service import normalize_tags
         from ...utils.directory_ingestion import (
             DirectoryFileDiscovery,
             FileIngestionProcessor,
             IngestionResultFormatter
+        )
+
+        chunk_size, chunk_overlap = resolve_document_chunk_settings(
+            arguments.get("chunk_size"), arguments.get("chunk_overlap")
         )
 
         # Initialize storage lazily when needed
@@ -204,7 +206,7 @@ async def handle_ingest_directory(server, arguments: dict) -> List[types.TextCon
         tags = normalize_tags(arguments.get("tags", []))
         recursive = arguments.get("recursive", True)
         file_extensions = arguments.get("file_extensions", ["pdf", "txt", "md", "json"])
-        chunk_size = arguments.get("chunk_size", 1000)
+        memory_type = arguments.get("memory_type", "document")
         max_files = arguments.get("max_files", 100)
 
         # Validate directory
@@ -236,7 +238,9 @@ async def handle_ingest_directory(server, arguments: dict) -> List[types.TextCon
         processor = FileIngestionProcessor(
             storage=storage,
             chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
             base_tags=tags,
+            memory_type=memory_type,
             store=arguments.get("store", "default"),
         )
 

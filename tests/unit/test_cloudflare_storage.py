@@ -163,8 +163,10 @@ class TestCloudflareStorage:
             # Mock Vectorize storage (bypasses HTTP client) - must be AsyncMock for async method
             with patch.object(cloudflare_storage, '_store_vectorize_vector', new_callable=AsyncMock):
                 with patch.object(cloudflare_storage, '_retry_request') as mock_request:
-                    # Need 6 responses: tombstone purge + memory insert + 2 calls per tag
+                    # Need 7 responses: duplicate check + tombstone purge + memory insert
+                    # + 2 calls per tag
                     mock_request.side_effect = [
+                        mock_d1_response,  # Check for a live row with this hash
                         mock_d1_response,  # Purge matching tombstone
                         mock_d1_response,  # Insert memory
                         mock_d1_response,  # Insert tag "test"
@@ -179,7 +181,7 @@ class TestCloudflareStorage:
                     assert "successfully" in message.lower()
 
                     # Verify all D1 calls were made
-                    assert mock_request.call_count == 6
+                    assert mock_request.call_count == 7
     
     @pytest.mark.asyncio
     async def test_store_memory_large_content(self, cloudflare_storage):
@@ -233,7 +235,10 @@ class TestCloudflareStorage:
                     "content": "Test memory content",
                     "memory_type": "standard",
                     "created_at": 1234567890,
-                    "metadata_json": "{}"
+                    "metadata_json": "{}",
+                    "vector_id": "mem_test123",
+                    "search_hidden": 0,
+                    "tag_match": 1
                 }]
             }]
         }
@@ -352,7 +357,7 @@ class TestCloudflareStorage:
             assert memories[0].content_hash == "def456"
 
             query_payload = mock_request.call_args_list[0].kwargs["json"]
-            assert "HAVING COUNT(DISTINCT T.NAME) = ?" in query_payload["sql"].upper()
+            assert "HAVING COUNT(DISTINCT LOWER(T.NAME)) = ?" in query_payload["sql"].upper()
             assert query_payload["params"] == ["alpha", "beta", 2]
 
     @pytest.mark.asyncio
@@ -433,7 +438,8 @@ class TestCloudflareStorage:
             sql_payload = mock_request.call_args_list[0].kwargs["json"]
             sql_text = sql_payload["sql"].upper()
             assert "JOIN MEMORY_TAGS" in sql_text and "GROUP BY M.ID" in sql_text
-            assert sql_payload["params"] == ["status:initialized", 10]
+            # store defaults to "default" and is bound first (#1915).
+            assert sql_payload["params"] == ["default", "status:initialized", 10]
 
     @pytest.mark.asyncio
     async def test_count_all_memories_with_tag_filter(self, cloudflare_storage):
@@ -451,7 +457,7 @@ class TestCloudflareStorage:
             sql_payload = mock_request.call_args.kwargs["json"]
             sql_text = sql_payload["sql"].upper()
             assert "COUNT(*) AS COUNT FROM" in sql_text and "GROUP BY M.ID" in sql_text
-            assert sql_payload["params"] == ["alpha", "beta"]
+            assert sql_payload["params"] == ["default", "alpha", "beta"]
 
     @pytest.mark.asyncio
     async def test_delete_memory(self, cloudflare_storage):
@@ -536,6 +542,28 @@ class TestCloudflareStorage:
         )
         assert stats["total_memories"] == 8265
         assert stats["tombstone_count"] == 602
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cutoff", [None, 1700000000.0])
+    async def test_fetch_d1_timestamps_filters_tombstones(self, cloudflare_storage, cutoff):
+        """The timestamp query behind the analytics endpoints must skip soft-deleted
+        rows, with and without a cutoff, or deleted memories are counted (#2059)."""
+        captured = {}
+
+        async def capture(method, url, **kwargs):
+            captured["payload"] = kwargs.get("json", {})
+            resp = Mock()
+            resp.json.return_value = {"success": True, "result": [{"results": [{"created_at": 1700000001.0}]}]}
+            return resp
+
+        with patch.object(cloudflare_storage, '_retry_request', side_effect=capture):
+            timestamps = await cloudflare_storage._fetch_d1_timestamps(cutoff)
+
+        sql = captured["payload"]["sql"]
+        assert "deleted_at IS NULL" in sql, "_fetch_d1_timestamps SQL must filter tombstones (see issue #2059)"
+        assert ("created_at >= ?" in sql) == (cutoff is not None)
+        assert captured["payload"]["params"] == ([] if cutoff is None else [cutoff])
+        assert timestamps == [1700000001.0]
 
 
     @pytest.mark.asyncio

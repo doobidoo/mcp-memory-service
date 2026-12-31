@@ -38,6 +38,7 @@ import pytest
 
 from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.milvus import MilvusDeleteError, MilvusMemoryStorage
+from mcp_memory_service.storage.shared import _versioned_conflict_exclusion
 
 
 def _make_storage(uri: str = "./milvus.db") -> MilvusMemoryStorage:
@@ -55,8 +56,10 @@ def _make_storage(uri: str = "./milvus.db") -> MilvusMemoryStorage:
     storage._has_access_collection = False
     storage._lock = None
     storage._call_client = AsyncMock()
+    # The count reads subtract the tombstones a scan finds; none by default.
+    storage._drain_rows = AsyncMock(return_value=[])
     storage._generate_embedding = MagicMock(return_value=[0.1, 0.2, 0.3, 0.4])
-    storage._fetch_live_hashes = AsyncMock(side_effect=lambda hashes: set(hashes))
+    storage._fetch_live_hashes = AsyncMock(side_effect=lambda hashes, store=None: set(hashes))
     return storage
 
 
@@ -86,6 +89,31 @@ def _memory(content_hash: str, content: str = "body", **kw) -> Memory:
         metadata=kw.get("metadata", {}),
         created_at=now,
         updated_at=now,
+    )
+
+
+@pytest.mark.asyncio
+async def test_milvus_conflict_detection_excludes_parent_but_keeps_other_candidates():
+    storage = _make_storage()
+    other_content = "The billing service uses MySQL and exports invoices each Friday."
+    storage._call_client = AsyncMock(return_value=[[
+        {
+            "id": "other-hash",
+            "distance": 0.98,
+            "entity": {"id": "other-hash", "content": other_content},
+        }
+    ]])
+
+    conflicts = await storage._detect_conflicts(
+        "new-hash",
+        "The shipping service uses PostgreSQL and retains audit records every month.",
+        [0.1, 0.2, 0.3, 0.4],
+        exclude_hash="parent-hash",
+    )
+
+    assert [conflict["existing_hash"] for conflict in conflicts] == ["other-hash"]
+    assert storage._call_client.await_args.kwargs["filter"] == (
+        'id != "new-hash" and id != "parent-hash"'
     )
 
 
@@ -163,15 +191,14 @@ class TestGraphVisualizationData:
 
         result = await storage.get_graph_visualization_data()
 
-        # Nodes are memory rows that are edge sources, matching SQLite's
-        # INNER JOIN on source_hash. b/c are targets only, so their candidate
-        # rows keep 'a' connection-eligible but are not rendered as nodes.
-        assert {n["id"] for n in result["nodes"]} == {"a"}
+        # Either end of an edge makes a memory a node, matching SQLite: b and c
+        # are targets only and are rendered next to 'a'.
+        assert {n["id"] for n in result["nodes"]} == {"a", "b", "c"}
         node_a = next(n for n in result["nodes"] if n["id"] == "a")
         assert node_a["connections"] == 2
         assert node_a["type"] == "note"
-        assert result["meta"]["total_nodes"] == 1
-        assert result["meta"]["total_edges"] == 0
+        assert result["meta"]["total_nodes"] == 3
+        assert result["meta"]["total_edges"] == 2
 
     @pytest.mark.asyncio
     async def test_min_connections_filters_nodes(self):
@@ -180,7 +207,7 @@ class TestGraphVisualizationData:
             _edge("a", "b"), _edge("a", "c"), _edge("d", "e"),
         ])
         storage._fetch_memories_by_hashes = AsyncMock(
-            side_effect=lambda hashes: [_memory(h) for h in hashes]
+            side_effect=lambda hashes, store=None: [_memory(h) for h in hashes]
         )
 
         result = await storage.get_graph_visualization_data(min_connections=2)
@@ -196,7 +223,7 @@ class TestGraphVisualizationData:
             _edge("a", "b", "causes"), _edge("a", "b", "related"),
         ])
         storage._fetch_memories_by_hashes = AsyncMock(
-            side_effect=lambda hashes: [_memory(h) for h in hashes]
+            side_effect=lambda hashes, store=None: [_memory(h) for h in hashes]
         )
 
         result = await storage.get_graph_visualization_data()
@@ -207,12 +234,15 @@ class TestGraphVisualizationData:
     async def test_edges_to_unrendered_nodes_dropped(self):
         """No dangling edges: both endpoints must be in the node set."""
         storage = _make_storage()
-        storage._drain_all_graph_edges = AsyncMock(return_value=[_edge("a", "b")])
+        storage._drain_all_graph_edges = AsyncMock(return_value=[
+            _edge("a", "b"), _edge("a", "c"),
+        ])
         storage._fetch_memories_by_hashes = AsyncMock(
-            return_value=[_memory("a"), _memory("b")]
+            side_effect=lambda hashes, store=None: [_memory(h) for h in hashes]
         )
 
-        result = await storage.get_graph_visualization_data()
+        # limit=1 keeps only 'a'; b and c are live but outside the node set.
+        result = await storage.get_graph_visualization_data(limit=1)
 
         assert [n["id"] for n in result["nodes"]] == ["a"]
         assert result["edges"] == []
@@ -228,10 +258,10 @@ class TestGraphVisualizationData:
         ])
         live_hashes = {"live-source", "live-target"}
         storage._fetch_live_hashes = AsyncMock(
-            side_effect=lambda hashes: set(hashes) & live_hashes
+            side_effect=lambda hashes, store=None: set(hashes) & live_hashes
         )
         storage._fetch_memories_by_hashes = AsyncMock(
-            side_effect=lambda hashes: [_memory(h) for h in hashes]
+            side_effect=lambda hashes, store=None: [_memory(h) for h in hashes]
         )
 
         result = await storage.get_graph_visualization_data(limit=1)
@@ -248,7 +278,7 @@ class TestGraphVisualizationData:
             _edge("a", "b"), _edge("c", "d"), _edge("e", "f"),
         ])
         storage._fetch_memories_by_hashes = AsyncMock(
-            side_effect=lambda hashes: [_memory(h) for h in hashes]
+            side_effect=lambda hashes, store=None: [_memory(h) for h in hashes]
         )
 
         result = await storage.get_graph_visualization_data(limit=1)
@@ -444,6 +474,9 @@ class TestDrainRowsLock:
         storage._call_client = MilvusMemoryStorage._call_client.__get__(
             storage, MilvusMemoryStorage,
         )
+        storage._drain_rows = MilvusMemoryStorage._drain_rows.__get__(
+            storage, MilvusMemoryStorage,
+        )
         scan_started = threading.Event()
         release_scan = threading.Event()
         delete_started = threading.Event()
@@ -496,7 +529,15 @@ class TestUpdateMemoryVersioned:
         storage = _make_storage()
         original = _memory("oldhash", "v1", tags=["a"], memory_type="note")
         storage.get_by_hash = AsyncMock(return_value=original)
-        storage.store = AsyncMock(return_value=(True, "ok"))
+        observed_exclusion = []
+
+        async def store_in_version_context(*_args, **_kwargs):
+            observed_exclusion.append(_versioned_conflict_exclusion.get())
+            return True, "Memory stored successfully 1 conflict(s) detected."
+
+        storage.store = AsyncMock(
+            side_effect=store_in_version_context
+        )
         storage.update_memory_metadata = AsyncMock(return_value=(True, "ok"))
 
         ok, message, new_hash = await storage.update_memory_versioned(
@@ -505,6 +546,9 @@ class TestUpdateMemoryVersioned:
 
         assert ok is True, message
         assert new_hash and new_hash != "oldhash"
+        assert "1 conflict(s) detected" in message
+        assert observed_exclusion == ["oldhash"]
+        assert _versioned_conflict_exclusion.get() is None
 
         # Old memory is annotated, not overwritten.
         meta_args = storage.update_memory_metadata.await_args

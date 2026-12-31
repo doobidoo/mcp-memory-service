@@ -17,6 +17,7 @@
 import asyncio
 import logging
 import os
+import ssl
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -36,6 +37,7 @@ except ImportError:
     APSCHEDULER_AVAILABLE = False
 
 from ..compat import _sanitize_log_value
+from ..models.origin import HARVEST
 from .belief_service import BeliefService
 from .consolidator import DreamInspiredConsolidator
 
@@ -109,6 +111,32 @@ def _classify_sync_failure(
     )
 
 
+# An ontology backlog exchange that failed (#1897): memories synced, the overlay may still differ.
+_ONTOLOGY_INCOMPLETE = "Ontology sync with this peer is incomplete; it is retried next cycle."
+
+# A delta-sync CA file that failed to load (#2153). Fixed text: the status is read-scoped API output.
+_SYNC_CA_FILE_STATUS = "MCP_SYNC_PEER_SSL_CA_FILE could not be loaded; see the server log."
+
+
+def _cycle_outcome(ontology: Optional[dict]) -> dict:
+    """``synced``, or ``incomplete`` when the ontology backlog exchange failed."""
+    if ontology and ontology.get("failed"):
+        return {"cycle_status": "incomplete", "last_error": _ONTOLOGY_INCOMPLETE}
+    return {"cycle_status": "synced"}
+
+
+def _overall_sync_status(states: set, enabled: bool) -> str:
+    """Roll the peers' health up into one status, the most urgent first."""
+    for state in ("syncing", "error"):
+        if state in states:
+            return state
+    if not enabled:
+        return "disabled"
+    if not states or "pending" in states:
+        return "pending"
+    return "incomplete" if "incomplete" in states else "synced"
+
+
 class ConsolidationScheduler:
     """
     Scheduler for autonomous consolidation operations.
@@ -139,6 +167,9 @@ class ConsolidationScheduler:
         self._sync_peer_status: Dict[str, Dict[str, Any]] = {}
         self._sync_peer_operation_versions: dict[str, int] = {}
         self._sync_peer_probe_versions: dict[str, int] = {}
+        # Peers already warned that MCP_SYNC_PEER_VERIFY_SSL=false; the peers are
+        # resolved again on every cycle, so the warning is logged once per peer.
+        self._sync_tls_off_warned: set[str] = set()
         
         # Initialize scheduler if APScheduler is available
         if APSCHEDULER_AVAILABLE and enabled:
@@ -419,10 +450,9 @@ class ConsolidationScheduler:
             peer["health"] = peer.get("cycle_status", "pending")
             if peer["status"] in ("error", "incompatible", "unavailable"):
                 peer["health"] = "error"
-        states = {peer["health"] for peer in result["peers"]}
-        result["status"] = ("syncing" if "syncing" in states else "error" if "error" in states
-                            else "disabled" if not result["enabled"] else "pending" if not states or "pending" in states
-                            else "synced")
+        result["status"] = _overall_sync_status(
+            {peer["health"] for peer in result["peers"]}, result["enabled"]
+        )
         return result
 
     async def _broadcast_delta_sync_event(
@@ -496,8 +526,10 @@ class ConsolidationScheduler:
                     probe_version=probe_version,
                 )
                 self.logger.warning(
-                    "Delta-sync capability probe failed for peer %s: %s",
-                    _sanitize_log_value(peer_id), _sanitize_log_value(exc),
+                    "Delta-sync capability probe failed for peer %s: %s: %s",
+                    _sanitize_log_value(peer_id),
+                    _sanitize_log_value(type(exc).__name__),
+                    _sanitize_log_value(exc),
                 )
             finally:
                 try:
@@ -515,6 +547,22 @@ class ConsolidationScheduler:
         if not raw:
             return []
         from ..storage.remote_http import RemoteHTTPStorage
+        auth = self._sync_peer_auth()
+        base_url = os.getenv("MCP_SYNC_PEER_URL", "").strip()
+        verify, tls_error = self._sync_peer_tls_verify()
+        peers = []
+        for peer_id in (p.strip() for p in raw.split(",") if p.strip()):
+            if not base_url:
+                self.logger.error("MCP_SYNC_PEERS set but MCP_SYNC_PEER_URL missing; skipping %s", peer_id)
+                continue
+            if not self._sync_peer_tls_usable(peer_id, verify, tls_error):
+                continue
+            peers.append((peer_id, RemoteHTTPStorage(base_url=base_url, verify=verify, **auth)))
+        return peers
+
+    @staticmethod
+    def _sync_peer_auth() -> dict[str, Any]:
+        """Credentials and auth style for delta-sync peers, from the MCP_SYNC_* variables."""
         # Dedicated var for the PEER's API key — NOT MCP_API_KEY. MCP_API_KEY on this
         # process ALSO turns on auth enforcement for THIS server's own /mcp endpoint
         # (middleware: `if not API_KEY: allow`), which would break every local MCP client.
@@ -522,19 +570,56 @@ class ConsolidationScheduler:
         api_key = os.getenv("MCP_SYNC_PEER_API_KEY") or None
         basic_user = os.getenv("MCP_SYNC_BASIC_USER") or None
         basic_pass = os.getenv("MCP_SYNC_BASIC_PASS") or None
-        base_url = os.getenv("MCP_SYNC_PEER_URL", "").strip()
-        peers = []
-        for peer_id in (p.strip() for p in raw.split(",") if p.strip()):
-            if not base_url:
-                self.logger.error("MCP_SYNC_PEERS set but MCP_SYNC_PEER_URL missing; skipping %s", peer_id)
-                continue
-            auth_style = "x-api-key" if (api_key and basic_user) else ("bearer" if api_key else "x-api-key")
-            peer = RemoteHTTPStorage(
-                base_url=base_url, api_key=api_key, auth_style=auth_style,
-                basic_user=basic_user, basic_pass=basic_pass,
+        auth_style = "x-api-key" if (api_key and basic_user) else ("bearer" if api_key else "x-api-key")
+        return {"api_key": api_key, "auth_style": auth_style,
+                "basic_user": basic_user, "basic_pass": basic_pass}
+
+    def _sync_peer_tls_usable(self, peer_id: str, verify: bool | ssl.SSLContext,
+                              tls_error: str | None) -> bool:
+        """False when the CA file failed to load: the detail is logged, the status is fixed.
+
+        Also logs, once per peer, that MCP_SYNC_PEER_VERIFY_SSL=false turned verification off.
+        """
+        if tls_error:
+            self.logger.error("%s; skipping peer %s", tls_error, _sanitize_log_value(peer_id))
+            # The status is served by GET /api/sync/status to read-key holders, so it gets
+            # a fixed message: the path and the OS/OpenSSL error text stay in the log.
+            self._set_sync_peer_status(peer_id, "error", _SYNC_CA_FILE_STATUS)
+            return False
+        if verify is False and peer_id not in self._sync_tls_off_warned:
+            self._sync_tls_off_warned.add(peer_id)
+            self.logger.warning(
+                "MCP_SYNC_PEER_VERIFY_SSL=false: TLS certificate verification is OFF for "
+                "delta-sync peer %s. Use this only on a trusted private network; "
+                "prefer MCP_SYNC_PEER_SSL_CA_FILE.",
+                _sanitize_log_value(peer_id),
             )
-            peers.append((peer_id, peer))
-        return peers
+        return True
+
+    @staticmethod
+    def _sync_peer_tls_verify() -> tuple[bool | ssl.SSLContext, str | None]:
+        """Resolve TLS verification for delta-sync peers (#2153).
+
+        Returns ``(verify, error)``. MCP_SYNC_PEER_SSL_CA_FILE wins over
+        MCP_SYNC_PEER_VERIFY_SSL when both are set, the same precedence as peer
+        discovery (``discovery/client.py``, ``_create_ssl_connector``). The
+        default stays verify=True, and a value MCP_SYNC_PEER_VERIFY_SSL does not
+        recognise keeps the default. A CA file that can't be loaded comes back
+        as an error naming the variable, so the peer is skipped at resolution
+        instead of failing later as a connect error.
+        """
+        from ..config.base import safe_get_bool_env
+
+        ca_file = os.getenv("MCP_SYNC_PEER_SSL_CA_FILE", "").strip()
+        if ca_file:
+            try:
+                return ssl.create_default_context(cafile=ca_file), None
+            except (OSError, ssl.SSLError) as exc:
+                return True, (
+                    f"MCP_SYNC_PEER_SSL_CA_FILE={_sanitize_log_value(ca_file)} could not be "
+                    f"loaded ({_sanitize_log_value(type(exc).__name__)}: {_sanitize_log_value(exc)})"
+                )
+        return safe_get_bool_env("MCP_SYNC_PEER_VERIFY_SSL", True), None
 
     async def _run_sync_cycle(self):
         """Run one delta-sync cycle: for each peer, pull then push. Phase 4d, ADR-0028.
@@ -546,6 +631,7 @@ class ConsolidationScheduler:
         if storage is None:
             self.logger.warning("Delta-sync cycle skipped: consolidator has no storage")
             return
+        await self._forward_to_secondary(storage)
         peers = self._resolve_sync_peers()
         if not peers:
             self.logger.debug("Delta-sync cycle: no peers configured (MCP_SYNC_PEERS unset)")
@@ -554,6 +640,31 @@ class ConsolidationScheduler:
         for peer_id, peer in peers:
             await self._run_sync_peer_cycle(
                 storage, peer_id, peer, sync_from_peer, push_to_peer
+            )
+
+    async def _forward_to_secondary(self, storage: Any) -> None:
+        """A hybrid hub replays the events it applied to its secondary (#1506).
+
+        No-op for any storage without a secondary. Never raises: the cursor only moves
+        after the secondary acknowledged, so a failed cycle is retried by the next one.
+        """
+        from ..storage.hybrid import HybridMemoryStorage
+        if not isinstance(storage, HybridMemoryStorage) or storage.secondary is None:
+            return
+        try:
+            from ..storage.sync.forwarder import forward_to_secondary
+            result = await forward_to_secondary(storage)
+            if result is not None and (result.events_pushed or result.events_failed):
+                self.logger.info(
+                    "Secondary forward: %s forwarded, %s failed",
+                    _sanitize_log_value(result.events_pushed),
+                    _sanitize_log_value(result.events_failed),
+                )
+        except Exception as exc:
+            self.execution_stats['failed_jobs'] += 1
+            self.logger.error(
+                "Secondary forward failed: %s: %s",
+                _sanitize_log_value(type(exc).__name__), _sanitize_log_value(exc),
             )
 
     async def _run_sync_peer_cycle(
@@ -572,7 +683,7 @@ class ConsolidationScheduler:
         cycle_start = datetime.now(timezone.utc).isoformat()
         cycle = {"cycle_status": "syncing", "last_cycle_started_at": cycle_start,
                  "last_cycle_at": None, "last_error": None, "pull": None, "push": None,
-                 "backlog": None}
+                 "backlog": None, "ontology": None}
         self._sync_peer_status.setdefault(peer_id, {"peer_id": peer_id}).update(cycle)
         try:
             await peer.initialize()
@@ -585,6 +696,8 @@ class ConsolidationScheduler:
                 compatibility,
                 operation_version=operation_version,
             )
+            from ..storage.sync.orchestrator import sync_ontology_backlog
+            cycle["ontology"] = await sync_ontology_backlog(storage, peer, peer_id=peer_id)
             pull = await sync_from_peer(storage, peer, peer_id=peer_id, limit=100)
             cycle["pull"] = {"received": getattr(pull, "events_received", None),
                              "applied": pull.events_applied, "cursor": getattr(pull, "final_cursor", None)}
@@ -612,7 +725,7 @@ class ConsolidationScheduler:
                 getattr(pull, "events_applied", "?"),
                 getattr(push, "events_pushed", "?"),
             )
-            cycle["cycle_status"] = "synced"
+            cycle.update(_cycle_outcome(cycle["ontology"]))
         except Exception as exc:
             self.execution_stats['failed_jobs'] += 1
             status, message = _classify_sync_failure(
@@ -627,8 +740,10 @@ class ConsolidationScheduler:
                 operation_version=operation_version,
             )
             self.logger.error(
-                "Delta-sync cycle failed for peer %s: %s",
-                _sanitize_log_value(peer_id), _sanitize_log_value(exc),
+                "Delta-sync cycle failed for peer %s: %s: %s",
+                _sanitize_log_value(peer_id),
+                _sanitize_log_value(type(exc).__name__),
+                _sanitize_log_value(exc),
             )
         finally:
             if operation_version == self._sync_peer_operation_versions.get(peer_id):
@@ -748,7 +863,7 @@ class ConsolidationScheduler:
             # Never re-raise: a failing harvest must not tear down the scheduler
             # or the consolidation jobs sharing it.
             self.execution_stats['failed_jobs'] += 1
-            self.logger.error("Scheduled session harvest failed: %s", e)
+            self.logger.error("Scheduled session harvest failed: %s", _sanitize_log_value(e))
 
     async def _read_harvest_tracker(self, memory_service) -> set:
         """Read the set of already-harvested session ids from the tracker memory."""
@@ -774,9 +889,10 @@ class ConsolidationScheduler:
                 tags=["harvest-tracker"],
                 memory_type="observation",
                 metadata={"count": len(all_ids)},
+                origin=HARVEST,
             )
         except Exception as e:
-            self.logger.warning("Failed to update harvest tracker: %s", e)
+            self.logger.warning("Failed to update harvest tracker: %s", _sanitize_log_value(e))
 
     def _create_trigger(self, horizon: str, schedule_spec: str):
         """Create APScheduler trigger from schedule specification."""
@@ -862,7 +978,9 @@ class ConsolidationScheduler:
         
         try:
             # Run the consolidation
-            report = await self.consolidator.consolidate(time_horizon)
+            report = await self.consolidator.consolidate(
+                time_horizon, trigger="scheduled"
+            )
             
             # Run belief derivation (opt-in via MCP_BELIEFS_ENABLED)
             belief_stats = {}
@@ -933,12 +1051,16 @@ class ConsolidationScheduler:
             # Log success
             duration = (job_record['end_time'] - job_record['start_time']).total_seconds()
             self.logger.info(
-                f"Completed {time_horizon} consolidation successfully in {duration:.2f}s: "
-                f"{report.memories_processed} memories processed, "
-                f"{report.associations_discovered} associations, "
-                f"{report.clusters_created} clusters, "
-                f"{report.memories_compressed} compressed, "
-                f"{report.memories_archived} archived"
+                "Completed %s consolidation successfully in %.2fs: "
+                "%d memories processed, %d associations, "
+                "%d clusters, %d compressed, %d archived",
+                _sanitize_log_value(time_horizon),
+                duration,
+                report.memories_processed,
+                report.associations_discovered,
+                report.clusters_created,
+                report.memories_compressed,
+                report.memories_archived,
             )
             
         except Exception as e:
@@ -963,17 +1085,9 @@ class ConsolidationScheduler:
             
             self.logger.error("Failed %s consolidation: %s", _sanitize_log_value(time_horizon), _sanitize_log_value(e))
             raise
-        finally:
-            # Consolidation can change counts even if a later step fails.
-            try:
-                from ..web.sse import SSEEvent, sse_manager
-
-                await sse_manager.broadcast_event(SSEEvent(
-                    event_type="consolidation_completed",
-                    data={"time_horizon": time_horizon, "success": job_record["status"] == "success"},
-                ))
-            except Exception as exc:
-                self.logger.debug("Unable to notify dashboard of consolidation: %s", _sanitize_log_value(exc))
+        # The dashboard learns of the run from consolidate() itself, which announces
+        # its start and its end for every caller (#2011); the belief work and the job
+        # history above are not part of that lifecycle.
 
     def _add_job_to_history(self, job_record: Dict[str, Any]):
         """Add job record to history with size limit."""

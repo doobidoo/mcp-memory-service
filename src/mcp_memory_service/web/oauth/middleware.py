@@ -29,6 +29,7 @@ from jwt.exceptions import PyJWTError as JWTError, ExpiredSignatureError, Invali
 from ...config import (
     OAUTH_ISSUER,
     API_KEY,
+    API_KEYS,
     ALLOW_ANONYMOUS_ACCESS,
     ANONYMOUS_ACCESS_SCOPE,
     OAUTH_ENABLED,
@@ -112,11 +113,12 @@ class AuthenticationResult:
         """Raise 403 if ``operation`` on ``store`` is not permitted.
 
         A grant that holds only through ``operation:<store>`` additionally needs
-        a backend that confines hash lookups to the store. cloudflare, milvus
-        and remote_http accept ``store`` on get_by_hash and ignore it, so there
-        a store-restricted credential would read or delete another partition's
-        memory by hash; it is refused until the storage layer enforces
-        ``store`` (#1683). Global grants are unaffected.
+        a backend that confines hash-addressed operations to the store.
+        sqlite_vec, hybrid, cloudflare and milvus do; remote_http does only
+        against a peer that advertises ``store_scoped_access``, and against an
+        older peer a store-restricted credential is refused here rather than
+        handed to a backend that would answer for every partition. Global
+        grants are unaffected.
         """
         if self.has_store_scope(operation, store) and not self.has_scope(operation):
             if not _storage_confines_store():
@@ -145,9 +147,11 @@ class AuthenticationResult:
 
 
 def _storage_confines_store() -> bool:
-    """Whether the active backend's get_by_hash honours ``store``.
+    """Whether the active backend confines hash-addressed operations to ``store``.
 
-    Fails closed: no initialized storage counts as not confining.
+    Read on the live storage object, so it answers per backend: remote_http
+    sets it from the peer's capabilities at runtime. Fails closed: no
+    initialized storage counts as not confining.
     """
     from ..dependencies import get_storage  # inline import: keeps the storage stack out of OAuth module import
     try:
@@ -351,6 +355,26 @@ async def authenticate_bearer_token(token: str) -> AuthenticationResult:
     )
 
 
+def _api_key_configured() -> bool:
+    """True when the master key or at least one scoped key is configured."""
+    return bool(API_KEY or API_KEYS)
+
+
+def _match_api_key(api_key: str) -> Optional[tuple]:
+    """Return (client_id, scope) of the configured key that matches, or None.
+
+    Constant-time comparison against every configured key, with no early exit
+    on a match, so timing does not reveal which entry matched.
+    """
+    matched = None
+    for name, key, scope in API_KEYS:
+        if secrets.compare_digest(api_key.encode(), key.encode()):
+            matched = (name, scope)
+    if API_KEY and secrets.compare_digest(api_key.encode(), API_KEY.encode()):
+        matched = ("api_key_client", "read write admin")  # master key: full access
+    return matched
+
+
 def authenticate_api_key(api_key: str) -> AuthenticationResult:
     """
     Authenticate using legacy API key with enhanced validation.
@@ -386,8 +410,8 @@ def authenticate_api_key(api_key: str) -> AuthenticationResult:
             error="invalid_api_key"
         )
 
-    # Check if API key is configured
-    if not API_KEY:
+    # Check if any API key is configured
+    if not _api_key_configured():
         logger.debug("API key authentication failed: no API key configured")
         return AuthenticationResult(
             authenticated=False,
@@ -395,13 +419,13 @@ def authenticate_api_key(api_key: str) -> AuthenticationResult:
             error="api_key_not_configured"
         )
 
-    # Validate API key using constant-time comparison to prevent timing attacks
-    if secrets.compare_digest(api_key.encode(), API_KEY.encode()):
+    matched = _match_api_key(api_key)
+    if matched is not None:
         logger.debug("API key authentication successful")
         return AuthenticationResult(
             authenticated=True,
-            client_id="api_key_client",
-            scope="read write admin",  # API key gets full access
+            client_id=matched[0],
+            scope=matched[1],
             auth_method="api_key"
         )
 
@@ -440,7 +464,7 @@ async def get_current_user(
             logger.debug("OAuth Bearer token validation failed for enabled OAuth system")
 
         # Try API key authentication as fallback (works regardless of OAuth state)
-        if API_KEY:
+        if _api_key_configured():
             # Some clients might send API key as Bearer token
             api_key_result = authenticate_api_key(credentials.credentials)
             if api_key_result.authenticated:
@@ -466,7 +490,7 @@ async def get_current_user(
 
     # Check for API key authentication without Bearer token
     # Try X-API-Key header first (recommended for security)
-    if API_KEY:
+    if _api_key_configured():
         api_key_header = request.headers.get("X-API-Key")
         if api_key_header:
             api_key_result = authenticate_api_key(api_key_header)
@@ -549,9 +573,9 @@ async def get_current_user(
         )
 
     # No credentials provided and anonymous access not allowed
-    if API_KEY or OAUTH_ENABLED:
+    if _api_key_configured() or OAUTH_ENABLED:
         logger.debug("No valid authentication provided")
-        if OAUTH_ENABLED and API_KEY:
+        if OAUTH_ENABLED and _api_key_configured():
             error_msg = "Authorization required. Provide valid OAuth Bearer token or API key (via X-API-Key header or api_key query parameter)."
         elif OAUTH_ENABLED:
             error_msg = "Authorization required. Provide valid OAuth Bearer token."

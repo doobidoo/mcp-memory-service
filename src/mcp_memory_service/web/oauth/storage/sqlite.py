@@ -33,7 +33,7 @@ import asyncio
 import logging
 import os
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 import aiosqlite
 
@@ -48,10 +48,7 @@ from ....config import (
 logger = logging.getLogger(__name__)
 
 
-def _sanitize_log_value(value: object) -> str:
-    """Sanitize a user-provided value for safe inclusion in log messages."""
-    return str(value).replace("\n", "\\n").replace("\r", "\\r").replace("\x1b", "\\x1b")
-
+from ....compat import _sanitize_log_value
 
 class SQLiteOAuthStorage(OAuthStorage):
     """
@@ -84,7 +81,7 @@ class SQLiteOAuthStorage(OAuthStorage):
         if db_dir and not os.path.exists(db_dir):
             Path(db_dir).mkdir(parents=True, exist_ok=True)
 
-        logger.info(f"Initialized SQLite OAuth storage at {_sanitize_log_value(db_path)}")
+        logger.info("Initialized SQLite OAuth storage at %s", _sanitize_log_value(db_path))
 
     async def _get_connection(self) -> aiosqlite.Connection:
         """
@@ -119,7 +116,15 @@ class SQLiteOAuthStorage(OAuthStorage):
             Exception: If query execution fails
         """
         conn = await self._get_connection()
-        return await conn.execute(query, params)
+        try:
+            return await conn.execute(query, params)
+        except Exception:
+            # A failed write (e.g. a rejected foreign key) leaves its implicit
+            # transaction open, holding the write lock and blocking every
+            # other process on this file until the next commit. Roll it back.
+            if conn.in_transaction:
+                await conn.rollback()
+            raise
 
     async def _commit(self):
         """
@@ -145,6 +150,9 @@ class SQLiteOAuthStorage(OAuthStorage):
         await self._execute("PRAGMA journal_mode=WAL")
         await self._execute("PRAGMA synchronous=NORMAL")
         await self._execute("PRAGMA busy_timeout=5000")
+        # SQLite enforces FOREIGN KEY constraints (and ON DELETE CASCADE) only
+        # when this is on for the connection; it is off by default.
+        await self._execute("PRAGMA foreign_keys=ON")
 
         # Create oauth_clients table
         await self._execute("""
@@ -288,12 +296,25 @@ class SQLiteOAuthStorage(OAuthStorage):
                 else hash_client_secret(client.client_secret)
             )
 
+            # Upsert in place. INSERT OR REPLACE would delete the existing row
+            # first, and with foreign keys on that delete cascades to the
+            # client's authorization codes and tokens.
             await self._execute(
                 """
-                INSERT OR REPLACE INTO oauth_clients
+                INSERT INTO oauth_clients
                 (client_id, client_secret, client_name, redirect_uris, response_types,
                  grant_types, scope, token_endpoint_auth_method, created_at, metadata)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(client_id) DO UPDATE SET
+                    client_secret = excluded.client_secret,
+                    client_name = excluded.client_name,
+                    redirect_uris = excluded.redirect_uris,
+                    response_types = excluded.response_types,
+                    grant_types = excluded.grant_types,
+                    scope = excluded.scope,
+                    token_endpoint_auth_method = excluded.token_endpoint_auth_method,
+                    created_at = excluded.created_at,
+                    metadata = excluded.metadata
                 """,
                 (
                     client.client_id,
@@ -309,7 +330,7 @@ class SQLiteOAuthStorage(OAuthStorage):
                 )
             )
             await self._commit()
-            logger.debug(f"Stored OAuth client: {_sanitize_log_value(client.client_id)}")
+            logger.debug("Stored OAuth client: %s", _sanitize_log_value(client.client_id))
 
     async def get_client(self, client_id: str) -> Optional[RegisteredClient]:
         """
@@ -372,10 +393,16 @@ class SQLiteOAuthStorage(OAuthStorage):
             return False
         # Transparently upgrade legacy plaintext rows to a hash on next use.
         if not is_hashed_secret(client.client_secret):
-            upgraded = client.model_copy(
-                update={"client_secret": hash_client_secret(client_secret)}
-            )
-            await self.store_client(upgraded)
+            # Update the existing row only. An upsert (store_client) would
+            # recreate a client that delete_client removed after the read.
+            async with self._lock:
+                cursor = await self._execute(
+                    "UPDATE oauth_clients SET client_secret = ? WHERE client_id = ?",
+                    (hash_client_secret(client_secret), client_id),
+                )
+                await self._commit()
+            if cursor.rowcount == 0:
+                return False
             logger.debug("Upgraded legacy plaintext client secret to hash")
         return True
 
@@ -420,7 +447,7 @@ class SQLiteOAuthStorage(OAuthStorage):
                  code_challenge, code_challenge_method)
             )
             await self._commit()
-            logger.debug(f"Stored authorization code for client: {_sanitize_log_value(client_id)}")
+            logger.debug("Stored authorization code for client: %s", _sanitize_log_value(client_id))
 
     async def get_authorization_code(self, code: str) -> Optional[Dict]:
         """
@@ -468,11 +495,11 @@ class SQLiteOAuthStorage(OAuthStorage):
 
             # Check if update succeeded (race condition protection)
             if cursor.rowcount == 0:
-                logger.warning(f"Authorization code already consumed (race condition): {_sanitize_log_value(code)}")
+                logger.warning("Authorization code already consumed (race condition): %s", _sanitize_log_value(code))
                 return None
 
             await self._commit()
-            logger.debug(f"Consumed authorization code for client: {_sanitize_log_value(row['client_id'])}")
+            logger.debug("Consumed authorization code for client: %s", _sanitize_log_value(row['client_id']))
 
             return {
                 "client_id": row["client_id"],
@@ -516,7 +543,7 @@ class SQLiteOAuthStorage(OAuthStorage):
                 (token, client_id, scope, now + expires_in, now)
             )
             await self._commit()
-            logger.debug(f"Stored access token for client: {_sanitize_log_value(client_id)}")
+            logger.debug("Stored access token for client: %s", _sanitize_log_value(client_id))
 
     async def get_access_token(self, token: str) -> Optional[Dict]:
         """
@@ -610,7 +637,7 @@ class SQLiteOAuthStorage(OAuthStorage):
                 (token, client_id, scope, now + expires_in, parent_token, now),
             )
             await self._commit()
-            logger.debug(f"Stored refresh token for client: {_sanitize_log_value(client_id)}")
+            logger.debug("Stored refresh token for client: %s", _sanitize_log_value(client_id))
 
     async def get_refresh_token(self, token: str) -> Optional[Dict]:
         """Return refresh token data if live (not revoked, not expired)."""
@@ -727,6 +754,85 @@ class SQLiteOAuthStorage(OAuthStorage):
             await self._commit()
             return cursor.rowcount > 0
 
+    async def list_clients(self) -> List[Dict]:
+        """List registered clients (no secrets) with refresh-token activity."""
+        async with self._lock:
+            cursor = await self._execute(
+                """
+                SELECT c.client_id, c.client_name, c.token_endpoint_auth_method,
+                       c.created_at,
+                       (SELECT COUNT(*) FROM oauth_refresh_tokens r
+                         WHERE r.client_id = c.client_id
+                           AND r.revoked = 0 AND r.expires_at > ?) AS active_refresh_tokens,
+                       (SELECT MAX(r.created_at) FROM oauth_refresh_tokens r
+                         WHERE r.client_id = c.client_id) AS last_refresh_token_at
+                FROM oauth_clients c
+                ORDER BY c.created_at DESC
+                """,
+                (time.time(),),
+            )
+            rows = await cursor.fetchall()
+            return [
+                {
+                    "client_id": row["client_id"],
+                    "client_name": row["client_name"],
+                    "token_endpoint_auth_method": row["token_endpoint_auth_method"],
+                    "created_at": row["created_at"],
+                    "active_refresh_tokens": row["active_refresh_tokens"],
+                    "last_refresh_token_at": row["last_refresh_token_at"],
+                }
+                for row in rows
+            ]
+
+    async def delete_client(self, client_id: str) -> Optional[Dict[str, int]]:
+        """
+        Delete a client; ON DELETE CASCADE removes its codes and tokens.
+
+        Returns how many authorization codes, access tokens and refresh
+        tokens went with it, or None for an unknown client. BEGIN IMMEDIATE
+        takes the write lock before counting, so another process (the
+        running server) cannot add a token between the count and the delete.
+        """
+        async with self._lock:
+            conn = await self._get_connection()
+            try:
+                if not conn.in_transaction:
+                    await self._execute("BEGIN IMMEDIATE")
+                counts = {}
+                for key, table in (
+                    ("authorization_codes", "oauth_authorization_codes"),
+                    ("access_tokens", "oauth_access_tokens"),
+                    ("refresh_tokens", "oauth_refresh_tokens"),
+                ):
+                    cur = await self._execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE client_id = ?",
+                        (client_id,),
+                    )
+                    counts[key] = (await cur.fetchone())[0]
+                cur = await self._execute(
+                    "DELETE FROM oauth_clients WHERE client_id = ?",
+                    (client_id,),
+                )
+                if cur.rowcount == 0:
+                    await conn.rollback()
+                    return None
+                await self._commit()
+            except BaseException:
+                # BaseException: a cancelled task must not leave BEGIN
+                # IMMEDIATE open, holding the write lock for every process.
+                await conn.rollback()
+                raise
+
+            logger.info(
+                "Deleted OAuth client %s (%d authorization codes, %d access tokens, "
+                "%d refresh tokens)",
+                _sanitize_log_value(client_id),
+                counts["authorization_codes"],
+                counts["access_tokens"],
+                counts["refresh_tokens"],
+            )
+            return counts
+
     async def cleanup_expired(self) -> Dict[str, int]:
         """
         Clean up expired authorization codes, access tokens, and refresh tokens.
@@ -768,9 +874,12 @@ class SQLiteOAuthStorage(OAuthStorage):
 
             if codes_cleaned > 0 or tokens_cleaned > 0 or refresh_cleaned > 0:
                 logger.info(
-                    f"Cleaned up {codes_cleaned} expired authorization codes, "
-                    f"{tokens_cleaned} expired access tokens, and "
-                    f"{refresh_cleaned} expired refresh tokens"
+                    "Cleaned up %d expired authorization codes, "
+                    "%d expired access tokens, and "
+                    "%d expired refresh tokens",
+                    codes_cleaned,
+                    tokens_cleaned,
+                    refresh_cleaned,
                 )
 
             return {

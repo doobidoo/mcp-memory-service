@@ -15,7 +15,10 @@ from typing import List, Dict
 
 logger = logging.getLogger(__name__)
 
+from ..compat import _sanitize_log_value
 from ..models.memory import Memory
+from ..models.ontology import RUN_LOG_TYPE
+from ..models.origin import CONSOLIDATION, ORIGIN_KEY
 
 
 @dataclass
@@ -66,6 +69,7 @@ class InsightGenerator:
         Returns:
             List of InsightCard objects.
         """
+        memories = [m for m in memories if m.get("memory_type") != RUN_LOG_TYPE]
         insights: List[InsightCard] = []
         insights.extend(self._detect_patterns(memories))
         insights.extend(self._detect_trends(memories))
@@ -251,6 +255,7 @@ async def store_insights(insights: List[InsightCard], storage, graph=None) -> Li
                 "source_hashes": card.source_hashes,
                 "insight_type": card.insight_type,
                 "confidence": card.confidence,
+                ORIGIN_KEY: CONSOLIDATION,
             },
             created_at=now.timestamp(),
             created_at_iso=now.isoformat(),
@@ -301,7 +306,7 @@ async def _store_ack_sentinel(card: InsightCard, ack_hash: str, storage) -> None
         content_hash=ack_hash,
         tags=["insight-ack", "acknowledged", card.insight_type],
         memory_type="insight",
-        metadata={"ack_for": _insight_hash(card)},
+        metadata={"ack_for": _insight_hash(card), ORIGIN_KEY: CONSOLIDATION},
         created_at=now.timestamp(),
         created_at_iso=now.isoformat(),
     )
@@ -309,7 +314,7 @@ async def _store_ack_sentinel(card: InsightCard, ack_hash: str, storage) -> None
         await storage.store(sentinel)
     except Exception as exc:
         # Sentinel is best-effort: if storage fails, the card may regenerate after deletion.
-        logger.warning("Failed to store insight ack sentinel for %r: %s", card.title, exc)
+        logger.warning("Failed to store insight ack sentinel for %r: %s", card.title, _sanitize_log_value(exc))
 
 
 def _insight_hash(card: InsightCard) -> str:
