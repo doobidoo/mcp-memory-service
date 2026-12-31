@@ -68,6 +68,7 @@ async def test_query_without_time_context_has_no_date_filter(query):
         ("in march we chose sqlite", "we chose sqlite", "march"),
         ("what did we decide last Tuesday", "what did we decide", "last tuesday"),
         ("notes from this morning", "notes from", "this morning"),
+        ("what did we decide last night", "what did we decide", "last night"),
     ],
 )
 async def test_time_context_still_filters(query, semantic_query, period):
