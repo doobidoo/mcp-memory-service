@@ -138,6 +138,20 @@ grep -q "https://127.0.0.1:8123/api/health" "$WORK/curl-args" 2>/dev/null \
 [ ! -e "$WORK/deploy/.git/mcp-memory-update.lock.d" ] \
     || { echo "FAIL - lock directory left behind after a finished run"; failures=$((failures + 1)); }
 
+# A leading ~ in the database paths is the home directory, as it is for the server.
+new_checkout v1.0.0
+mkdir -p "$WORK/home/db"
+cp "$WORK/data/sqlite_vec.db" "$WORK/home/db/mine.db"
+cp "$WORK/data/sqlite_vec.db" "$WORK/home/db/oauth.db"
+printf 'MCP_MEMORY_BASE_DIR=~/base\nMCP_MEMORY_SQLITE_PATH="~/db/mine.db"\nMCP_OAUTH_SQLITE_PATH=~/db/oauth.db\n' > "$WORK/deploy/.env"
+HOME="$WORK/home" MCP_UPDATE_REPO_DIR="$WORK/deploy" MCP_UPDATE_RESTART_CMD=true MCP_UPDATE_HEALTH_CMD=true \
+    MCP_UPDATE_HEALTH_WAIT=3 bash "$SCRIPT" > "$WORK/out" 2>&1
+check "database paths below the home directory" 0 $? v1.1.0
+for db in sqlite_vec oauth; do
+    ls "$WORK/home/base/backups/$db-pre-update-"*.db >/dev/null 2>&1 \
+        || { echo "FAIL - $db database at a ~ path was not backed up"; failures=$((failures + 1)); }
+done
+
 # A second run while one holds the lock must not touch the checkout, nor the lock.
 new_checkout v1.0.0
 lock="$WORK/deploy/.git/mcp-memory-update.lock"

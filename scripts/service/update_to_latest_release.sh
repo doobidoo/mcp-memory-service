@@ -43,17 +43,24 @@ setting() {
     [ -n "$value" ] || value="$(env_value "$1")"
     printf '%s' "$value"
 }
+# A path setting, with a leading ~ expanded as the config does.
+path_setting() {
+    local value
+    value="$(setting "$1")"
+    case "$value" in "~"|"~/"*) value="$HOME${value#"~"}" ;; esac
+    printf '%s' "$value"
+}
 
 # Same resolution as config/base.py, config/storage.py and config/oauth.py.
-DATA_DIR="$(setting MCP_MEMORY_BASE_DIR)"
+DATA_DIR="$(path_setting MCP_MEMORY_BASE_DIR)"
 if [ -z "$DATA_DIR" ]; then
     DATA_DIR="$HOME/.local/share/mcp-memory"
     [ "$(uname)" = Darwin ] && DATA_DIR="$HOME/Library/Application Support/mcp-memory"
 fi
-SQLITE_DB="$(setting MCP_MEMORY_SQLITE_PATH)"
-[ -n "$SQLITE_DB" ] || SQLITE_DB="$(setting MCP_MEMORY_SQLITEVEC_PATH)"
+SQLITE_DB="$(path_setting MCP_MEMORY_SQLITE_PATH)"
+[ -n "$SQLITE_DB" ] || SQLITE_DB="$(path_setting MCP_MEMORY_SQLITEVEC_PATH)"
 [ -n "$SQLITE_DB" ] || SQLITE_DB="$DATA_DIR/sqlite_vec.db"
-OAUTH_DB="$(setting MCP_OAUTH_SQLITE_PATH)"
+OAUTH_DB="$(path_setting MCP_OAUTH_SQLITE_PATH)"
 [ -n "$OAUTH_DB" ] || OAUTH_DB="$DATA_DIR/oauth.db"
 PYTHON="$REPO_DIR/.venv/bin/python"
 [ -x "$PYTHON" ] || PYTHON="$REPO_DIR/venv/bin/python"
