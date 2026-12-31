@@ -337,29 +337,34 @@ class ControlledForgettingEngine(ConsolidationBase):
             memory.content_hash or "",                 # then a stable tiebreak
         )
 
-    def _covers(self, kept: Memory, other: Memory) -> bool:
-        """Whether ``other`` may go because ``kept`` is a near-duplicate that stays.
+    @staticmethod
+    def _words(text: str) -> str:
+        """The words of a text on one line, without case, quotes and closing punctuation."""
+        words = (word.lstrip("\"'(").rstrip(".,;:!?\"')") for word in text.lower().split())
+        return " " + " ".join(word for word in words if word) + " "
 
-        A longer text is not covered by a shorter one it happens to contain.
+    def _covers(self, kept: Memory, other: Memory) -> bool:
+        """Whether ``other`` may go because ``kept``, which stays, says all of it.
+
+        Two texts can share most words and still state different facts: one port,
+        limit or "not" is enough. So the words of ``other`` must all stand in
+        ``kept``, one after the other.
         """
-        kept_text = kept.content.strip().lower()
-        other_text = other.content.strip().lower()
-        if kept_text != other_text and kept_text in other_text:
-            return False
-        return self._is_near_duplicate_of(kept, other)
+        return self._words(other.content) in self._words(
+            kept.content
+        ) and self._is_near_duplicate_of(kept, other)
 
     def _find_redundant_copies(
         self, memories: List[Memory], score_lookup: Dict[str, "RelevanceScore"]
     ) -> Set[str]:
         """Hashes of the memories that a memory which stays already covers.
 
-        Near-duplicate matching is not transitive: A can match B and B match C
-        while A and C have little in common. So each memory is compared only
-        with the ones already chosen to stay, never with one that goes itself.
+        Each memory is compared only with the ones already chosen to stay,
+        never with one that goes itself.
         Texts contained in a longer one come last, which lets the longer one
         stay. Otherwise the best-ranked copy does.
         """
-        texts = [m.content.strip().lower() for m in memories]
+        texts = [self._words(m.content) for m in memories]
 
         def order(index: int) -> tuple:
             text = texts[index]
