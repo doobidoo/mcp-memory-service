@@ -13,12 +13,77 @@
 # limitations under the License.
 
 """
-Escaping for Milvus filter expressions.
+Helpers shared by both Milvus modules: escaping for filter expressions and
+draining a ``QueryIterator``.
 
 Milvus takes filters as expression strings, so every caller-supplied value ends
 up interpolated into a double-quoted literal. Both Milvus modules build those
-strings, hence the shared helper rather than a copy in each (issue #244).
+strings, hence the shared helper rather than a copy in each (issue #244). Both
+modules also drain ``QueryIterator``s, so the drain loop lives here once as
+well (#2548).
 """
+
+from typing import Any, Protocol
+
+
+class QueryIteratorLike(Protocol):
+    """What ``drain_query_iterator`` needs from a pymilvus ``QueryIterator``.
+
+    Described structurally so this module does not import pymilvus.
+    """
+
+    # The bodies are `pass` rather than `...`: both are no-ops, but CodeQL's
+    # py/ineffectual-statement ("Statement has no effect") flags the ellipsis
+    # expression in a Protocol stub. The bodies stay comments plus `pass`
+    # because a docstring is a statement of its own and would make the `pass`
+    # unnecessary (ruff PIE790).
+    def next(self) -> list:
+        # Return the next batch of rows, or an empty list at the end.
+        pass
+
+    def close(self) -> None:
+        # Release the iterator on the server.
+        pass
+
+
+def drain_query_iterator(iterator: QueryIteratorLike) -> list[dict[str, Any]]:
+    """Drain a pymilvus ``QueryIterator`` into a plain list, once per row.
+
+    Milvus Lite can return the last batch of a scan a second time before the
+    iterator reports end-of-data with an empty batch. Every scan in the Milvus
+    storage backends that collects rows into a list goes through this helper so
+    that a repeated batch cannot be counted or paged twice: rows are
+    de-duplicated by their primary-key ``id``, and rows without an ``id`` are
+    kept as returned. The iterator is always closed, and a close error never
+    masks the rows already drained.
+
+    Args:
+        iterator: Object exposing ``next()`` (returning a batch or an empty
+            falsy value at the end) and ``close()``.
+
+    Returns:
+        The rows of every batch, with later duplicates of an ``id`` dropped.
+    """
+    rows: list[dict[str, Any]] = []
+    seen_ids: set = set()
+    try:
+        while True:
+            batch = iterator.next()
+            if not batch:
+                break
+            for row in batch:
+                row_id = row.get("id") if isinstance(row, dict) else None
+                if row_id is not None:
+                    if row_id in seen_ids:
+                        continue
+                    seen_ids.add(row_id)
+                rows.append(row)
+    finally:
+        try:
+            iterator.close()
+        except Exception:  # noqa: BLE001, S110 — teardown must not raise
+            pass
+    return rows
 
 
 def escape_expr_value(value: str) -> str:
