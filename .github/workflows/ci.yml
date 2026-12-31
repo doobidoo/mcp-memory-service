@@ -388,7 +388,7 @@ jobs:
       run: |
         # The checker verifies the pinned digest before starting Java.
         curl --fail --silent --show-error --location --retry 3 --max-time 30 \
-          https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar \
+          https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
           --output "$RUNNER_TEMP/tla2tools.jar"
         python3 specs/delta-sync/check_delta_sync.py "$RUNNER_TEMP/tla2tools.jar"
 
