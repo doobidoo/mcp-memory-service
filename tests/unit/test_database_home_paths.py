@@ -21,12 +21,16 @@ def test_database_path_uses_home(tmp_path, backend, variable, setting):
     home = tmp_path / "home"
     home.mkdir()
     env = dict(os.environ)
-    env.pop("MCP_MEMORY_SQLITE_PATH", None)
     env.update(
         HOME=str(home),
         USERPROFILE=str(home),
         MCP_MEMORY_BASE_DIR=str(home / "base"),
         MCP_MEMORY_STORAGE_BACKEND=backend,
+        # Set, so that a local .env can't fill them in. The first one wins over the second unless it is empty.
+        MCP_MEMORY_SQLITE_PATH="",
+        MCP_MEMORY_SQLITEVEC_PATH=str(home / "base" / "vec.db"),
+        MCP_OAUTH_SQLITE_PATH=str(home / "base" / "oauth.db"),
+        MCP_MILVUS_URI=str(home / "base" / "milvus.db"),
         PYTHONPATH=str(Path(__file__).resolve().parents[2] / "src"),
     )
     env[variable] = "~/data/store.db"
