@@ -108,7 +108,9 @@ bash scripts/pr/quality_gate.sh <PR_NUMBER>
 1. Cyclomatic complexity (Radon)
 2. Security vulnerabilities
 3. Test coverage (code files vs test files)
-4. Breaking changes detection
+4. Breaking changes detection (shadow mode, does not block)
+
+Check 4 asks a model whether the API diff breaks callers. Too many of its findings were wrong, so it runs in shadow mode: it prints `WOULD HAVE BLOCKED` with the finding, and a finding does not change the exit code. Read it before you open the PR. The latest finding per branch is saved with its diff in `quality-gate-shadow/breaking-change/` inside the shared Git directory (`git rev-parse --git-common-dir`). After about 20 of them the maintainer reads the files and decides whether the check may block again.
 
 A breaking change that is deliberate, such as removing a field that a security advisory says leaks data, is acknowledged with a line in the PR body or a commit message:
 
@@ -116,7 +118,7 @@ A breaking change that is deliberate, such as removing a field that a security a
 Breaking-Change-Acknowledged: GHSA-xxxx-xxxx-xxxx, the statistics leaked to unauthenticated callers
 ```
 
-Check 4 then prints the model's finding with that reason instead of blocking, and the summary reports the breaking change as acknowledged. The reason is required; a line without one does not count.
+Check 4 then prints the model's finding with that reason and records both, and the summary reports the breaking change as acknowledged. The reason is required; a line without one does not count.
 
 A staged run (`quality_gate.sh --staged`) checks changes that are not committed yet, so it takes the reason from the environment instead:
 
@@ -201,7 +203,7 @@ Quality Metrics:
 
 ### Thresholds
 
-- The Radon budget and security findings block the gate.
+- The Radon budget, security findings and changed code without a changed test block the gate.
 - The optional pyscn check blocks on a health score below 50.
 
 ## Layer 3: Periodic Reviews

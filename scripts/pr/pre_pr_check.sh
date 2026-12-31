@@ -90,17 +90,24 @@ echo -e "${GREEN}✅${NC} Found $(echo "$STAGED_FILES" | wc -l) staged files"
 
 # Check 2: Run full quality gate
 echo -e "\n${YELLOW}[2/9]${NC} Running quality_gate.sh (complexity, security, test coverage, breaking changes)..."
+QUALITY_GATE_LOG=$(mktemp)
 set +e
-bash scripts/pr/quality_gate.sh --staged --with-pyscn
-QUALITY_GATE_EXIT=$?
+bash scripts/pr/quality_gate.sh --staged --with-pyscn | tee "$QUALITY_GATE_LOG"
+QUALITY_GATE_EXIT=${PIPESTATUS[0]}
 set -e
+# A shadow finding does not change the exit code, so the summary has to name it.
+SHADOW_FINDING=false
+if grep -q '^WOULD HAVE BLOCKED' "$QUALITY_GATE_LOG"; then
+    SHADOW_FINDING=true
+fi
+rm -f "$QUALITY_GATE_LOG"
 if [ $QUALITY_GATE_EXIT -eq 0 ]; then
-    check_status "Quality gate (complexity, security, test coverage, breaking changes)" 0
+    check_status "Quality gate (complexity, security, test coverage)" 0
 elif [ $QUALITY_GATE_EXIT -eq 3 ]; then
     check_status "Model-dependent checks" 3
-    echo -e "${YELLOW}   Radon passed. Security and breaking-change checks were skipped or incomplete.${NC}"
+    echo -e "${YELLOW}   Radon passed. At least one model check (security, breaking changes) was skipped or incomplete.${NC}"
 else
-    check_status "Quality gate (complexity, security, test coverage, breaking changes)" 1
+    check_status "Quality gate (complexity, security, test coverage)" 1
     echo -e "${RED}   See the quality gate output above for details${NC}"
 fi
 
@@ -464,6 +471,11 @@ echo -e "\n${BLUE}╔═══════════════════�
 echo -e "${BLUE}║                      Quality Gate Summary                      ║${NC}"
 echo -e "${BLUE}╚═══════════════════════════════════════════════════════════════╝${NC}"
 echo ""
+
+if [ "$SHADOW_FINDING" = true ]; then
+    echo -e "${YELLOW}The breaking-change check would have blocked (shadow mode). Read its finding under [2/9].${NC}"
+    echo ""
+fi
 
 if [ $FAILED_CHECKS -eq 0 ]; then
     PASSED_CHECKS=$((TOTAL_CHECKS - SKIPPED_CHECKS))
