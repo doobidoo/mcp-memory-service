@@ -379,7 +379,7 @@ test_link_check_is_wired() {
   return 0
 }
 
-# --- Test: checks 5, 6 and 6.5 map every exit code of check_added_python.py ---
+# --- Test: checks 5, 6 and 6.5 pass only on exit 0 of check_added_python.py ---
 # The rules have their examples in test_check_added_python.py. This one runs the
 # gate's own wrapper under set -e, with a fake interpreter that sets the exit code.
 test_gate_maps_added_python_results() {
@@ -400,7 +400,7 @@ test_gate_maps_added_python_results() {
     )
     [[ "$out" == *"STATUS No debug code = $expected"* && "$out" == *"went on"* ]] \
       || { echo "   exit $code: expected status $expected, got: $out"; return 1; }
-    if [ "$expected" -ne 0 ] && [ "$expected" -ne 3 ]; then
+    if [ "$expected" -ne 0 ]; then
       [[ "$out" == *"BAD src/x.py:1: from debug"* && "$out" == *"hint"* ]] \
         || { echo "   finding or hint missing: $out"; return 1; }
     else
@@ -409,8 +409,8 @@ test_gate_maps_added_python_results() {
   done <<'CASES'
 0 0
 1 1
-2 2
-3 3
+2 1
+3 1
 CASES
   return 0
 }

@@ -3,6 +3,7 @@
 
 A finding counts only if one of its lines was added since the merge base with
 origin/main, committed or staged. Older findings in a touched file do not block.
+Without a merge base, the lines staged on top of HEAD count.
 The syntax tree decides, so code inside strings is ignored and a call may span
 lines. The allowing comments are searched as plain text on the finding's lines.
 
@@ -20,8 +21,7 @@ claude-hooks/ is not checked. Runs as checks 5, 6 and 6.5 of
 scripts/pr/pre_pr_check.sh. Standard library only.
 
 Usage: check_added_python.py imports|debug|logging
-Exit codes: 0 nothing found, 1 findings or wrong usage, 3 no origin/main to
-compare with. Not 2, which Python itself returns when it cannot open a script.
+Exit codes: 0 nothing found, 1 findings or wrong usage.
 """
 
 from __future__ import annotations
@@ -134,12 +134,8 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1 or argv[0] not in RULES:
         print(f"Usage: check_added_python.py {'|'.join(RULES)}")
         return 1
-    diff = staged_diff()
-    if diff is None:
-        print("No merge base with origin/main")
-        return 3
     found = []
-    for path, numbers in _added_lines(diff).items():
+    for path, numbers in _added_lines(staged_diff(fallback="HEAD")).items():
         source = subprocess.run(["git", "show", f":{path}"], capture_output=True,
                                 check=True).stdout
         found += findings(argv[0], path, source, numbers)

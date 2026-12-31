@@ -132,6 +132,12 @@ def test_file_that_does_not_parse_is_reported(repo, capsys):
     assert "BAD src/new.py:1: does not parse" in capsys.readouterr().out
 
 
-def test_without_origin_main_reports_that_it_could_not_check(repo):
+def test_without_origin_main_checks_the_staged_lines(repo):
     _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-    assert added.main(["debug"]) == 3
+    old = (repo / "src/old.py").read_text()
+    _write(repo, "src/old.py", old + "x = 1\n")
+    _git(repo, "add", "-A")
+    assert added.main(["logging"]) == 0
+    _write(repo, "src/old.py", old + 'logger.info(f"a {x}")\n')
+    _git(repo, "add", "-A")
+    assert added.main(["logging"]) == 1

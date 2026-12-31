@@ -290,15 +290,14 @@ fi
 # Checks 5, 6 and 6.5 look only at Python lines added since origin/main, so an old
 # finding in a touched file does not block. tests/ci/test_check_added_python.py
 # holds a good and a bad example for every rule; add one there before a new rule.
-# check_added_python <rule> <name>: exit 3 means there is no base to compare with.
+# check_added_python <rule> <name>: any exit code but 0 fails the check.
 check_added_python() {
-    local output status=0
-    output=$("$PYTHON_BIN" scripts/ci/check_added_python.py "$1" 2>&1) || status=$?
-    check_status "$2" "$status"
-    if [ "$status" -eq 3 ]; then
-        echo -e "${YELLOW}   Could not diff against origin/main${NC}"
+    local output
+    if output=$("$PYTHON_BIN" scripts/ci/check_added_python.py "$1" 2>&1); then
+        check_status "$2" 0
+        return 0
     fi
-    case "$status" in 0|3) return 0 ;; esac
+    check_status "$2" 1
     echo "$output" | tail -15 | sed 's/^/     /'
     return 1
 }
