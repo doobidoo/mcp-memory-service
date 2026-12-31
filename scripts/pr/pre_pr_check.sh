@@ -105,7 +105,7 @@ if [ $QUALITY_GATE_EXIT -eq 0 ]; then
     check_status "Quality gate (complexity, security, test coverage)" 0
 elif [ $QUALITY_GATE_EXIT -eq 3 ]; then
     check_status "Model-dependent checks" 3
-    echo -e "${YELLOW}   Radon passed. Security and breaking-change checks were skipped or incomplete.${NC}"
+    echo -e "${YELLOW}   Radon passed. At least one model check (security, breaking changes) was skipped or incomplete.${NC}"
 else
     check_status "Quality gate (complexity, security, test coverage)" 1
     echo -e "${RED}   See the quality gate output above for details${NC}"

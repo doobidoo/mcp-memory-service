@@ -81,7 +81,7 @@ bash scripts/quality/weekly_quality_review.sh
 | Tool | Speed | Scope | Use Case | Blocking |
 |------|-------|-------|----------|----------|
 | **Radon (pre-commit)** | <5s | Changed files | Every commit | Yes (budget) |
-| **quality_gate.sh** | 10-30s | PR files | PR creation | Yes (security) |
+| **quality_gate.sh** | 10-30s | PR files | PR creation | Yes (all but breaking changes) |
 | **pyscn (PR)** | 30-60s | Full codebase | PR + periodic | Yes (health <50) |
 | **code-quality-guard** | Manual | Targeted | Refactoring | No (advisory) |
 

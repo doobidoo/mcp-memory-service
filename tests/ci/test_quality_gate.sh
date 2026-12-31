@@ -80,7 +80,7 @@ test_breaking_change_needs_marker() {
 # model that reports every API change as breaking and the word EVIL as a vulnerability.
 # An acknowledged change (#1311) is printed and recorded with its reason.
 test_breaking_change_runs_in_shadow() {
-  local work stub_pid port out code ok=0 records api=src/mcp_memory_service/web/api/health.py
+  local work stub_pid port out code expected ok=0 records api=src/mcp_memory_service/web/api/health.py
   work=$(mktemp -d)
   mkdir -p "$work/repo/scripts/pr/lib" "$work/repo/src/mcp_memory_service/web/api" "$work/repo/tests"
   cp "$GATE" "$work/repo/scripts/pr/"
@@ -111,6 +111,8 @@ class Handler(BaseHTTPRequestHandler):
             answer = "BREAKING_CHANGE_DETECTED: HIGH\nRemoved a field."
         elif "Security audit" in prompt:
             answer = "VULNERABILITY_DETECTED: x" if "EVIL" in prompt else "SECURITY_CLEAN"
+            if "MUTE" in prompt and "EVIL" not in prompt:
+                answer = ""
         else:
             answer = "READY"
         self.reply({"choices": [{"message": {"role": "assistant", "content": answer}}]})
@@ -179,6 +181,43 @@ PY
     || { echo "   an acknowledged change is still called a shadow finding"; ok=1; }
   grep -q "acknowledged (the field leaked data)" "$records/feat_three" \
     || { echo "   the record does not say that the change was acknowledged"; ok=1; }
+
+  # PR mode: the comment carries the finding whatever the other checks say.
+  mkdir "$work/bin"
+  cat > "$work/bin/gh" <<'GH'
+#!/bin/bash
+case "$*" in
+  *baseRefOid*) printf '%s\t%s\n' "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" ;;
+  *headRefName*) echo feat/from-pr ;;
+  *"--name-only"*) git diff --name-only HEAD^ HEAD ;;
+  "pr diff"*) git diff HEAD^ HEAD ;;
+  "pr comment"*) printf '%s\n' "$*" > "$GH_COMMENT" ;;
+esac
+GH
+  chmod +x "$work/bin/gh"
+  (
+    cd "$work/repo" && git rm -rq --cached . && git commit -q --allow-empty -m base &&
+    git add src tests && git commit -q -m change
+  )
+  local add want
+  while read -r add expected want; do
+    if [ "$add" != none ]; then
+      echo "# $add" >> "$work/repo/$api"
+      (cd "$work/repo" && git commit -q --amend -am change)
+    fi
+    out=$(cd "$work/repo" && PATH="$work/bin:$PATH" GH_COMMENT="$work/comment" \
+      MCP_QUALITY_LLM_URL="http://127.0.0.1:$port/v1" bash scripts/pr/quality_gate.sh 7 2>&1)
+    code=$?
+    [ "$code" -eq "$expected" ] || { echo "   PR mode, $add: expected exit $expected, got $code"; ok=1; }
+    grep -q "$want" "$work/comment" && grep -q "Removed a field." "$work/comment" \
+      || { echo "   PR mode, $add: the comment lacks '$want' or the finding"; ok=1; }
+    rm -f "$work/comment"
+  done <<'CASES'
+none 0 PASSED
+MUTE 3 SKIPPED
+EVIL 2 CRITICAL
+CASES
+  [ -s "$records/feat_from-pr" ] || { echo "   PR mode does not record under the PR's branch"; ok=1; }
 
   kill "$stub_pid" 2>/dev/null
   rm -rf "$work"

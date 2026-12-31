@@ -13,7 +13,7 @@
 # Endpoint configuration lives in that helper's docstring.
 #
 # The breaking-change check runs in shadow mode: it prints WOULD HAVE BLOCKED and
-# records the finding, but does not change the exit code.
+# records the finding, but a finding does not change the exit code.
 #
 # Exit codes: 0 passed, 1 warnings, 2 critical (security), 3 skipped (no backend).
 
@@ -111,7 +111,8 @@ trap 'rm -f "$LLM_FAILURES"' EXIT
 # all worktrees of a checkout use it.
 # ponytail: never pruned; entries are a few hundred bytes. Prune by age if it grows.
 CACHE_DIR=""
-# One file per branch with its latest breaking-change finding, so reruns count once.
+# One file per branch (per commit on a detached HEAD) with the latest breaking-change
+# finding, so reruns on a branch count once.
 SHADOW_DIR=""
 if git_dir=$(git rev-parse --git-common-dir 2>/dev/null); then
     CACHE_DIR="$git_dir/quality-gate-cache"
@@ -314,7 +315,7 @@ $(echo "$api_changes" | head -200)")
             # pre_pr_check.sh looks for this first line, so the reply is indented.
             echo "WOULD HAVE BLOCKED - breaking change, shadow mode:"
             printf '%s\n' "$breaking_result" | sed 's/^/  /'
-            echo "Read it before you open the PR. It does not fail the gate."
+            echo "Read it before you open or merge the PR. It does not fail the gate."
             breaking_summary="would have blocked (shadow mode)"
             shadow_md="
 
@@ -322,17 +323,21 @@ $(echo "$api_changes" | head -200)")
 
 $breaking_result"
         fi
-        # Acknowledged findings are recorded too: they are the ones the model got right.
+        # Acknowledged findings are recorded too, so they can be judged as well.
         if [ "$MODE" = "pr" ]; then
-            change="pr-$PR_NUMBER"
+            change=$(gh pr view "$PR_NUMBER" --json headRefName --jq .headRefName 2>/dev/null) \
+                || change="pr-$PR_NUMBER"
         else
             change=$(git branch --show-current)
             change="${change:-detached-$(git rev-parse --short HEAD)}"
         fi
+        seen="$LLM_BACKEND saw at most 200 of $(echo "$api_changes" | wc -l | tr -d ' ') diff lines"
         record="$SHADOW_DIR/${change//\//_}"
-        if mkdir -p "$SHADOW_DIR" && printf '%s %s: %s\n\n%s\n\n%s\n' "$(date +%F)" "$change" \
-            "$breaking_summary" "$breaking_result" "$api_changes" > "$record"; then
+        if mkdir -p "$SHADOW_DIR" && printf '%s %s: %s\n%s\n\n%s\n\n%s\n' "$(date +%F)" "$change" \
+            "$breaking_summary" "$seen" "$breaking_result" "$api_changes" > "$record"; then
             echo "Recorded in $record ($(find "$SHADOW_DIR" -type f | wc -l | tr -d ' ') so far)"
+        else
+            echo "WARNING: finding not recorded in $record"
         fi
     fi
 else
@@ -358,6 +363,7 @@ if [ "$RUN_PYSCN" = true ]; then
             echo "pyscn analysis passed"
         else
             echo "pyscn analysis found quality issues (health score <50)"
+            warnings+=("pyscn found quality issues (health score <50)")
             # Block on pyscn failures when health score below threshold
             if [ $exit_code -eq 0 ]; then
                 exit_code=1
@@ -380,6 +386,11 @@ if [ "$llm_failed" -gt 0 ] && [ $exit_code -eq 0 ]; then
     echo "   within MCP_QUALITY_LLM_TIMEOUT=${MCP_QUALITY_LLM_TIMEOUT:-600}s)."
     echo "   Skipped, NOT passed: model checks were not fully evaluated."
     echo "   Rerun when the endpoint is less busy; answered calls are cached."
+    if [ "$MODE" = "pr" ] && [ -n "$shadow_md" ]; then
+        gh pr comment "$PR_NUMBER" --body "**Quality Gate SKIPPED**
+
+Some model checks were not evaluated.${shadow_md}"
+    fi
     exit $EXIT_SKIPPED
 fi
 
@@ -434,7 +445,7 @@ Security vulnerabilities detected. PR is blocked until issues are resolved.
 $issues_md
 
 **Action required:**
-Run \`bash scripts/security/scan_vulnerabilities.sh\` locally and fix all security issues before proceeding."
+Run \`bash scripts/security/scan_vulnerabilities.sh\` locally and fix all security issues before proceeding.${shadow_md}"
     fi
 
 else
@@ -457,7 +468,7 @@ These findings block the gate:
 
 $warnings_md
 
-Each names a function this change touched. Findings on untouched functions in the same file are not reported.${shadow_md}"
+Complexity findings cover only functions this change touched.${shadow_md}"
     fi
 
 fi
