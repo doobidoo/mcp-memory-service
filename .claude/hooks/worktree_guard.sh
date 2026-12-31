@@ -136,8 +136,12 @@ cmd_guard() {
     echo "   An isolated worktree has been prepared (.venv/.env symlinked):"
     echo "     $dest"
     echo "   -> Open/relaunch Claude there for any git work. .venv is symlinked, so"
-    echo "      its editable install still points at the main src; run"
-    echo "      'uv pip install -e .' inside the worktree if you need to run its code."
+    echo "      its editable install still points at the main src. To run the code of"
+    echo "      the worktree, call this from its root:"
+    echo "        PYTHONPATH=\$PWD/src .venv/bin/python ..."
+    echo "        PYTHONPATH=\$PWD/src .venv/bin/pytest --ignore=tests/integration/test_cli_interfaces.py"
+    echo "      Do not run 'uv pip install', 'uv sync' or plain 'uv run' there: they"
+    echo "      change the .venv shared with the main checkout."
   else
     echo "   Create one with:  git worktree add ../$(basename "$r")--wt -b wt/\$(date +%s)"
   fi

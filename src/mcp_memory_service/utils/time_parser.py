@@ -78,7 +78,7 @@ PATTERNS = {
     "time_of_day": re.compile(r'(morning|afternoon|evening|night|noon|midnight)'),
     "recent": re.compile(r'recent|lately|recently'),
     "specific_date": re.compile(r'(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?'),
-    "full_date": re.compile(r'(\d{4})-(\d{1,2})-(\d{1,2})'),
+    "full_date": re.compile(r'(\d{4})[/-](\d{1,2})[/-](\d{1,2})'),
     "named_period": re.compile(r'(spring|summer|winter|fall|autumn|christmas|new\s*year|valentine|halloween|thanksgiving|spring\s*break|summer\s*break|winter\s*break)'),    "half_year": re.compile(r'(first|second)\s+half\s+of\s+(\d{4})'),
     "quarter": re.compile(r'(first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter(?:\s+(?:of\s+)?(\d{4}))?'),
 }
@@ -546,7 +546,7 @@ def parse_time_expression(
                 if start_ts <= end_ts:
                     return start_ts, end_ts
 
-        # Check for full ISO dates (YYYY-MM-DD) FIRST
+        # Check year-first dates before month/day dates.
         full_date_match = PATTERNS["full_date"].search(query)
         if full_date_match:
             year, month, day = full_date_match.groups()
@@ -1180,7 +1180,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         r'\bin\s+the\s+(morning|afternoon|evening|night|noon|midnight)\b',
         r'\b(?:recently|lately|recent)\b',
         r'\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b',
-        r'\b\d{4}-\d{1,2}-\d{1,2}\b',
+        rf"\b{PATTERNS['full_date'].pattern}\b",
         r'\b(spring|summer|winter|fall|autumn|christmas|new\s*year|valentine|halloween|thanksgiving|spring\s*break|summer\s*break|winter\s*break)\b',
         r'\b(first|second)\s+half\s+of\s+\d{4}\b',
         r'\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter(?:\s+of\s+\d{4})?\b',
