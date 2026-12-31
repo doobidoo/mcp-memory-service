@@ -658,48 +658,7 @@ async def get_relationship_type_distribution(
     """
     try:
         scope = resolve_store(store)
-        conn = getattr(storage, "conn", None)
-        primary = getattr(storage, "primary", None)
-        if conn is None and primary is not None:
-            conn = getattr(primary, "conn", None)
-        if conn is not None:
-            store_clause = ""
-            store_params: tuple = ()
-            if scope is not None:
-                store_clause = "AND source.store = ? AND target.store = ?"
-                store_params = (scope, scope)
-
-            rows = conn.execute(
-                f"""
-                SELECT
-                    CASE
-                        WHEN mg.relationship_type IS NULL OR mg.relationship_type = '' THEN 'untyped'
-                        ELSE mg.relationship_type
-                    END AS rel_type,
-                    COUNT(*) AS count
-                FROM memory_graph mg
-                JOIN memories source ON source.content_hash = mg.source_hash
-                 AND source.deleted_at IS NULL
-                JOIN memories target ON target.content_hash = mg.target_hash
-                 AND target.deleted_at IS NULL
-                WHERE 1 = 1 {store_clause}
-                GROUP BY rel_type
-                ORDER BY count DESC, rel_type ASC
-                """,
-                store_params,
-            ).fetchall()
-            return {row[0]: row[1] for row in rows}
-
-        graph_data = await storage.get_graph_visualization_data(
-            limit=10000, min_connections=1, store=scope
-        )
-        allowed = {memory.content_hash for memory in await storage.get_all_memories(store=scope)}
-        distribution = Counter(
-            edge.get("relationship_type") or "untyped"
-            for edge in graph_data.get("edges", [])
-            if edge.get("source") in allowed and edge.get("target") in allowed
-        )
-        return dict(distribution)
+        return await storage.get_relationship_type_distribution(store=scope)
 
     except Exception as e:
         logger.error("Failed to get relationship type distribution: %s", _sanitize_log_value(e))
