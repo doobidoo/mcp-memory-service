@@ -514,12 +514,14 @@ async def delete_by_tag(tags: Union[str, List[str]], allow_production: bool = Fa
         # Only allow deletion from temp databases by default
         if not db_path.startswith(temp_prefix):
             production_indicators = [
+                "/mcp-memory/",  # default data directory on every platform
                 "Library/Application Support/mcp-memory",
                 ".mcp-memory",
                 "mcp-memory-service/data"
             ]
 
-            if any(indicator in db_path for indicator in production_indicators):
+            normalized_path = db_path.replace("\\", "/")
+            if any(indicator in normalized_path for indicator in production_indicators):
                 raise ValueError(
                     f"Safety check: Refusing to delete from production database.\n"
                     f"Database path: {db_path}\n"
