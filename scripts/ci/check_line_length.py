@@ -67,10 +67,13 @@ def long_lines(diff: str) -> list[str]:
     return found
 
 
-def staged_diff() -> str | None:
-    """Diff of the index against the merge base, or None without origin/main."""
+def staged_diff(fallback: str | None = None) -> str | None:
+    """Diff of the index against the merge base with origin/main.
+
+    Without a merge base, compare with the fallback commit, or return None.
+    """
     base = subprocess.run(["git", "merge-base", "HEAD", "origin/main"],
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True).stdout.strip() or fallback
     if not base:
         return None
     # The flags override user settings that would change the format.

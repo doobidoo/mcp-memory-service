@@ -46,7 +46,7 @@ except ImportError:
     MilvusClient = None  # type: ignore
     DataType = None  # type: ignore
 
-from .milvus_expr import escape_expr_value
+from .milvus_expr import drain_query_iterator, escape_expr_value
 from .shared import _safe_json_loads
 from ..compat import _sanitize_log_value
 from ..models.ontology import is_symmetric_relationship, validate_relationship
@@ -498,26 +498,7 @@ class MilvusGraphStorage:
             output_fields=fields,
             batch_size=1000,
         )
-        rows: List[Dict[str, Any]] = []
-        seen_ids: Set[str] = set()
-        try:
-            while True:
-                batch = iterator.next()
-                if not batch:
-                    break
-                for row in batch:
-                    row_id = row.get("id")
-                    if row_id is not None:
-                        if row_id in seen_ids:
-                            continue
-                        seen_ids.add(row_id)
-                    rows.append(row)
-        finally:
-            try:
-                iterator.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return rows
+        return drain_query_iterator(iterator)
 
     async def _drain_edges(
         self,
