@@ -13,7 +13,8 @@ The QA workflow uses three complementary layers for comprehensive code quality a
 ### Layer 2: PR Quality Gate (Moderate - 10-60s)
 - Standard checks: complexity, security, test coverage, breaking changes
 - Comprehensive checks (`--with-pyscn`): + duplication, dead code, architecture
-- **Blocking**: Security issues, health score <50
+- **Blocking**: Complexity budget violations, security issues, missing tests, health score <50
+- **Shadow** (printed and recorded, not blocking): breaking changes
 
 ### Layer 3: Periodic Review (Weekly)
 - pyscn codebase-wide analysis

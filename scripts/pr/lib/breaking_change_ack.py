@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Find a deliberate breaking change acknowledgement in PR text or commit messages.
 
-Check 4 of quality_gate.sh blocks on any breaking change the model reports. Some
-breaking changes are the fix itself: an information-disclosure advisory is fixed by
-removing fields from a response, which is a breaking change by any definition (#1311).
-Without a way to say so, a correct security fix could never pass the gate.
+Check 4 of quality_gate.sh records any breaking change the model reports as "would
+have blocked". Some breaking changes are the fix itself: an information-disclosure
+advisory is fixed by removing fields from a response, which is a breaking change by
+any definition (#1311). An acknowledged one is recorded with its reason instead.
 
 A line of the form
 

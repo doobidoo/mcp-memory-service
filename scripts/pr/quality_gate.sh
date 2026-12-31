@@ -12,6 +12,9 @@
 # gate off paid APIs. Set MCP_QUALITY_LLM=gemini to use the Gemini CLI instead.
 # Endpoint configuration lives in that helper's docstring.
 #
+# The breaking-change check runs in shadow mode: it prints WOULD HAVE BLOCKED and
+# records the finding, but does not change the exit code.
+#
 # Exit codes: 0 passed, 1 warnings, 2 critical (security), 3 skipped (no backend).
 
 set -e
@@ -108,8 +111,11 @@ trap 'rm -f "$LLM_FAILURES"' EXIT
 # all worktrees of a checkout use it.
 # ponytail: never pruned; entries are a few hundred bytes. Prune by age if it grows.
 CACHE_DIR=""
+# One file per branch with its latest breaking-change finding, so reruns count once.
+SHADOW_DIR=""
 if git_dir=$(git rev-parse --git-common-dir 2>/dev/null); then
     CACHE_DIR="$git_dir/quality-gate-cache"
+    SHADOW_DIR="$git_dir/quality-gate-shadow/breaking-change"
 fi
 
 # analyze <prompt> - one model call; prints the reply, or nothing on failure.
@@ -254,6 +260,7 @@ echo ""
 # Check 4: Breaking changes
 echo "=== Check 4: Breaking Changes ==="
 breaking_summary="none detected"
+shadow_md=""
 api_paths=(src/mcp_memory_service/tools src/mcp_memory_service/web/api)
 
 if [ "$MODE" = "staged" ]; then
@@ -283,10 +290,10 @@ $(echo "$api_changes" | head -200)")
 
     if echo "$breaking_result" | grep -q "^BREAKING_CHANGE_DETECTED:"; then
         # A deliberate breaking change, such as removing a field that an advisory says
-        # leaks data, can be acknowledged (#1311). The finding is still printed, but it
-        # does not block. For a PR, a "Breaking-Change-Acknowledged: <reason>" line in
-        # the PR body or a commit message covers the diff checked here, which is the
-        # whole PR. A staged diff belongs to no commit yet, so an older commit's line
+        # leaks data, can be acknowledged (#1311). The finding is still printed, but not
+        # as WOULD HAVE BLOCKED. For a PR, a "Breaking-Change-Acknowledged: <reason>"
+        # line in the PR body or a commit message covers the diff checked here, which is
+        # the whole PR. A staged diff belongs to no commit yet, so an older commit's line
         # could not say which change it meant: a staged run takes the reason from
         # BREAKING_CHANGE_ACKNOWLEDGED instead. See lib/breaking_change_ack.py.
         if [ "$MODE" = "staged" ]; then
@@ -303,10 +310,29 @@ $(echo "$api_changes" | head -200)")
             echo "$breaking_result"
             breaking_summary="acknowledged ($ack_reason)"
         else
-            warnings+=("Potential breaking changes detected: $breaking_result")
-            if [ $exit_code -eq 0 ]; then
-                exit_code=1
-            fi
+            # Shadow mode: too many of these findings were wrong to block on them.
+            # pre_pr_check.sh looks for this first line, so the reply is indented.
+            echo "WOULD HAVE BLOCKED - breaking change, shadow mode:"
+            printf '%s\n' "$breaking_result" | sed 's/^/  /'
+            echo "Read it before you open the PR. It does not fail the gate."
+            breaking_summary="would have blocked (shadow mode)"
+            shadow_md="
+
+**Would have blocked (shadow mode, breaking change):**
+
+$breaking_result"
+        fi
+        # Acknowledged findings are recorded too: they are the ones the model got right.
+        if [ "$MODE" = "pr" ]; then
+            change="pr-$PR_NUMBER"
+        else
+            change=$(git branch --show-current)
+            change="${change:-detached-$(git rev-parse --short HEAD)}"
+        fi
+        record="$SHADOW_DIR/${change//\//_}"
+        if mkdir -p "$SHADOW_DIR" && printf '%s %s: %s\n\n%s\n\n%s\n' "$(date +%F)" "$change" \
+            "$breaking_summary" "$breaking_result" "$api_changes" > "$record"; then
+            echo "Recorded in $record ($(find "$SHADOW_DIR" -type f | wc -l | tr -d ' ') so far)"
         fi
     fi
 else
@@ -387,7 +413,7 @@ All automated checks completed successfully:
 - Code complexity: OK
 - Security scan: OK
 - Test coverage: OK
-- Breaking changes: ${breaking_summary}${pyscn_note}"
+- Breaking changes: ${breaking_summary}${pyscn_note}${shadow_md}"
     fi
 
 elif [ $exit_code -eq 2 ]; then
@@ -431,7 +457,7 @@ These findings block the gate:
 
 $warnings_md
 
-Each names a function this change touched. Findings on untouched functions in the same file are not reported."
+Each names a function this change touched. Findings on untouched functions in the same file are not reported.${shadow_md}"
     fi
 
 fi

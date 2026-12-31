@@ -76,6 +76,39 @@ test_quality_gate_skip_uses_exit_3() {
   [[ "$out" == *"Skipped, NOT passed"* ]] || { echo "   skip message missing"; return 1; }
 }
 
+# --- Test: a shadow finding shows up in the gate summary and does not fail it ---
+# Runs check 2 and the summary from the gate against a stand-in quality_gate.sh.
+test_gate_summary_names_shadow_findings() {
+  local work out code line status expected
+  work=$(mktemp -d) || return 1
+  mkdir -p "$work/scripts/pr"
+  {
+    echo 'set -e; RED= GREEN= YELLOW= BLUE= NC= FIX_MODE=false'
+    sed -n '/^FAILED_CHECKS=0/,/^# Check 1:/p; /^# Check 2:/,/^# True when/p; /^# Summary/,$p' "$GATE"
+  } > "$work/part.sh"
+  while read -r status expected line; do
+    printf 'echo "%s"\nexit %s\n' "$line" "$status" > "$work/scripts/pr/quality_gate.sh"
+    out=$(cd "$work" && bash part.sh 2>&1)
+    code=$?
+    [ "$code" -eq "$expected" ] \
+      || { echo "   quality gate exit $status: expected $expected, got $code"; rm -rf "$work"; return 1; }
+    if [[ "$line" == WOULD* ]]; then
+      [[ "$out" == *"Quality Gate Summary"*"would have blocked"* ]] \
+        || { echo "   the summary hides the finding (exit $status)"; rm -rf "$work"; return 1; }
+    else
+      [[ "$out" != *"would have blocked"* ]] \
+        || { echo "   the summary invents a finding"; rm -rf "$work"; return 1; }
+    fi
+  done <<'CASES'
+0 0 clean
+0 0 WOULD HAVE BLOCKED
+3 0 WOULD HAVE BLOCKED
+1 1 WOULD HAVE BLOCKED
+2 1 clean
+CASES
+  rm -rf "$work"
+}
+
 # --- Test: the gate maps exit 3 to SKIP rather than PASS ---
 test_gate_maps_exit_3_to_skip() {
   grep -q 'status -eq 3' "$GATE" || { echo "   check_status has no skip branch"; return 1; }
@@ -418,6 +451,7 @@ CASES
 run_test "failing command substitution does not abort the script" test_failing_command_substitution_does_not_abort
 run_test "gate guards the coverage run with set +e" test_gate_guards_the_coverage_run
 run_test "quality_gate.sh exits 3 when it skips" test_quality_gate_skip_uses_exit_3
+run_test "gate summary names shadow findings" test_gate_summary_names_shadow_findings
 run_test "gate maps exit 3 to SKIP, not PASS" test_gate_maps_exit_3_to_skip
 run_test "local test selection matches CI" test_selection_matches_ci
 run_test "docs-only detection matches ci.yml paths-ignore" test_docs_only_matches_ci_paths_ignore

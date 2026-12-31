@@ -46,6 +46,11 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 
 Blocking conditions: any security finding, or a health score below 50.
 
+`WOULD HAVE BLOCKED` marks a finding of the breaking-change check, which runs in shadow
+mode and never fails the gate. Read it yourself before you open the PR: a real break
+passes otherwise. Findings are kept per branch; see
+[code-quality-workflow](../../docs/development/code-quality-workflow.md#standard-checks).
+
 The Radon check runs before model selection. Security and breaking-change checks
 use the local endpoint through `scripts/pr/lib/llm_prompt.py` (default
 `http://127.0.0.1:11437/v1`). Configure it with `MCP_QUALITY_LLM_URL`,
