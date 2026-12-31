@@ -5992,27 +5992,66 @@ class MilvusMemoryStorage(MemoryStorage):
             )
             return []
 
-    async def get_relationship_type_distribution(self) -> Dict[str, int]:
+    async def get_relationship_type_distribution(
+        self, store: Optional[str] = None
+    ) -> Dict[str, int]:
         """Return edge counts per relationship type from the graph collection.
 
-        Mirrors the SQLite ``GROUP BY relationship_type`` aggregate, including
-        its mapping of NULL/empty types to ``"untyped"``. Milvus has no
-        GROUP BY, so the edges are drained and counted in Python.
+        Mirrors the SQLite ``GROUP BY relationship_type`` aggregate over live
+        memory endpoints, including its mapping of NULL/empty types to
+        ``"untyped"``. Milvus has no GROUP BY, so the edges are drained and
+        counted in Python.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping relationship type names to counts, ordered by
+            count descending and type name ascending.
         """
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return {}
+        edge_filter = ""
+        if confine_to is not None:
+            if not await self._graph_collection_has_store():
+                return {}
+            edge_filter = self._store_filter(confine_to) or ""
+
         rows = await self._drain_all_graph_edges(
             "get_relationship_type_distribution",
-            output_fields=["id", "relationship_type"],
+            filter_expr=edge_filter,
+            output_fields=["id", "source_hash", "target_hash", "relationship_type"],
+        )
+        if not rows:
+            return {}
+
+        endpoints = sorted(
+            {
+                h
+                for row in rows
+                for h in (row.get("source_hash"), row.get("target_hash"))
+                if h
+            }
+        )
+        live_hashes = (
+            await self._fetch_live_hashes(endpoints, store=confine_to)
+            if endpoints
+            else set()
         )
 
         distribution: Dict[str, int] = {}
         for row in rows:
+            src = row.get("source_hash")
+            tgt = row.get("target_hash")
+            if not src or not tgt or src not in live_hashes or tgt not in live_hashes:
+                continue
             rel_type = row.get("relationship_type") or "untyped"
             distribution[rel_type] = distribution.get(rel_type, 0) + 1
 
-        # Match SQLite's ORDER BY count DESC so callers rendering the raw dict
-        # show the dominant relationship types first.
+        # Match SQLite's ORDER BY count DESC, rel_type ASC.
         return dict(
-            sorted(distribution.items(), key=lambda kv: kv[1], reverse=True)
+            sorted(distribution.items(), key=lambda kv: (-kv[1], kv[0]))
         )
 
     _GET_BY_ID_CHUNK = 500

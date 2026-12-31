@@ -2946,16 +2946,20 @@ class HybridMemoryStorage(MemoryStorage):
         """
         return await self.primary.get_type_counts(store=store)
 
-    async def get_relationship_type_distribution(self) -> Dict[str, int]:
-        """
-        Get distribution of relationship types in the knowledge graph.
+    async def get_relationship_type_distribution(
+        self, store: Optional[str] = None
+    ) -> Dict[str, int]:
+        """Get distribution of relationship types in the knowledge graph.
 
         Delegates to primary storage (SQLite-vec) for graph queries.
+
+        Args:
+            store: Store to count in, or None for all stores.
 
         Returns:
             Dictionary mapping relationship type names to counts.
         """
-        return await self.primary.get_relationship_type_distribution()
+        return await self.primary.get_relationship_type_distribution(store=store)
 
     async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
         """Delegates to primary storage (SQLite-vec) for graph queries."""

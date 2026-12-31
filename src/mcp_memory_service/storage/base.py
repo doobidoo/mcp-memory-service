@@ -1338,9 +1338,16 @@ class MemoryStorage(ABC):
         memories = await self.get_all_memories(store=store, limit=1000)
         return dict(Counter(memory.memory_type or "untyped" for memory in memories))
 
-    async def get_relationship_type_distribution(self) -> Dict[str, int]:
-        """
-        Get distribution of relationship types in the knowledge graph.
+    async def get_relationship_type_distribution(
+        self, store: Optional[str] = None
+    ) -> Dict[str, int]:
+        """Get distribution of relationship types in the knowledge graph.
+
+        Counts edges whose endpoints are live memories. Backends without
+        graph support inherit this empty default.
+
+        Args:
+            store: Store to count in, or None for all stores.
 
         Returns:
             Dictionary mapping relationship type names to counts.
