@@ -133,6 +133,25 @@ def _remove_database(db_path: Path) -> None:
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
 
 
+def _write_backup(db_path: Path, backup_path: Path) -> None:
+    """Copy the database to a backup that only gets its name once complete.
+
+    A copy that fails partway would otherwise be listed as a backup and count
+    towards the limit, so the cleanup removes good backups to keep it.
+
+    Args:
+        db_path: Database to back up
+        backup_path: Where to put the finished backup
+    """
+    new_path = Path(f"{backup_path}.new")
+    _remove_database(new_path)
+    try:
+        _copy_database(db_path, new_path)
+        new_path.replace(backup_path)
+    finally:
+        _remove_database(new_path)
+
+
 def _save_before_restore(db_path: Path, saved_path: Path) -> None:
     """Keep the current database before a restore overwrites it.
 
@@ -278,7 +297,7 @@ class BackupService:
 
                 # Use SQLite's native backup API for safe, consistent backups
                 # This handles active database connections properly
-                await asyncio.to_thread(_copy_database, self.db_path, backup_path)
+                await asyncio.to_thread(_write_backup, self.db_path, backup_path)
 
                 # Calculate backup duration (just the backup operation)
                 backup_duration = time.time() - start_time

@@ -6,6 +6,7 @@ This module tests the different CLI entry points to ensure they work correctly
 and that the compatibility layer functions as expected.
 """
 
+import shutil
 import subprocess
 import pytest
 import warnings
@@ -15,11 +16,48 @@ from pathlib import Path
 
 # Add src to path
 current_dir = Path(__file__).parent
-src_dir = current_dir.parent.parent / "src"
+repo_root = current_dir.parent.parent
+src_dir = repo_root / "src"
 sys.path.insert(0, str(src_dir))
 
 from mcp_memory_service.cli.main import memory_server_main, main as cli_main
 from mcp_memory_service._version import __version__
+
+
+def _cli_command(executable: str, *args: str) -> list[str]:
+    """Resolve a CLI entry point in the active venv without invoking uv sync."""
+    if executable == "python":
+        return [sys.executable, *args]
+    venv_bin = Path(sys.executable).parent
+    resolved = shutil.which(executable, path=str(venv_bin))
+    if resolved:
+        return [resolved, *args]
+    return ["uv", "run", "--no-sync", executable, *args]
+
+
+def _run_cli(
+    executable: str,
+    *args: str,
+    timeout: int = 60,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a CLI command against this checkout's src/ without syncing the venv."""
+    run_env = os.environ.copy() if env is None else env.copy()
+    existing_pythonpath = run_env.get("PYTHONPATH")
+    run_env["PYTHONPATH"] = (
+        f"{src_dir}{os.pathsep}{existing_pythonpath}"
+        if existing_pythonpath
+        else str(src_dir)
+    )
+    return subprocess.run(
+        _cli_command(executable, *args),
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=timeout,
+        cwd=repo_root,
+        env=run_env,
+    )
 
 
 class TestCLIInterfaces:
@@ -27,50 +65,23 @@ class TestCLIInterfaces:
 
     @pytest.mark.skip(reason="Issue #316: Timeout in CI (10s) - uv run memory --help takes too long")
     def test_memory_command_backward_compatibility(self):
-        """Test that 'uv run memory' (without server) starts the MCP server for backward compatibility."""
-        result = subprocess.run(
-            ["uv", "run", "memory", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            cwd=current_dir.parent.parent
-        )
+        """Test that 'memory' (without server) starts the MCP server for backward compatibility."""
+        result = _run_cli("memory", "--help", timeout=10)
         # Should show help text (not start server) when --help is provided
         assert result.returncode == 0
         assert "MCP Memory Service" in result.stdout
     
     def test_memory_command_exists(self):
-        """Test that the memory command is available.
-
-        Uses a 120s timeout (up from 60s) because uv dependency resolution on a
-        cold CI cache can exceed 60s.  The HuggingFace model cache is warmed by an
-        earlier CI step, but the uv resolver still needs to solve the full
-        dependency graph on first run.
-        """
-        result = subprocess.run(
-            ["uv", "run", "memory", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            cwd=current_dir.parent.parent
-        )
+        """Test that the memory command is available."""
+        result = _run_cli("memory", "--help", timeout=120)
         assert result.returncode == 0
         assert "MCP Memory Service" in result.stdout
         assert "server" in result.stdout
         assert "status" in result.stdout
 
     def test_memory_server_command_exists(self):
-        """Test that the memory-server command is available.
-
-        Uses a 120s timeout (up from 60s) - same reason as test_memory_command_exists.
-        """
-        result = subprocess.run(
-            ["uv", "run", "memory-server", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            cwd=current_dir.parent.parent
-        )
+        """Test that the memory-server command is available."""
+        result = _run_cli("memory-server", "--help", timeout=120)
         assert result.returncode == 0
         assert "MCP Memory Service" in result.stdout
         # Should show deprecation warning in stderr
@@ -79,13 +90,7 @@ class TestCLIInterfaces:
     @pytest.mark.skip(reason="Issue #453: mcp-memory-server command hangs indefinitely waiting for server shutdown")
     def test_mcp_memory_server_command_exists(self):
         """Test that the mcp-memory-server command is available."""
-        result = subprocess.run(
-            ["uv", "run", "mcp-memory-server", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=current_dir.parent.parent
-        )
+        result = _run_cli("mcp-memory-server", "--help", timeout=60)
         # This might have different behavior or missing dependencies
         # 0 for success, 1 for import error (missing fastmcp), 2 for argument error
         assert result.returncode in [0, 1, 2]
@@ -96,13 +101,7 @@ class TestCLIInterfaces:
     
     def test_memory_server_version_flag(self):
         """Test that memory-server --version works and shows deprecation warning."""
-        result = subprocess.run(
-            ["uv", "run", "memory-server", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=current_dir.parent.parent
-        )
+        result = _run_cli("memory-server", "--version", timeout=60)
         assert result.returncode == 0
         assert __version__ in result.stdout
         assert "deprecated" in result.stderr.lower()
@@ -110,22 +109,10 @@ class TestCLIInterfaces:
     def test_memory_server_vs_memory_server_subcommand(self):
         """Test that both memory-server and memory server provide similar functionality."""
         # Test memory-server --help
-        result1 = subprocess.run(
-            ["uv", "run", "memory-server", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=current_dir.parent.parent
-        )
+        result1 = _run_cli("memory-server", "--help", timeout=60)
 
         # Test memory server --help
-        result2 = subprocess.run(
-            ["uv", "run", "memory", "server", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=current_dir.parent.parent
-        )
+        result2 = _run_cli("memory", "server", "--help", timeout=60)
         
         assert result1.returncode == 0
         assert result2.returncode == 0
@@ -161,13 +148,7 @@ class TestCLIInterfaces:
     def test_argument_compatibility(self):
         """Test that arguments are properly passed through compatibility wrapper."""
         # Test with --debug flag
-        result = subprocess.run(
-            ["uv", "run", "memory-server", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=current_dir.parent.parent
-        )
+        result = _run_cli("memory-server", "--help", timeout=60)
         
         assert result.returncode == 0
         assert "--debug" in result.stdout
@@ -196,13 +177,7 @@ class TestCLIFunctionality:
     
     def test_memory_status_command(self):
         """Test that memory status command works."""
-        result = subprocess.run(
-            ["uv", "run", "memory", "status"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            cwd=current_dir.parent.parent
-        )
+        result = _run_cli("memory", "status", timeout=30)
         # Status command might fail if no storage is available, but should not crash
         # Return code 0 = success, 1 = expected error (e.g., no storage)
         assert result.returncode in [0, 1]
@@ -220,15 +195,14 @@ class TestCLIRobustness:
     
     def test_environment_variable_passing(self):
         """Test that CLI arguments correctly set environment variables."""
-        import os
-        import subprocess
-
         # Test that --debug flag affects application behavior
         env = os.environ.copy()
         env.pop('MCP_DEBUG', None)  # Ensure not already set
 
-        result = subprocess.run(
-            ["uv", "run", "python", "-c", """
+        result = _run_cli(
+            "python",
+            "-c",
+            """
 import os
 import sys
 from mcp_memory_service.cli.main import cli
@@ -238,30 +212,36 @@ from click.testing import CliRunner
 runner = CliRunner()
 result = runner.invoke(cli, ['server', '--debug', '--help'])
 print(f'EXIT_CODE:{result.exit_code}')
-print(f'DEBUG_IN_OUTPUT:{\"--debug\" in result.output}')
-"""],
-            capture_output=True,
-            text=True,
-            cwd=current_dir.parent.parent,
+print(f'DEBUG_IN_OUTPUT:{"--debug" in result.output}')
+""",
+            timeout=10,
             env=env,
-            timeout=10
         )
 
         # Should succeed and recognize --debug flag
         assert result.returncode == 0
         assert 'EXIT_CODE:0' in result.stdout
         assert 'DEBUG_IN_OUTPUT:True' in result.stdout
+
+    def test_cli_helper_uses_checkout_src_without_uv_sync(self):
+        """Subprocess CLI calls must import this checkout's src/ and never trigger uv sync."""
+        cmd = _cli_command("memory", "--help")
+        if cmd[0] == "uv":
+            assert "--no-sync" in cmd
+        result = _run_cli(
+            "python",
+            "-c",
+            "import mcp_memory_service; print(mcp_memory_service.__file__)",
+            timeout=15,
+        )
+        assert result.returncode == 0
+        imported_path = Path(result.stdout.strip()).resolve()
+        assert imported_path.is_relative_to(src_dir.resolve())
     
     def test_cli_error_handling(self):
         """Test that CLI handles errors gracefully."""
         # Test invalid storage backend
-        result = subprocess.run(
-            ["uv", "run", "memory", "server", "--storage-backend", "invalid"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=current_dir.parent.parent
-        )
+        result = _run_cli("memory", "server", "--storage-backend", "invalid", timeout=60)
         
         # Should fail with clear error message
         assert result.returncode != 0
@@ -269,25 +249,11 @@ print(f'DEBUG_IN_OUTPUT:{\"--debug\" in result.output}')
     
     def test_memory_server_argument_parity(self):
         """Test that memory-server and memory server support the same core arguments."""
-        import subprocess
-        
         # Test memory server arguments
-        result1 = subprocess.run(
-            ["uv", "run", "memory", "server", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=current_dir.parent.parent
-        )
+        result1 = _run_cli("memory", "server", "--help", timeout=60)
 
         # Test memory-server arguments
-        result2 = subprocess.run(
-            ["uv", "run", "memory-server", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=current_dir.parent.parent
-        )
+        result2 = _run_cli("memory-server", "--help", timeout=60)
         
         assert result1.returncode == 0
         assert result2.returncode == 0
@@ -386,16 +352,9 @@ class TestCLIPerformance:
     def test_cli_startup_time(self):
         """Test that CLI commands start reasonably quickly."""
         import time
-        import subprocess
-        
+
         start_time = time.time()
-        result = subprocess.run(
-            ["uv", "run", "memory", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            cwd=current_dir.parent.parent
-        )
+        result = _run_cli("memory", "--help", timeout=30)
         elapsed = time.time() - start_time
         
         assert result.returncode == 0
@@ -407,30 +366,23 @@ class TestCLIPerformance:
     def test_memory_version_performance(self):
         """Test that version commands are fast."""
         import time
-        import subprocess
-        
+
         # Test both version commands
         commands = [
-            ["uv", "run", "memory", "--version"],
-            ["uv", "run", "memory-server", "--version"]
+            ("memory", "--version"),
+            ("memory-server", "--version"),
         ]
-        
-        for cmd in commands:
+
+        for executable, flag in commands:
             start_time = time.time()
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=15,
-                cwd=current_dir.parent.parent
-            )
+            result = _run_cli(executable, flag, timeout=15)
             elapsed = time.time() - start_time
 
             assert result.returncode == 0
             assert __version__ in result.stdout
             # Version should be very fast
             assert elapsed < 15
-            print(f"Version command {' '.join(cmd[2:])} took {elapsed:.2f} seconds")
+            print(f"Version command {executable} {flag} took {elapsed:.2f} seconds")
 
 
 if __name__ == "__main__":
