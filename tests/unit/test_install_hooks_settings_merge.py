@@ -55,6 +55,50 @@ def _pretooluse_groups(settings_path):
     return settings.get("hooks", {}).get("PreToolUse", [])
 
 
+@pytest.mark.parametrize("content", [
+    b'{"permissions": {"deny": ["Read(.env)"]},}',  # trailing comma
+    b'{"permissions": {"deny": ["Read(.env)"]}, "hooks": []}',
+    '{"env": {"NAME": "Zo\u00eb"}}'.encode("cp1252"),
+    b'[]',
+])
+def test_settings_that_cannot_be_merged_are_not_replaced(installer, capsys, content):
+    settings_path = installer.claude_hooks_dir.parent / "settings.json"
+    backup_path = settings_path.with_suffix(".json.backup")
+    settings_path.write_bytes(content)
+
+    assert installer.configure_claude_settings() is False
+    assert settings_path.read_bytes() == content
+    assert "not changed" in capsys.readouterr().out
+    # Nothing was changed, so a second run finds the same file
+    assert installer.configure_claude_settings() is False
+    assert settings_path.read_bytes() == content
+    assert not backup_path.exists()
+
+
+@pytest.mark.parametrize("damaged", ['{"model": "opus",}', '{"model": "opus", "hooks": []}'])
+def test_unusable_settings_do_not_replace_a_good_backup(installer, damaged):
+    settings_path = installer.claude_hooks_dir.parent / "settings.json"
+    backup_path = settings_path.with_suffix(".json.backup")
+    settings_path.write_text('{"model": "opus"}')
+    assert installer.configure_claude_settings()
+
+    settings_path.write_text(damaged)
+    assert not installer.configure_claude_settings()
+    assert json.loads(backup_path.read_text()) == {"model": "opus"}
+
+
+@pytest.mark.parametrize("content", [b"", b"\n", b'\xef\xbb\xbf{"model": "opus"}'])
+def test_empty_settings_and_a_byte_order_mark_are_accepted(installer, content):
+    settings_path = installer.claude_hooks_dir.parent / "settings.json"
+    settings_path.write_bytes(content)
+
+    assert installer.configure_claude_settings()
+
+    settings = json.loads(settings_path.read_text())
+    assert "SessionEnd" in settings["hooks"]
+    assert settings.get("model") == ("opus" if b"opus" in content else None)
+
+
 def test_opt_out_removes_only_permission_request_group(installer):
     """A user's own PreToolUse hook must survive opting out of permission-request."""
     settings_path = installer.claude_hooks_dir.parent / "settings.json"
