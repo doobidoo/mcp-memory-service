@@ -44,7 +44,13 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
    wrapped with `_sanitize_log_value()`
 6. Line length — Python lines added since `origin/main` stay within 88 characters
 
-Blocking conditions: any security finding, or a health score below 50.
+Blocking conditions of the quality gate: a function over the complexity budget, any
+security finding, changed code without a changed test, or a health score below 50.
+
+`WOULD HAVE BLOCKED` marks a finding of the breaking-change check, which runs in shadow
+mode, so a finding does not fail the gate. Read it yourself before you open the PR: a real break
+passes otherwise. Findings are kept per branch; see
+[code-quality-workflow](../../docs/development/code-quality-workflow.md#standard-checks).
 
 The Radon check runs before model selection. Security and breaking-change checks
 use the local endpoint through `scripts/pr/lib/llm_prompt.py` (default

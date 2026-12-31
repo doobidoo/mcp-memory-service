@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Covers scripts/pr/lib/breaking_change_ack.py, the acknowledgement that lets check 4
-# of the quality gate report a deliberate breaking change without blocking (#1311).
+# Covers scripts/pr/lib/breaking_change_ack.py, the acknowledgement that makes check 4
+# of the quality gate record a deliberate breaking change with its reason (#1311).
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
