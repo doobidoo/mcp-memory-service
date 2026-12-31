@@ -16,19 +16,19 @@
 Keeps the log-injection backlog from growing back.
 
 Check 6.5 of ``scripts/pr/pre_pr_check.sh`` flags f-string logger calls that do
-not wrap their values in ``_sanitize_log_value()``. It scans whole files rather
-than diffs, so a file carrying old unsanitised calls blocks every PR that
-touches it -- three files had 163 between them and were effectively unpatchable.
-See issue #1119.
+not wrap their values in ``_sanitize_log_value()``. It used to scan whole files
+rather than diffs, so a file carrying old unsanitised calls blocked every PR that
+touched it -- three files had 163 between them and were effectively unpatchable.
+See issue #1119. The gate now looks at added lines only; these tests keep the
+cleaned files clean as a whole.
 
 The modules listed in ``GUARDED_MODULES`` have been cleaned: values that come
 from outside are sanitised, and internal scalars use ``%``-style lazy formatting,
 which carries no interpolation for an attacker to reach. These scans run over each
 of them:
 
-- the line scan the shell gate performs, so a regression here is exactly what
-  would fail somebody else's PR;
-- an AST scan, which also sees the multi-line calls the line-based gate misses;
+- a line scan for one-line f-string calls;
+- an AST scan, which also sees multi-line calls;
 - a scan of the `%`-style arguments for names that hold outside data.
 
 One more scan covers all of ``src/``: no logger call may write a traceback unescaped.
@@ -322,13 +322,13 @@ MODULE_EXTERNAL_NAMES = {
 # the denylist above is aimed at.
 SAFE_ATTRIBUTES = frozenset({"status_code"})
 
-# The shell gate's own pattern: `grep -En 'logger\.(info|...)\(f"'`, minus any
-# line that already mentions the sanitizer.
+# The grep check 6.5 used before it parsed the code: `logger.<level>(f"` on one
+# line, minus any line that already mentions the sanitizer.
 GATE_PATTERN = re.compile(r'logger\.(?:' + "|".join(GUARDED_LEVELS) + r')\(f"')
 
 
 def _gate_findings(source: str) -> list[str]:
-    """Lines the shell gate would report, as `lineno: text`."""
+    """One-line f-string calls without the sanitizer, as `lineno: text`."""
     return [
         f"{number}: {line.strip()}"
         for number, line in enumerate(source.splitlines(), start=1)
@@ -468,10 +468,10 @@ def _read(module: str) -> str:
 @pytest.mark.unit
 @pytest.mark.parametrize("module", GUARDED_MODULES)
 def test_gate_reports_no_unsanitised_log_calls(module):
-    """The shell gate must pass on these files, or it blocks unrelated PRs."""
+    """The one-line grep finds nothing in these files."""
     findings = _gate_findings(_read(module))
     assert not findings, (
-        f"{module}: {len(findings)} f-string logger calls check 6.5 would flag\n  "
+        f"{module}: {len(findings)} unsanitised one-line f-string logger calls\n  "
         + "\n  ".join(findings[:15])
     )
 
@@ -479,7 +479,7 @@ def test_gate_reports_no_unsanitised_log_calls(module):
 @pytest.mark.unit
 @pytest.mark.parametrize("module", GUARDED_MODULES)
 def test_no_unsanitised_interpolation_into_logs(module):
-    """Structural pass, which also covers the multi-line calls the gate misses."""
+    """Structural pass, which also covers multi-line calls."""
     findings = _ast_findings(_read(module))
     assert not findings, (
         f"{module}: {len(findings)} unsanitised interpolations into logger calls\n  "
@@ -852,10 +852,8 @@ def test_scans_cover_logging_module_calls():
 def test_detectors_agree_on_a_known_bad_sample():
     """Guards the guard: both scans must flag an obviously unsafe call.
 
-    The sample is assembled from two pieces on purpose. Written out whole, the
-    call and its f-string would sit on one line of this file, and check 6.5 --
-    which reads lines, not Python -- would report this test as the very thing
-    it exists to test for.
+    The sample is assembled from two pieces so that a line-based search does not
+    report this test as the very thing it exists to test for.
     """
     sample = "logger.error(" + 'f"failed: {payload}")\n'
     assert _gate_findings(sample)
