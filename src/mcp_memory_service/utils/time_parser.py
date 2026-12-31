@@ -95,7 +95,9 @@ _RANGE_DAYPART_ENDPOINT = re.compile(
     rf"(?:{PATTERNS['time_of_day'].pattern})\s+(?:day\s+before\s+yesterday|yesterday|today)"
 )
 _RANGE_ENDPOINT = "|".join(
-    f"(?:{PATTERNS[name].pattern})" for name in _RANGE_ENDPOINT_PATTERNS
+    [f"(?:{PATTERNS[name].pattern})" for name in _RANGE_ENDPOINT_PATTERNS]
+    # the same phrase as in _DAY_PHRASE
+    + [r"last\s+night\b(?!\s+of\b)"]
 )
 _BARE_MONTH = re.compile(PATTERNS["month_name"].pattern)
 # Full names before abbreviations, so "january" is not cut down to "jan".
@@ -199,9 +201,12 @@ def _extract_day_phrases(
     query: str, cleaned: str, window: Tuple[Optional[float], Optional[float]]
 ) -> Tuple[str, Tuple[Optional[float], Optional[float]]]:
     """Extract "last tuesday" and "this morning" when nothing else was a time."""
-    resolved = _resolve_day_phrases(query)
-    if window != (None, None) or resolved == query:
+    if window != (None, None) or not _DAY_PHRASE.search(query):
         return cleaned, window
+    resolved = _resolve_day_phrases(query)
+    if resolved == query:
+        # Days that run backwards are not a window, so they stay search text.
+        return query, window
     return extract_time_expression(resolved)
 
 
