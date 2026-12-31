@@ -1528,6 +1528,18 @@ class TestLastWeekdayAndThisMorning:
                 ("2026-12-14 00:00", "2026-12-23 04:59"),
             ),
             (
+                "from 2026-12-20 to last Tuesday",
+                ("2026-12-20 00:00", "2026-12-22 23:59"),
+            ),
+            (
+                "from last week to last Tuesday morning",
+                ("2026-12-14 00:00", "2026-12-22 11:59"),
+            ),
+            (
+                "between last week and this morning",
+                ("2026-12-14 00:00", "2026-12-23 11:59"),
+            ),
+            (
                 "from last Monday to this morning",
                 ("2026-12-21 00:00", "2026-12-23 11:59"),
             ),
@@ -1554,6 +1566,7 @@ class TestLastWeekdayAndThisMorning:
             ("last week and this morning", "last week"),
             ("last night in early march", "march"),
             ("from 2026-12-20 to last night of the trip", "2026-12-20"),
+            ("from 2026-12-20 to last Friday of the month", "2026-12-20"),
         ],
     )
     def test_another_time_in_the_query_wins(self, query, other_time):
