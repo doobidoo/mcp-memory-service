@@ -352,7 +352,7 @@ def _resolve_db_path():
     """Resolve the SQLite database path from environment/defaults."""
     for env_var in ['MCP_MEMORY_SQLITE_PATH', 'MCP_MEMORY_SQLITEVEC_PATH']:
         if path := os.environ.get(env_var):
-            return path
+            return os.path.expanduser(path)
     home = os.path.expanduser("~")
     if sys.platform == 'darwin':
         base = os.path.join(home, 'Library', 'Application Support', 'mcp-memory')

@@ -69,7 +69,7 @@ async def main(db_path: str | None = None, verbose: bool = False) -> int:
     logger.info("🔄 Starting manual sync...")
 
     # Determine database path
-    sqlite_path = Path(db_path or os.getenv('MCP_MEMORY_SQLITE_PATH') or SQLITE_VEC_PATH)
+    sqlite_path = Path(db_path or os.getenv('MCP_MEMORY_SQLITE_PATH') or SQLITE_VEC_PATH).expanduser()
 
     if not sqlite_path.exists():
         logger.error(f"❌ Database not found: {sqlite_path}")

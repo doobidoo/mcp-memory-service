@@ -33,9 +33,8 @@ Example:
     export MCP_OAUTH_STORAGE_BACKEND=sqlite
 """
 
-OAUTH_SQLITE_PATH = os.getenv(
-    "MCP_OAUTH_SQLITE_PATH",
-    os.path.join(get_base_directory(), "oauth.db")
+OAUTH_SQLITE_PATH = os.path.expanduser(
+    os.getenv("MCP_OAUTH_SQLITE_PATH", os.path.join(get_base_directory(), "oauth.db"))
 )
 """
 Path to SQLite database for OAuth storage (when backend=sqlite).
