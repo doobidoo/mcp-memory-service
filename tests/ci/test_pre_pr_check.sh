@@ -379,6 +379,42 @@ test_link_check_is_wired() {
   return 0
 }
 
+# --- Test: checks 5, 6 and 6.5 pass only on exit 0 of check_added_python.py ---
+# The rules have their examples in test_check_added_python.py. This one runs the
+# gate's own wrapper under set -e, with a fake interpreter that sets the exit code.
+test_gate_maps_added_python_results() {
+  local rule code expected out
+  for rule in imports debug logging; do
+    grep -q "^if ! check_added_python $rule " "$GATE" \
+      || { echo "   gate does not run the $rule rule"; return 1; }
+  done
+  while read -r code expected; do
+    out=$(
+      set -e
+      YELLOW="" NC="" PYTHON_BIN=fake_python
+      fake_python() { echo "BAD src/x.py:1: from $2"; return "$code"; }
+      check_status() { echo "STATUS $1 = $2"; }
+      eval "$(awk '/^check_added_python\(\) \{/,/^\}/' "$GATE")"
+      if ! check_added_python debug "No debug code"; then echo "hint"; fi
+      echo "went on"
+    )
+    [[ "$out" == *"STATUS No debug code = $expected"* && "$out" == *"went on"* ]] \
+      || { echo "   exit $code: expected status $expected, got: $out"; return 1; }
+    if [ "$expected" -ne 0 ]; then
+      [[ "$out" == *"BAD src/x.py:1: from debug"* && "$out" == *"hint"* ]] \
+        || { echo "   finding or hint missing: $out"; return 1; }
+    else
+      [[ "$out" == *"hint"* ]] && { echo "   exit $code must not print the hint"; return 1; }
+    fi
+  done <<'CASES'
+0 0
+1 1
+2 1
+3 1
+CASES
+  return 0
+}
+
 run_test "failing command substitution does not abort the script" test_failing_command_substitution_does_not_abort
 run_test "gate guards the coverage run with set +e" test_gate_guards_the_coverage_run
 run_test "quality_gate.sh exits 3 when it skips" test_quality_gate_skip_uses_exit_3
@@ -395,6 +431,7 @@ run_test "gate runs the selected tests, full suite on request" test_gate_wires_t
 run_test "gate runs long suites in parallel" test_gate_runs_long_suites_in_parallel
 run_test "a failing selected harness shows its output" test_gate_shows_failing_harness_output
 run_test "link check runs in the gate and on every PR" test_link_check_is_wired
+run_test "gate maps the results of check_added_python.py" test_gate_maps_added_python_results
 
 echo ""
 echo "passed: $PASS, failed: $FAIL"
