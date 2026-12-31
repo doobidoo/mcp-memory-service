@@ -322,8 +322,8 @@ MODULE_EXTERNAL_NAMES = {
 # the denylist above is aimed at.
 SAFE_ATTRIBUTES = frozenset({"status_code"})
 
-# The shell gate's own pattern: `grep -En 'logger\.(info|...)\(f"'`, minus any
-# line that already mentions the sanitizer.
+# The grep check 6.5 used before it parsed the code: `logger.<level>(f"` on one
+# line, minus any line that already mentions the sanitizer.
 GATE_PATTERN = re.compile(r'logger\.(?:' + "|".join(GUARDED_LEVELS) + r')\(f"')
 
 
@@ -468,7 +468,7 @@ def _read(module: str) -> str:
 @pytest.mark.unit
 @pytest.mark.parametrize("module", GUARDED_MODULES)
 def test_gate_reports_no_unsanitised_log_calls(module):
-    """No one-line f-string call in these files logs an unwrapped value."""
+    """The one-line grep finds nothing in these files."""
     findings = _gate_findings(_read(module))
     assert not findings, (
         f"{module}: {len(findings)} unsanitised one-line f-string logger calls\n  "
@@ -852,10 +852,8 @@ def test_scans_cover_logging_module_calls():
 def test_detectors_agree_on_a_known_bad_sample():
     """Guards the guard: both scans must flag an obviously unsafe call.
 
-    The sample is assembled from two pieces on purpose. Written out whole, the
-    call and its f-string would sit on one line of this file, and check 6.5 --
-    which reads lines, not Python -- would report this test as the very thing
-    it exists to test for.
+    The sample is assembled from two pieces so that a line-based search does not
+    report this test as the very thing it exists to test for.
     """
     sample = "logger.error(" + 'f"failed: {payload}")\n'
     assert _gate_findings(sample)

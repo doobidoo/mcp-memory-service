@@ -290,17 +290,15 @@ fi
 # Checks 5, 6 and 6.5 look only at Python lines added since origin/main, so an old
 # finding in a touched file does not block. tests/ci/test_check_added_python.py
 # holds a good and a bad example for every rule; add one there before a new rule.
-# check_added_python <rule> <name>: exit 2 means there is no base to compare with.
+# check_added_python <rule> <name>: exit 3 means there is no base to compare with.
 check_added_python() {
     local output status=0
     output=$("$PYTHON_BIN" scripts/ci/check_added_python.py "$1" 2>&1) || status=$?
-    if [ "$status" -eq 2 ]; then
-        check_status "$2" 3
-        echo -e "${YELLOW}   Could not diff against origin/main${NC}"
-        return 0
-    fi
     check_status "$2" "$status"
-    [ "$status" -eq 0 ] && return 0
+    if [ "$status" -eq 3 ]; then
+        echo -e "${YELLOW}   Could not diff against origin/main${NC}"
+    fi
+    case "$status" in 0|3) return 0 ;; esac
     echo "$output" | tail -15 | sed 's/^/     /'
     return 1
 }
@@ -324,7 +322,7 @@ fi
 # Check 6.5: Log injection guard
 echo -e "\n${YELLOW}[6.5/9]${NC} Checking added lines for unsanitized log calls (log-injection guard)..."
 if ! check_added_python logging "Log injection guard (f-string logger calls sanitized)"; then
-    echo -e "${RED}   Wrap user-provided values with _sanitize_log_value() from compat.py${NC}"
+    echo -e "${RED}   Wrap each value with _sanitize_log_value() from compat.py, as the outermost call${NC}"
     echo -e "${YELLOW}   Example: logger.info(f\"Stored: {_sanitize_log_value(content)}\")${NC}"
     echo -e "${YELLOW}   See: src/mcp_memory_service/compat.py for the utility function${NC}"
 fi

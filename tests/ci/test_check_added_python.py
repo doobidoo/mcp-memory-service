@@ -23,6 +23,7 @@ GOOD = [
     ("imports", "def f():\n    from os import sep\n    return sep\n"),
     ("imports", 'TEXT = """\n    import os\n"""\n'),
     ("debug", "app.register(blueprint(1))\n"),
+    ("debug", "\ufeffx = 1\n"),  # byte order mark
     ("debug", 'def f():\n    """Use print(x) to see it."""\n'),
     ("debug", "print(1)  # debug\n"),
     ("logging", 'logger.info(f"a {_sanitize_log_value(x)}")\n'),
@@ -41,6 +42,8 @@ BAD = [
     ("debug", "import pdb\n"),
     ("debug", "from pdb import set_trace\n"),
     ("debug", 'print("x"); y = "print"\n'),
+    ("debug", "pprint.pprint(x)\n"),
+    ("debug", "console.print(x)\n"),
     ("logging", 'logger.info(f"a {x}")\n'),
     ("logging", "logger.info(f'a {x}')\n"),
     ("logging", 'self._logger.error(\n    "a "\n    f"{x}"\n)\n'),
@@ -131,4 +134,4 @@ def test_file_that_does_not_parse_is_reported(repo, capsys):
 
 def test_without_origin_main_reports_that_it_could_not_check(repo):
     _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-    assert added.main(["debug"]) == 2
+    assert added.main(["debug"]) == 3

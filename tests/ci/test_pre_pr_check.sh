@@ -400,7 +400,7 @@ test_gate_maps_added_python_results() {
     )
     [[ "$out" == *"STATUS No debug code = $expected"* && "$out" == *"went on"* ]] \
       || { echo "   exit $code: expected status $expected, got: $out"; return 1; }
-    if [ "$code" -eq 1 ]; then
+    if [ "$expected" -ne 0 ] && [ "$expected" -ne 3 ]; then
       [[ "$out" == *"BAD src/x.py:1: from debug"* && "$out" == *"hint"* ]] \
         || { echo "   finding or hint missing: $out"; return 1; }
     else
@@ -409,7 +409,8 @@ test_gate_maps_added_python_results() {
   done <<'CASES'
 0 0
 1 1
-2 3
+2 2
+3 3
 CASES
   return 0
 }

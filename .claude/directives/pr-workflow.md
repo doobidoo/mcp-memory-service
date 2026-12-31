@@ -24,11 +24,12 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 
 ### Traps in pre_pr_check.sh that cost real time
 
-- **It reads the index only.** Run it *staged* and *before* committing. Running it after
-  a commit checks an empty index and passes vacuously.
+- **It needs staged files.** Run it *staged* and *before* committing. With an empty index
+  it stops with exit 2, and most checks do not see what is committed but not staged.
 - **Check 5 wants `# inline import` as a trailing comment** on the import line. A block
   comment above it does not satisfy the check. Checks 5, 6 and 6.5 count only findings
-  with a line added since `origin/main`, so old ones in a touched file do not block.
+  with a line added since `origin/main`, committed or staged. Old ones in a touched file
+  do not block, but code you move or indent counts as added.
 - A `PASS` summary can hide `SKIP`ped checks that were never evaluated (missing optional
   tooling). Read the per-check lines, not just the total.
 
@@ -37,7 +38,7 @@ ready-made `gh pr create` line at the end if the GitHub CLI is configured.
 1. `quality_gate.sh --staged --with-pyscn` — Radon budget, security scan, PEP 8
 2. Test suite
 3. Inline imports — an added `import x` inside a function needs `# inline import`
-4. Debug code — added `breakpoint()`, `pdb` imports, and `print()` in `src/`
+4. Debug code — added `breakpoint()`, `pdb` imports, and `print()` or `pprint()` in `src/`
 5. Log-injection check — values in added f-string `logger.*` calls must be
    wrapped with `_sanitize_log_value()`
 6. Line length — Python lines added since `origin/main` stay within 88 characters
