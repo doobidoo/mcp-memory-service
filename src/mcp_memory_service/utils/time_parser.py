@@ -94,10 +94,18 @@ _RANGE_DAYPART_ENDPOINT = re.compile(
     rf"(?:{PATTERNS['time_of_day'].pattern})|"
     rf"(?:{PATTERNS['time_of_day'].pattern})\s+(?:day\s+before\s+yesterday|yesterday|today)"
 )
+_WEEKDAYS = (
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
+)
+# The phrases of _DAY_PHRASE, with the daypart that may follow a weekday
+_RANGE_DAY_PHRASE_ENDPOINT = (
+    rf"last\s+(?:(?:{'|'.join(_WEEKDAYS)})"
+    rf"(?:\s+(?:in\s+the\s+)?{PATTERNS['time_of_day'].pattern})?|night)\b(?!\s+of\b)"
+    r"|this\s+(?:morning|afternoon|evening)\b"
+)
 _RANGE_ENDPOINT = "|".join(
     [f"(?:{PATTERNS[name].pattern})" for name in _RANGE_ENDPOINT_PATTERNS]
-    # the same phrase as in _DAY_PHRASE
-    + [r"last\s+night\b(?!\s+of\b)"]
+    + [_RANGE_DAY_PHRASE_ENDPOINT]
 )
 _BARE_MONTH = re.compile(PATTERNS["month_name"].pattern)
 # Full names before abbreviations, so "january" is not cut down to "jan".
@@ -150,9 +158,6 @@ PATTERNS["from_to"] = re.compile(
 )
 
 
-_WEEKDAYS = (
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
-)
 _DAY_PHRASE = re.compile(
     # "last friday of the month" is not the most recent Friday
     rf"\blast\s+({'|'.join(_WEEKDAYS)}|night)\b(?!\s+of\b)"

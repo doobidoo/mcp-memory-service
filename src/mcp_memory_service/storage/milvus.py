@@ -5918,28 +5918,84 @@ class MilvusMemoryStorage(MemoryStorage):
             )
             return []
 
-    async def get_relationship_type_distribution(self) -> Dict[str, int]:
-        """Return edge counts per relationship type from the graph collection.
+    async def _graph_edge_store_scope(
+        self, store: Optional[str]
+    ) -> Optional[Tuple[Optional[str], str]]:
+        """Resolve ``store`` for a graph-collection scan, or None if refused."""
+        refused, confine_to = self._store_scope(store)
+        if refused:
+            return None
+        if confine_to is None:
+            return (None, "")
+        if not await self._graph_collection_has_store():
+            return None
+        return (confine_to, self._store_filter(confine_to) or "")
 
-        Mirrors the SQLite ``GROUP BY relationship_type`` aggregate, including
-        its mapping of NULL/empty types to ``"untyped"``. Milvus has no
-        GROUP BY, so the edges are drained and counted in Python.
-        """
-        rows = await self._drain_all_graph_edges(
-            "get_relationship_type_distribution",
-            output_fields=["id", "relationship_type"],
-        )
+    @staticmethod
+    def _collect_edge_endpoints(rows: List[Dict[str, Any]]) -> List[str]:
+        """Collect sorted distinct non-empty source/target hashes from graph rows."""
+        endpoints: set[str] = set()
+        for row in rows:
+            for key in ("source_hash", "target_hash"):
+                value = row.get(key)
+                if value:
+                    endpoints.add(value)
+        return sorted(endpoints)
 
+    @staticmethod
+    def _count_live_edge_types(
+        rows: List[Dict[str, Any]], live_hashes: set[str]
+    ) -> Dict[str, int]:
+        """Count edge relationship types whose endpoints are both in ``live_hashes``."""
         distribution: Dict[str, int] = {}
         for row in rows:
-            rel_type = row.get("relationship_type") or "untyped"
-            distribution[rel_type] = distribution.get(rel_type, 0) + 1
-
-        # Match SQLite's ORDER BY count DESC so callers rendering the raw dict
-        # show the dominant relationship types first.
+            if (
+                row.get("source_hash") in live_hashes
+                and row.get("target_hash") in live_hashes
+            ):
+                rel_type = row.get("relationship_type") or "untyped"
+                distribution[rel_type] = distribution.get(rel_type, 0) + 1
         return dict(
-            sorted(distribution.items(), key=lambda kv: kv[1], reverse=True)
+            sorted(distribution.items(), key=lambda kv: (-kv[1], kv[0]))
         )
+
+    async def get_relationship_type_distribution(
+        self, store: Optional[str] = None
+    ) -> Dict[str, int]:
+        """Return edge counts per relationship type from the graph collection.
+
+        Mirrors the SQLite ``GROUP BY relationship_type`` aggregate over live
+        memory endpoints, including its mapping of NULL/empty types to
+        ``"untyped"``. Milvus has no GROUP BY, so the edges are drained and
+        counted in Python.
+
+        Args:
+            store: Store to count in, or None for all stores.
+
+        Returns:
+            Dictionary mapping relationship type names to counts, ordered by
+            count descending and type name ascending.
+        """
+        resolved = await self._graph_edge_store_scope(store)
+        if resolved is None:
+            return {}
+        confine_to, edge_filter = resolved
+
+        rows = await self._drain_all_graph_edges(
+            "get_relationship_type_distribution",
+            filter_expr=edge_filter,
+            output_fields=["id", "source_hash", "target_hash", "relationship_type"],
+        )
+        if not rows:
+            return {}
+
+        endpoints = self._collect_edge_endpoints(rows)
+        live_hashes = (
+            await self._fetch_live_hashes(endpoints, store=confine_to)
+            if endpoints
+            else set()
+        )
+        return self._count_live_edge_types(rows, live_hashes)
 
     _GET_BY_ID_CHUNK = 500
 

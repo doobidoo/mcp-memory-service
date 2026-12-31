@@ -75,6 +75,7 @@ STORE_CONTRACT_METHODS = [
     "get_memory_timestamps",
     "get_all_tags_with_counts",
     "get_graph_visualization_data",
+    "get_relationship_type_distribution",
 ]
 
 # Methods that callers invoke with `agent_id=` (#1297): services/memory_service.py
@@ -175,6 +176,7 @@ MILVUS_PARITY_CALL_SHAPES = {
     ],
     "get_relationship_type_distribution": [
         ((), {}),
+        ((), {"store": "team"}),
     ],
     "get_graph_visualization_data": [
         ((), {}),

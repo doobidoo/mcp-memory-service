@@ -126,10 +126,10 @@ class TestRelationshipTypeDistribution:
     async def test_counts_by_type_descending(self):
         storage = _make_storage()
         storage._drain_all_graph_edges = AsyncMock(return_value=[
-            {"id": "1", "relationship_type": "related"},
-            {"id": "2", "relationship_type": "causes"},
-            {"id": "3", "relationship_type": "related"},
-            {"id": "4", "relationship_type": "related"},
+            _edge("a", "b", "related"),
+            _edge("b", "c", "causes"),
+            _edge("c", "d", "related"),
+            _edge("d", "e", "related"),
         ])
 
         result = await storage.get_relationship_type_distribution()
@@ -142,11 +142,50 @@ class TestRelationshipTypeDistribution:
         """Matches the SQLite CASE that maps NULL/'' to 'untyped'."""
         storage = _make_storage()
         storage._drain_all_graph_edges = AsyncMock(return_value=[
-            {"id": "1", "relationship_type": None},
-            {"id": "2", "relationship_type": ""},
+            {"id": "1", "source_hash": "a", "target_hash": "b", "relationship_type": None},
+            {"id": "2", "source_hash": "b", "target_hash": "c", "relationship_type": ""},
         ])
 
         assert await storage.get_relationship_type_distribution() == {"untyped": 2}
+
+    @pytest.mark.asyncio
+    async def test_excludes_edges_to_deleted_or_missing_memories(self):
+        storage = _make_storage()
+        storage._drain_all_graph_edges = AsyncMock(return_value=[
+            _edge("live1", "live2", "causes"),
+            _edge("live1", "deleted", "supports"),
+            _edge("missing", "live2", "fixes"),
+        ])
+        storage._fetch_live_hashes = AsyncMock(return_value={"live1", "live2"})
+
+        assert await storage.get_relationship_type_distribution() == {"causes": 1}
+
+    @pytest.mark.asyncio
+    async def test_store_scope_filters_edges_and_live_endpoints(self):
+        storage = _make_storage()
+        storage._has_store = True
+        storage._graph_has_store = True
+        storage._drain_all_graph_edges = AsyncMock(return_value=[
+            _edge("t1", "t2", "fixes"),
+            _edge("t1", "other", "follows"),
+        ])
+        storage._fetch_live_hashes = AsyncMock(return_value={"t1", "t2"})
+
+        result = await storage.get_relationship_type_distribution(store="team")
+
+        assert result == {"fixes": 1}
+        assert storage._drain_all_graph_edges.await_args.kwargs["filter_expr"] == 'store == "team"'
+        storage._fetch_live_hashes.assert_awaited_once_with(["other", "t1", "t2"], store="team")
+
+    @pytest.mark.asyncio
+    async def test_named_store_fails_closed_without_graph_store_field(self):
+        storage = _make_storage()
+        storage._has_store = True
+        storage._graph_has_store = False
+        storage._drain_all_graph_edges = AsyncMock()
+
+        assert await storage.get_relationship_type_distribution(store="team") == {}
+        storage._drain_all_graph_edges.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_no_graph_collection_returns_empty(self):

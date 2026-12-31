@@ -1095,37 +1095,54 @@ class RetrieveMixin:
         rows = await self._execute_with_retry(_count)
         return {row[0]: row[1] for row in rows}
 
-    async def get_relationship_type_distribution(self) -> Dict[str, int]:
-        """Get distribution of relationship types in the knowledge graph."""
-        try:
-            if not self.conn:
-                logger.error("Database not initialized")
-                return {}
+    async def get_relationship_type_distribution(
+        self, store: Optional[str] = None
+    ) -> Dict[str, int]:
+        """Get distribution of relationship types for live memory edges.
 
-            def _get_rel_distribution():
-                cursor = self.conn.execute("""
-                    SELECT
-                        CASE
-                            WHEN relationship_type IS NULL OR relationship_type = '' THEN 'untyped'
-                            ELSE relationship_type
-                        END as rel_type,
-                        COUNT(*) as count
-                    FROM memory_graph
-                    GROUP BY rel_type
-                    ORDER BY count DESC
-                """)
-                return cursor.fetchall()
+        Excludes edges whose source or target memory is deleted or missing.
+        Errors propagate, so a failed count is not shown as an empty chart.
 
-            rows = await self._execute_with_retry(_get_rel_distribution)
-            distribution = {row[0]: row[1] for row in rows}
-            return distribution
+        Args:
+            store: Store to count in, or None for all stores.
 
-        except sqlite3.Error as e:
-            logger.error("Database error getting relationship type distribution: %s", _sanitize_log_value(e))
+        Returns:
+            Dictionary mapping relationship type names to counts, ordered by
+            count descending and type name ascending.
+        """
+        if not self.conn:
             return {}
-        except Exception as e:
-            logger.error("Unexpected error getting relationship type distribution: %s", _sanitize_log_value(e))
-            return {}
+
+        store_clause = ""
+        params: tuple = ()
+        if store is not None:
+            store_clause = " AND source.store = ? AND target.store = ?"
+            params = (store, store)
+
+        def _get_rel_distribution():
+            cursor = self.conn.execute(
+                f"""
+                SELECT
+                    CASE
+                        WHEN mg.relationship_type IS NULL OR mg.relationship_type = '' THEN 'untyped'
+                        ELSE mg.relationship_type
+                    END AS rel_type,
+                    COUNT(*) AS count
+                FROM memory_graph mg
+                JOIN memories source ON source.content_hash = mg.source_hash
+                 AND source.deleted_at IS NULL
+                JOIN memories target ON target.content_hash = mg.target_hash
+                 AND target.deleted_at IS NULL
+                WHERE 1 = 1{store_clause}
+                GROUP BY rel_type
+                ORDER BY count DESC, rel_type ASC
+                """,
+                params,
+            )
+            return cursor.fetchall()
+
+        rows = await self._execute_with_retry(_get_rel_distribution)
+        return {row[0]: row[1] for row in rows}
 
     async def count_connected_memories(self, store: Optional[str] = None) -> Optional[int]:
         """Count live memories with at least one drawable memory-to-memory edge.
