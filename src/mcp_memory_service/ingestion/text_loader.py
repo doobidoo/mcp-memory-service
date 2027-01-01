@@ -177,11 +177,12 @@ class TextLoader(DocumentLoader):
 
             # Auto-detect encoding if not specified
             if encoding is None:
-                # For markdown files, default to UTF-8 as it's the standard
-                if (
-                    file_path.suffix.lower() in [".md", ".markdown"]
-                    and _is_mostly_utf8(raw_data)
-                ):
+                # Markdown defaults to UTF-8 as it's the standard. Other text files
+                # need proof: plain ASCII bytes can be ISO-2022 or HZ, and NUL
+                # bytes UTF-16 without a byte order mark.
+                is_markdown = file_path.suffix.lower() in [".md", ".markdown"]
+                may_be_other = raw_data.isascii() or b"\0" in raw_data
+                if _is_mostly_utf8(raw_data) and (is_markdown or not may_be_other):
                     file_encoding = 'utf-8'
                 else:
                     detected = chardet.detect(raw_data)

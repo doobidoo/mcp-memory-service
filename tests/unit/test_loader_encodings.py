@@ -84,6 +84,48 @@ async def test_damaged_utf8_markdown_loses_only_the_damaged_byte(tmp_path, befor
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", [".txt", ".rst"])
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "La reunión con el equipo de diseño será el miércoles.",
+        "Grüße aus Köln. Die Prüfung läuft über das Büro.",
+        "Встреча во вторник в десять часов.",
+    ],
+)
+async def test_damaged_utf8_text_loses_only_the_damaged_byte(
+    tmp_path, suffix, sentence
+):
+    """One stray byte must not garble every accented character of the file."""
+    path = tmp_path / f"notes{suffix}"
+    path.write_bytes(f"{sentence} ".encode() + b"\x92" + f" {sentence}".encode())
+
+    chunks = [chunk async for chunk in TextLoader().extract_chunks(path)]
+
+    assert [chunk.content for chunk in chunks] == [f"{sentence} \ufffd {sentence}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "encoding, content",
+    [
+        ("iso2022_jp", "会議は火曜日です。資料を準備してください。"),
+        ("hz", "会议定于星期二上午十点举行，请准备好材料。"),
+        ("utf-16-le", "Plain English notes about the project."),
+        ("cp1252", "Le café est fermé à Noël, désolé."),
+    ],
+)
+async def test_other_text_encodings_are_still_detected(tmp_path, encoding, content):
+    """The UTF-8 check must not take files that are valid UTF-8 by accident."""
+    path = tmp_path / "notes.txt"
+    path.write_bytes(content.encode(encoding))
+
+    chunks = [chunk async for chunk in TextLoader().extract_chunks(path)]
+
+    assert [chunk.content for chunk in chunks] == [content]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
 async def test_byte_order_mark_decides_before_the_utf8_check(tmp_path, encoding):
     """UTF-16 text can hold valid UTF-8 pairs, so its mark comes first (#2369)."""
