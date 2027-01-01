@@ -124,6 +124,9 @@ def test_init_model_enables_truncation_only_when_null(monkeypatch, tmp_path: Pat
         def __init__(self, *_a, **_kw):
             pass
 
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
         def get_outputs(self):
             return [_StubIO("last_hidden_state", [1, 512, 384])]
 
