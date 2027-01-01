@@ -521,8 +521,9 @@ async def delete_by_tag(tags: Union[str, List[str]], allow_production: bool = Fa
                 "mcp-memory-service/data"
             ]
 
-            normalized_path = resolved_db.as_posix()
-            if any(indicator in normalized_path for indicator in production_indicators):
+            configured_path = db_path.replace("\\", "/")
+            paths_to_check = f"{configured_path}\n{resolved_db.as_posix()}"
+            if any(indicator in paths_to_check for indicator in production_indicators):
                 raise ValueError(
                     f"Safety check: Refusing to delete from production database.\n"
                     f"Database path: {db_path}\n"
