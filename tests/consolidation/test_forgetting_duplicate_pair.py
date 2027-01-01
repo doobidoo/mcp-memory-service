@@ -54,6 +54,28 @@ def _score(h, total=0.9):
     )
 
 
+# Pairs that share more than 80% of their words and state different facts. In the
+# last one, the first text is also the start of the second.
+DIFFERENT_FACTS = [
+    (
+        "Customers on the starter plan may keep their exported reports for at most "
+        "30 days after the account is closed.",
+        "Customers on the starter plan may keep their exported reports for at most "
+        "300 days after the account is closed.",
+    ),
+    (
+        "The nightly cleanup job must be paused before every database migration "
+        "because it holds locks on the orders table.",
+        "The nightly cleanup job must not be paused before every database migration "
+        "because it holds locks on the orders table.",
+    ),
+    (
+        "The staging server of the billing service in Frankfurt listens on port 80",
+        "The staging server of the billing service in Frankfurt listens on port 8080",
+    ),
+]
+
+
 def _sliding_notes():
     """Five 20-word notes, each two words further along the same text."""
     words = [f"word{i}" for i in range(30)]
@@ -123,17 +145,11 @@ class TestDuplicatePairSurvivor:
         assert deleted == ["hash_note"]
 
     @pytest.mark.asyncio
-    async def test_every_deleted_memory_has_a_near_duplicate_that_stays(self, engine):
-        """Each note resembles its neighbour, but the first and last do not match."""
+    async def test_notes_that_each_hold_words_of_their_own_all_stay(self, engine):
+        """Each note resembles its neighbour, but ends with words only it has."""
         memories = _sliding_notes()
-        assert not engine._is_near_duplicate_of(memories[0], memories[2])
-
-        deleted = await self._deleted(engine, memories)
-
-        assert deleted
-        gone = [m for m in memories if m.content_hash in deleted]
-        stays = [m for m in memories if m.content_hash not in deleted]
-        assert all(engine._appears_to_be_duplicate(m, stays) for m in gone)
+        assert engine._is_near_duplicate_of(memories[0], memories[1])
+        assert await self._deleted(engine, memories) == []
 
     @pytest.mark.asyncio
     async def test_unique_memory_is_never_a_duplicate(self, engine):
@@ -196,6 +212,16 @@ class TestDuplicateSurvivorInRealStorage:
             f"expected exactly one row left in sqlite-vec storage after deduplicating "
             f"3 near-duplicates, found {len(survivors)}"
         )
+
+    @pytest.mark.parametrize("first, second", DIFFERENT_FACTS)
+    @pytest.mark.asyncio
+    async def test_similar_notes_with_different_facts_both_stay_in_storage(
+        self, tmp_path, consolidation_config, first, second
+    ):
+        survivors = await self._survivors_after_forgetting(
+            tmp_path, consolidation_config, [first, second]
+        )
+        assert {m.content for m in survivors} == {first, second}
 
     @pytest.mark.asyncio
     async def test_near_duplicate_pair_leaves_one_row_in_storage(
