@@ -79,10 +79,14 @@ async def test_memories_and_associations_are_found_after_a_restart(restart):
         assert stored, message
     assert await graph.store_association(hashes[0], hashes[1], 0.9, ["semantic"])
     before = await _what_is_found(storage, graph, hashes[0])
+    accessed = await storage.get_access_patterns()
+    assert set(accessed) == set(hashes)
     await graph.close()
     await storage.close()
 
     storage, graph = await restart()
+    # Read first: a search records a new access and would hide a lost one.
+    assert await storage.get_access_patterns() == accessed
     after = await _what_is_found(storage, graph, hashes[0])
     await graph.close()
     await storage.close()
