@@ -1,12 +1,17 @@
 # Natural Memory Triggers for Claude Code
 
-🧠 **Intelligent mid-conversation memory awareness with performance optimization**
+> **The Claude Code `UserPromptSubmit` hook does not search for memories based on your prompt.**
+> The plugin and the Python installer (with `--natural-triggers`) register
+> [`core/mid-conversation.js`](./core/mid-conversation.js) as the command.
+> It calls `runPromptInboxHook()` to check the inter-agent inbox when enabled
+> and due. The inbox is off by default.
 
 ## Overview
 
-The Natural Memory Triggers system provides seamless, intelligent memory awareness during conversations that feels like Claude naturally "remembers" rather than executing explicit system hooks. It uses multi-tiered performance architecture to balance memory intelligence with responsiveness.
-
-> **🎯 v8.5.1 NEW**: **Dynamic Memory Weight Adjustment** - Intelligent auto-calibration automatically detects when memories are stale and adjusts scoring weights to prioritize recent work. No more outdated context!
+This guide describes the exported `onMidConversation()` handler.
+It analyzes the prompt and can search for related memories. The command
+does not call this handler, even though the shipped [config.json](./config.json)
+sets `naturalTriggers.enabled` to `true`. See [#2582](https://github.com/doobidoo/mcp-memory-service/issues/2582).
 
 ## Key Features
 
@@ -27,11 +32,10 @@ The Natural Memory Triggers system provides seamless, intelligent memory awarene
 - **Pattern Confidence Adjustment**: Learns which patterns are most valuable to the user
 - **Context-Aware Triggering**: Considers project context, conversation history, and topic shifts
 
-## Quick Start
+## Handler settings
 
-### Installation
-
-The system is integrated into the existing Claude Code hooks. No additional installation required.
+Changing profiles or enabling triggers with the controller does not activate
+prompt-based search in Claude Code.
 
 ### Basic Usage
 
@@ -268,7 +272,17 @@ The system automatically tracks:
 
 ### Common Issues
 
-**Q: Triggers aren't firing when expected**
+**Q: Why does Claude Code skip the search?**
+
+The shipped command does not run the trigger analysis. Changing the threshold
+or adding `#remember` to a prompt cannot force a search.
+
+**Q: What can I check when calling the handler directly?**
+
+The controller edits `claude-hooks/config.json`. Pass the updated configuration
+as `context.config` on the first call to `onMidConversation()`. Subsequent
+calls reuse the same handler instance.
+
 ```bash
 # Check if natural triggers are enabled
 node claude-hooks/memory-mode-controller.js status
@@ -328,20 +342,9 @@ node claude-hooks/test-natural-triggers.js
 
 ## Integration with Claude Code
 
-### Session Start Integration
-
-The natural triggers work alongside the existing session start hooks:
-
-1. **Session Start**: Loads initial memory context (existing functionality)
-2. **Mid-Conversation**: Intelligently refreshes context when patterns suggest it's needed
-3. **Adaptive Learning**: Learns from user interactions to improve trigger accuracy
-
-### Memory Storage Integration
-
-Uses the existing dual-protocol memory service:
-- **HTTP Protocol**: Web-based memory service (https://localhost:8443)
-- **MCP Protocol**: Direct server process communication
-- **Smart Fallback**: Automatically switches protocols if one fails
+The [`SessionStart` hook](./README.md#what-the-plugin-runs-on-your-machine)
+loads project memories separately. During a session, Claude can call
+`memory_search` explicitly when it needs more context.
 
 ## Roadmap
 
