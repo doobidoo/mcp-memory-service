@@ -85,6 +85,19 @@ def assert_persisted_access(storage, now, count):
         assert "recency_reference_at" not in metadata
 
 
+def assert_ranked_order(result, expected):
+    assert "error" not in result, result
+    assert result["total"] == len(expected)
+    assert [row["content"] for row in result["memories"]] == expected
+
+
+def assert_uniform_decay(result, expected):
+    assert all(
+        row["debug_info"]["time_decay_score"] == expected
+        for row in result["memories"]
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prior_access_days", [None, 90])
 async def test_sqlite_ranked_decay_uses_pre_access_timestamp(
@@ -96,17 +109,11 @@ async def test_sqlite_ranked_decay_uses_pre_access_timestamp(
     result = await sqlite_storage.search_memories(
         query=QUERY, mode="ranked", include_debug=True
     )
-    assert "error" not in result, result
-    assert result["total"] == 2
+    assert_ranked_order(result, [NEW, OLD])
     new, old = result["memories"]
     assert new["debug_info"]["time_decay_score"] == 1.0
     age = 300 if prior_access_days is None else prior_access_days
-    by_content = {row["content"]: row for row in result["memories"]}
-    assert by_content[OLD]["debug_info"]["time_decay_score"] == round(
-        math.exp(-age / 30), 4
-    )
-    assert new["content"] == NEW
-    assert old["content"] == OLD
+    assert old["debug_info"]["time_decay_score"] == round(math.exp(-age / 30), 4)
     assert (
         old["debug_info"]["original_semantic_score"]
         > new["debug_info"]["original_semantic_score"]
@@ -118,13 +125,8 @@ async def test_sqlite_ranked_decay_uses_pre_access_timestamp(
     second = await sqlite_storage.search_memories(
         query=QUERY, mode="ranked", include_debug=True
     )
-    assert "error" not in second, second
-    assert second["total"] == 2
-    assert all(
-        row["debug_info"]["time_decay_score"] == round(math.exp(-0.5), 4)
-        for row in second["memories"]
-    )
-    assert second["memories"][0]["content"] == OLD
+    assert_ranked_order(second, [OLD, NEW])
+    assert_uniform_decay(second, round(math.exp(-0.5), 4))
     assert_persisted_access(sqlite_storage, clock[0], 4)
 
 
@@ -178,14 +180,18 @@ async def test_cloudflare_ranked_recency_retains_access_tracking(monkeypatch, cl
     monkeypatch.setattr(storage, "_persist_access_metadata", persist)
 
     result = await storage.search_memories(query=QUERY, mode="ranked")
-    assert "error" not in result, result
-    assert [row["content"] for row in result["memories"]] == [NEW, OLD]
+    assert_ranked_order(result, [NEW, OLD])
     assert result["memories"][1]["debug_info"]["time_decay_score"] == 0.0
     assert persist.await_count == 2
     for call in persist.await_args_list:
         stored = call.args[0]
         assert stored.access_count == 1
         assert stored.last_accessed_at == clock[0]
+
+
+def assert_milvus_access_tracking(results, now):
+    assert all(result.memory.access_count == 1 for result in results)
+    assert all(result.memory.last_accessed_at == now for result in results)
 
 
 @pytest.mark.asyncio
@@ -215,8 +221,7 @@ async def test_milvus_ranked_hit_conversion_preserves_recency(monkeypatch, clock
     assert count == 2
     assert [result.memory.content for result in results] == [NEW, OLD]
     assert results[1].debug_info["time_decay_score"] == 0.0
-    assert all(result.memory.access_count == 1 for result in results)
-    assert all(result.memory.last_accessed_at == clock[0] for result in results)
+    assert_milvus_access_tracking(results, clock[0])
 
 
 def test_recency_snapshot_does_not_change_result_contract(clock):
@@ -253,6 +258,16 @@ async def test_memory_search_handler_uses_ranked_recency(
     assert NEW in text and OLD in text, text
     assert text.index(NEW) < text.index(OLD), text
     assert_persisted_access(sqlite_storage, clock[0], 3)
+
+
+def assert_milvus_first_access(storage, access_records, now, excluded):
+    assert storage.client.query_iterator.call_count == 1
+    candidate_filter = storage.client.query_iterator.call_args.kwargs["filter"]
+    assert set(json.loads(candidate_filter.removeprefix("id in "))) == {
+        OLD, NEW, excluded,
+    }
+    assert storage.client.upsert.call_count == 1
+    assert access_records == {"unrelated": now, OLD: now}
 
 
 @pytest.mark.asyncio
@@ -332,25 +347,17 @@ async def test_milvus_ranked_reads_persisted_access_and_touches_returned_hits(
     first = await storage.search_memories(
         query=QUERY, mode="ranked", limit=1, include_debug=True
     )
-    assert "error" not in first, first
-    assert [row["content"] for row in first["memories"]] == [OLD]
+    assert_ranked_order(first, [OLD])
     assert first["memories"][0]["debug_info"]["time_decay_score"] == round(
         math.exp(-1 / 30), 4
     )
-    assert storage.client.query_iterator.call_count == 1
-    candidate_filter = storage.client.query_iterator.call_args.kwargs["filter"]
-    assert set(json.loads(candidate_filter.removeprefix("id in "))) == {
-        OLD, NEW, excluded,
-    }
-    assert storage.client.upsert.call_count == 1
-    assert access_records == {"unrelated": now, OLD: now}
+    assert_milvus_first_access(storage, access_records, now, excluded)
 
     clock[0] += 15 * DAY
     second = await storage.search_memories(
         query=QUERY, mode="ranked", limit=1, include_debug=True
     )
-    assert "error" not in second, second
-    assert [row["content"] for row in second["memories"]] == [OLD]
+    assert_ranked_order(second, [OLD])
     assert second["memories"][0]["debug_info"]["time_decay_score"] == round(
         math.exp(-0.5), 4
     )
@@ -362,8 +369,7 @@ async def test_milvus_ranked_reads_persisted_access_and_touches_returned_hits(
     storage.client.upsert.reset_mock()
     clock[0] += DAY
     disabled = await storage.search_memories(query=QUERY, mode="ranked", limit=1)
-    assert "error" not in disabled, disabled
-    assert [row["content"] for row in disabled["memories"]] == [OLD]
+    assert_ranked_order(disabled, [OLD])
     assert disabled["memories"][0]["debug_info"]["time_decay_score"] == 1.0
     storage.client.query_iterator.assert_not_called()
     assert storage.client.upsert.call_count == 1

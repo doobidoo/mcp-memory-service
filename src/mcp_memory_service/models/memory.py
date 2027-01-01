@@ -450,6 +450,12 @@ class Memory:
             updated_at_iso=updated_at_iso
         )
 
+
+def get_recency_reference_at(memory: Memory) -> Optional[float]:
+    """Return the access or creation timestamp before recording a recall."""
+    return memory.last_accessed_at or memory.created_at
+
+
 @dataclass
 class MemoryQueryResult:
     """Represents a memory query result with relevance score and debug information."""

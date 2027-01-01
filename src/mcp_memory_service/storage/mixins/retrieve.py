@@ -19,7 +19,7 @@ except ImportError:
     # reached unbound.
     pass
 
-from ...models.memory import Memory, MemoryQueryResult
+from ...models.memory import Memory, MemoryQueryResult, get_recency_reference_at
 from ..base import StorageError
 from ..read_policy import should_raise_read_error
 from ..shared import _search_visible_predicate
@@ -287,7 +287,7 @@ class RetrieveMixin:
                         created_at,
                     )
 
-                    recency_reference_at = memory.last_accessed_at or memory.created_at
+                    recency_reference_at = get_recency_reference_at(memory)
                     memory.record_access(query)
                     results.append(MemoryQueryResult(
                         memory=memory,

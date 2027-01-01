@@ -115,7 +115,7 @@ from .shared import (
     _precomputed_store_vector, _store_with_vector,
 )
 from ..compat import _sanitize_log_value
-from ..models.memory import Memory, MemoryQueryResult
+from ..models.memory import Memory, MemoryQueryResult, get_recency_reference_at
 from ..models.ontology import SEARCH_HIDDEN_TYPES, coerce_memory_type
 from ..utils.hashing import generate_content_hash
 from .preconditions import UNSUPPORTED_MESSAGE
@@ -2686,7 +2686,7 @@ class MilvusMemoryStorage(MemoryStorage):
             return None
         similarity = float(hit.get("distance", 0.0))
         relevance = max(0.0, min(1.0, similarity))
-        recency_reference_at = memory.last_accessed_at or memory.created_at
+        recency_reference_at = get_recency_reference_at(memory)
         memory.record_access(query)
         return MemoryQueryResult(
             memory=memory,
