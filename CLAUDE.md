@@ -8,14 +8,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with th
 
 ## Non-Negotiables (hard rules)
 
-Quick reference; each rule is expanded in the sections below. Violations cause real incidents.
+Quick reference; the sections below expand some of these rules. Violations cause real incidents.
 
-1. **Development happens on GitHub.** `origin` is `github.com:doobidoo/mcp-memory-service`; CI is GitHub Actions (`.github/workflows/`); issues, PRs, releases and the tag push that starts a release all live there, and `gh` is the CLI for all of it. GitLab is a push mirror that receives fast-forwards of `main` and **never tags** (see "Source Control & Hosting").
+1. **Development happens on GitHub.** `origin` is `github.com:doobidoo/mcp-memory-service`; CI is GitHub Actions (`.github/workflows/`); issues, PRs, releases and the tag push that starts a release all live there, and `gh` is the CLI for all of it. Mirrors: see "Source Control & Hosting".
 2. **Never manually bump versions.** Follow the documented release workflow for every version bump and release.
 3. **Run `bash scripts/pr/pre_pr_check.sh` before every PR.** It is the mandatory pre-PR gate and must pass.
 4. **Use the project venv.** Run `.venv/bin/python` and `.venv/bin/pytest` (Python 3.12) — the system interpreters are not the project environment.
-5. **Store context in the MCP Memory Server first, tagged `mcp-memory-service`.** Claude Code's file-based memory (`~/.claude/projects/<project>/memory/`) may run alongside it as a local cache — it is a supplement, not a substitute, and it lives outside the repo. Never commit memory files into the working tree.
-6. **Access `Memory` fields by attribute** (`memory.tags`), never via `memory.metadata.get('tags')`. This has caused 3 production bugs.
+5. **Store context in the MCP Memory Server first, with `mcp-memory-service` as the first tag** ([tagging directive](.claude/directives/memory-tagging.md)). Persist decisions, root causes and reusable lessons at the end of a session without being asked. Claude Code's file-based memory (`~/.claude/projects/<project>/memory/`) may run alongside it as a local cache — it is a supplement, not a substitute, its `MEMORY.md` stays pointer-only, and it lives outside the repo. Never commit memory files into the working tree.
+6. **Access `Memory` fields by attribute** (`memory.tags`). `tags`, `memory_type`, `content_hash` and `created_at` are top-level attributes; `metadata` holds custom pairs only. `memory.metadata.get('tags', [])` silently returns `[]` and `memory['tags']` raises. This caused 3 production bugs (PRs #466, #467, #469); flag it in review.
 7. **Sanitize user-provided values in logs** with `_sanitize_log_value()` (from `mcp_memory_service.compat`).
 8. **MCP server configs go in `.mcp.json`**, not `settings.json`.
 9. **Update `site/index.html` version strings on every MINOR/MAJOR release** (a CI gate enforces this).
@@ -29,7 +29,6 @@ Quick reference; each rule is expanded in the sections below. Violations cause r
 
 - A question is a question, not a work order. Answer first; only act when asked.
 - Don't ask what you can determine yourself — read the code, run the command, check the API, then report.
-- Never omit or soften factual personal/professional details in CV/portfolio work unless explicitly told to; include everything verifiable.
 
 ## Verification Standards
 
@@ -37,20 +36,10 @@ Quick reference; each rule is expanded in the sections below. Violations cause r
 - Before filing an issue or PR, search existing open/closed issues for duplicates and read-back the created item to confirm content.
 - After posting a comment, release note, or wiki edit, re-fetch it and quote the live text as evidence.
 
-## Memory Discipline
-
-At the end of any session that produces a decision, root cause, or reusable lesson, persist it to MCP Memory without being asked. MEMORY.md stays pointer-only — store the content in the memory service and reference it by sub-doc pointer.
-
 ## Shell & Git Safety
 
 - Always run git operations with an explicit `-C <path>` or confirm `pwd` first; never assume the current tree is the intended worktree.
 - Quote all shell variables and prefer `bash -c` over zsh for loops; word-splitting has produced false PASS results in verification loops.
-
-## Critical Directives
-
-**IMPORTANT**: Before working with this project, read:
-- **`.claude/directives/memory-tagging.md`** - MANDATORY: Always tag memories with `mcp-memory-service` as first tag
-- **`.claude/directives/README.md`** - Additional topic-specific directives
 
 ## Operational Rules
 
@@ -73,7 +62,7 @@ Steps and rationale: [`.claude/directives/version-management.md`](.claude/direct
 
 ### Python Environment
 
-This repo uses a project virtualenv at `.venv` (Python 3.12). The system `python`/`pytest` are **not** the project interpreter. Always use the venv binaries:
+Rule 4 in practice:
 
 ```bash
 .venv/bin/python -m mcp_memory_service.server   # run a module
@@ -158,31 +147,19 @@ Cyclomatic complexity stays at 8 or lower per function (Radon, in pre-commit, PR
 
 Rule 7 in practice: `_sanitize_log_value()` prevents log forging and ANSI injection (CodeQL GHSA-84hp-mqvj-3p8h). Check 6.5 of `pre_pr_check.sh` flags unwrapped f-string logger calls. Never use `logger.exception()` or `exc_info=True`: they write the traceback unescaped. Pass `_sanitize_log_value(traceback.format_exc())` as an argument instead. For paths, validate with `Path(user_input).resolve()` and verify the result is under the expected base directory.
 
-### Memory field access (cause of three production bugs)
-
-Rule 6 in practice: `tags`, `memory_type`, `content_hash` and `created_at` are top-level attributes of the `Memory` dataclass; `metadata` holds custom key-value pairs only. `memory.metadata.get('tags', [])` silently returns `[]` and `memory['tags']` raises (PRs #466, #467, #469). Flag any `metadata.get('tags')` or `metadata.get('memory_type')` in review.
-
 ### External data parsers
 
 Download and inspect a real sample before writing a parser or its tests. API docs and
 project pages misdescribe structures often enough to matter, for example LoCoMo
 observations are nested dicts rather than newline-separated strings.
 
-### Directives to read before working
+### More directives
 
-- [`development-setup`](.claude/directives/development-setup.md) - editable install
-- [`pr-workflow`](.claude/directives/pr-workflow.md) - pre-PR checks
 - [`refactoring-checklist`](.claude/directives/refactoring-checklist.md) - refactoring safety
-- [`version-management`](.claude/directives/version-management.md) - release workflow (how)
 - [`release-cadence`](.claude/directives/release-cadence.md) - release batching (when)
-- [`extending`](.claude/directives/extending.md) - new MCP tool, storage backend, document loader
-- [`troubleshooting`](.claude/directives/troubleshooting.md) - symptom-to-fix table
-- [`forge-topology`](.claude/directives/forge-topology.md) - forge, rulesets, mirrors
-- [`storage-backends`](.claude/directives/storage-backends.md) - backend details
 - [`hooks-configuration`](.claude/directives/hooks-configuration.md) - hooks
 - [`quality-system-details`](.claude/directives/quality-system-details.md) - quality tiers
 - [`consolidation-details`](.claude/directives/consolidation-details.md) - consolidation, retention
-- [`code-quality-workflow`](.claude/directives/code-quality-workflow.md) - code quality
 
 ### Gotchas when changing things
 
@@ -198,19 +175,13 @@ Before adding an MCP tool, a storage backend or a document loader, or renaming a
 
 ## Definition of Done
 
-Work is not "done" until the relevant checks below have been run and pass. Report results plainly — paste the command output; if a check was skipped or failed, say so rather than claiming success.
+Work is not "done" until the relevant checks below have been run and pass.
 
 **Every code change:**
 - [ ] Relevant tests pass: `.venv/bin/pytest tests/<area>` (or `.venv/bin/pytest -k <pattern>`); run the full suite before a release.
 - [ ] `bash scripts/pr/pre_pr_check.sh` passes (Non-Negotiable 3).
 - [ ] Non-Negotiables 6 and 7 hold for new code, and it stays within the complexity budget (A-B grade, complexity ≤8).
-- [ ] If a feature/port/command was removed: references cleaned up in the same change (see Gotchas).
-
-**Dashboard changes:** verified in a browser (see Gotchas).
-
-**Before a release / version bump:** the Release Workflow Checklist above.
-
-**After finishing a task:** save key learnings/decisions to the MCP Memory Server, tagged `mcp-memory-service` first (per Memory Discipline).
+- [ ] The matching items under Gotchas are done.
 
 ## Troubleshooting
 
@@ -224,31 +195,10 @@ The wiki is the comprehensive reference: https://github.com/doobidoo/mcp-memory-
 
 ## Skill routing
 
-When the user's request matches an available skill, invoke it via the Skill tool. When in doubt, invoke the skill.
-
-Key routing rules:
 - Pull request work at any stage → read and follow the repository [PR lifecycle skill](.agents/skills/pr-lifecycle/SKILL.md).
-- Codebase / architecture question → invoke /graphify (see the graphify section below)
-- Contributor issue, PR comment, feature proposal, off-platform message → invoke /contributor-triage
-- Reviewing an incoming PR diff → invoke /pr-review
 - Merge round over open PRs ("merge what is cheap to merge") → invoke /merge-sweep
 - Release or version bump → invoke /release, never bump by hand
-- Server won't start, MCP tools hang, sync or backend trouble → invoke /memory-service-doctor
-- Evaluating an external repo, tool, or MCP server for adoption → invoke /repo-adoption-eval
-- Drafting prose (posts, comments, emails, release notes) → invoke /human-writing; for LinkedIn specifically, /linkedin-draft
-- Bugs and unexpected behavior → invoke superpowers:systematic-debugging before proposing a fix
-- New feature or behavior change → invoke superpowers:brainstorming before writing code
-
-Skills named here must exist and be enabled. If a route does not resolve, check
-`~/.claude/skills` and the `skillOverrides` block in `~/.claude/settings.json` before
-assuming the skill is missing.
 
 ## graphify
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
-
-Rules:
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+When `graphify-out/graph.json` exists (local, gitignored), start codebase questions with `graphify query "<question>"`; use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for one concept. `graphify-out/GRAPH_REPORT.md` is for broad architecture review only. After modifying code, run `graphify update .` (AST-only, no API cost).
