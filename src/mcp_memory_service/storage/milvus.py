@@ -115,7 +115,7 @@ from .shared import (
     _precomputed_store_vector, _store_with_vector,
 )
 from ..compat import _sanitize_log_value
-from ..models.memory import Memory, MemoryQueryResult
+from ..models.memory import Memory, MemoryQueryResult, get_recency_reference_at
 from ..models.ontology import SEARCH_HIDDEN_TYPES, coerce_memory_type
 from ..utils.hashing import generate_content_hash
 from .preconditions import UNSUPPORTED_MESSAGE
@@ -2686,11 +2686,13 @@ class MilvusMemoryStorage(MemoryStorage):
             return None
         similarity = float(hit.get("distance", 0.0))
         relevance = max(0.0, min(1.0, similarity))
+        recency_reference_at = get_recency_reference_at(memory)
         memory.record_access(query)
         return MemoryQueryResult(
             memory=memory,
             relevance_score=relevance,
             debug_info={"distance": similarity, "backend": "milvus"},
+            recency_reference_at=recency_reference_at,
         )
 
     async def _run_search(
@@ -4347,10 +4349,36 @@ class MilvusMemoryStorage(MemoryStorage):
 
         if mode == "ranked" and results:
             from ..reasoning.ranked_search import apply_ranked_rerank, RankedSearchWeights
+            await self._restore_ranked_recency(results)
             weights = RankedSearchWeights.from_dict(ranking_weights)
             results = apply_ranked_rerank(results, weights=weights)
 
         return results, pre_filter_count, None
+
+    async def _restore_ranked_recency(
+        self, results: List[MemoryQueryResult]
+    ) -> None:
+        """Use persisted access timestamps without changing the response metadata."""
+        from ..reasoning.ranked_search import get_decay_window_days
+
+        if get_decay_window_days() <= 0:
+            return
+        try:
+            patterns = await self.get_access_patterns(
+                [result.memory.content_hash for result in results]
+            )
+        except (ValueError, OverflowError, OSError) as exc:
+            logger.warning("Ranked access lookup failed: %s", _sanitize_log_value(exc))
+            return
+
+        for result in results:
+            previous = patterns.get(result.memory.content_hash)
+            if previous is None:
+                continue
+            timestamp = previous.timestamp()
+            reference = result.recency_reference_at
+            if not isinstance(reference, (int, float)) or timestamp > reference:
+                result.recency_reference_at = timestamp
 
     async def _search_scan(
         self, combined_filter: str, as_of_ts: Optional[float]
@@ -4498,7 +4526,7 @@ class MilvusMemoryStorage(MemoryStorage):
         if error:
             return _error(error)
 
-        return self._search_response(
+        response = self._search_response(
             results, pre_filter_count, request["query"], request["mode"], as_of_ts,
             request["include_superseded"], request["limit"], request["include_debug"],
             debug_context={
@@ -4512,6 +4540,15 @@ class MilvusMemoryStorage(MemoryStorage):
                 "milvus_filter": self._combine_filter(combined_filter, visible_filter),
             },
         )
+        await self._track_ranked_access(response)
+        return response
+
+    async def _track_ranked_access(self, response: Dict[str, Any]) -> None:
+        """Persist accesses after ranked filtering and trimming, before returning."""
+        if response["mode"] == "ranked" and response["memories"]:
+            await self._touch_access(
+                [memory["content_hash"] for memory in response["memories"]]
+            )
 
     async def _dispatch_search(
         self,
@@ -5719,8 +5756,8 @@ class MilvusMemoryStorage(MemoryStorage):
     async def _touch_access(self, hashes: List[str]) -> None:
         """Batch-upsert last_accessed timestamps for retrieved memories.
 
-        Called asynchronously after retrieve() returns results. Failures are
-        logged but never propagate — access tracking is best-effort.
+        Scheduled by retrieve(), and awaited after ranked search selects its
+        returned hits. Failures are logged without propagating.
         """
         if not self._has_access_collection or not hashes:
             return
