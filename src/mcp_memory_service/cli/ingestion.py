@@ -184,14 +184,7 @@ def ingest_document(
                     if len(errors) > 5:
                         click.echo(f"   ... and {len(errors) - 5} more errors")
             
-            upload_error = await finish_uploads(storage)
-            if upload_error:
-                click.echo(
-                    f"❌ The chunks above are stored locally, but not all of them were uploaded: {upload_error}", err=True
-                )
-                return False
-
-            return chunks_stored > 0
+            return await finish_uploads(storage, chunks_stored)
             
         except Exception as e:
             click.echo(f"❌ Error ingesting document: {str(e)}", err=True)
@@ -382,14 +375,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                     if len(all_errors) > error_limit:
                         click.echo(f"   ... and {len(all_errors) - error_limit} more errors")
             
-            upload_error = await finish_uploads(storage)
-            if upload_error:
-                click.echo(
-                    f"❌ The chunks above are stored locally, but not all of them were uploaded: {upload_error}", err=True
-                )
-                return False
-
-            return total_chunks_stored > 0
+            return await finish_uploads(storage, total_chunks_stored)
             
         except Exception as e:
             click.echo(f"❌ Error in batch ingestion: {str(e)}", err=True)
