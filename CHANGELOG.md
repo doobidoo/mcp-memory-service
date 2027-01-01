@@ -17,6 +17,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [15.0.1] - 2027-01-01
+
+### Fixed
+
+- **Milvus Lite found no memories after a restart (#2598, prygw).** Opening an existing database file did not load its collections, so search, listing and tag lookups came back empty. The memory, access and association collections are now loaded when they already exist.
+- **On Milvus, deleting one memory could delete others (mbreitkreuz).** A memory hash was
+  handed to pymilvus as an id, which puts it into the filter without escaping it. A hash
+  with a crafted quote could add conditions of its own: a delete without a store could
+  remove every memory, and a caller limited to one store could learn whether another store
+  held a matching memory. Hashes are now escaped in every read and delete. Other storage
+  backends are not affected.
+
+### Internal
+
+- **`glob` in the bridge test dependencies is past four advisories (#2609).** Both JavaScript test projects held it below 15 through an override, so Dependabot could not update it. Only `mocha` uses it; nothing ships in the package.
+
 ## [15.0.0] - 2027-01-01
 
 ### Fixed
