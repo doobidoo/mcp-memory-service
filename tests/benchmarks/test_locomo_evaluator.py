@@ -12,6 +12,12 @@ from locomo_evaluator import (
 
 
 class TestRecallAtK:
+    def test_duplicate_evidence_does_not_replace_missing_evidence(self):
+        retrieved = ["a", "a", "b"]
+        assert recall_at_k(retrieved, {"a"}, k=2) == 1.0
+        assert recall_at_k(retrieved, {"a", "b"}, k=2) == 0.5
+        assert recall_at_k(retrieved, {"a", "b"}, k=3) == 1.0
+
     def test_perfect_recall(self):
         assert recall_at_k(["a", "b", "c"], {"a", "b"}, k=3) == 1.0
 
@@ -31,6 +37,9 @@ class TestRecallAtK:
 
 
 class TestPrecisionAtK:
+    def test_duplicate_evidence_still_occupies_a_slot(self):
+        assert precision_at_k(["a", "a", "b"], {"a", "b"}, k=2) == 0.5
+
     def test_perfect_precision(self):
         assert precision_at_k(["a", "b"], {"a", "b"}, k=2) == 1.0
 
