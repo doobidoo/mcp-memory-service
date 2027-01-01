@@ -63,7 +63,7 @@ PATTERNS = {
     "relative_weeks": re.compile(r'(\d{1,4})\s+weeks?\s+ago'),
     "relative_months": re.compile(r'(\d{1,4})\s+months?\s+ago'),
     "relative_years": re.compile(r'(\d{1,4})\s+years?\s+ago'),
-    "last_n_periods": re.compile(r'last\s+(\d{1,4})\s+(days?|weeks?|months?|years?)'),
+    "last_n_periods": re.compile(r'\blast\s+(\d{1,4})\s+(days?|weeks?|months?|years?)\b'),
     # "weekend" is tried before "week", and the trailing \b keeps "week" from
     # matching the start of "weekend", "weekday" or "weekly".
     "last_period": re.compile(
