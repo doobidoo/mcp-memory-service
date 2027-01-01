@@ -16,6 +16,7 @@ Install with `pip install "mcp-memory-service[sqlite]"` on Python 3.11 or newer.
 
 - [README](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/README.md): overview, installation, supported clients
 - [Setup guide](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/docs/setup-guide.md): installation and client configuration
+- [Architecture](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/docs/architecture.md): module view, which part of the code calls which
 - [Integrations](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/docs/integrations.md): supported clients and frameworks
 - [SecondBrain Pro for iPhone and iPad](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/main/docs/integrations/secondbrain-pro.md): the app uses the server’s trusted HTTPS base URL for REST. Omit `/api` and `/mcp` in the app. Remote MCP clients use `/mcp`. Have the user enter the API key on the device and keep it out of chat.
 - [SecondBrain Pro setup prompts in English and German](https://secondbrain-pro.netlify.app/memory-service#prompts): help an agent check an existing server, install a new one, connect an AI client to the same store or troubleshoot with a test note.

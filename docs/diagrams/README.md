@@ -32,6 +32,10 @@ All four gates (validate, deliver, check, browser-check) must pass.
   commit you checked it against and re-check the `sources` line ranges; they drift as
   the code changes. Archify verifies them against the committed bytes at that commit,
   so commit the source changes first.
+- Use the Archify version named above. A 2.x copy of the skill rejects `provider` and
+  `link_mode` in `meta.repository`.
+- The module view in [`docs/architecture.md`](../architecture.md#module-view) is Mermaid,
+  written by hand. Check it when you update the architecture specification.
 - `finalize` writes a `*.delivery.json` receipt next to the HTML. It contains local
   paths: delete it before committing.
 - The pages embed their font. `site/_headers` gives `/architecture/*` and
