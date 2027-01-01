@@ -261,10 +261,11 @@ class MCPClient extends EventEmitter {
     /**
      * Query memories by time range
      */
-    async queryMemoriesByTime(timeQuery, limit = 10, store = 'default') {
-        const result = await this.callTool('recall_memory', {
-            query: timeQuery,
-            n_results: limit,
+    async queryMemoriesByTime(timeQuery, limit = 10, semanticQuery = null, store = 'default') {
+        const result = await this.callTool('memory_search', {
+            ...(semanticQuery ? { query: semanticQuery } : {}),
+            time_expr: timeQuery,
+            limit: limit,
             store: store
         });
 
