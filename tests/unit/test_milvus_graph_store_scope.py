@@ -181,12 +181,12 @@ class TestNamedStoreRefusal:
 class TestMemoryStoreResolution:
     async def test_reads_the_store_from_the_memory_collection(self):
         graph = _make_graph()
-        graph.client.get.return_value = _memory_rows(STORE_A)
+        graph.client.query.return_value = _memory_rows(STORE_A)
 
         assert await graph._memory_store(HASH_A) == STORE_A
-        graph.client.get.assert_called_once_with(
+        graph.client.query.assert_called_once_with(
             collection_name="unit_memories",
-            ids=[HASH_A],
+            filter=f'id in ["{HASH_A}"]',
             output_fields=["store", "metadata"],
         )
 
@@ -194,14 +194,14 @@ class TestMemoryStoreResolution:
         """A memory the collection does not hold belongs to no store, like an
         unwritten row: it lands in the collection default."""
         graph = _make_graph()
-        graph.client.get.return_value = []
+        graph.client.query.return_value = []
 
         assert await graph._memory_store(HASH_A) == "default"
 
     async def test_a_failed_lookup_is_not_guessed(self):
         """A timeout must not be mistaken for "no store field"."""
         graph = _make_graph()
-        graph.client.get.side_effect = RuntimeError("connection reset")
+        graph.client.query.side_effect = RuntimeError("connection reset")
 
         assert await graph._memory_store(HASH_A) is None
 
@@ -211,11 +211,11 @@ class TestMemoryStoreResolution:
         graph.client.describe_collection.side_effect = RuntimeError("unreachable")
 
         assert await graph._memory_store(HASH_A) is None
-        graph.client.get.assert_not_called()
+        graph.client.query.assert_not_called()
 
     async def test_soft_deleted_memory_is_refused(self):
         graph = _make_graph()
-        graph.client.get.return_value = [
+        graph.client.query.return_value = [
             {"id": HASH_A, "store": STORE_A, "metadata": json.dumps({"deleted_at": 123.0})}
         ]
 
@@ -223,7 +223,7 @@ class TestMemoryStoreResolution:
 
     async def test_live_memory_with_metadata_is_accepted(self):
         graph = _make_graph()
-        graph.client.get.return_value = [
+        graph.client.query.return_value = [
             {"id": HASH_A, "store": STORE_A, "metadata": json.dumps({"source": "test"})}
         ]
 
@@ -233,18 +233,18 @@ class TestMemoryStoreResolution:
         """A memory collection without the field holds only default memories."""
         graph = _make_graph()
         graph._memory_fields = {"id", "fields"}
-        graph.client.get.return_value = [{"id": HASH_A}]
+        graph.client.query.return_value = [{"id": HASH_A}]
 
         assert await graph._memory_store(HASH_A) == "default"
-        graph.client.get.assert_called_once_with(
-            collection_name="unit_memories", ids=[HASH_A],
+        graph.client.query.assert_called_once_with(
+            collection_name="unit_memories", filter=f'id in ["{HASH_A}"]',
         )
 
 
 class TestEntityLinkWritesTheStore:
     async def test_stamps_the_resolved_store(self):
         graph = _make_graph()
-        graph.client.get.return_value = _memory_rows(STORE_A)
+        graph.client.query.return_value = _memory_rows(STORE_A)
 
         assert await graph.store_entity_link(HASH_A, "FastAPI", "technology") is True
 
@@ -255,14 +255,14 @@ class TestEntityLinkWritesTheStore:
     async def test_refuses_when_the_store_cannot_be_resolved(self):
         """A lookup that fails must not be guessed into a partition."""
         graph = _make_graph()
-        graph.client.get.side_effect = RuntimeError("connection reset")
+        graph.client.query.side_effect = RuntimeError("connection reset")
 
         assert await graph.store_entity_link(HASH_A, "FastAPI", "technology") is False
         graph.client.upsert.assert_not_called()
 
     async def test_unknown_memory_lands_in_the_default_store(self):
         graph = _make_graph()
-        graph.client.get.return_value = []
+        graph.client.query.return_value = []
 
         assert await graph.store_entity_link(HASH_A, "FastAPI", "technology") is True
 
@@ -283,7 +283,7 @@ class TestEntityLinkWritesTheStore:
 
         rows = graph.client.upsert.call_args.kwargs["data"]
         assert "store" not in rows[0]
-        graph.client.get.assert_not_called()
+        graph.client.query.assert_not_called()
 
 
 class TestAssociationWritesTheStore:
@@ -297,7 +297,7 @@ class TestAssociationWritesTheStore:
 
     async def test_symmetric_pair_carries_the_store_on_both_rows(self):
         graph = _make_graph()
-        graph.client.get.side_effect = [
+        graph.client.query.side_effect = [
             _memory_rows(STORE_A), _memory_rows(STORE_A),
         ]
 
@@ -310,7 +310,7 @@ class TestAssociationWritesTheStore:
 
     async def test_cross_store_pair_is_refused(self):
         graph = _make_graph()
-        graph.client.get.side_effect = [
+        graph.client.query.side_effect = [
             _memory_rows(STORE_A), _memory_rows(STORE_B),
         ]
 
@@ -321,7 +321,7 @@ class TestAssociationWritesTheStore:
 
     async def test_failed_lookup_refuses_the_pair(self):
         graph = _make_graph()
-        graph.client.get.side_effect = [
+        graph.client.query.side_effect = [
             _memory_rows(STORE_A), RuntimeError("connection reset"),
         ]
 
@@ -333,7 +333,7 @@ class TestAssociationWritesTheStore:
     async def test_unknown_endpoint_is_not_cross_store(self):
         """An unknown end falls back to default, so a named-store pair differs."""
         graph = _make_graph()
-        graph.client.get.side_effect = [_memory_rows(STORE_A), []]
+        graph.client.query.side_effect = [_memory_rows(STORE_A), []]
 
         assert await graph.store_association(
             HASH_A, HASH_C, 0.9, ["semantic"], relationship_type="related",

@@ -49,6 +49,7 @@ except ImportError:
 from .milvus_expr import (
     drain_query_iterator,
     escape_expr_value,
+    ids_as_filter,
     load_existing_collection,
 )
 from .shared import _safe_json_loads
@@ -484,6 +485,7 @@ class MilvusGraphStorage:
 
     async def _call_client(self, method_name: str, *args: Any, **kwargs: Any) -> Any:
         """Thread-safe Milvus client call."""
+        method_name, kwargs = ids_as_filter(method_name, kwargs)
         async with self._lock:
             fn = getattr(self.client, method_name)
             return await asyncio.to_thread(fn, *args, **kwargs)
