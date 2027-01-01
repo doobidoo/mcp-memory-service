@@ -12,19 +12,15 @@ def recall_at_k(retrieved: List[str], relevant: Set[str], k: int) -> float:
     """Recall@K: fraction of relevant items found in top-K retrieved."""
     if not relevant:
         return 1.0
-    top_k = retrieved[:k]
-    hits = sum(1 for item in top_k if item in relevant)
+    hits = len(relevant.intersection(retrieved[:k]))
     return hits / len(relevant)
 
 
 def precision_at_k(retrieved: List[str], relevant: Set[str], k: int) -> float:
-    """Precision@K: fraction of top-K retrieved items that are relevant."""
+    """Precision@K: distinct evidence hits per K retrieval slots."""
     if k == 0:
         return 0.0
-    top_k = retrieved[:k]
-    if not top_k:
-        return 0.0
-    hits = sum(1 for item in top_k if item in relevant)
+    hits = len(relevant.intersection(retrieved[:k]))
     return hits / k
 
 
@@ -39,7 +35,8 @@ def mrr(retrieved: List[str], relevant: Set[str]) -> float:
 def ndcg_at_k(retrieved: List[str], relevant: Set[str], k: int) -> float:
     """Normalized Discounted Cumulative Gain @K.
 
-    Relevance is binary (1 if item in relevant set, 0 otherwise).
+    Each relevant item earns gain only at its first rank. Repeats still take
+    up retrieval slots, so later hits keep their original discounts.
     IDCG assumes all relevant items appear at top positions (ideal ranking).
     Returns 1.0 when relevant is empty (nothing to find = perfect by convention).
     """
@@ -48,12 +45,12 @@ def ndcg_at_k(retrieved: List[str], relevant: Set[str], k: int) -> float:
     if k == 0:
         return 1.0 if not relevant else 0.0
 
-    top_k = retrieved[:k]
-    dcg = sum(
-        1.0 / math.log2(i + 2)
-        for i, item in enumerate(top_k)
-        if item in relevant
-    )
+    remaining = relevant.copy()
+    dcg = 0.0
+    for i, item in enumerate(retrieved[:k]):
+        if item in remaining:
+            dcg += 1.0 / math.log2(i + 2)
+            remaining.remove(item)
 
     ideal_hits = min(len(relevant), k)
     idcg = sum(1.0 / math.log2(i + 2) for i in range(ideal_hits))

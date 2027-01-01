@@ -10,6 +10,12 @@ from locomo_evaluator import ndcg_at_k
 
 
 class TestNdcgAtK:
+    def test_duplicate_evidence_does_not_shift_later_ranks(self):
+        retrieved = ["a", "a", "b"]
+        ideal = 1 + 1 / math.log2(3)
+        assert ndcg_at_k(retrieved, {"a"}, k=2) == pytest.approx(1.0)
+        assert ndcg_at_k(retrieved, {"a", "b"}, k=3) == pytest.approx(1.5 / ideal)
+
     def test_perfect_ranking_single_relevant_returns_1(self):
         retrieved = ["a", "b", "c", "d", "e"]
         relevant = {"a"}
