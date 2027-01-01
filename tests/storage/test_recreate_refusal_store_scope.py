@@ -17,6 +17,8 @@ from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.base import RecreateRefused
 from mcp_memory_service.storage.hybrid import BackgroundSyncService
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
+from mcp_memory_service.storage.sync.apply import apply_remote_event
+from mcp_memory_service.storage.sync.bootstrap import _row_to_baseline_event
 from mcp_memory_service.utils.hashing import generate_content_hash
 
 CONTENT = "the acquisition closes in march"
@@ -119,7 +121,7 @@ async def test_refusal_names_the_callers_own_delete(monkeypatch, storage, write)
 
 
 def _forget_store_in_delete_events(storage):
-    """Rewrite the deletes to what older versions and a sync baseline record."""
+    """Rewrite the deletes to what older versions record."""
     storage.conn.execute(
         "UPDATE sync_events SET payload = json_remove(payload, '$.store') "
         "WHERE op = 'delete'"
@@ -191,3 +193,28 @@ async def test_drift_pull_respects_a_delete_from_any_store(monkeypatch, storage)
 
     assert stats["checked"] == 1 and stats["synced"] == 0
     assert await storage.get_by_hash(HASH) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [None, "tenant-a", "tenant-b"])
+async def test_baseline_delete_is_not_guessed_from_a_local_create(
+    monkeypatch, storage, write, recorded
+):
+    """A baseline brings the delete without the create it belongs to, so the local
+    create says nothing about its owner. Peers before 15.0.0 send no store."""
+    monkeypatch.setenv("MCP_SYNC_EVENTLOG", "on")
+    assert (await write("tenant-a"))[0]
+    physical = storage.conn.execute(
+        "SELECT MAX(hlc_physical) FROM sync_events"
+    ).fetchone()[0] + 1000
+    row = (HASH, CONTENT, "", None, None, 1.0, 2.0, 3.0, recorded, None, None)
+    event = _row_to_baseline_event(row, {HASH: (physical, 0)})
+    if recorded is None:
+        del event["payload"]["store"]
+    assert apply_remote_event(storage, event).applied
+    assert await storage.get_by_hash(HASH) is None
+
+    ok, message = await write("tenant-a", False)
+
+    refused = recorded == "tenant-a"
+    assert (ok, isinstance(message, RecreateRefused)) == (not refused, refused)

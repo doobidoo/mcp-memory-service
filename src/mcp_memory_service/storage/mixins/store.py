@@ -189,9 +189,11 @@ class StoreMixin:
     ) -> Optional[Tuple[str, list]]:
         """Pick the latest delete made in ``store`` from one hash's create/delete rows.
 
-        Deletes recorded by older versions and by a sync baseline name no store. They
-        belong to the create before them, or to ``owner`` if there is none. With no
-        owner either they refuse nobody, so that no store learns of another's delete.
+        Deletes recorded before 15.0.0 name no store. They belong to the create before
+        them, or to ``owner`` if there is none. With no owner either they refuse nobody,
+        so that no store learns of another's delete. The same goes for a ``bl-...``
+        delete without a store: the baseline carries no create for it, so a local
+        create says nothing about who made it.
         """
         # inline import: avoids a module-load cycle (store mixin <-> sync package)
         from ..sync.resolver import EventView, _winner_key
@@ -210,6 +212,8 @@ class StoreMixin:
             recorded = self._safe_json_loads(payload, "recreate refusal").get("store")
             if op == "create":
                 owner = recorded or "default"
+            elif not recorded and event_id.startswith("bl-"):
+                continue
             elif (recorded or owner) == store:
                 own_delete = (event_id, [physical, logical, agent_id])
         return own_delete
