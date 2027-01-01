@@ -128,7 +128,7 @@ async def _process_and_store_chunk(
         )
 
         # Store the memory
-        success, error = await storage.store(memory, store=store)
+        success, error = await storage.store(memory, skip_semantic_dedup=True, store=store)
         if not success:
             return False, f"{file_name} chunk {chunk.chunk_index}: {error}"
         return True, None

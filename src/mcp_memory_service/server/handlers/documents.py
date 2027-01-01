@@ -136,7 +136,7 @@ async def handle_ingest_document(server, arguments: dict) -> List[types.TextCont
                 )
 
                 # Store the memory
-                success, error = await storage.store(memory, store=store)
+                success, error = await storage.store(memory, skip_semantic_dedup=True, store=store)
                 if success:
                     chunks_stored += 1
                 else:
