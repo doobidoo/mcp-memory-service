@@ -1388,11 +1388,13 @@ class CloudflareStorage(MemoryStorage):
                     continue
 
                 # Record access for quality scoring (implicit signals)
+                recency_reference_at = memory.last_accessed_at or memory.created_at
                 memory.record_access(query)
 
                 query_result = MemoryQueryResult(
                     memory=memory,
-                    relevance_score=match.get("score", 0.0)
+                    relevance_score=match.get("score", 0.0),
+                    recency_reference_at=recency_reference_at,
                 )
                 results.append(query_result)
 

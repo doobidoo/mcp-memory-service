@@ -462,6 +462,10 @@ class MemoryQueryResult:
     # with the successor's created_at (see RetrieveMixin.retrieve).
     superseded_by: Optional[str] = None
     superseded_at: Optional[float] = None
+    # Request-local snapshot; excluded from to_dict() and memory metadata.
+    recency_reference_at: Optional[float] = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
 
     @property
     def similarity_score(self) -> float:

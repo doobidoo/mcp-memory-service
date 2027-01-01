@@ -55,8 +55,10 @@ def compute_ranked_score(
     memory,
     weights: Optional[RankedSearchWeights] = None,
     now: Optional[float] = None,
+    *,
+    recency_reference_at: Optional[float] = None,
 ) -> Tuple[float, Dict[str, Any]]:
-    """Compute final ranked score and signal breakdown."""
+    """Compute ranked score using a pre-access recency snapshot when provided."""
     w = (weights or RankedSearchWeights()).normalized()
     ts_now = now or time.time()
 
@@ -66,7 +68,11 @@ def compute_ranked_score(
         decay_window = float(os.environ.get("MEMORY_DECAY_WINDOW_DAYS", "0"))
     except (TypeError, ValueError):
         decay_window = 0.0
-    reference = memory.last_accessed_at or memory.created_at or ts_now
+    reference = (
+        recency_reference_at
+        if isinstance(recency_reference_at, (int, float))
+        else memory.last_accessed_at or memory.created_at or ts_now
+    )
     days_since = max(0.0, (ts_now - reference) / 86400.0)
     if decay_window <= 0:
         time_decay_score = 1.0
@@ -104,7 +110,13 @@ def apply_ranked_rerank(
     """Rerank MemoryQueryResult candidates by multi-signal score."""
     for result in candidates:
         semantic = result.relevance_score
-        final, breakdown = compute_ranked_score(semantic, result.memory, weights=weights, now=now)
+        final, breakdown = compute_ranked_score(
+            semantic,
+            result.memory,
+            weights=weights,
+            now=now,
+            recency_reference_at=getattr(result, "recency_reference_at", None),
+        )
         if result.debug_info is None:
             result.debug_info = {}
         result.debug_info.update(breakdown)

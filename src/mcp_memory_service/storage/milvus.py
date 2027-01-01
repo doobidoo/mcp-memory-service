@@ -2686,11 +2686,13 @@ class MilvusMemoryStorage(MemoryStorage):
             return None
         similarity = float(hit.get("distance", 0.0))
         relevance = max(0.0, min(1.0, similarity))
+        recency_reference_at = memory.last_accessed_at or memory.created_at
         memory.record_access(query)
         return MemoryQueryResult(
             memory=memory,
             relevance_score=relevance,
             debug_info={"distance": similarity, "backend": "milvus"},
+            recency_reference_at=recency_reference_at,
         )
 
     async def _run_search(

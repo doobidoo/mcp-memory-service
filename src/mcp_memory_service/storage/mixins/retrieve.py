@@ -287,10 +287,12 @@ class RetrieveMixin:
                         created_at,
                     )
 
+                    recency_reference_at = memory.last_accessed_at or memory.created_at
                     memory.record_access(query)
                     results.append(MemoryQueryResult(
                         memory=memory,
                         relevance_score=relevance_score,
+                        recency_reference_at=recency_reference_at,
                         superseded_by=superseded_by,
                         superseded_at=eff_superseded_at,
                         debug_info={
