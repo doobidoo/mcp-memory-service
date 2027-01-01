@@ -101,7 +101,7 @@ def ingest_document(
         click.echo(f"📄 Processing document: {file_path}")
     
     async def run_ingestion():
-        from .utils import get_storage
+        from .utils import finish_uploads, get_storage
         
         try:
             # Initialize storage
@@ -184,6 +184,13 @@ def ingest_document(
                     if len(errors) > 5:
                         click.echo(f"   ... and {len(errors) - 5} more errors")
             
+            upload_error = await finish_uploads(storage)
+            if upload_error:
+                click.echo(
+                    f"❌ The chunks above are stored locally, but not all of them were uploaded: {upload_error}", err=True
+                )
+                return False
+
             return chunks_stored > 0
             
         except Exception as e:
@@ -244,7 +251,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
         click.echo(f"⚙️  Chunk size: {chunk_size}, Overlap: {chunk_overlap}")
     
     async def run_batch_ingestion():
-        from .utils import get_storage
+        from .utils import finish_uploads, get_storage
         
         try:
             # Initialize storage (unless dry run)
@@ -375,6 +382,13 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                     if len(all_errors) > error_limit:
                         click.echo(f"   ... and {len(all_errors) - error_limit} more errors")
             
+            upload_error = await finish_uploads(storage)
+            if upload_error:
+                click.echo(
+                    f"❌ The chunks above are stored locally, but not all of them were uploaded: {upload_error}", err=True
+                )
+                return False
+
             return total_chunks_stored > 0
             
         except Exception as e:

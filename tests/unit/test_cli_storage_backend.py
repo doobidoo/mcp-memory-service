@@ -14,6 +14,7 @@
 
 """The CLI uses the configured storage backend and accepts every supported one (issue #2590)."""
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from mcp_memory_service.cli import lifecycle, utils
 from mcp_memory_service.cli.main import cli
 from mcp_memory_service.config import SUPPORTED_BACKENDS
 from mcp_memory_service.storage import milvus, sqlite_vec
+from mcp_memory_service.storage.hybrid import BackgroundSyncService, HybridMemoryStorage
 
 
 def _commands_with_option():
@@ -65,6 +67,7 @@ def opened(monkeypatch):
             storage.get_stats = AsyncMock(return_value={})
             storage.get_db_embedding_dimension = AsyncMock(return_value=None)
             storage.embedding_backend_degraded = False
+            storage.sync_service = None
             return storage
 
         return build
@@ -160,3 +163,69 @@ def test_option_reads_the_settings_of_its_backend(tmp_path, configured, option, 
     assert result.returncode == 0, result.stderr
     shown = [line for line in result.stdout.splitlines() if line.startswith("SETTING ")]
     assert len(shown) == 1 and shown[0].endswith(setting), result.stdout
+
+
+@pytest.fixture
+def open_hybrid(monkeypatch, tmp_path):
+    """Let the CLI open a real hybrid storage whose remote half is a fake. Closing it doesn't wait for uploads."""
+    monkeypatch.setenv("MCP_MEMORY_STORAGE_BACKEND", "hybrid")
+    monkeypatch.setattr(BackgroundSyncService, "_SHUTDOWN_TIMEOUT", 0.01)
+
+    def use(upload, degraded=None):
+        async def build():
+            storage = HybridMemoryStorage(str(tmp_path / "local.db"))
+            await storage.initialize()
+            if degraded is not None:
+                storage.primary.embedding_model = object()
+                storage.primary.embedding_backend_degraded = degraded
+            remote = AsyncMock(supports_capacity_monitoring=False)
+            remote.get_stats.return_value = {}
+            remote.purge_deleted.return_value = 0
+            remote.store = upload
+            storage.secondary = remote
+            storage.sync_service = BackgroundSyncService(storage.primary, remote, sync_interval=300, batch_size=100)
+            await storage.sync_service.start()
+            return storage
+
+        monkeypatch.setattr(utils, "_build_hybrid_storage", build)
+
+    return use
+
+
+@pytest.mark.parametrize("command, target", [("ingest-document", "note.txt"), ("ingest-directory", "")])
+def test_ingestion_waits_for_hybrid_uploads(open_hybrid, tmp_path, command, target):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "note.txt").write_text("The deploy script restarts the web server.")
+    uploaded = []
+
+    async def slow_upload(memory, *args, **kwargs):
+        await asyncio.sleep(0.2)
+        uploaded.append(memory.content)
+        return True, "stored"
+
+    open_hybrid(slow_upload)
+    result = CliRunner().invoke(cli, [command, str(docs / target)])
+
+    assert result.exit_code == 0, result.output
+    assert uploaded == ["The deploy script restarts the web server."]
+
+
+def test_ingestion_reports_failed_hybrid_uploads(open_hybrid, tmp_path):
+    (tmp_path / "note.txt").write_text("The deploy script restarts the web server.")
+    open_hybrid(AsyncMock(side_effect=RuntimeError("quota exceeded")))
+
+    result = CliRunner().invoke(cli, ["ingest-document", str(tmp_path / "note.txt")])
+
+    assert result.exit_code == 1
+    assert "1 uploads failed" in result.output
+
+
+@pytest.mark.parametrize("degraded, exit_code", [(True, 1), (False, 0)])
+def test_status_checks_the_embeddings_of_the_local_half(open_hybrid, degraded, exit_code):
+    open_hybrid(AsyncMock(), degraded)
+
+    result = CliRunner().invoke(cli, ["status"])
+
+    assert ("degraded" in result.output) == degraded, result.output
+    assert result.exit_code == exit_code, result.output

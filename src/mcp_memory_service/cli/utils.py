@@ -20,6 +20,8 @@ import logging
 import os
 from typing import Optional
 
+import click
+
 from ..storage.base import MemoryStorage
 
 logger = logging.getLogger(__name__)
@@ -110,3 +112,24 @@ async def _build_hybrid_storage() -> MemoryStorage:
     )
     await storage.initialize()
     return storage
+
+
+async def finish_uploads(storage: MemoryStorage) -> Optional[str]:
+    """Wait until hybrid storage has uploaded what it stored.
+
+    Closing it gives the upload queue only a few seconds, and what is left in
+    the queue is gone when the process ends. Returns what went wrong, if
+    anything. Other backends have nothing to wait for.
+    """
+    sync_service = getattr(storage, "sync_service", None)
+    if sync_service is None:
+        return None
+    if sync_service.pending_count:
+        click.echo(f"☁️  Uploading {sync_service.pending_count} memories...")
+    try:
+        await storage.wait_for_sync_completion()
+    except TimeoutError as e:
+        return str(e)
+    # Uploads that hit a temporary error wait here for a retry this process won't make.
+    failed = sync_service.sync_stats.get("operations_failed", 0) + len(sync_service.failed_operations)
+    return f"{failed} uploads failed" if failed else None

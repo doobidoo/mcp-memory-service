@@ -267,6 +267,7 @@ def status(storage_backend, deep):
     async def show_status():
         problems = []
         try:
+            from ..storage.sync.protocol import _select_embedding_model_source
             from .utils import get_storage
             # Read-only diagnostic: open even a dimension-mismatched database so we can
             # report the mismatch (the #143 guard would otherwise raise during init).
@@ -285,10 +286,11 @@ def status(storage_backend, deep):
                 click.echo(f"   Unique tags: {stats.get('unique_tags', 'Unknown')}")
 
             # ── Embedding backend ────────────────────────────────────────────
-            embedding_model = getattr(storage, 'embedding_model', None)
+            embedder = _select_embedding_model_source(storage)
+            embedding_model = getattr(embedder, 'embedding_model', None)
             backend_class = type(embedding_model).__name__ if embedding_model is not None else 'None'
-            model_name = getattr(storage, 'embedding_model_name', 'unknown')
-            model_dim = getattr(storage, 'embedding_dimension', None)
+            model_name = getattr(embedder, 'embedding_model_name', 'unknown')
+            model_dim = getattr(embedder, 'embedding_dimension', None)
 
             db_dim = 'n/a'
             if hasattr(storage, 'get_db_embedding_dimension'):
@@ -310,7 +312,7 @@ def status(storage_backend, deep):
 
             degraded = (
                 backend_class == '_HashEmbeddingModel'
-                or getattr(storage, 'embedding_backend_degraded', False)
+                or getattr(embedder, 'embedding_backend_degraded', False)
             )
             if degraded:
                 msg = ("degraded: hash pseudo-embeddings active (semantic search "
