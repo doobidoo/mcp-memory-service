@@ -481,7 +481,7 @@ def _get_preferred_providers() -> list[str]:
         provider
         for provider in (
             "CUDAExecutionProvider",
-            "DirectMLExecutionProvider",
+            "DmlExecutionProvider",
             "CoreMLExecutionProvider",
         )
         if provider in available

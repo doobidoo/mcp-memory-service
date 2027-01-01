@@ -163,16 +163,16 @@ class ONNXRankerModel:
             # Prefer GPU providers if available
             if 'CUDAExecutionProvider' in available_providers:
                 preferred_providers.append('CUDAExecutionProvider')
-            if 'DirectMLExecutionProvider' in available_providers:
-                preferred_providers.append('DirectMLExecutionProvider')
+            if 'DmlExecutionProvider' in available_providers:
+                preferred_providers.append('DmlExecutionProvider')
             if 'CoreMLExecutionProvider' in available_providers:
                 preferred_providers.append('CoreMLExecutionProvider')
         elif device == "cuda" and 'CUDAExecutionProvider' in available_providers:
             preferred_providers.append('CUDAExecutionProvider')
         elif device == "mps" and 'CoreMLExecutionProvider' in available_providers:
             preferred_providers.append('CoreMLExecutionProvider')
-        elif device == "directml" and 'DirectMLExecutionProvider' in available_providers:
-            preferred_providers.append('DirectMLExecutionProvider')
+        elif device == "directml" and 'DmlExecutionProvider' in available_providers:
+            preferred_providers.append('DmlExecutionProvider')
 
         # Always include CPU as fallback
         preferred_providers.append('CPUExecutionProvider')
