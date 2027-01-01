@@ -50,6 +50,14 @@ class RankedSearchWeights:
         ).normalized()
 
 
+def get_decay_window_days() -> float:
+    """Read the configured decay window, keeping disabled decay as the default."""
+    try:
+        return float(os.environ.get("MEMORY_DECAY_WINDOW_DAYS", "0"))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def compute_ranked_score(
     semantic_score: float,
     memory,
@@ -64,10 +72,7 @@ def compute_ranked_score(
 
     semantic = max(0.0, min(1.0, float(semantic_score)))
 
-    try:
-        decay_window = float(os.environ.get("MEMORY_DECAY_WINDOW_DAYS", "0"))
-    except (TypeError, ValueError):
-        decay_window = 0.0
+    decay_window = get_decay_window_days()
     reference = (
         recency_reference_at
         if isinstance(recency_reference_at, (int, float))

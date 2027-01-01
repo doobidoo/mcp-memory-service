@@ -1,5 +1,6 @@
 """Ranked retrieval must score the recency signal before recording this access."""
 
+import asyncio
 import json
 import math
 import time
@@ -15,6 +16,7 @@ from mcp_memory_service.reasoning import ranked_search
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.services.memory_service import MemoryService
 from mcp_memory_service.storage.cloudflare import CloudflareStorage
+from mcp_memory_service.storage import milvus as milvus_module
 from mcp_memory_service.storage.milvus import MilvusMemoryStorage
 from mcp_memory_service.tools.routing import resolve_handler
 from mcp_memory_service.utils.hashing import generate_content_hash
@@ -191,6 +193,7 @@ async def test_milvus_ranked_hit_conversion_preserves_recency(monkeypatch, clock
     """Exercise real Milvus hit conversion and ranked rerank without a server."""
     monkeypatch.setenv("MEMORY_DECAY_WINDOW_DAYS", "30")
     storage = MilvusMemoryStorage.__new__(MilvusMemoryStorage)
+    storage._has_access_collection = False
     storage._has_bm25 = False
     monkeypatch.setattr(storage, "_embed_query", lambda query: [1.0])
     monkeypatch.setattr(storage, "_retrieve_fetch_limit", lambda limit, _: limit)
@@ -250,3 +253,118 @@ async def test_memory_search_handler_uses_ranked_recency(
     assert NEW in text and OLD in text, text
     assert text.index(NEW) < text.index(OLD), text
     assert_persisted_access(sqlite_storage, clock[0], 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side_access_days,metadata_access_days", [(1, 100), (100, 1)])
+async def test_milvus_ranked_reads_persisted_access_and_touches_returned_hits(
+    monkeypatch, clock, side_access_days, metadata_access_days
+):
+    """Only Milvus RPC transport is faked; the side records are persisted by it."""
+    monkeypatch.setenv("MEMORY_DECAY_WINDOW_DAYS", "30")
+    monkeypatch.setattr(milvus_module, "time", SimpleNamespace(time=lambda: clock[0]))
+    storage = MilvusMemoryStorage.__new__(MilvusMemoryStorage)
+    storage.collection_name = "ranked_fixture"
+    storage._access_collection = "ranked_fixture_access"
+    storage._has_access_collection = True
+    storage._has_bm25 = False
+    storage._initialized = True
+    storage._write_lock = asyncio.Lock()
+    storage._is_lite = False
+    storage.client = Mock()
+    monkeypatch.setattr(storage, "_embed_query", lambda query: [1.0])
+    now = int(clock[0])
+    clock[0] = now
+    excluded = "Superseded candidate"
+    hits = [
+        {
+            "id": excluded, "content": excluded, "distance": 1.0,
+            "created_at": now,
+            "metadata": json.dumps({"superseded_by": "replacement"}),
+        },
+        {
+            "id": OLD, "content": OLD, "distance": 0.9,
+            "created_at": now - 300 * DAY,
+            "metadata": json.dumps({
+                "quality_score": 0.5,
+                "last_accessed_at": now - metadata_access_days * DAY,
+            }),
+        },
+        {
+            "id": NEW, "content": NEW, "distance": 0.89,
+            "created_at": now - 30 * DAY,
+            "metadata": json.dumps({"quality_score": 0.5}),
+        },
+    ]
+    storage.client.search.return_value = [hits]
+    access_records = {"unrelated": now}
+
+    def upsert(*, collection_name, data):
+        assert collection_name == storage._access_collection
+        access_records.update({row["id"]: row["last_accessed"] for row in data})
+
+    def query_iterator(*, collection_name, filter, output_fields, batch_size):
+        assert collection_name == storage._access_collection
+        assert output_fields == ["id", "last_accessed"]
+        assert filter.startswith("id in "), "access lookup must be candidate scoped"
+        ids = json.loads(filter.removeprefix("id in "))
+        assert set(ids) <= {OLD, NEW, excluded}
+        rows = [
+            {"id": item, "last_accessed": access_records[item]}
+            for item in ids if item in access_records
+        ]
+        iterator = Mock()
+        iterator.next.side_effect = [rows, []]
+        return iterator
+
+    storage.client.upsert.side_effect = upsert
+    storage.client.query_iterator.side_effect = query_iterator
+
+    # Seed the same persisted collection used by ordinary semantic retrieval.
+    clock[0] = now - side_access_days * DAY
+    await storage._touch_access([OLD])
+    clock[0] = now
+    persisted = await storage.get_access_patterns([OLD])
+    assert persisted[OLD].timestamp() == access_records[OLD]
+    storage.client.query_iterator.reset_mock()
+    storage.client.upsert.reset_mock()
+
+    first = await storage.search_memories(
+        query=QUERY, mode="ranked", limit=1, include_debug=True
+    )
+    assert "error" not in first, first
+    assert [row["content"] for row in first["memories"]] == [OLD]
+    assert first["memories"][0]["debug_info"]["time_decay_score"] == round(
+        math.exp(-1 / 30), 4
+    )
+    assert storage.client.query_iterator.call_count == 1
+    candidate_filter = storage.client.query_iterator.call_args.kwargs["filter"]
+    assert set(json.loads(candidate_filter.removeprefix("id in "))) == {
+        OLD, NEW, excluded,
+    }
+    assert storage.client.upsert.call_count == 1
+    assert access_records == {"unrelated": now, OLD: now}
+
+    clock[0] += 15 * DAY
+    second = await storage.search_memories(
+        query=QUERY, mode="ranked", limit=1, include_debug=True
+    )
+    assert "error" not in second, second
+    assert [row["content"] for row in second["memories"]] == [OLD]
+    assert second["memories"][0]["debug_info"]["time_decay_score"] == round(
+        math.exp(-0.5), 4
+    )
+    assert access_records == {"unrelated": now, OLD: clock[0]}
+
+    # With decay disabled, neither its ranking nor an extra lookup is needed.
+    monkeypatch.delenv("MEMORY_DECAY_WINDOW_DAYS")
+    storage.client.query_iterator.reset_mock()
+    storage.client.upsert.reset_mock()
+    clock[0] += DAY
+    disabled = await storage.search_memories(query=QUERY, mode="ranked", limit=1)
+    assert "error" not in disabled, disabled
+    assert [row["content"] for row in disabled["memories"]] == [OLD]
+    assert disabled["memories"][0]["debug_info"]["time_decay_score"] == 1.0
+    storage.client.query_iterator.assert_not_called()
+    assert storage.client.upsert.call_count == 1
+    assert access_records == {"unrelated": now, OLD: clock[0]}
