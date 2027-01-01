@@ -504,14 +504,16 @@ async def delete_by_tag(tags: Union[str, List[str]], allow_production: bool = Fa
 
     # SAFETY CHECK: Prevent accidental production deletion
     if not allow_production:
+        from pathlib import Path
         from mcp_memory_service.config import DATABASE_PATH
         import tempfile  # inline import: keep optional dependencies lazy
 
         db_path = str(DATABASE_PATH)
-        temp_prefix = tempfile.gettempdir()
+        resolved_db = Path(db_path).resolve()
+        resolved_temp = Path(tempfile.gettempdir()).resolve()
 
         # Only allow deletion from temp databases by default
-        if not db_path.startswith(temp_prefix):
+        if not resolved_db.is_relative_to(resolved_temp):
             production_indicators = [
                 "/mcp-memory/",  # default data directory on every platform
                 "Library/Application Support/mcp-memory",
@@ -519,8 +521,9 @@ async def delete_by_tag(tags: Union[str, List[str]], allow_production: bool = Fa
                 "mcp-memory-service/data"
             ]
 
-            normalized_path = db_path.replace("\\", "/")
-            if any(indicator in normalized_path for indicator in production_indicators):
+            configured_path = db_path.replace("\\", "/")
+            paths_to_check = f"{configured_path}\n{resolved_db.as_posix()}"
+            if any(indicator in paths_to_check for indicator in production_indicators):
                 raise ValueError(
                     f"Safety check: Refusing to delete from production database.\n"
                     f"Database path: {db_path}\n"
