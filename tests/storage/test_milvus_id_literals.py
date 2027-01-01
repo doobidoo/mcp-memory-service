@@ -7,6 +7,7 @@ embedding is stubbed.
 Run: pytest tests/storage/test_milvus_id_literals.py -v
 """
 
+import time
 import uuid
 from unittest.mock import MagicMock
 
@@ -58,12 +59,13 @@ async def storage(milvus_uri, monkeypatch):
     await instance.close()
 
 
-async def _store(storage, content_hash, store=None):
+async def _store(storage, content_hash, store=None, created_at=None):
     kwargs = {"store": store} if store else {}
-    ok, message = await storage.store(
-        Memory(content=f"text of {content_hash}", content_hash=content_hash),
-        skip_semantic_dedup=True, **kwargs,
+    memory = Memory(
+        content=f"text of {content_hash}", content_hash=content_hash,
+        created_at=created_at,
     )
+    ok, message = await storage.store(memory, skip_semantic_dedup=True, **kwargs)
     assert ok, message
 
 
@@ -122,6 +124,17 @@ async def test_the_conflict_check_accepts_a_quote_in_the_hash(storage):
     conflicts = await storage._detect_conflicts('new"hash', "different", vector)
 
     assert [c["existing_hash"] for c in conflicts] == ["neighbour"]
+
+
+@pytest.mark.asyncio
+async def test_the_stale_listing_returns_the_hash_it_picked(storage):
+    now = time.time()
+    await _store(storage, "ab", created_at=now - 20 * 86400)
+    await _store(storage, 'a"b', created_at=now - 10 * 86400)
+
+    page = await storage.get_all_memories(stale_days=1, limit=2)
+
+    assert [m.content_hash for m in page] == ['a"b', "ab"]
 
 
 @pytest.mark.asyncio
