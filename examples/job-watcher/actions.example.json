@@ -1,0 +1,13 @@
+{
+  "actions": {
+    "say-hello": {
+      "argv": ["/bin/echo", "hello from the job watcher"],
+      "timeout_seconds": 10
+    },
+    "build-docs": {
+      "argv": ["/usr/bin/make", "docs"],
+      "cwd": "/srv/site",
+      "timeout_seconds": 900
+    }
+  }
+}

@@ -72,3 +72,4 @@ curl -H "Authorization: Bearer your-secure-key" \
 
 - See the [Multi-Client Setup Guide](../docs/integrations/multi-client.md) for Codex, Cursor, Qwen, and Gemini recipes.
 - For Cursor/Qwen/Gemini direct HTTP usage, prefer the Streamable HTTP endpoint: `http(s)://<host>:8000/mcp` with header `Authorization: Bearer <MCP_API_KEY>`.
+- [`job-watcher/`](job-watcher/README.md) is a reference worker for [handing work to another agent](../docs/agents/jobs.md): it claims jobs from a dedicated store with a conditional update and runs only commands listed in a local file.
