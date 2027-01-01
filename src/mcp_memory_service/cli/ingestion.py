@@ -67,7 +67,8 @@ def _parse_cli_tags(tags: tuple[str, ...]) -> list[str]:
     "(0-1000; default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"))
 @click.option('--memory-type', '-m', default='document', help='Type label for created memories')
 @click.option('--storage-backend', '-s', default=None,
-              type=click.Choice(STORAGE_BACKENDS), help='Storage backend to use (defaults to environment or sqlite_vec)')
+              type=click.Choice(STORAGE_BACKENDS),
+              help='Storage backend to use (defaults to environment or sqlite_vec)')
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose output')
 def ingest_document(
     file_path: Path,
@@ -213,13 +214,15 @@ def ingest_document(
     "(0-1000; default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"))
 @click.option('--max-files', default=100, help='Maximum number of files to process')
 @click.option('--storage-backend', '-s', default=None,
-              type=click.Choice(STORAGE_BACKENDS), help='Storage backend to use (defaults to environment or sqlite_vec)')
+              type=click.Choice(STORAGE_BACKENDS),
+              help='Storage backend to use (defaults to environment or sqlite_vec)')
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose output')
 @click.option('--dry-run', is_flag=True, help='Show what would be processed without storing')
 def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensions: tuple,
                     chunk_size: Optional[int],
                     chunk_overlap: Optional[int],
-                    max_files: int, storage_backend: Optional[str], verbose: bool, dry_run: bool):
+                    max_files: int, storage_backend: Optional[str], verbose: bool,
+                    dry_run: bool):
     """
     Batch ingest all supported documents from a directory.
     

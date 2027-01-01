@@ -133,7 +133,7 @@ logger.info("Content length limits - Cloudflare: %s, SQLite-vec: %s, Auto-split:
 # =============================================================================
 
 def read_sqlite_vec_path() -> str:
-    """Return the SQLite-vec database path from the environment and create its directory.
+    """Return the SQLite-vec path from the environment and create its directory.
 
     SQLITE_VEC_PATH is only set when the configured backend needs it. The CLI calls this
     when --storage-backend names SQLite-vec next to another configured backend.
@@ -160,12 +160,16 @@ def read_sqlite_vec_path() -> str:
     if sqlite_dir:
         os.makedirs(sqlite_dir, exist_ok=True)
     
-    logger.info("Using SQLite-vec database path: %s", _sanitize_log_value(sqlite_vec_path))
+    logger.info(
+        "Using SQLite-vec database path: %s", _sanitize_log_value(sqlite_vec_path)
+    )
     return sqlite_vec_path
 
 
 # SQLite-vec specific configuration (also needed for hybrid backend)
-SQLITE_VEC_PATH = read_sqlite_vec_path() if STORAGE_BACKEND in ('sqlite_vec', 'hybrid') else None
+SQLITE_VEC_PATH = (
+    read_sqlite_vec_path() if STORAGE_BACKEND in ('sqlite_vec', 'hybrid') else None
+)
 
 
 MCP_HYBRID_SECONDARY_BACKEND = os.getenv(
@@ -229,7 +233,8 @@ CLOUDFLARE_BASE_DELAY = _cloudflare_config.get("base_delay")
 
 def cloudflare_config() -> dict:
     """Return validated Cloudflare settings."""
-    # The CLI can select --storage-backend cloudflare or hybrid after importing a SQLite config.
+    # The CLI can select --storage-backend cloudflare or hybrid after importing
+    # a SQLite config.
     if not _cloudflare_config:
         return _read_cloudflare_config()
     return _cloudflare_config.copy()
@@ -339,9 +344,12 @@ else:
 # reserves MILVUS_URI and validates it at import time — a local file path
 # in that env var would raise ConnectionConfigException before our code runs.
 def read_milvus_config() -> dict:
-    """Return the Milvus settings from the environment and create the directory of a local file.
+    """Return the Milvus settings from the environment.
 
-    Like read_sqlite_vec_path(), for --storage-backend milvus next to another configured backend.
+    Creates the directory of a local file.
+
+    Like read_sqlite_vec_path(), for --storage-backend milvus next to another
+    configured backend.
     """
     uri = os.getenv('MCP_MILVUS_URI', os.path.join(BASE_DIR, 'milvus.db'))
     token = os.getenv('MCP_MILVUS_TOKEN') or None
@@ -354,7 +362,12 @@ def read_milvus_config() -> dict:
         if parent:
             os.makedirs(parent, exist_ok=True)
 
-    logger.info("Using Milvus backend (uri=%s, collection=%s, auth=%s)", _sanitize_log_value(uri), _sanitize_log_value(collection_name), 'yes' if token else 'no')
+    logger.info(
+        "Using Milvus backend (uri=%s, collection=%s, auth=%s)",
+        _sanitize_log_value(uri),
+        _sanitize_log_value(collection_name),
+        'yes' if token else 'no',
+    )
     return {"uri": uri, "token": token, "collection_name": collection_name}
 
 

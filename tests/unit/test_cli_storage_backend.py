@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The CLI uses the configured storage backend and accepts every supported one (issue #2590)."""
+"""The CLI uses the configured storage backend and accepts every one (issue #2590)."""
 
 import asyncio
 import os
@@ -32,9 +32,11 @@ from mcp_memory_service.storage.hybrid import BackgroundSyncService, HybridMemor
 
 
 def _commands_with_option():
-    """Every registered command that has --storage-backend, and the lazy ones behind them."""
+    """Every registered command with --storage-backend, and the lazy ones behind it."""
     context = click.Context(cli)
-    commands = {name: cli.get_command(context, name) for name in cli.list_commands(context)}
+    commands = {
+        name: cli.get_command(context, name) for name in cli.list_commands(context)
+    }
     commands["lifecycle launch"] = lifecycle.launch
     commands["lifecycle restart"] = lifecycle.restart
     for name, command in commands.items():
@@ -46,7 +48,9 @@ def _commands_with_option():
 def test_every_command_offers_every_supported_backend_and_no_default():
     found = dict(_commands_with_option())
 
-    assert {"server", "status", "launch", "restart", "ingest-document", "ingest-directory"} <= set(found)
+    assert {
+        "server", "status", "launch", "restart", "ingest-document", "ingest-directory"
+    } <= set(found)
     for name, option in found.items():
         assert list(option.type.choices) == SUPPORTED_BACKENDS, name
         assert option.default is None, name
@@ -113,10 +117,14 @@ def test_command_opens_the_configured_backend(
 def test_restart_keeps_a_running_milvus_server_on_milvus(monkeypatch):
     launched = {}
     monkeypatch.setattr(lifecycle, "_read_pid", lambda: None)
-    monkeypatch.setattr(lifecycle, "_probe_health", lambda url: ({"storage_backend": "milvus"}, False))
+    monkeypatch.setattr(
+        lifecycle, "_probe_health", lambda url: ({"storage_backend": "milvus"}, False)
+    )
     monkeypatch.setattr(lifecycle.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(lifecycle.stop, "callback", lambda **options: True)
-    monkeypatch.setattr(lifecycle.launch, "callback", lambda **options: launched.update(options))
+    monkeypatch.setattr(
+        lifecycle.launch, "callback", lambda **options: launched.update(options)
+    )
 
     result = CliRunner().invoke(lifecycle.restart, [])
 
@@ -134,17 +142,21 @@ def show(*args, **kwargs):
     print("SETTING", kwargs.get("uri") or kwargs.get("account_id") or args[0])
     return MagicMock(initialize=AsyncMock())
 
-cloudflare.CloudflareStorage = milvus.MilvusMemoryStorage = sqlite_vec.SqliteVecMemoryStorage = show
+cloudflare.CloudflareStorage = milvus.MilvusMemoryStorage = show
+sqlite_vec.SqliteVecMemoryStorage = show
 asyncio.run(utils.get_storage(sys.argv[1]))
 """
 
 
 @pytest.mark.parametrize("configured", ["sqlite_vec", "milvus"])
 @pytest.mark.parametrize(
-    "option, setting", [("sqlite_vec", "local.db"), ("milvus", "milvus.db"), ("cloudflare", "my-account")]
+    "option, setting",
+    [("sqlite_vec", "local.db"), ("milvus", "milvus.db"), ("cloudflare", "my-account")],
 )
-def test_option_reads_the_settings_of_its_backend(tmp_path, configured, option, setting):
-    """The config is read once per process and for the configured backend, so this needs a new one."""
+def test_option_reads_the_settings_of_its_backend(
+    tmp_path, configured, option, setting
+):
+    """The config is read once per process, so this needs a new one."""
     environment = {
         **os.environ,
         "MCP_MEMORY_STORAGE_BACKEND": configured,
@@ -157,7 +169,8 @@ def test_option_reads_the_settings_of_its_backend(tmp_path, configured, option, 
     }
 
     result = subprocess.run(
-        [sys.executable, "-c", _PRINT_SETTINGS, option], env=environment, capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", _PRINT_SETTINGS, option],
+        env=environment, capture_output=True, text=True, timeout=120
     )
 
     assert result.returncode == 0, result.stderr
@@ -167,13 +180,19 @@ def test_option_reads_the_settings_of_its_backend(tmp_path, configured, option, 
 
 @pytest.fixture
 def open_hybrid(monkeypatch, tmp_path):
-    """Let the CLI open a real hybrid storage whose remote half is a fake. Closing it doesn't wait for uploads."""
+    """Let the CLI open a real hybrid storage whose remote half is a fake.
+
+    Closing it doesn't wait for uploads.
+    """
     monkeypatch.setenv("MCP_MEMORY_STORAGE_BACKEND", "hybrid")
     monkeypatch.setattr(BackgroundSyncService, "_SHUTDOWN_TIMEOUT", 0.01)
 
     def use(upload, degraded=None):
         async def build():
-            storage = HybridMemoryStorage(str(tmp_path / "local.db"))
+            # Without Cloudflare settings this opens no secondary at all.
+            storage = HybridMemoryStorage(
+                str(tmp_path / "local.db"), secondary_backend="cloudflare"
+            )
             await storage.initialize()
             if degraded is not None:
                 storage.primary.embedding_model = object()
@@ -183,7 +202,9 @@ def open_hybrid(monkeypatch, tmp_path):
             remote.purge_deleted.return_value = 0
             remote.store = upload
             storage.secondary = remote
-            storage.sync_service = BackgroundSyncService(storage.primary, remote, sync_interval=300, batch_size=100)
+            storage.sync_service = BackgroundSyncService(
+                storage.primary, remote, sync_interval=300, batch_size=100
+            )
             await storage.sync_service.start()
             return storage
 
@@ -192,7 +213,9 @@ def open_hybrid(monkeypatch, tmp_path):
     return use
 
 
-@pytest.mark.parametrize("command, target", [("ingest-document", "note.txt"), ("ingest-directory", "")])
+@pytest.mark.parametrize(
+    "command, target", [("ingest-document", "note.txt"), ("ingest-directory", "")]
+)
 def test_ingestion_waits_for_hybrid_uploads(open_hybrid, tmp_path, command, target):
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -222,7 +245,9 @@ def test_ingestion_reports_failed_hybrid_uploads(open_hybrid, tmp_path):
 
 
 @pytest.mark.parametrize("degraded, exit_code", [(True, 1), (False, 0)])
-def test_status_checks_the_embeddings_of_the_local_half(open_hybrid, degraded, exit_code):
+def test_status_checks_the_embeddings_of_the_local_half(
+    open_hybrid, degraded, exit_code
+):
     open_hybrid(AsyncMock(), degraded)
 
     result = CliRunner().invoke(cli, ["status"])

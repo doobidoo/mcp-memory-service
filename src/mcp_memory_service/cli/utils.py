@@ -32,7 +32,8 @@ async def get_storage(backend: Optional[str] = None, strict_dimension_check: boo
     Get storage backend for CLI operations.
 
     Args:
-        backend: Storage backend name ('sqlite_vec', 'cloudflare', 'hybrid', or 'milvus').
+        backend: Storage backend name
+            ('sqlite_vec', 'cloudflare', 'hybrid', or 'milvus').
             None takes the one in MCP_MEMORY_STORAGE_BACKEND.
         strict_dimension_check: Passed to the sqlite_vec backend's initialize().
             When False, an existing-database embedding-dimension mismatch is logged
@@ -45,11 +46,15 @@ async def get_storage(backend: Optional[str] = None, strict_dimension_check: boo
     # Determine backend
     if backend is None:
         # The config loads the .env file, so it comes before the variable is read.
-        from ..config import SUPPORTED_BACKENDS  # inline import: only needed without an explicit backend
+        # inline import: only needed without an explicit backend
+        from ..config import SUPPORTED_BACKENDS
         backend = os.getenv('MCP_MEMORY_STORAGE_BACKEND', 'sqlite_vec').lower()
         if backend not in SUPPORTED_BACKENDS:
             # The server does the same, so both use one database.
-            logger.warning("Unknown storage backend in MCP_MEMORY_STORAGE_BACKEND, falling back to sqlite_vec")
+            logger.warning(
+                "Unknown storage backend in MCP_MEMORY_STORAGE_BACKEND, "
+                "falling back to sqlite_vec"
+            )
             backend = 'sqlite_vec'
 
     backend = backend.lower()
@@ -74,7 +79,9 @@ async def get_storage(backend: Optional[str] = None, strict_dimension_check: boo
     elif backend == 'milvus':
         from ..storage.milvus import MilvusMemoryStorage
         from ..config import EMBEDDING_MODEL_NAME, read_milvus_config
-        storage = MilvusMemoryStorage(**read_milvus_config(), embedding_model=EMBEDDING_MODEL_NAME)
+        storage = MilvusMemoryStorage(
+            **read_milvus_config(), embedding_model=EMBEDDING_MODEL_NAME
+        )
         await storage.initialize()
         return storage
     else:
@@ -96,7 +103,8 @@ async def _build_hybrid_storage() -> MemoryStorage:
     from ..storage.hybrid import HybridMemoryStorage
     from ..config import (
         SQLITE_VEC_PATH, EMBEDDING_MODEL_NAME,
-        HYBRID_SYNC_INTERVAL, HYBRID_BATCH_SIZE, hybrid_cloudflare_config, read_sqlite_vec_path,
+        HYBRID_SYNC_INTERVAL, HYBRID_BATCH_SIZE, hybrid_cloudflare_config,
+        read_sqlite_vec_path,
     )
 
     # HYBRID_SYNC_INTERVAL and HYBRID_BATCH_SIZE are only populated when hybrid
@@ -128,11 +136,17 @@ async def finish_uploads(storage: MemoryStorage, stored: int) -> bool:
         click.echo(f"☁️  Uploading {sync_service.pending_count} memories...")
     try:
         await storage.wait_for_sync_completion()
-        # Uploads that hit a temporary error wait here for a retry this process won't make.
-        failed = sync_service.sync_stats.get("operations_failed", 0) + len(sync_service.failed_operations)
+        # Uploads that hit a temporary error wait here for a retry that this
+        # process won't make.
+        failed = sync_service.sync_stats.get("operations_failed", 0)
+        failed += len(sync_service.failed_operations)
         problem = f"{failed} uploads failed" if failed else None
     except TimeoutError as e:
         problem = str(e)
     if problem:
-        click.echo(f"❌ The chunks above are stored locally, but not all of them were uploaded: {problem}", err=True)
+        click.echo(
+            "❌ The chunks above are stored locally, "
+            f"but not all of them were uploaded: {problem}",
+            err=True,
+        )
     return stored > 0 and problem is None

@@ -119,7 +119,8 @@ def cli(ctx):
 @click.option('--sse-host', default=None, help='SSE/Streamable HTTP transport host (default: 127.0.0.1)')
 @click.option('--sse-port', default=None, type=int, help='SSE/Streamable HTTP transport port (default: 8765)')
 @click.option('--storage-backend', '-s', default=None,
-              type=click.Choice(STORAGE_BACKENDS), help='Storage backend to use (defaults to environment or sqlite_vec)')
+              type=click.Choice(STORAGE_BACKENDS),
+              help='Storage backend to use (defaults to environment or sqlite_vec)')
 def server(debug, http, http_host, http_port, sse, streamable_http, sse_host, sse_port, storage_backend):
     """
     Start the MCP Memory Service server.
@@ -257,7 +258,8 @@ async def _deep_round_trip(storage, problems):
 
 @cli.command()
 @click.option('--storage-backend', '-s', default=None,
-              type=click.Choice(STORAGE_BACKENDS), help='Storage backend to use (defaults to environment or sqlite_vec)')
+              type=click.Choice(STORAGE_BACKENDS),
+              help='Storage backend to use (defaults to environment or sqlite_vec)')
 @click.option('--deep', is_flag=True,
               help='Run a real store→search→delete round trip to verify memories can be stored and retrieved.')
 def status(storage_backend, deep):
