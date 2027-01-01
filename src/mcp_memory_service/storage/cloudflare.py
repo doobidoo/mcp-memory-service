@@ -72,6 +72,26 @@ def _store_shares_vector_index(store: Optional[str]) -> bool:
     return store not in (None, "all", "default")
 
 
+def _matches_in_window(
+    matches: List[Dict[str, Any]],
+    rows_by_vector_id: Dict[str, Dict[str, Any]],
+    start_time: Optional[float],
+    end_time: Optional[float],
+) -> List[Dict[str, Any]]:
+    """Leave out the matches whose D1 row was created outside the window.
+
+    A match without a loaded row or a creation time is kept, as in ``recall()``.
+    """
+    start = float("-inf") if start_time is None else start_time
+    end = float("inf") if end_time is None else end_time
+
+    def in_window(match: Dict[str, Any]) -> bool:
+        created_at = rows_by_vector_id.get(match.get("id"), {}).get("created_at")
+        return not created_at or start <= created_at <= end
+
+    return [match for match in matches if in_window(match)]
+
+
 def _recall_ceiling_info(
     *,
     n_results: int,
@@ -1296,9 +1316,12 @@ class CloudflareStorage(MemoryStorage):
             # (#2117), and run logs can be the nearest neighbours, so an
             # untagged query asks for the whole page as well. Vectorize has no
             # metadata index here to filter them out in the query itself.
-            # A type filter is applied on that load as well, so it asks for
-            # the whole page too.
-            full_page = not tags or bool(memory_type) or _store_shares_vector_index(store)
+            # A type filter is applied on that load as well, and a time window
+            # right after it, so they ask for the whole page too.
+            windowed = start_time is not None or end_time is not None
+            full_page = any(
+                (not tags, memory_type, windowed, _store_shares_vector_index(store))
+            )
             top_k = _VECTORIZE_MAX_TOPK if full_page else min(candidates_wanted, _VECTORIZE_MAX_TOPK)
             search_payload = {
                 "vector": query_embedding,
@@ -1326,13 +1349,16 @@ class CloudflareStorage(MemoryStorage):
                 memory_type=memory_type,
             )
 
+            in_window = _matches_in_window(
+                matches, rows_by_vector_id, start_time, end_time
+            )
             results = []
             candidates_not_loaded = 0
             dropped_by_tag_filter = 0
             dropped_as_hidden_type = 0
             dropped_by_type_filter = 0
             truncated_to_n_results = 0
-            for match in matches:
+            for match in in_window:
                 # Matches are ranked, so once n_results survive nothing below
                 # can displace them. Only the untagged path may stop here: the
                 # tagged path reports how many it truncated (#1236).
@@ -1382,6 +1408,10 @@ class CloudflareStorage(MemoryStorage):
                 dropped_as_hidden_type=dropped_as_hidden_type,
                 dropped_by_type_filter=dropped_by_type_filter,
             )
+            if windowed:
+                retrieval_info["dropped_outside_time_window"] = (
+                    len(matches) - len(in_window)
+                )
             for result in results:
                 result.debug_info["retrieval"] = dict(retrieval_info)
             if retrieval_info["recall_may_be_incomplete"]:
