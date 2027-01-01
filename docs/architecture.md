@@ -81,7 +81,8 @@ What the arrows leave out:
   client. The OpenCode plugin uses HTTP.
 - **Delta sync.** It needs a SQLite database, so it works with the SQLite-vec and Hybrid
   backends. Only an instance with peers configured starts a sync. It pulls from and pushes
-  to the REST API of the other instance (`web/api/sync_events.py`).
+  to the REST API of the other instance (`web/api/sync_events.py`). Setup:
+  [self-hosted sync hub](guides/self-hosted-sync-hub.md).
 - **Remote MCP.** `memory_harvest` and `memory_ingest` read local files, so they are not
   offered over SSE, Streamable HTTP or `/mcp`.
 - **`sync/` is not delta sync.** That package holds JSON export and import, a mem0 converter

@@ -59,7 +59,7 @@
           "hybrid",
           "peer"
         ],
-        "note": "Delta sync runs in the HTTP app once MCP_SYNC_SCHEDULE, MCP_SYNC_PEERS and MCP_SYNC_PEER_URL are set."
+        "note": "Delta sync is off by default. Setup for hub and clients: docs/guides/self-hosted-sync-hub.md. A hybrid secondary can also be a hub."
       }
     ]
   },
