@@ -431,6 +431,8 @@ async def test_core_shared_inputs_keep_each_actions_meaning(monkeypatch):
     dry_run = tools["memory_maintain"]["dry_run"]
     assert "default" not in dry_run
     assert "run" in dry_run["description"] and "distill" in dry_run["description"]
+    # A preview of run is partial. Who reads it as complete is in for a surprise.
+    assert "not_previewed" in dry_run["description"]
     summary = tools["memory_session"]["task_summary"]["description"]
     assert "commit" in summary and "bootstrap" in summary
 

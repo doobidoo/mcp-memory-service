@@ -48,8 +48,9 @@ _SHARED_INPUTS: dict[str, dict[str, Any]] = {
         "dry_run": {
             "type": "boolean",
             "description": (
-                "For run and distill: preview, write nothing. If omitted, run "
-                "writes and distill previews."
+                "For run and distill: preview, write nothing. The preview of run "
+                "covers only forgetting, see not_previewed in its result. If "
+                "omitted, run writes and distill previews."
             ),
         },
     },
@@ -115,8 +116,8 @@ _DESCRIPTIONS = {
         "Merge, compress, archive or distill stored memories. For conflicts and "
         "stale records use memory_quality action=maintain.\n"
         "- recommend: reports whether a time_horizon needs consolidation.\n"
-        "- run: consolidates a time_horizon. dry_run=true only lists what would be "
-        "archived, compressed or deleted.\n"
+        "- run: consolidates a time_horizon. dry_run=true previews only the "
+        "forgetting phase; not_previewed lists the phases it skipped.\n"
         "- status, scheduler: report health and jobs.\n"
         "- pause, resume: control all jobs or one time_horizon.\n"
         "- merge: stores merged_content, then deletes the sources in content_hashes.\n"
