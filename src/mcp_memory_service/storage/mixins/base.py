@@ -421,6 +421,13 @@ SOLUTIONS:
             else:
                 embedding_model = self.embedding_model_name
             embedding_dim = self.embedding_dimension
+        if op == 'delete':
+            # The tombstone row that knows the store can be purged; the event stays.
+            row = conn.execute(
+                'SELECT store FROM memories WHERE content_hash = ?', (content_hash,)
+            ).fetchone()
+            if row:
+                payload = {**payload, 'store': row[0] or 'default'}
         append_sync_event(
             conn, op, content_hash, payload, hlc_override,
             embedding_model=embedding_model, embedding_dim=embedding_dim,

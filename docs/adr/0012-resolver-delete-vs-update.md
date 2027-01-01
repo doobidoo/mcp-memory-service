@@ -62,7 +62,11 @@ For delete-vs-update of the same hash:
     create event, and the `(False, message)` message is a `RecreateRefused` (`storage/base.py`)
     naming the delete's `event_id` and `[hlc_physical, hlc_logical, agent_id]`. The refusal is
     keyed to `sync_events`, like the stamp itself: with the event log off there is no delete on
-    record and the write proceeds as before.
+    record and the write proceeds as before. Only a delete made in the store being written
+    to refuses: `content_hash` is unique across stores, and naming another store's delete
+    would disclose what that store held. New delete events record their `store`. Older ones,
+    and those of a bootstrap baseline, are attributed to the create before them or to the
+    tombstone row; if neither exists, they refuse nobody.
   - `True` — purge and stamp, as `None` does, but said explicitly.
 
   `MemoryService.store_memory()` — the one external entry point behind REST, the MCP

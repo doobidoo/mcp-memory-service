@@ -151,6 +151,69 @@ class StoreMixin:
         # coerces NULL→0 on the read side symmetrically.
         return dtop[0], [dtop[1], dtop[2], dtop[3]]
 
+    def _recreate_refusal(
+        self, content_hash: str, store: str, recreate: Optional[bool]
+    ) -> Optional[Tuple[str, list]]:
+        """Return the delete that refuses this write, or None if it may proceed.
+
+        Only a delete made in ``store`` itself refuses. ``content_hash`` is unique
+        across stores, so ``_recreate_of_for`` also finds deletes made in other
+        stores: naming one of those would tell a store-scoped caller that somebody
+        else held and deleted this exact content.
+        """
+        if recreate is not False:
+            return None
+        try:
+            rows = self.conn.execute(
+                "SELECT event_id, hlc_physical, hlc_logical, agent_id, op, payload "
+                "FROM sync_events "
+                "WHERE content_hash = ? AND op IN ('create', 'delete')",
+                (content_hash,),
+            ).fetchall()
+            tombstone = self.conn.execute(
+                "SELECT store FROM memories "
+                "WHERE content_hash = ? AND deleted_at IS NOT NULL",
+                (content_hash,),
+            ).fetchone()
+        except Exception as e:  # noqa: BLE001 - never break store() on this lookup
+            logger.debug(
+                "delete lookup failed for %s: %s",
+                _sanitize_log_value(content_hash), _sanitize_log_value(e),
+            )
+            return None
+        owner = tombstone[0] if tombstone else None
+        return self._latest_delete_in_store(rows, store, owner)
+
+    def _latest_delete_in_store(
+        self, rows: list, store: str, owner: Optional[str]
+    ) -> Optional[Tuple[str, list]]:
+        """Pick the latest delete made in ``store`` from one hash's create/delete rows.
+
+        Deletes recorded by older versions and by a sync baseline name no store. They
+        belong to the create before them, or to ``owner`` if there is none. With no
+        owner either they refuse nobody, so that no store learns of another's delete.
+        """
+        # inline import: avoids a module-load cycle (store mixin <-> sync package)
+        from ..sync.resolver import EventView, _winner_key
+
+        def recency(row):
+            return _winner_key(EventView(
+                hlc_physical=row[1] or 0, hlc_logical=row[2] or 0, agent_id=row[3],
+                event_id=row[0] or "", op=row[4], content_hash="",
+            ))
+
+        own_delete = None
+        # Oldest first: _winner_key sorts the winning (latest) event lowest.
+        for event_id, physical, logical, agent_id, op, payload in sorted(
+            rows, key=recency, reverse=True
+        ):
+            recorded = self._safe_json_loads(payload, "recreate refusal").get("store")
+            if op == "create":
+                owner = recorded or "default"
+            elif (recorded or owner) == store:
+                own_delete = (event_id, [physical, logical, agent_id])
+        return own_delete
+
     async def _check_semantic_duplicate(
         self,
         content: str,
@@ -380,9 +443,10 @@ class StoreMixin:
 
         ``recreate`` (#1560, tri-state — see ``MemoryStorage.store``): ``None`` keeps
         today's behaviour (purge the tombstone, stamp ``recreate_of``); ``False`` refuses
-        the write when a delete for this hash is on record in ``sync_events`` — the
-        tombstone stays, no create event is appended, and the message is a
-        ``RecreateRefused`` naming the delete; ``True`` revives explicitly.
+        the write when a delete for this hash in ``store`` is on record in
+        ``sync_events`` — the tombstone stays, no create event is appended, and
+        the message is a ``RecreateRefused`` naming the delete; ``True`` revives
+        explicitly.
 
         Semantic dedup (#1938): ``MCP_SEMANTIC_DEDUP_MODE=reject`` (default) still
         returns a ``SemanticDedupResult`` whose text is the old duplicate sentence.
@@ -434,12 +498,15 @@ class StoreMixin:
                     # tombstone (purge does not touch sync_events). Only set when a tombstone
                     # actually exists for this hash; a fresh create carries no recreate_of.
                     _recreate_info = self._recreate_of_for(memory.content_hash)
-                    if recreate is False and _recreate_info is not None:
+                    _refusal = self._recreate_refusal(
+                        memory.content_hash, store, recreate
+                    )
+                    if _refusal is not None:
                         # #1560: the caller did not ask to bring deleted content back. A
                         # stale client re-sending what this node deleted must not have the
                         # node's own delete stamped as a deliberate revive: leave the
                         # tombstone, append no create event, and name the delete instead.
-                        _refused.append(_recreate_info)
+                        _refused.append(_refusal)
                         self.conn.execute(f'RELEASE SAVEPOINT {_sp_name}')
                         return
                     self._guard_embedding_write()
@@ -635,12 +702,15 @@ class StoreMixin:
 
                     # #1522 #2: capture the superseded delete BEFORE purge (same as store()).
                     _recreate_info = self._recreate_of_for(memory.content_hash)
-                    if recreate is False and _recreate_info is not None:
+                    _refusal = self._recreate_refusal(
+                        memory.content_hash, store, recreate
+                    )
+                    if _refusal is not None:
                         # #1560: refuse this item only (see store()); tombstone and
                         # sync_events untouched.
                         self.conn.execute(f'RELEASE SAVEPOINT {sp}')
                         local_results[j] = (
-                            False, RecreateRefused(_recreate_info[0], _recreate_info[1])
+                            False, RecreateRefused(_refusal[0], _refusal[1])
                         )
                         continue
                     self._guard_embedding_write()

@@ -503,3 +503,65 @@ def test_store_grant_memory_detail_refused_where_backend_cannot_confine(
     client = make_client("read:projectA")
     response = _call(client, "memory_detail", {"entity_id": "shared", "store": "projectA"})
     assert _refused(response)
+
+
+# --------------------------------------------------------------------------
+# GHSA-m95x-77xh-pj33: a delete in another store
+# --------------------------------------------------------------------------
+
+DELETED_TEXT = "deleted content, guessed by another tenant"
+
+
+@pytest_asyncio.fixture
+async def deleted_in(storage, monkeypatch):
+    monkeypatch.setenv("MCP_SYNC_EVENTLOG", "on")
+
+    async def _deleted_in(store):
+        content_hash = generate_content_hash(DELETED_TEXT)
+        memory = Memory(content=DELETED_TEXT, content_hash=content_hash, tags=["t"])
+        assert (await storage.store(memory, store=store))[0]
+        assert (await storage.delete(content_hash))[0]
+
+    return _deleted_in
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope, store", [
+    ("write:projectA", "projectA"),
+    ("read write", "default"),
+])
+async def test_rest_store_does_not_reveal_a_delete_in_another_store(
+    make_client, deleted_in, scope, store
+):
+    await deleted_in("projectB")
+    response = make_client(scope).post(
+        "/api/memories", json={"content": DELETED_TEXT, "store": store}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["success"] is True
+    assert "delete" not in response.text.replace(DELETED_TEXT, "")
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_rest_store_still_refuses_the_callers_own_delete(make_client, deleted_in):
+    await deleted_in("projectA")
+    response = make_client("write:projectA").post(
+        "/api/memories", json={"content": DELETED_TEXT, "store": "projectA"}
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"]["event_id"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_mcp_store_does_not_reveal_a_delete_in_another_store(
+    make_client, deleted_in
+):
+    await deleted_in("projectB")
+    response = _call(make_client("read:projectA write:projectA"), "memory_store", {
+        "content": DELETED_TEXT, "store": "projectA",
+    })
+    text = json.dumps(response.json())
+    assert "Not stored" not in text and "delete event" not in text
