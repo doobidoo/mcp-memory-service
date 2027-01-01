@@ -79,7 +79,11 @@ PATTERNS = {
     "recent": re.compile(r'recent|lately|recently'),
     "specific_date": re.compile(r'(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?'),
     "full_date": re.compile(r'(\d{4})[/-](\d{1,2})[/-](\d{1,2})'),
-    "named_period": re.compile(r'(spring|summer|winter|fall|autumn|christmas|new\s*year|valentine|halloween|thanksgiving|spring\s*break|summer\s*break|winter\s*break)'),    "half_year": re.compile(r'(first|second)\s+half\s+of\s+(\d{4})'),
+    "named_period": re.compile(
+        r'(spring|summer|winter|fall|autumn|christmas|new\s*year|valentine|halloween|thanksgiving|spring\s*break|summer\s*break|winter\s*break)'
+        r'(?:\s+(?:of\s+)?(\d{4})\b(?![-/]\d))?'
+    ),
+    "half_year": re.compile(r'(first|second)\s+half\s+of\s+(\d{4})'),
     "quarter": re.compile(r'(first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter(?:\s+(?:of\s+)?(\d{4}))?'),
 }
 
@@ -717,7 +721,9 @@ def parse_time_expression(
         named_period_match = PATTERNS["named_period"].search(query)
         if named_period_match:
             period_name = named_period_match.group(1)  # <-- Just get the matched group without replacing
-            return get_named_period_range(period_name)
+            year_str = named_period_match.group(2)
+            year = int(year_str) if year_str else base_year
+            return get_named_period_range(period_name, year=year)
         
         # Half year expressions
         half_year_match = PATTERNS["half_year"].search(query)
@@ -1011,8 +1017,10 @@ def get_month_range(
     else:
         return None, None
 
-def get_named_period_range(period_name: str) -> Tuple[Optional[float], Optional[float]]:
-    """Get timestamp range for named periods like holidays."""
+def get_named_period_range(
+    period_name: str, year: Optional[int] = None
+) -> Tuple[Optional[float], Optional[float]]:
+    """Get timestamp range for named periods like holidays and seasons."""
     period_name = period_name.lower().replace("_", " ")
     current_year = datetime.now().year
     current_month = datetime.now().month
@@ -1028,22 +1036,25 @@ def get_named_period_range(period_name: str) -> Tuple[Optional[float], Optional[
             day = info["day"]
             window = info.get("window", 1)  # Default 1-day window
 
-            def _holiday_date(year: int) -> date:
+            def _holiday_date(target_year: int) -> date:
                 if day == -1 and month == 11:  # Thanksgiving
                     # Fourth Thursday in November
-                    first_day = date(year, 11, 1)
+                    first_day = date(target_year, 11, 1)
                     first_thursday = first_day + timedelta(days=((3 - first_day.weekday()) % 7))
                     return first_thursday + timedelta(weeks=3)
-                return date(year, month, day)
+                return date(target_year, month, day)
 
-            # Use the most recent occurrence whose window has started. One that
-            # is still ahead holds no memories yet. Next year's is checked
-            # first because New Year's window opens in late December.
-            today = date(current_year, current_month, current_day)
-            for year in (current_year + 1, current_year, current_year - 1):
+            if year is not None:
                 target_date = _holiday_date(year)
-                if target_date - timedelta(days=window) <= today:
-                    break
+            else:
+                # Use the most recent occurrence whose window has started. One that
+                # is still ahead holds no memories yet. Next year's is checked
+                # first because New Year's window opens in late December.
+                today = date(current_year, current_month, current_day)
+                for candidate_year in (current_year + 1, current_year, current_year - 1):
+                    target_date = _holiday_date(candidate_year)
+                    if target_date - timedelta(days=window) <= today:
+                        break
 
             # Create date range with window
             start_date = target_date - timedelta(days=window)
@@ -1054,6 +1065,10 @@ def get_named_period_range(period_name: str) -> Tuple[Optional[float], Optional[
             return start_dt.timestamp(), end_dt.timestamp()
             
         elif "start_month" in info and "end_month" in info:
+            if year is not None:
+                start_dt, end_dt = _calculate_season_date_range(period_name, info, year)
+                return start_dt.timestamp(), end_dt.timestamp()
+
             # Season or date range
             start_month = info["start_month"]
             start_day = info["start_day"]
@@ -1186,7 +1201,7 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
         r'\b(?:recently|lately|recent)\b',
         r'\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b',
         rf"\b{PATTERNS['full_date'].pattern}\b",
-        r'\b(spring|summer|winter|fall|autumn|christmas|new\s*year|valentine|halloween|thanksgiving|spring\s*break|summer\s*break|winter\s*break)\b',
+        r'\b(spring|summer|winter|fall|autumn|christmas|new\s*year|valentine|halloween|thanksgiving|spring\s*break|summer\s*break|winter\s*break)(?:\s+(?:of\s+)?\d{4}(?![-/]\d))?\b',
         r'\b(first|second)\s+half\s+of\s+\d{4}\b',
         r'\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter(?:\s+of\s+\d{4})?\b',
         rf'\bfrom\s+\S[^&]{{0,50}}?\s+to\s+(?:{_RANGE_DAYPART_ENDPOINT.pattern}|{_RANGE_CALENDAR_ENDPOINT}|{_RANGE_ENDPOINT}|now)\b'
