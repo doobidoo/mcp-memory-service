@@ -26,7 +26,7 @@ elif sys.platform == "darwin":
 else:
     DEFAULT_LOCAL_DB = os.path.expanduser("~/.local/share/mcp-memory/sqlite_vec.db")
 
-LOCAL_DB_PATH = os.environ.get("MCP_MEMORY_SQLITE_PATH", DEFAULT_LOCAL_DB)
+LOCAL_DB_PATH = os.path.expanduser(os.environ.get("MCP_MEMORY_SQLITE_PATH", DEFAULT_LOCAL_DB))
 
 
 def query_d1(sql: str) -> dict:

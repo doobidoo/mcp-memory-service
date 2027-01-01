@@ -138,7 +138,7 @@ if STORAGE_BACKEND == 'sqlite_vec' or STORAGE_BACKEND == 'hybrid':
     sqlite_vec_path = None
     for env_var in ['MCP_MEMORY_SQLITE_PATH', 'MCP_MEMORY_SQLITEVEC_PATH']:
         if path := os.getenv(env_var):
-            sqlite_vec_path = path
+            sqlite_vec_path = os.path.expanduser(path)
             logger.info("Using %s=%s for SQLite-vec database path", _sanitize_log_value(env_var), _sanitize_log_value(path))
             break
     
@@ -334,6 +334,7 @@ if STORAGE_BACKEND == 'milvus':
 
     # Ensure the parent directory exists for Milvus Lite file URIs.
     if not MILVUS_URI.startswith(('http://', 'https://')):
+        MILVUS_URI = os.path.expanduser(MILVUS_URI)
         parent = os.path.dirname(MILVUS_URI)
         if parent:
             os.makedirs(parent, exist_ok=True)
