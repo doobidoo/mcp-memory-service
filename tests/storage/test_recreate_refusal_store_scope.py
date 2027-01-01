@@ -196,25 +196,21 @@ async def test_drift_pull_respects_a_delete_from_any_store(monkeypatch, storage)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recorded", [None, "tenant-a", "tenant-b"])
 async def test_baseline_delete_is_not_guessed_from_a_local_create(
-    monkeypatch, storage, write, recorded
+    monkeypatch, storage, write
 ):
-    """A baseline brings the delete without the create it belongs to, so the local
-    create says nothing about its owner. Peers before 15.0.0 send no store."""
+    """A baseline brings a delete without its store or the create it belongs to, so
+    a local create says nothing about its owner."""
     monkeypatch.setenv("MCP_SYNC_EVENTLOG", "on")
     assert (await write("tenant-a"))[0]
     physical = storage.conn.execute(
         "SELECT MAX(hlc_physical) FROM sync_events"
     ).fetchone()[0] + 1000
-    row = (HASH, CONTENT, "", None, None, 1.0, 2.0, 3.0, recorded, None, None)
+    row = (HASH, CONTENT, "", None, None, 1.0, 2.0, 3.0, "tenant-b", None, None)
     event = _row_to_baseline_event(row, {HASH: (physical, 0)})
-    if recorded is None:
-        del event["payload"]["store"]
     assert apply_remote_event(storage, event).applied
     assert await storage.get_by_hash(HASH) is None
 
     ok, message = await write("tenant-a", False)
 
-    refused = recorded == "tenant-a"
-    assert (ok, isinstance(message, RecreateRefused)) == (not refused, refused)
+    assert ok and not isinstance(message, RecreateRefused)

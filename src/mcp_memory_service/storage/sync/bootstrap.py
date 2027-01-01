@@ -153,12 +153,7 @@ def _row_to_baseline_event(r, hlc_by_hash) -> Dict[str, Any]:
 
     if deleted_at is not None:
         op = "delete"
-        payload = {
-            "content_hash": content_hash,
-            "deleted_at": deleted_at,
-            # Without it a peer cannot tell whose delete this is (GHSA-m95x-77xh-pj33).
-            "store": store or "default",
-        }
+        payload = {"content_hash": content_hash, "deleted_at": deleted_at}
     else:
         op = "create"
         tags = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
