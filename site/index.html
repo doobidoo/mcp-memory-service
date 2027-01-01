@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Memory for AI Agents — REST, MCP, OAuth, CLI · mcp-memory-service v14.3.0</title>
+<title>Memory for AI Agents — REST, MCP, OAuth, CLI · mcp-memory-service v15.0.0</title>
 <meta name="description" content="Open-source, self-hosted memory for AI agents. Store decisions once and find them again by meaning, over MCP, REST or the CLI. Semantic search and a knowledge graph.">
-<meta property="og:title" content="MCP Memory Service v14.3.0">
+<meta property="og:title" content="MCP Memory Service v15.0.0">
 <meta property="og:description" content="Open-source, self-hosted memory for AI agents: MCP, REST API, OAuth 2.1, CLI and dashboard. Semantic search, knowledge graph, automatic consolidation.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="MCP Memory Service">
@@ -301,7 +301,7 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
       <li><a href="https://github.com/doobidoo/mcp-memory-service/wiki" target="_blank" rel="noopener">Docs</a></li>
       <li><a href="https://github.com/doobidoo/mcp-memory-service" target="_blank" rel="noopener">GitHub</a></li>
     </ul>
-    <span class="ver">v14.3</span>
+    <span class="ver">v15.0</span>
   </nav>
   <nav class="language-switcher" aria-label="Choose language">
 <!-- locale-navigation:start -->
@@ -356,7 +356,7 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
   <dl class="facts">
     <div><dt>local reads on SQLite-vec, approx.</dt><dd>5 ms</dd></div>
     <div><dt><a href="https://github.com/doobidoo/mcp-memory-service/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener">LongMemEval R@5</a>, session mode, no LLM calls</dt><dd>86%</dd></div>
-    <div><dt>tests</dt><dd>10,068</dd></div>
+    <div><dt>tests</dt><dd>10,207</dd></div>
     <div><dt>AI apps supported</dt><dd>25+</dd></div>
   </dl>
 </div>
@@ -409,39 +409,39 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
 
 <section class="sec" id="features">
   <div class="wrap">
-    <h2>What's new in v14.3</h2>
-    <p class="lede">Let several agents hand work to each other without claiming the same job twice. You can also dismiss false contradictions and keep session harvests in a named store.</p>
+    <h2>What's new in v15.0</h2>
+    <p class="lede">A security release that fixes three vulnerabilities. Please upgrade, and read the two upgrade notes first.</p>
     <ul class="rel">
       <li>
-        <span class="tag">Jobs</span>
+        <span class="tag">Upgrading</span>
         <div>
-          <h3>Claim a job only once</h3>
-          <p>On SQLite-vec and hybrid, <code>memory_update</code> accepts <code>if_metadata</code> and applies the change only if the memory still holds those values. The repository includes a reference job watcher built on it.</p>
-        </div>
-      </li>
-      <li>
-        <span class="tag">Conflicts</span>
-        <div>
-          <h3>Dismiss a false contradiction</h3>
-          <p>Use <code>memory_quality</code> with <code>action="dismiss"</code> to close a flagged pair and keep both memories current, on SQLite-vec, hybrid and Milvus.</p>
-        </div>
-      </li>
-      <li>
-        <span class="tag">Harvest</span>
-        <div>
-          <h3>Harvest into a named store</h3>
-          <p><code>memory_harvest</code> and <code>POST /api/harvest</code> take a named store, and the Claude Code and OpenCode hooks honor <code>writeStore</code> for session harvests.</p>
+          <h3>Move your <code>.env</code></h3>
+          <p>A <code>.env</code> that is only in the directory you start the server from is now ignored. Move it to <code>~/.mcp-memory/.env</code>, otherwise the server starts without your API key and with a new, empty database. Your existing database is not touched.</p>
         </div>
       </li>
       <li>
         <span class="tag">Upgrading</span>
         <div>
-          <h3>Check for a <code>~</code> directory</h3>
-          <p>A leading <code>~</code> in configured SQLite, OAuth SQLite and Milvus Lite paths now means your home directory. If your database sits in a directory literally named <code>~</code>, move it before you restart.</p>
+          <h3>Harvest needs the admin key</h3>
+          <p>Session harvest over HTTP now needs the <code>MCP_API_KEY</code> (<code>admin</code> scope). Hooks with a key or token limited to <code>write</code>, or with no key, get HTTP 403.</p>
+        </div>
+      </li>
+      <li>
+        <span class="tag">Sync</span>
+        <div>
+          <h3>Deletes stay in their store</h3>
+          <p>With the sync event log on, a delete in one store no longer blocks storing the same content in another store.</p>
+        </div>
+      </li>
+      <li>
+        <span class="tag">Fixes</span>
+        <div>
+          <h3>Search, CLI and DirectML</h3>
+          <p>Ranked search uses memory recency again when a decay window is set, CLI commands use the configured storage backend, and ONNX Runtime now runs on DirectML when it is installed.</p>
         </div>
       </li>
     </ul>
-    <p class="more"><a href="https://github.com/doobidoo/mcp-memory-service/releases/tag/v14.3.0" target="_blank" rel="noopener">Full release notes for v14.3.0</a></p>
+    <p class="more"><a href="https://github.com/doobidoo/mcp-memory-service/releases/tag/v15.0.0" target="_blank" rel="noopener">Full release notes for v15.0.0</a></p>
   </div>
 </section>
 
