@@ -69,7 +69,17 @@ through this link supports the project:
 
 This is a paid referral link. When an account created through it becomes a paying
 customer, Dockhold pays the project 10% of that customer's first 12 months. Using the
-link does not change what you pay. The template and its documentation are
+link does not change what you pay.
+
+**Check the version first.** As of 2027-01-01 the template is pinned to version 11.14.0.
+Security fixes ship only in our latest release, and several
+[security advisories](https://github.com/doobidoo/mcp-memory-service/security/advisories)
+published since then include 11.14.0 in their affected range. Before you store anything
+you care about, deploy from your own copy of the template and raise the version there.
+Dockhold tracks the update in
+[their issue #2](https://github.com/dockhold/mcp-memory-service-starter/issues/2).
+
+The template and its documentation are
 Dockhold's ([recipe](https://dockhold.eu/docs/recipes/deploy-mcp-memory-service)), not
 part of this project; for self-hosting, see [docs/deployment/](docs/deployment/).
 
