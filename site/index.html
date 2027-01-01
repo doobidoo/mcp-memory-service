@@ -467,10 +467,10 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
         <span class="mono">SQLite-vec, Cloudflare or Hybrid storage</span>
       </div>
     </div>
-    <p class="flow-note">The underlined lane is the one that crosses the network with OAuth. Local MCP is a process on your machine, with no network hop.</p>
+    <p class="flow-note">The underlined lane is the one that crosses the network with OAuth. Local MCP is a process on your machine, with no network hop. Which part of the code calls which is in the <a href="https://github.com/doobidoo/mcp-memory-service/blob/main/docs/architecture.md#module-view" target="_blank" rel="noopener">module view</a>.</p>
     <div class="tiles">
       <a class="tile" href="/architecture/">
-        <img src="/assets/images/thumb-architecture.webp" width="1200" height="675" loading="lazy" alt="The architecture diagram: stdio, REST and Streamable HTTP entries leading to MemoryServer and the storage backends">
+        <img src="/assets/images/thumb-architecture.webp" width="1200" height="675" loading="lazy" alt="The architecture diagram: stdio, REST and MCP over HTTP entries leading to MemoryService and the storage backends">
         <span class="tile-text"><strong>Architecture diagram</strong><span>The three ways in, with the source lines behind every box.</span></span>
       </a>
       <a class="tile" href="/deployment/">

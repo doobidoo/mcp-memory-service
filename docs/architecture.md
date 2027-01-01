@@ -6,67 +6,88 @@ MCP Memory Service is a Model Context Protocol server that provides semantic mem
 
 ## System Architecture
 
+Two views. The [interactive diagram](https://mcpmemory.services/architecture/) shows how
+clients reach the service, with links to the source lines. The module view below shows
+which part of the code calls which.
+
+### Module view
+
 ```mermaid
-graph TB
-    subgraph "Client Layer"
-        CC[Claude Desktop]
-        LMS[LM Studio]
-        VSC[VS Code MCP]
-        GEN[Generic MCP Client]
+flowchart TB
+    MCPC["MCP clients"]
+    HOOKS["Hooks and plugins<br/>claude-hooks/, opencode/"]
+    DASH["Dashboard<br/>web/static/"]
+    CLI["CLI<br/>cli/"]
+
+    SRV["MemoryServer<br/>server_impl.py, server/handlers/"]
+    REST["REST API and events<br/>web/api/, web/sse.py"]
+    PYAPI["Python interface<br/>api/"]
+
+    subgraph features["Features, called by MemoryServer and REST"]
+        HARV["Harvest<br/>harvest/"]
+        ING["Document loaders<br/>ingestion/"]
+        QUAL["Quality scoring<br/>quality/"]
+        CONS["Consolidation, scheduler<br/>consolidation/"]
     end
 
-    subgraph "Protocol Layer"
-        MCP[MCP Server Protocol]
-        HTTP[HTTP API Server]
-        WEB[Web Dashboard]
-    end
+    SVC["MemoryService<br/>services/memory_service.py"]
+    KG["Knowledge graph<br/>reasoning/, storage/graph.py,<br/>storage/milvus_graph.py"]
+    SYNC["Delta sync<br/>storage/sync/"]
+    STORE["MemoryStorage, storage/<br/>SQLite-vec, Cloudflare, Hybrid, Milvus"]
+    PEER["Another Memory Service"]
 
-    subgraph "Core Services"
-        SRV[Memory Service Core]
-        AUTH[Authentication]
-        CACHE[Model Cache]
-        EMB[Embedding Service]
-    end
+    MCPC -->|"stdio, SSE, Streamable HTTP,<br/>/mcp in the HTTP app"| SRV
+    HOOKS -->|HTTP| REST
+    HOOKS -->|"session start"| PYAPI
+    DASH -->|HTTP| REST
+    CLI -->|ingest| ING
+    CLI -->|status| STORE
 
-    subgraph "Storage Abstraction"
-        ABS[Storage Interface]
-        HYBRID[Hybrid Backend ⭐]
-        CLOUDFLARE[Cloudflare Backend]
-        SQLITE[SQLite-vec Backend]
-    end
+    SRV --> features
+    REST --> features
+    SRV -->|"store, list"| SVC
+    REST -->|"store, list"| SVC
+    SRV -->|"search, other tools"| STORE
+    REST -->|"search, other endpoints"| STORE
+    SRV -->|"graph tools"| KG
+    PYAPI --> STORE
 
-    subgraph "Infrastructure"
-        DB[(Vector Database)]
-        FS[(File System)]
-        MDNS[mDNS Discovery]
-    end
+    HARV --> SVC
+    SVC --> QUAL
+    SVC -->|"entities, contradictions"| KG
+    SVC --> STORE
+    CONS --> KG
+    CONS --> STORE
+    CONS -->|opt-in| SYNC
 
-    CC --> MCP
-    LMS --> MCP
-    VSC --> MCP
-    GEN --> MCP
-    
-    MCP --> SRV
-    HTTP --> SRV
-    WEB --> HTTP
-    
-    SRV --> AUTH
-    SRV --> CACHE
-    SRV --> EMB
-    SRV --> ABS
-    
-    ABS --> HYBRID
-    ABS --> CLOUDFLARE
-    ABS --> SQLITE
-
-    HYBRID --> SQLITE
-    HYBRID --> CLOUDFLARE
-    CLOUDFLARE --> DB
-    SQLITE --> DB
-    
-    DB --> FS
-    SRV --> MDNS
+    SYNC --> STORE
+    SYNC <-->|"pull, push"| PEER
+    STORE -->|"hybrid secondary"| PEER
 ```
+
+What the arrows leave out:
+
+- **Scheduler.** The HTTP app and `MemoryServer` can both start it, `MemoryServer` only
+  with consolidation enabled. When `/mcp` runs inside the HTTP app, it uses the app's
+  scheduler. The scheduler can also run a harvest.
+- **Search.** `MemoryService` only runs the retrieval plugins on the results of the
+  `memory_search` tool and the `/api/search` endpoints.
+- **Ingestion.** The loaders only split documents into chunks. The caller (MCP tool, REST
+  endpoint or CLI) writes the chunks to the storage backend itself, without `MemoryService`.
+- **Embeddings.** The storage backend makes them for storing and searching, not
+  `MemoryService`. The bootstrap profile also loads the ONNX model itself to drop duplicates.
+- **Hooks.** For semantic queries, the session-start hook of Claude Code tries the Python
+  interface first and falls back to its HTTP or MCP client. Its tag searches always use that
+  client. The OpenCode plugin uses HTTP.
+- **Delta sync.** It needs a SQLite database, so it works with the SQLite-vec and Hybrid
+  backends. Only an instance with peers configured starts a sync. It pulls from and pushes
+  to the REST API of the other instance (`web/api/sync_events.py`).
+- **Remote MCP.** `memory_harvest` and `memory_ingest` read local files, so they are not
+  offered over SSE, Streamable HTTP or `/mcp`.
+- **`sync/` is not delta sync.** That package holds JSON export and import, a mem0 converter
+  and the Litestream setup. Sync between instances lives in `storage/sync/`.
+- **`mcp_server.py`** is a separate FastMCP server behind the `mcp-memory-server` command.
+  `memory server` does not use it.
 
 ## Core Components
 
@@ -121,7 +142,7 @@ class MemoryStorage(ABC):
 #### Hybrid Backend (`storage/hybrid.py`) ⭐ **RECOMMENDED**
 - **Recommended for production** - Best performance with cloud synchronization (the default backend is sqlite_vec)
 - **Primary storage**: SQLite-vec for ultra-fast local reads (~5ms)
-- **Secondary storage**: Cloudflare for multi-device persistence and cloud backup
+- **Secondary storage**: Cloudflare (default) or another Memory Service over HTTP (`MCP_HYBRID_SECONDARY_BACKEND=http` with `MCP_HYBRID_SECONDARY_URL`)
 - **Background sync**: Zero user-facing latency with async operation queue
 - **Graceful degradation**: Works offline, automatically syncs when cloud available
 - **Capacity monitoring**: Tracks Cloudflare limits and provides warnings
