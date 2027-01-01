@@ -109,6 +109,25 @@ def escape_expr_value(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def ids_as_filter(
+    method_name: str, kwargs: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """Turn the ``ids`` of a client call into a filter with escaped values.
+
+    pymilvus builds ``id in ['...']`` from ``ids`` without escaping them, so a
+    quote in an id ends the list and the rest is read as further conditions.
+    ``get`` takes no filter and becomes the ``query`` it is built on. An empty
+    list stays as it is: pymilvus answers it without asking the server.
+    """
+    ids = kwargs.get("ids")
+    if not ids:
+        return method_name, kwargs
+    call = {key: value for key, value in kwargs.items() if key != "ids"}
+    literals = ", ".join(f'"{escape_expr_value(value)}"' for value in ids)
+    call["filter"] = f"id in [{literals}]"
+    return ("query" if method_name == "get" else method_name), call
+
+
 def load_existing_collection(client: Any, collection_name: str) -> None:
     """Load a collection that was already there, so that it can be read.
 

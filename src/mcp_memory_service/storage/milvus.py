@@ -108,6 +108,7 @@ from .semantic_dedup import (
 from .milvus_expr import (
     drain_query_iterator,
     escape_expr_value,
+    ids_as_filter,
     load_existing_collection,
 )
 from .read_policy import should_raise_read_error
@@ -822,6 +823,7 @@ class MilvusMemoryStorage(MemoryStorage):
         async with self._write_lock:
             if self.client is None:
                 raise RuntimeError("MilvusMemoryStorage was not initialized")
+            method_name, kwargs = ids_as_filter(method_name, kwargs)
             return await self._invoke_locked(method_name, args, kwargs)
 
     async def _invoke_locked(
@@ -1378,9 +1380,9 @@ class MilvusMemoryStorage(MemoryStorage):
             refused, confine = self._store_scope(store)
             if refused:
                 return []
-            filters = [f'id != "{new_hash}"']
+            filters = [f'id != "{escape_expr_value(new_hash)}"']
             if exclude_hash is not None:
-                filters.append(f'id != "{exclude_hash}"')
+                filters.append(f'id != "{escape_expr_value(exclude_hash)}"')
             store_clause = self._store_filter(confine)
             if store_clause is not None:
                 filters.append(store_clause)
@@ -5688,7 +5690,7 @@ class MilvusMemoryStorage(MemoryStorage):
 
         # Fetch full Memory objects for the paginated stale hashes
         hash_filter_parts = [
-            f'id == "{h.replace(chr(34), "")}"' for h in paginated
+            f'id == "{escape_expr_value(h)}"' for h in paginated
         ]
         hash_filter = " or ".join(hash_filter_parts)
 
