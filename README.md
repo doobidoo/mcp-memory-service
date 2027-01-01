@@ -299,8 +299,8 @@ The dashboard has eight tabs — Dashboard, Search, Browse, Documents, Manage, A
 Quality, API Docs. [Two-minute walkthrough on YouTube](https://youtu.be/W34r8VFoSdQ) ·
 [Web Dashboard Guide](https://github.com/doobidoo/mcp-memory-service/wiki/Web-Dashboard-Guide)
 
-How it compares to Mem0, Zep and the MCP-native alternatives, benchmark results, and
-deployments people run in production: **[mcpmemory.services](https://mcpmemory.services)**
+When the service fits and when it does not, and deployments people run in production:
+**[mcpmemory.services](https://mcpmemory.services)**
 
 ---
 

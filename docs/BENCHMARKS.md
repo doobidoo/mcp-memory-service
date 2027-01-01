@@ -1,6 +1,6 @@
 # MCP Memory Service — Benchmark Results
 
-Retrieval quality benchmarks comparing MCP Memory Service against other memory systems.
+Retrieval quality benchmarks for MCP Memory Service.
 All results use zero LLM API calls (retrieval-only mode) unless noted.
 
 ## MCP tool discovery and first-call selection
@@ -41,13 +41,11 @@ agent recovers from an error.
 |--------|-----------|-----|------|---------|-----|-----------|
 | **MCP Memory Service** | **session** | **86.0%** | **93.0%** | **82.9%** | **82.8%** | 0 |
 | **MCP Memory Service** | turn (baseline) | 80.4% | 90.4% | 82.2% | 89.1% | 0 |
-| mempalace (raw ChromaDB) | session | 96.6%¹ | — | — | — | 0 |
-| mempalace (hybrid v4 + Haiku) | session | 100%² | — | — | — | ~500 |
-| Mem0 | — | ~85% | — | — | — | — |
 
-> ¹ MemPalace's "raw mode" stores plain text in ChromaDB with default embeddings. Per [MemPalace Issue #27](https://github.com/MemPalace/mempalace/issues/27), the Palace architecture (Wings, Rooms, Halls) is not active in this configuration — "Halls" exist only as metadata strings with no effect on ranking. The 96.6% is therefore a ChromaDB + default-embedding baseline rather than a measurement of MemPalace's structural retrieval features. Maintainers have publicly acknowledged this.
->
-> ² 100% result uses optional LLM reranking (~500 API calls) on a partially tuned test set. Clean held-out score (as reported by the maintainers): **98.4% R@5**.
+This table used to list MemPalace and Mem0. Both were removed on 2027-01-01. The Mem0
+figure (~85%) had no source. The MemPalace figures came from their own pipeline and were
+not rerun here; they publish them with commands in
+[their benchmark document](https://github.com/MemPalace/mempalace/blob/develop/benchmarks/BENCHMARKS.md).
 
 **Ingestion modes explained:**
 - **turn**: each conversation turn stored as a separate memory (one entry per message)
@@ -131,6 +129,11 @@ Long-term conversational memory on the [LoCoMo10 dataset](https://github.com/sna
 | **Overall** | **49.7%** | **0.414** |
 | multi-hop | 72.0% | 0.600 |
 | temporal | 33.5% | 0.274 |
+
+These numbers were measured before
+[#2576](https://github.com/doobidoo/mcp-memory-service/pull/2576). Until then, recall
+counted the same evidence again when several results pointed to it, so the Recall@5 values
+may be too high. They have not been rerun yet. MRR is not affected.
 
 ```bash
 python scripts/benchmarks/benchmark_locomo.py
