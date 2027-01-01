@@ -17,6 +17,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [15.0.0] - 2027-01-01
+
+### Fixed
+
+- **The server no longer reads a `.env` from the working directory.** MCP clients start
+  the server in the project you have open, so a `.env` in that project could change
+  this service's settings. It now reads only the `.env` of its own source checkout, the
+  directory above it, or `~/.mcp-memory/.env`. The two fixed `C:/REPOSITORIES/...`
+  locations are gone as well. **Upgrading:** if your settings are in a `.env` in the
+  directory you start the server from, move them to `~/.mcp-memory/.env` or set them in
+  the environment before you update. Otherwise the server starts with default settings:
+  without your API key, and with a new, empty database in the default location. Your
+  existing database is not touched. The server logs a warning when it ignores such a
+  file. The dashboard now saves settings to the file the server reads.
+- **Session harvest over HTTP now requires the `admin` scope.** It reads the Claude Code
+  transcripts of the user running the server, and any client with `write` could request
+  them. **Upgrading:** the `MCP_API_KEY` keeps working. Harvest hooks that use a key or
+  token limited to `write`, or no key at all, get HTTP 403 and need the `MCP_API_KEY`. The
+  `memory_harvest` MCP tool is unchanged.
+- **`POST /api/harvest` no longer returns the server's directory path.** A request for a
+  project that does not exist answered with the absolute path, which includes the home
+  directory of the user running the server.
+- **A delete in one store no longer blocks the same content in another store.** With the
+  sync event log on, storing content that another store had deleted was refused, and the
+  refusal named that delete. Only a delete made in the store you write to is refused now.
+  Sync still marks the new memory as replacing the earlier delete, so all peers agree. A
+  delete that arrived through the initial sync from another peer does not name its store,
+  so it refuses nobody.
+- **Ranked search ignored memory recency (#2588, ReyanshDixit).** With a
+  configured decay window, retrieval updated the last-access timestamp before
+  ranking, giving old and new memories effectively the same decay score. Ranking
+  now uses the pre-access timestamp; existing access tracking and the default
+  disabled decay window are unchanged.
+- **DirectML was never used for ONNX embeddings or quality scoring (#2589, pranavamittaldev).**
+  Both looked for a provider called `DirectMLExecutionProvider`, but ONNX Runtime registers it
+  as `DmlExecutionProvider`. With `onnxruntime-directml` installed, everything still ran on the
+  CPU without a warning, even with `MCP_QUALITY_LOCAL_DEVICE=directml`. Both now use the
+  registered name.
+  ONNX Runtime allows only one thread at a time to run a DirectML session, so those runs now
+  take turns. Other providers still run in parallel.
+- **CLI commands ignored the configured storage backend (#2590, prygw).** `memory status`, `ingest-document` and `ingest-directory` always asked for sqlite-vec. With Milvus or Cloudflare configured they failed, and with hybrid they wrote to the local database without its sync. They now follow `MCP_MEMORY_STORAGE_BACKEND`. `--storage-backend` also accepts `milvus` in every command, and works when another backend is configured. With hybrid, both ingestion commands wait for the uploads and fail if some didn't arrive.
+- **The default tool list left parts of the grouped tools unexplained.** `memory_graph`, `memory_quality` and `memory_maintain` now say what each action does, which ones write, and where a neighbouring tool fits better. For `memory_maintain`, `dry_run` was advertised with the default of `run` (`false`), although `distill` previews by default, so a client that fills in defaults could have stored insights without a preview. Input descriptions no longer name tools that the default list hides, and `radius` is described as hops, which it always was.
+- **The actions of `memory_maintain` no longer look like separate tools.** Its description listed them as `- run: ...`, the same form in which many clients list the tools themselves.
+- **Python API `delete_by_tag()` now uses resolved path containment when checking the temp directory (starfallhour).**
+  Previously, the production guard checked `db_path.startswith(tempfile.gettempdir())`, which could be
+  bypassed by sibling paths sharing the temp prefix or `..` traversals. It now resolves both paths and
+  checks `is_relative_to()`.
+
 ## [14.3.0] - 2027-01-01
 
 ### Upgrade note
