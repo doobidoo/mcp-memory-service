@@ -296,6 +296,8 @@ Time window for Phase 1 recent memory queries.
 - `"last-month"`: Last 30 days ✅ **Recommended**
 - `"last-3-months"`: Last 90 days
 
+Spaces work in place of the hyphens (`"last week"`). Both forms count back from now, not from the previous calendar week or month.
+
 **Impact:**
 - **Narrow window** (`last-week`): Only very recent memories, may miss context during development gaps
 - **Balanced window** (`last-month`): Captures recent sprint/iteration cycle

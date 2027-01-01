@@ -315,8 +315,7 @@ class MidConversationHook {
             let memories = [];
 
             if (query.timeFilter) {
-                const timeQuery = `${query.semanticQuery} ${query.timeFilter}`;
-                memories = await this.memoryClient.queryMemoriesByTime(timeQuery, query.limit);
+                memories = await this.memoryClient.queryMemoriesByTime(query.timeFilter, query.limit, query.semanticQuery);
             } else {
                 memories = await this.memoryClient.queryMemories(query.semanticQuery, query.limit);
             }
