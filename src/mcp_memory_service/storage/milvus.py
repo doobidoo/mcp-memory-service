@@ -105,7 +105,11 @@ from .semantic_dedup import (
     supersede_rollback_result,
     verdict_for_match,
 )
-from .milvus_expr import drain_query_iterator, escape_expr_value
+from .milvus_expr import (
+    drain_query_iterator,
+    escape_expr_value,
+    load_existing_collection,
+)
 from .read_policy import should_raise_read_error
 from .shared import (
     _embedding_cache_get, _embedding_cache_put,
@@ -370,6 +374,7 @@ class MilvusMemoryStorage(MemoryStorage):
 
         if self.client.has_collection(collection_name=self.collection_name):
             self._validate_existing_collection()
+            load_existing_collection(self.client, self.collection_name)
             return
 
         schema = self.client.create_schema(
@@ -603,6 +608,7 @@ class MilvusMemoryStorage(MemoryStorage):
 
         if self.client.has_collection(collection_name=self._access_collection):
             self._has_access_collection = True
+            load_existing_collection(self.client, self._access_collection)
             logger.info(
                 "Reusing existing access collection '%s'",
                 self._access_collection,

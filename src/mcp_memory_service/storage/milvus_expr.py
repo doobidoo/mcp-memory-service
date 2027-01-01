@@ -20,10 +20,15 @@ Milvus takes filters as expression strings, so every caller-supplied value ends
 up interpolated into a double-quoted literal. Both Milvus modules build those
 strings, hence the shared helper rather than a copy in each (issue #244). Both
 modules also drain ``QueryIterator``s, so the drain loop lives here once as
-well (#2548).
+well (#2548), and both load collections that already exist (#2598).
 """
 
+import logging
 from typing import Any, Protocol
+
+from ..compat import _sanitize_log_value
+
+logger = logging.getLogger(__name__)
 
 
 class QueryIteratorLike(Protocol):
@@ -102,3 +107,19 @@ def escape_expr_value(value: str) -> str:
         The value with backslashes and double quotes escaped.
     """
     return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def load_existing_collection(client: Any, collection_name: str) -> None:
+    """Load a collection that was already there, so that it can be read.
+
+    ``create_collection`` loads a new one. After a reopen Milvus Lite refuses
+    every read until this is called; on a server that has it loaded it changes
+    nothing. A failure is logged and not raised: writes still work without it.
+    """
+    try:
+        client.load_collection(collection_name=collection_name)
+    except Exception as exc:  # noqa: BLE001 - reads report the same problem
+        logger.warning(
+            "Could not load Milvus collection '%s': %s",
+            collection_name, _sanitize_log_value(exc),
+        )
