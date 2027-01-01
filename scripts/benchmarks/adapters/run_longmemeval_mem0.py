@@ -49,14 +49,11 @@ async def evaluate_item(client: MemoryClient, item: LongMemEvalItem, top_k: list
     response = client.search(item.question, filters={"user_id": USER_ID}, limit=max_k)
     results = response.get("results", []) if isinstance(response, dict) else response
 
-    # Match: check if retrieved memories contain the answer session IDs
-    retrieved_labels = []
-    for r in results:
-        meta = r.get("metadata", {})
-        sid = meta.get("session_id", "")
-        retrieved_labels.append(1 if sid in item.answer_session_ids else 0)
-
-    relevant_labels = [1] * len(item.answer_session_ids)
+    # Multiple memories can come from the same answer session.
+    retrieved_labels = [
+        (result.get("metadata") or {}).get("session_id", "") for result in results
+    ]
+    relevant_labels = set(item.answer_session_ids)
 
     metrics = {"question_type": item.question_type}
     for k in top_k:
