@@ -34,6 +34,10 @@ All four gates (validate, deliver, check, browser-check) must pass.
   so commit the source changes first.
 - Use the Archify version named above. A 2.x copy of the skill rejects `provider` and
   `link_mode` in `meta.repository`.
+- Newer versions draw the pages differently. 3.5.0 (Apache-2.0) passes the gates with both
+  specifications, but adds "Code Analysis" and "Edit" buttons and a footer that links to
+  Archify (`meta.feedback_links: false` hides the footer). Look at the pages in a browser
+  before you publish them, and update the version above.
 - The module view in [`docs/architecture.md`](../architecture.md#module-view) is Mermaid,
   written by hand. Check it when you update the architecture specification.
 - `finalize` writes a `*.delivery.json` receipt next to the HTML. It contains local

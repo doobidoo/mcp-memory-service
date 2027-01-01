@@ -28,10 +28,18 @@ version change and document the migration in [the tool migration guide](../../do
 
 ## Other extension points
 
-New storage backend: implement `BaseStorage` (`storage/base.py`), add a factory method
-in `storage/factory.py`, add `tests/storage/test_<backend>.py`. New document loader:
-implement `DocumentLoader` (`ingestion/base.py`), register it in
-`ingestion/registry.py`, add `tests/ingestion/test_<loader>.py`.
+New storage backend: implement `MemoryStorage` (`storage/base.py`), add its name to
+`SUPPORTED_BACKENDS` in `config/base.py` (an unknown name falls back to `sqlite_vec` with
+only a warning), add it to `storage/factory.py` and to the separate selection code in
+`server_impl.py` and `cli/utils.py`, add it to the `--storage-backend` choices in
+`cli/main.py`, `cli/lifecycle.py` and `cli/ingestion.py`, add
+`tests/storage/test_<backend>.py`. Searching `src/` for `milvus` shows the other places that
+treat backends by name.
+
+New document loader: implement `DocumentLoader` (`ingestion/base.py`), call
+`register_loader` in its module, import the module in `ingestion/__init__.py`, add the file
+extension to `SUPPORTED_FORMATS` in `ingestion/registry.py`, add
+`tests/ingestion/test_<loader>.py`.
 
 Maintenance scripts, all supporting `--dry-run`:
 `scripts/maintenance/improve_memory_ontology.py` re-classifies memory types,
