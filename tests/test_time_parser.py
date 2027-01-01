@@ -1137,6 +1137,13 @@ class TestTimeParser:
         assert lately_cleaned == "the auth service failed"
         assert lately_start is not None
 
+    @pytest.mark.parametrize(
+        "query", ["last 2 weekdays", "last 3 monthly reports", "blast 2 weeks"]
+    )
+    def test_last_n_periods_requires_whole_words(self, query):
+        assert parse_time_expression(query) == (None, None)
+        assert extract_time_expression(query) == (query, (None, None))
+
     def test_extract_last_n_periods(self, monkeypatch):
         """Issue #2267: `last 2 weeks` was not extracted, so another word set the window."""
         _freeze_clock(monkeypatch, date(2026, 11, 15))
