@@ -16,10 +16,13 @@
 CLI utilities for MCP Memory Service.
 """
 
+import logging
 import os
 from typing import Optional
 
 from ..storage.base import MemoryStorage
+
+logger = logging.getLogger(__name__)
 
 
 async def get_storage(backend: Optional[str] = None, strict_dimension_check: bool = True) -> MemoryStorage:
@@ -27,7 +30,8 @@ async def get_storage(backend: Optional[str] = None, strict_dimension_check: boo
     Get storage backend for CLI operations.
 
     Args:
-        backend: Storage backend name ('sqlite_vec', 'cloudflare', 'hybrid', or 'milvus')
+        backend: Storage backend name ('sqlite_vec', 'cloudflare', 'hybrid', or 'milvus').
+            None takes the one in MCP_MEMORY_STORAGE_BACKEND.
         strict_dimension_check: Passed to the sqlite_vec backend's initialize().
             When False, an existing-database embedding-dimension mismatch is logged
             as a warning instead of raising, so read-only diagnostics (`memory status`)
@@ -38,54 +42,37 @@ async def get_storage(backend: Optional[str] = None, strict_dimension_check: boo
     """
     # Determine backend
     if backend is None:
+        # The config loads the .env file, so it comes before the variable is read.
+        from ..config import SUPPORTED_BACKENDS  # inline import: only needed without an explicit backend
         backend = os.getenv('MCP_MEMORY_STORAGE_BACKEND', 'sqlite_vec').lower()
+        if backend not in SUPPORTED_BACKENDS:
+            # The server does the same, so both use one database.
+            logger.warning("Unknown storage backend in MCP_MEMORY_STORAGE_BACKEND, falling back to sqlite_vec")
+            backend = 'sqlite_vec'
 
     backend = backend.lower()
 
     if backend in ('sqlite_vec', 'sqlite-vec'):
         from ..storage.sqlite_vec import SqliteVecMemoryStorage
-        from ..config import EMBEDDING_MODEL_NAME, SQLITE_VEC_PATH
+        from ..config import EMBEDDING_MODEL_NAME, SQLITE_VEC_PATH, read_sqlite_vec_path
         storage = SqliteVecMemoryStorage(
-            SQLITE_VEC_PATH,
+            SQLITE_VEC_PATH or read_sqlite_vec_path(),
             embedding_model=EMBEDDING_MODEL_NAME,
         )
         await storage.initialize(strict_dimension_check=strict_dimension_check)
         return storage
     elif backend == 'cloudflare':
         from ..storage.cloudflare import CloudflareStorage
-        from ..config import (
-            CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID,
-            CLOUDFLARE_VECTORIZE_INDEX, CLOUDFLARE_D1_DATABASE_ID,
-            CLOUDFLARE_R2_BUCKET, CLOUDFLARE_EMBEDDING_MODEL,
-            CLOUDFLARE_LARGE_CONTENT_THRESHOLD, CLOUDFLARE_MAX_RETRIES,
-            CLOUDFLARE_BASE_DELAY
-        )
-        storage = CloudflareStorage(
-            api_token=CLOUDFLARE_API_TOKEN,
-            account_id=CLOUDFLARE_ACCOUNT_ID,
-            vectorize_index=CLOUDFLARE_VECTORIZE_INDEX,
-            d1_database_id=CLOUDFLARE_D1_DATABASE_ID,
-            r2_bucket=CLOUDFLARE_R2_BUCKET,
-            embedding_model=CLOUDFLARE_EMBEDDING_MODEL,
-            large_content_threshold=CLOUDFLARE_LARGE_CONTENT_THRESHOLD,
-            max_retries=CLOUDFLARE_MAX_RETRIES,
-            base_delay=CLOUDFLARE_BASE_DELAY
-        )
+        from ..config import cloudflare_config
+        storage = CloudflareStorage(**cloudflare_config())
         await storage.initialize()
         return storage
     elif backend == 'hybrid':
         return await _build_hybrid_storage()
     elif backend == 'milvus':
         from ..storage.milvus import MilvusMemoryStorage
-        from ..config import (
-            MILVUS_URI, MILVUS_TOKEN, MILVUS_COLLECTION_NAME, EMBEDDING_MODEL_NAME
-        )
-        storage = MilvusMemoryStorage(
-            uri=MILVUS_URI,
-            token=MILVUS_TOKEN,
-            collection_name=MILVUS_COLLECTION_NAME,
-            embedding_model=EMBEDDING_MODEL_NAME,
-        )
+        from ..config import EMBEDDING_MODEL_NAME, read_milvus_config
+        storage = MilvusMemoryStorage(**read_milvus_config(), embedding_model=EMBEDDING_MODEL_NAME)
         await storage.initialize()
         return storage
     else:
@@ -107,7 +94,7 @@ async def _build_hybrid_storage() -> MemoryStorage:
     from ..storage.hybrid import HybridMemoryStorage
     from ..config import (
         SQLITE_VEC_PATH, EMBEDDING_MODEL_NAME,
-        HYBRID_SYNC_INTERVAL, HYBRID_BATCH_SIZE, hybrid_cloudflare_config,
+        HYBRID_SYNC_INTERVAL, HYBRID_BATCH_SIZE, hybrid_cloudflare_config, read_sqlite_vec_path,
     )
 
     # HYBRID_SYNC_INTERVAL and HYBRID_BATCH_SIZE are only populated when hybrid
@@ -115,7 +102,7 @@ async def _build_hybrid_storage() -> MemoryStorage:
     # command line against a different environment. Same fallbacks as
     # server_impl.py uses for that case.
     storage = HybridMemoryStorage(
-        sqlite_db_path=SQLITE_VEC_PATH,
+        sqlite_db_path=SQLITE_VEC_PATH or read_sqlite_vec_path(),
         embedding_model=EMBEDDING_MODEL_NAME,
         cloudflare_config=hybrid_cloudflare_config(),
         sync_interval=HYBRID_SYNC_INTERVAL or 300,

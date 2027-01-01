@@ -132,8 +132,12 @@ logger.info("Content length limits - Cloudflare: %s, SQLite-vec: %s, Auto-split:
 # End Content Length Limits Configuration
 # =============================================================================
 
-# SQLite-vec specific configuration (also needed for hybrid backend)
-if STORAGE_BACKEND == 'sqlite_vec' or STORAGE_BACKEND == 'hybrid':
+def read_sqlite_vec_path() -> str:
+    """Return the SQLite-vec database path from the environment and create its directory.
+
+    SQLITE_VEC_PATH is only set when the configured backend needs it. The CLI calls this
+    when --storage-backend names SQLite-vec next to another configured backend.
+    """
     # Try multiple environment variable names for SQLite-vec path
     sqlite_vec_path = None
     for env_var in ['MCP_MEMORY_SQLITE_PATH', 'MCP_MEMORY_SQLITEVEC_PATH']:
@@ -156,10 +160,12 @@ if STORAGE_BACKEND == 'sqlite_vec' or STORAGE_BACKEND == 'hybrid':
     if sqlite_dir:
         os.makedirs(sqlite_dir, exist_ok=True)
     
-    SQLITE_VEC_PATH = sqlite_vec_path
-    logger.info("Using SQLite-vec database path: %s", _sanitize_log_value(SQLITE_VEC_PATH))
-else:
-    SQLITE_VEC_PATH = None
+    logger.info("Using SQLite-vec database path: %s", _sanitize_log_value(sqlite_vec_path))
+    return sqlite_vec_path
+
+
+# SQLite-vec specific configuration (also needed for hybrid backend)
+SQLITE_VEC_PATH = read_sqlite_vec_path() if STORAGE_BACKEND in ('sqlite_vec', 'hybrid') else None
 
 
 MCP_HYBRID_SECONDARY_BACKEND = os.getenv(
@@ -221,14 +227,19 @@ CLOUDFLARE_MAX_RETRIES = _cloudflare_config.get("max_retries")
 CLOUDFLARE_BASE_DELAY = _cloudflare_config.get("base_delay")
 
 
+def cloudflare_config() -> dict:
+    """Return validated Cloudflare settings."""
+    # The CLI can select --storage-backend cloudflare or hybrid after importing a SQLite config.
+    if not _cloudflare_config:
+        return _read_cloudflare_config()
+    return _cloudflare_config.copy()
+
+
 def hybrid_cloudflare_config() -> dict | None:
     """Return validated settings for hybrid storage, or None for an HTTP secondary."""
     if MCP_HYBRID_SECONDARY_BACKEND == "http":
         return None
-    # The CLI can select --storage-backend hybrid after importing a SQLite config.
-    if not _cloudflare_config:
-        return _read_cloudflare_config()
-    return _cloudflare_config.copy()
+    return cloudflare_config()
 
 
 if _cloudflare_config:
@@ -327,23 +338,30 @@ else:
 # NOTE: We use MCP_MILVUS_* rather than MILVUS_* because pymilvus's ORM layer
 # reserves MILVUS_URI and validates it at import time — a local file path
 # in that env var would raise ConnectionConfigException before our code runs.
-if STORAGE_BACKEND == 'milvus':
-    MILVUS_URI = os.getenv('MCP_MILVUS_URI', os.path.join(BASE_DIR, 'milvus.db'))
-    MILVUS_TOKEN = os.getenv('MCP_MILVUS_TOKEN') or None
-    MILVUS_COLLECTION_NAME = os.getenv('MCP_MILVUS_COLLECTION_NAME', 'mcp_memory')
+def read_milvus_config() -> dict:
+    """Return the Milvus settings from the environment and create the directory of a local file.
+
+    Like read_sqlite_vec_path(), for --storage-backend milvus next to another configured backend.
+    """
+    uri = os.getenv('MCP_MILVUS_URI', os.path.join(BASE_DIR, 'milvus.db'))
+    token = os.getenv('MCP_MILVUS_TOKEN') or None
+    collection_name = os.getenv('MCP_MILVUS_COLLECTION_NAME', 'mcp_memory')
 
     # Ensure the parent directory exists for Milvus Lite file URIs.
-    if not MILVUS_URI.startswith(('http://', 'https://')):
-        MILVUS_URI = os.path.expanduser(MILVUS_URI)
-        parent = os.path.dirname(MILVUS_URI)
+    if not uri.startswith(('http://', 'https://')):
+        uri = os.path.expanduser(uri)
+        parent = os.path.dirname(uri)
         if parent:
             os.makedirs(parent, exist_ok=True)
 
-    logger.info("Using Milvus backend (uri=%s, collection=%s, auth=%s)", _sanitize_log_value(MILVUS_URI), _sanitize_log_value(MILVUS_COLLECTION_NAME), 'yes' if MILVUS_TOKEN else 'no')
-else:
-    MILVUS_URI = None
-    MILVUS_TOKEN = None
-    MILVUS_COLLECTION_NAME = None
+    logger.info("Using Milvus backend (uri=%s, collection=%s, auth=%s)", _sanitize_log_value(uri), _sanitize_log_value(collection_name), 'yes' if token else 'no')
+    return {"uri": uri, "token": token, "collection_name": collection_name}
+
+
+_milvus_config = read_milvus_config() if STORAGE_BACKEND == 'milvus' else {}
+MILVUS_URI = _milvus_config.get("uri")
+MILVUS_TOKEN = _milvus_config.get("token")
+MILVUS_COLLECTION_NAME = _milvus_config.get("collection_name")
 
 # Database path for HTTP interface (use SQLite-vec by default)
 if (STORAGE_BACKEND in ['sqlite_vec', 'hybrid']) and SQLITE_VEC_PATH:
