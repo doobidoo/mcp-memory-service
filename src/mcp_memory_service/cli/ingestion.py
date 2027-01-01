@@ -32,6 +32,7 @@ from ..models.ontology import coerce_memory_type
 from ..models.origin import DOCUMENT, with_origin
 from ..utils import _process_and_store_chunk, generate_content_hash
 from ..utils.directory_ingestion import DirectoryFileDiscovery
+from .backends import STORAGE_BACKENDS
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +66,9 @@ def _parse_cli_tags(tags: tuple[str, ...]) -> list[str]:
     "Characters to overlap between chunks "
     "(0-1000; default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"))
 @click.option('--memory-type', '-m', default='document', help='Type label for created memories')
-@click.option('--storage-backend', '-s', default='sqlite_vec',
-              type=click.Choice(['sqlite_vec', 'sqlite-vec', 'cloudflare', 'hybrid']), help='Storage backend to use')
+@click.option('--storage-backend', '-s', default=None,
+              type=click.Choice(STORAGE_BACKENDS),
+              help='Storage backend to use (defaults to environment or sqlite_vec)')
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose output')
 def ingest_document(
     file_path: Path,
@@ -74,7 +76,7 @@ def ingest_document(
     chunk_size: Optional[int],
     chunk_overlap: Optional[int],
     memory_type: str,
-    storage_backend: str,
+    storage_backend: Optional[str],
     verbose: bool,
 ):
     """
@@ -100,7 +102,7 @@ def ingest_document(
         click.echo(f"📄 Processing document: {file_path}")
     
     async def run_ingestion():
-        from .utils import get_storage
+        from .utils import finish_uploads, get_storage
         
         try:
             # Initialize storage
@@ -183,7 +185,7 @@ def ingest_document(
                     if len(errors) > 5:
                         click.echo(f"   ... and {len(errors) - 5} more errors")
             
-            return chunks_stored > 0
+            return await finish_uploads(storage, chunks_stored)
             
         except Exception as e:
             click.echo(f"❌ Error ingesting document: {str(e)}", err=True)
@@ -211,14 +213,16 @@ def ingest_document(
     "Characters to overlap between chunks "
     "(0-1000; default: MCP_DOCUMENT_CHUNK_OVERLAP or 200)"))
 @click.option('--max-files', default=100, help='Maximum number of files to process')
-@click.option('--storage-backend', '-s', default='sqlite_vec',
-              type=click.Choice(['sqlite_vec', 'sqlite-vec', 'cloudflare', 'hybrid']), help='Storage backend to use')
+@click.option('--storage-backend', '-s', default=None,
+              type=click.Choice(STORAGE_BACKENDS),
+              help='Storage backend to use (defaults to environment or sqlite_vec)')
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose output')
 @click.option('--dry-run', is_flag=True, help='Show what would be processed without storing')
 def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensions: tuple,
                     chunk_size: Optional[int],
                     chunk_overlap: Optional[int],
-                    max_files: int, storage_backend: str, verbose: bool, dry_run: bool):
+                    max_files: int, storage_backend: Optional[str], verbose: bool,
+                    dry_run: bool):
     """
     Batch ingest all supported documents from a directory.
     
@@ -243,7 +247,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
         click.echo(f"⚙️  Chunk size: {chunk_size}, Overlap: {chunk_overlap}")
     
     async def run_batch_ingestion():
-        from .utils import get_storage
+        from .utils import finish_uploads, get_storage
         
         try:
             # Initialize storage (unless dry run)
@@ -374,7 +378,7 @@ def ingest_directory(directory_path: Path, tags: tuple, recursive: bool, extensi
                     if len(all_errors) > error_limit:
                         click.echo(f"   ... and {len(all_errors) - error_limit} more errors")
             
-            return total_chunks_stored > 0
+            return await finish_uploads(storage, total_chunks_stored)
             
         except Exception as e:
             click.echo(f"❌ Error in batch ingestion: {str(e)}", err=True)

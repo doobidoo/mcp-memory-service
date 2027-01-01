@@ -28,6 +28,8 @@ from typing import Optional
 
 import click
 
+from .backends import STORAGE_BACKENDS
+
 
 def _get_version():
     """Lazy version getter using _version.py (single source of truth).
@@ -117,7 +119,8 @@ def cli(ctx):
 @click.option('--sse-host', default=None, help='SSE/Streamable HTTP transport host (default: 127.0.0.1)')
 @click.option('--sse-port', default=None, type=int, help='SSE/Streamable HTTP transport port (default: 8765)')
 @click.option('--storage-backend', '-s', default=None,
-              type=click.Choice(['sqlite_vec', 'sqlite-vec', 'cloudflare', 'hybrid']), help='Storage backend to use (defaults to environment or sqlite_vec)')
+              type=click.Choice(STORAGE_BACKENDS),
+              help='Storage backend to use (defaults to environment or sqlite_vec)')
 def server(debug, http, http_host, http_port, sse, streamable_http, sse_host, sse_port, storage_backend):
     """
     Start the MCP Memory Service server.
@@ -254,8 +257,9 @@ async def _deep_round_trip(storage, problems):
 
 
 @cli.command()
-@click.option('--storage-backend', '-s', default='sqlite_vec',
-              type=click.Choice(['sqlite_vec', 'sqlite-vec', 'cloudflare', 'hybrid']), help='Storage backend to use')
+@click.option('--storage-backend', '-s', default=None,
+              type=click.Choice(STORAGE_BACKENDS),
+              help='Storage backend to use (defaults to environment or sqlite_vec)')
 @click.option('--deep', is_flag=True,
               help='Run a real store→search→delete round trip to verify memories can be stored and retrieved.')
 def status(storage_backend, deep):
@@ -265,6 +269,7 @@ def status(storage_backend, deep):
     async def show_status():
         problems = []
         try:
+            from ..storage.sync.protocol import _select_embedding_model_source
             from .utils import get_storage
             # Read-only diagnostic: open even a dimension-mismatched database so we can
             # report the mismatch (the #143 guard would otherwise raise during init).
@@ -283,10 +288,11 @@ def status(storage_backend, deep):
                 click.echo(f"   Unique tags: {stats.get('unique_tags', 'Unknown')}")
 
             # ── Embedding backend ────────────────────────────────────────────
-            embedding_model = getattr(storage, 'embedding_model', None)
+            embedder = _select_embedding_model_source(storage)
+            embedding_model = getattr(embedder, 'embedding_model', None)
             backend_class = type(embedding_model).__name__ if embedding_model is not None else 'None'
-            model_name = getattr(storage, 'embedding_model_name', 'unknown')
-            model_dim = getattr(storage, 'embedding_dimension', None)
+            model_name = getattr(embedder, 'embedding_model_name', 'unknown')
+            model_dim = getattr(embedder, 'embedding_dimension', None)
 
             db_dim = 'n/a'
             if hasattr(storage, 'get_db_embedding_dimension'):
@@ -308,7 +314,7 @@ def status(storage_backend, deep):
 
             degraded = (
                 backend_class == '_HashEmbeddingModel'
-                or getattr(storage, 'embedding_backend_degraded', False)
+                or getattr(embedder, 'embedding_backend_degraded', False)
             )
             if degraded:
                 msg = ("degraded: hash pseudo-embeddings active (semantic search "
@@ -587,7 +593,7 @@ def migrate(db_path, dry_run):
 @click.option("--detach/--foreground", "detach", default=True,
               help="Run server in background (default) or foreground")
 @click.option("--storage-backend", "-s", default=None,
-              type=click.Choice(["sqlite_vec", "sqlite-vec", "cloudflare", "hybrid"]),
+              type=click.Choice(STORAGE_BACKENDS),
               help="Storage backend to use")
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 def launch(http_host, http_port, detach, storage_backend, debug):
@@ -641,7 +647,7 @@ def stop(http_host, http_port, force):
 @click.option("--host", "http_host", default=None, help="Host to check")
 @click.option("--port", "http_port", default=None, type=int, help="Port to check")
 @click.option("--storage-backend", "-s", default=None,
-              type=click.Choice(["sqlite_vec", "sqlite-vec", "cloudflare", "hybrid"]),
+              type=click.Choice(STORAGE_BACKENDS),
               help="Storage backend to use (reads from running server if omitted)")
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.pass_context

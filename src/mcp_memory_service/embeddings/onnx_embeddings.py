@@ -10,12 +10,14 @@ import logging
 import os
 import re
 import tarfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import List, Optional, Union
 
 import numpy as np
 
 from ..compat import _sanitize_log_value
+from ..utils.onnx_session import DIRECTML_PROVIDER, run_guard
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +67,7 @@ class ONNXEmbeddingModel:
     """
     
     MODEL_NAME = "all-MiniLM-L6-v2"
+    _run_guard = nullcontext()  # Replaced when the session is created
     DOWNLOAD_PATH = Path.home() / ".cache" / "mcp_memory" / "onnx_models" / MODEL_NAME
     EXTRACTED_FOLDER_NAME = "onnx"
     ARCHIVE_FILENAME = "onnx.tar.gz"
@@ -359,6 +362,7 @@ class ONNXEmbeddingModel:
             str(model_path),
             providers=self._preferred_providers
         )
+        self._run_guard = run_guard(self._model)
         
         # Initialize tokenizer. Many Hugging Face Hub repos (e.g.
         # intfloat/multilingual-e5-small) ship tokenizer.json with
@@ -427,7 +431,8 @@ class ONNXEmbeddingModel:
         
         session = self._model
         try:
-            outputs = session.run(None, ort_inputs)
+            with self._run_guard:
+                outputs = session.run(None, ort_inputs)
         except Exception as exc:
             if "CoreMLExecutionProvider" not in session.get_providers():
                 raise
@@ -481,7 +486,7 @@ def _get_preferred_providers() -> list[str]:
         provider
         for provider in (
             "CUDAExecutionProvider",
-            "DirectMLExecutionProvider",
+            DIRECTML_PROVIDER,
             "CoreMLExecutionProvider",
         )
         if provider in available
