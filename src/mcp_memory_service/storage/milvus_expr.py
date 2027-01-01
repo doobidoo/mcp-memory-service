@@ -122,6 +122,8 @@ def ids_as_filter(
     ids = kwargs.get("ids")
     if not ids:
         return method_name, kwargs
+    if kwargs.get("filter"):
+        raise ValueError("Pass ids or a filter, not both: one would be dropped")
     call = {key: value for key, value in kwargs.items() if key != "ids"}
     literals = ", ".join(f'"{escape_expr_value(value)}"' for value in ids)
     call["filter"] = f"id in [{literals}]"

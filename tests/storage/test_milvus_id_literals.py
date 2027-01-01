@@ -164,6 +164,12 @@ async def test_no_call_hands_ids_to_pymilvus(backend, method, called):
     )
 
 
+def test_ids_next_to_a_filter_are_refused():
+    """The filter may confine the call to a store, so it must not get lost."""
+    with pytest.raises(ValueError, match="not both"):
+        ids_as_filter("delete", {"ids": ["a"], "filter": 'store == "alpha"'})
+
+
 def test_calls_without_ids_are_left_alone():
     assert ids_as_filter("search", {"limit": 5}) == ("search", {"limit": 5})
     assert ids_as_filter("get", {"ids": []}) == ("get", {"ids": []})
