@@ -84,8 +84,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   back: a job already claimed went from "running" to "pending" and could be claimed again.
   The method now takes the write lock first, then reads, merges and writes, for every
   caller and against other processes too. Code that writes back a whole metadata snapshot
-  it read earlier, such as consolidation and `POST /api/quality/memories/{hash}/rate`, is
-  not changed by this.
+  it read earlier, such as consolidation, is not changed by this.
 - Hybrid startup now names missing Cloudflare settings and suggests `MCP_MEMORY_STORAGE_BACKEND=sqlite_vec` for local-only storage. Selecting hybrid through the CLI uses the same checks. HTTP secondaries still need no Cloudflare credentials (#2474).
 - Automatic hook HTTP writers (`claude-hooks`, `codex`, `dsh`, and `opencode`) now stamp `metadata.write_origin = "harvest"`, and `PUT /api/memories/{hash}` re-labels a `direct` memory to `harvest` only during a content replacement that explicitly sends `write_origin: "harvest"` (metadata-only edits and non-direct origins remain unchanged) (#2483, #2490, zok213).
 - **"last Tuesday" and "this morning" were not understood as a time (#2491, socaseinpoint).**
