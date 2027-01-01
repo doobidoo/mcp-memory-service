@@ -44,6 +44,7 @@ def _make_storage(has_bm25: bool = True) -> MilvusMemoryStorage:
     storage._has_content_lower = True
     storage._has_agent_id = True
     storage._has_bm25 = has_bm25
+    storage._has_access_collection = False
     storage._lock = None
     storage._call_client = AsyncMock()
     storage._generate_embedding = MagicMock(return_value=[0.1, 0.2, 0.3, 0.4])

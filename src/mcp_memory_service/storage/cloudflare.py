@@ -31,7 +31,7 @@ import httpx
 
 from ..compat import _sanitize_log_value
 from ..config import CLOUDFLARE_MAX_CONTENT_LENGTH
-from ..models.memory import Memory, MemoryQueryResult
+from ..models.memory import Memory, MemoryQueryResult, get_recency_reference_at
 from ..quality.metadata_codec import PACKED_FIELDS
 from .base import _ASCII_LOWER_TABLE, MemoryStorage, _matches_tag_filter
 from .preconditions import UNSUPPORTED_MESSAGE
@@ -1388,11 +1388,13 @@ class CloudflareStorage(MemoryStorage):
                     continue
 
                 # Record access for quality scoring (implicit signals)
+                recency_reference_at = get_recency_reference_at(memory)
                 memory.record_access(query)
 
                 query_result = MemoryQueryResult(
                     memory=memory,
-                    relevance_score=match.get("score", 0.0)
+                    relevance_score=match.get("score", 0.0),
+                    recency_reference_at=recency_reference_at,
                 )
                 results.append(query_result)
 

@@ -450,6 +450,12 @@ class Memory:
             updated_at_iso=updated_at_iso
         )
 
+
+def get_recency_reference_at(memory: Memory) -> Optional[float]:
+    """Return the access or creation timestamp before recording a recall."""
+    return memory.last_accessed_at or memory.created_at
+
+
 @dataclass
 class MemoryQueryResult:
     """Represents a memory query result with relevance score and debug information."""
@@ -462,6 +468,10 @@ class MemoryQueryResult:
     # with the successor's created_at (see RetrieveMixin.retrieve).
     superseded_by: Optional[str] = None
     superseded_at: Optional[float] = None
+    # Request-local snapshot; excluded from to_dict() and memory metadata.
+    recency_reference_at: Optional[float] = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
 
     @property
     def similarity_score(self) -> float:

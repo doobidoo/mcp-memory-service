@@ -37,6 +37,8 @@ import click
 # Stdlib only, unlike mcp_memory_service.config (see the module docstring).
 from mcp_memory_service.env_files import dotenv_candidates as _dotenv_candidates
 
+from .backends import STORAGE_BACKENDS
+
 logger = logging.getLogger(__name__)
 
 # ─── Paths ────────────────────────────────────────────────────────────────────
@@ -721,7 +723,7 @@ def _read_log_tail(lines: int = 30) -> list[str]:
 @click.option("--detach/--foreground", "detach", default=True,
               help="Run server in background (default) or foreground")
 @click.option("--storage-backend", "-s", default=None,
-              type=click.Choice(["sqlite_vec", "sqlite-vec", "cloudflare", "hybrid"]),
+              type=click.Choice(STORAGE_BACKENDS),
               help="Storage backend to use")
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.pass_context
@@ -1023,7 +1025,7 @@ def stop(http_host, http_port, force):
 @click.option("--host", "http_host", default=None, help="Host to check")
 @click.option("--port", "http_port", default=None, type=int, help="Port to check")
 @click.option("--storage-backend", "-s", default=None,
-              type=click.Choice(["sqlite_vec", "sqlite-vec", "cloudflare", "hybrid"]),
+              type=click.Choice(STORAGE_BACKENDS),
               help="Storage backend to use (reads from running server if omitted)")
 @click.option("--debug", is_flag=True, help="Enable debug logging")
 @click.pass_context
@@ -1047,7 +1049,7 @@ def restart(ctx, http_host, http_port, storage_backend, debug):
         if health and health.get("storage_backend"):
             storage_backend = health["storage_backend"]
             # Normalize: server may return "sqlite_vec" or "sqlite-vec"
-            if storage_backend not in ("sqlite_vec", "sqlite-vec", "cloudflare", "hybrid"):
+            if storage_backend not in STORAGE_BACKENDS:
                 storage_backend = None  # Unknown backend, let launch use its default
         elif tls_blocked:
             click.echo(

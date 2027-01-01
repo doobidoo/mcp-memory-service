@@ -31,17 +31,21 @@ hooks and is documented in the sections below. Use one of the two, not both.
 | Claude Code starts the MCP server | `uvx --python 3.12 --from "mcp-memory-service[sqlite]==<release>" memory server` | Serves the memory tools over stdio. Memories are stored in a local SQLite database. |
 | SessionStart | `scripts/ensure-server.js` | Asks the HTTP server for `/api/health`. If nothing answers, starts `memory server --http` in the background (needs `pip install mcp-memory-service`). That server keeps running after the session ends and logs to `~/.mcp-memory-service/http.log`. |
 | SessionStart | `core/session-start.js` | Runs `git` in the project directory (branch, recent commits, status, remote URL) to recognise the project, searches the memory service for matching memories and adds them to the session context. The search runs through `python3 -c` with the installed `mcp_memory_service` package when that is available, otherwise over HTTP; see the note on `codeExecution` below. |
-| UserPromptSubmit | `core/mid-conversation.js` | Looks at the prompt for signs that earlier work is relevant and, if so, searches the memory service. |
+| UserPromptSubmit | `core/mid-conversation.js` | Checks the inter-agent inbox when enabled and due (off by default). It does not search for memories based on the prompt. |
 | Stop | `core/auto-capture-hook.js` | Reads the session transcript and stores exchanges that look like a decision, an error, or a lesson. |
 | SessionEnd | `core/session-end.js` | Stores a summary of the session: topics, decisions, code changes, next steps. |
+
+The `UserPromptSubmit` command runs `runPromptInboxHook()`. It does not call
+the exported Natural Memory Triggers handler `onMidConversation()`, even
+with `naturalTriggers.enabled` set to `true`.
 
 The hooks are Node.js scripts, so `node` has to be on the PATH.
 
 ### What it sends, and where
 
 - **The memory service you configured, by default `http://127.0.0.1:8000` on
-  your own machine.** Search queries built from the project name, git history
-  and your prompt go there, and so do the stored excerpts and session
+  your own machine.** Search queries built from the project name and git history
+  go there, as do inbox tag queries if enabled, stored excerpts and session
   summaries. If you point `memoryService.http.endpoint` at another machine,
   that content leaves yours.
 - **One search does not use that endpoint.** With `codeExecution.enabled: true`,
@@ -88,10 +92,7 @@ Overrides below.
 ```bash
 cd claude-hooks
 
-# Install Natural Memory Triggers v7.1.3 (recommended)
-python install_hooks.py --natural-triggers
-
-# OR install basic memory awareness hooks
+# Install basic memory awareness hooks
 python install_hooks.py --basic
 ```
 
@@ -155,7 +156,7 @@ Control memory hook behavior directly from your messages:
 | Trigger | Effect |
 |---------|--------|
 | `#skip` | Skip all memory operations for this message |
-| `#remember` | Force memory operations (bypass cooldowns, thresholds) |
+| `#remember` | Force memory operations in hooks that support it (see below) |
 
 **Examples:**
 ```
@@ -170,8 +171,7 @@ User: "Important architecture decision #remember"
 
 | Hook | `#skip` | `#remember` |
 |------|---------|-------------|
-| session-start | Skips memory retrieval | Forces retrieval |
-| mid-conversation | Skips analysis | Bypasses cooldown, forces trigger |
+| mid-conversation (UserPromptSubmit) | Skips the inbox check | No effect |
 | session-end | Skips consolidation | Bypasses length/confidence checks |
 | auto-capture | Skips storage | Forces storage |
 
@@ -197,7 +197,7 @@ python install_hooks.py  # Installs all features
 
 # OR install specific features
 python install_hooks.py --basic             # Basic memory hooks only
-python install_hooks.py --natural-triggers  # Natural Memory Triggers only
+python install_hooks.py --basic --natural-triggers  # Basic hooks plus the optional UserPromptSubmit inbox check
 ```
 
 **Prerequisites:**
