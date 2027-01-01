@@ -60,7 +60,7 @@ def _reader_client() -> TestClient:
 
 @pytest.fixture
 def env_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_api, "_find_env_path", lambda: tmp_path / ".env")
     # The route writes to os.environ; setenv makes monkeypatch restore it afterwards
     monkeypatch.setenv("MCP_QUALITY_AI_PROVIDER", "groq")
     monkeypatch.setenv("MCP_QUALITY_BOOST_ENABLED", "false")

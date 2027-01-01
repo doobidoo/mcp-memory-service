@@ -2,6 +2,24 @@
 
 All configuration is driven via environment variables and sensible defaults resolved in `src/mcp_memory_service/config/`. This page lists every setting specific to this server, other documents link here, and `scripts/ci/check_doc_settings.py` checks the stated defaults.
 
+## Where the `.env` file is read from
+
+Variables set in the server's environment always win. For everything else the
+server loads the first `.env` file it finds here:
+
+1. the root of a source checkout (next to `pyproject.toml`)
+2. the directory above that checkout
+3. `~/.mcp-memory/.env`, the location to use for `pip` and `uvx` installs
+
+A `.env` in the working directory is not read. MCP clients start the server in the
+project you have open, so that file belongs to the project. If it contains `MCP_` or
+`CLOUDFLARE_` settings, the server logs a warning and ignores it. Move your settings
+to `~/.mcp-memory/.env`. For several servers with different settings, set the
+variables in each client's or service's configuration.
+
+The dashboard saves settings to the file the server reads, and creates
+`~/.mcp-memory/.env` if there is none.
+
 ## MCP tool profiles
 
 Set `MCP_MEMORY_TOOL_PROFILE` in the server environment, restart the server and

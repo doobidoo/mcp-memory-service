@@ -164,7 +164,8 @@ export CLOUDFLARE_BASE_DELAY="1.0"  # Retry delay in seconds
 
 ### Configuration File Example
 
-Create a `.env` file in your project root:
+Create `~/.mcp-memory/.env`, or a `.env` in the project root if you run from a source
+checkout. A `.env` in any other directory you start the server from is not read:
 
 ```env
 # Cloudflare Backend Configuration
