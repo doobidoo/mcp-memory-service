@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>How to Add Persistent Memory to Claude.ai (5-Minute Setup) — MCP Memory Service</title>
 <meta name="description" content="Learn how to give Claude persistent memory using mcp-memory-service with Remote MCP. Works directly in claude.ai browser - no desktop app required. Self-hosted, open source, enterprise-ready.">
-<meta name="keywords" content="Claude AI, MCP, persistent memory, claude.ai, Remote MCP, OAuth 2.0, self-hosted AI, Anthropic">
+<meta name="keywords" content="Claude AI, MCP, persistent memory, claude.ai, Remote MCP, OAuth 2.1, self-hosted AI, Anthropic">
 <meta property="og:title" content="How to Add Persistent Memory to Claude.ai (5-Minute Setup)">
 <meta property="og:description" content="Give Claude persistent memory that works in your browser. Self-hosted, open source, enterprise-ready. No desktop app required.">
 <meta property="og:type" content="article">
@@ -78,17 +78,6 @@ a:hover{opacity:.8}
 .flow-arrow{color:var(--cyan);font-size:1.3rem;animation:flow 1.5s ease-in-out infinite}
 @keyframes flow{0%,100%{opacity:.4}50%{opacity:1;text-shadow:0 0 8px var(--cyan)}}
 
-/* Cost comparison */
-.cost-grid{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin:1.5rem 0}
-.cost-card{background:var(--card);border:1px solid #1e293b;border-radius:12px;padding:1.5rem}
-.cost-card.highlight{border-color:var(--cyan);box-shadow:0 0 20px rgba(0,229,255,.1)}
-.cost-card h4{font-size:1rem;margin-bottom:.8rem}
-.cost-card .price{font-size:1.8rem;font-weight:800;background:linear-gradient(135deg,var(--cyan),var(--purple));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
-.cost-card .period{color:var(--muted);font-size:.85rem}
-.cost-card ul{list-style:none;margin:.8rem 0 0;padding:0}
-.cost-card li{color:var(--muted);font-size:.9rem;padding:.3rem 0}
-.cost-card li::before{content:'';margin-right:.5rem}
-
 /* CTA */
 .cta-section{text-align:center;background:var(--card);border:1px solid #1e293b;border-radius:16px;padding:3rem 2rem;margin:3rem 0}
 .cta-section h2{background:linear-gradient(135deg,var(--cyan),var(--purple));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
@@ -113,7 +102,6 @@ footer a{color:var(--cyan)}
 @media(max-width:640px){
   .nav-links{display:none}
   .article{padding:5rem 1.2rem 3rem}
-  .cost-grid{grid-template-columns:1fr}
   .flow-diagram{flex-direction:column}
   .flow-arrow{transform:rotate(90deg)}
 }
@@ -156,30 +144,24 @@ footer a{color:var(--cyan)}
   <ul>
     <li>Use <strong>claude.ai in the browser</strong> (no desktop app)</li>
     <li>Want to <strong>own your data</strong> (no third-party cloud)</li>
-    <li>Need <strong>enterprise security</strong> (OAuth 2.0, HTTPS, CORS)</li>
+    <li>Need <strong>enterprise security</strong> (OAuth 2.1, HTTPS, CORS)</li>
     <li>Require <strong>self-hosted infrastructure</strong> (compliance, privacy)</li>
   </ul>
   <p>That's where <strong>mcp-memory-service</strong> comes in.</p>
 
   <!-- What is it -->
   <h2>What is mcp-memory-service?</h2>
-  <p>An open-source persistent memory layer for Claude that implements the Model Context Protocol (MCP). Unlike other solutions, it supports <strong>Remote MCP</strong> &mdash; meaning it works directly in claude.ai browser without requiring Claude Desktop.</p>
+  <p>An open-source persistent memory layer for Claude that implements the Model Context Protocol (MCP). It supports <strong>Remote MCP</strong>, so it works directly in the claude.ai browser without requiring Claude Desktop.</p>
 
-  <h3>What Makes It Different?</h3>
-  <table>
-    <thead>
-      <tr><th>Feature</th><th>mcp-memory-service</th><th>mem0</th><th>Others</th></tr>
-    </thead>
-    <tbody>
-      <tr><td>Works in claude.ai browser</td><td><strong>Yes</strong></td><td>No</td><td>No</td></tr>
-      <tr><td>Knowledge graph</td><td><strong>Typed edges</strong></td><td>No</td><td>No</td></tr>
-      <tr><td>Auto-consolidation</td><td><strong>Decay + compression</strong></td><td>No</td><td>No</td></tr>
-      <tr><td>Self-hosted</td><td><strong>Yes</strong></td><td>Yes</td><td>Varies</td></tr>
-      <tr><td>OAuth 2.0 + DCR</td><td><strong>Yes</strong></td><td>?</td><td>No</td></tr>
-      <tr><td>Hybrid search (BM25 + vector)</td><td><strong>Yes</strong></td><td>No</td><td>No</td></tr>
-      <tr><td>License</td><td><strong>Apache 2.0</strong></td><td>MIT</td><td>Varies</td></tr>
-    </tbody>
-  </table>
+  <h3>What You Get</h3>
+  <ul>
+    <li><strong>Works in the claude.ai browser</strong> over Remote MCP with OAuth 2.1 and Dynamic Client Registration</li>
+    <li><strong>Self-hosted</strong>, with local storage and local embeddings by default</li>
+    <li><strong>Knowledge graph</strong> with typed edges</li>
+    <li><strong>Hybrid search</strong> (BM25 + vector) on the SQLite-vec and hybrid backends, chosen per search</li>
+    <li><strong>Consolidation</strong> with decay and compression, off until you enable it</li>
+    <li><strong>Apache 2.0</strong> license</li>
+  </ul>
 
   <!-- 5-Minute Setup -->
   <h2>5-Minute Setup Tutorial</h2>
@@ -241,7 +223,7 @@ MCP_MEMORY_DECAY_ENABLED=true</code></pre>
     <p>You should see:</p>
 <pre><code>[INFO] MCP Memory Service starting...
 [INFO] Streamable HTTP transport enabled
-[INFO] OAuth 2.0 server initialized
+[INFO] OAuth 2.1 server initialized
 [INFO] Server running on http://0.0.0.0:8765
 [INFO] MCP endpoint: http://0.0.0.0:8765/mcp</code></pre>
   </div>
@@ -306,7 +288,7 @@ Claude: "Your favorite programming language is Rust!"</code></pre>
     <div class="flow-arrow">&rarr;</div>
     <div class="flow-node"><div class="label">Transport</div><div class="name">HTTPS</div></div>
     <div class="flow-arrow">&rarr;</div>
-    <div class="flow-node"><div class="label">Auth</div><div class="name">OAuth 2.0</div></div>
+    <div class="flow-node"><div class="label">Auth</div><div class="name">OAuth 2.1</div></div>
     <div class="flow-arrow">&rarr;</div>
     <div class="flow-node"><div class="label">Server</div><div class="name">MCP Memory</div></div>
     <div class="flow-arrow">&rarr;</div>
@@ -322,7 +304,7 @@ Claude: "Your favorite programming language is Rust!"</code></pre>
     <li>Claude uses the context in its response</li>
   </ol>
 
-  <p>All communication is encrypted (HTTPS), authenticated (OAuth 2.0), and private (data never leaves your infrastructure).</p>
+  <p>All communication is encrypted (HTTPS), authenticated (OAuth 2.1), and private (data never leaves your infrastructure).</p>
 
   <h3>The Knowledge Graph</h3>
   <p>Unlike simple key-value storage, mcp-memory-service builds a <strong>knowledge graph</strong> with typed edges:</p>
@@ -380,32 +362,7 @@ python -m mcp_memory_service.server</code></pre>
   <!-- Cost Analysis -->
   <h2>Cost Analysis</h2>
 
-  <div class="cost-grid">
-    <div class="cost-card highlight">
-      <h4>mcp-memory-service (Self-Hosted)</h4>
-      <div class="price">$6</div>
-      <div class="period">per month</div>
-      <ul>
-        <li>Unlimited memories</li>
-        <li>Unlimited users</li>
-        <li>Full data ownership</li>
-        <li>Knowledge graph included</li>
-        <li>No vendor lock-in</li>
-      </ul>
-    </div>
-    <div class="cost-card">
-      <h4>Typical SaaS Memory</h4>
-      <div class="price" style="background:linear-gradient(135deg,#f59e0b,#ef4444);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text">$50+</div>
-      <div class="period">per month</div>
-      <ul>
-        <li>10k-100k memory limit</li>
-        <li>Per-seat pricing</li>
-        <li>Data on vendor's cloud</li>
-        <li>Basic features only</li>
-        <li>Vendor lock-in</li>
-      </ul>
-    </div>
-  </div>
+  <p>The software has no license fee. You pay for the machine it runs on, and a small VPS is enough.</p>
   <p><em>Self-hosted on a Hetzner CX21 (2 vCPU, 4GB RAM) at ~$6/month. DigitalOcean ~$12, AWS t3.small ~$15.</em></p>
 
   <!-- Use Cases -->
@@ -472,10 +429,10 @@ journalctl -u mcp-memory-service -f</code></pre>
   <p>With mcp-memory-service and Remote MCP, you get:</p>
   <ul>
     <li><strong>Browser-based workflow</strong> (no desktop app)</li>
-    <li><strong>Enterprise security</strong> (OAuth 2.0, HTTPS)</li>
+    <li><strong>Enterprise security</strong> (OAuth 2.1, HTTPS)</li>
     <li><strong>Full data ownership</strong> (self-hosted)</li>
     <li><strong>Advanced features</strong> (knowledge graph, auto-consolidation, hybrid search)</li>
-    <li><strong>Cost-effective</strong> ($6/month vs $50+/month SaaS)</li>
+    <li><strong>Low running costs</strong> (about $6/month for a small VPS)</li>
   </ul>
   <p>Setup takes 5 minutes. The value lasts forever.</p>
 

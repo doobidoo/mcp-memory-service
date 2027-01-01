@@ -156,16 +156,11 @@ Supported on sqlite-vec and hybrid. Three rules come with it, and
 - [Jobs](jobs.md) — Handing work to another agent: conditional claim, single claim node, store-based trust
 - [HTTP Generic](http-generic.md) — REST endpoints, auth patterns, async examples. The live list is at `/api/docs` on a running server.
 
-## Key Differentiators vs Alternatives
+## What It Offers for Agents
 
-| | Mem0 | Zep | DIY Redis+Pinecone | **mcp-memory-service** |
-|---|---|---|---|---|
-| License | Proprietary | Enterprise | — | **Apache 2.0** |
-| Cost | Per-call API | Enterprise | Infra costs | **$0** |
-| Knowledge graph | No | Limited | No | **Yes (typed edges)** |
-| Auto consolidation | No | No | No | **Yes (decay + compression)** |
-| On-premise embeddings | No | No | Manual | **Yes (ONNX, local)** |
-| Privacy | Cloud | Cloud | Partial | **100% local** |
-| Hybrid search | No | Yes | Manual | **Yes (BM25 + vector)** |
-| MCP protocol | No | No | No | **Yes** |
-| REST API | Yes | Yes | Manual | **Yes (any HTTP client)** |
+- **REST API** for any HTTP client, and MCP for clients that speak it
+- **Local by default**: SQLite storage and ONNX embeddings on your machine; Cloudflare, Milvus and external embedding APIs are optional
+- **Knowledge graph** with typed edges
+- **Hybrid search** (BM25 + vector) on the SQLite-vec and hybrid backends, chosen per search with `mode` in the MCP tool `memory_search`; REST `/api/search` is semantic only
+- **Consolidation** with decay and compression, off until you enable it
+- **Apache 2.0**, no license fee; you pay for your own hosting

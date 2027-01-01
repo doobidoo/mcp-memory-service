@@ -7,7 +7,7 @@ Install with `pip install "mcp-memory-service[sqlite]"` on Python 3.11 or newer.
 ## Site
 
 - [Overview in Markdown](https://mcpmemory.services/index.md): installation, demo and client options
-- [Home](https://mcpmemory.services/): what the service is, how clients connect, comparison, questions
+- [Home](https://mcpmemory.services/): what the service is, how clients connect, when it fits, questions
 - [Live demo](https://mcpmemory.services/demo/): semantic search running in the browser with sqlite-vec and an ONNX model
 - [Architecture diagram](https://mcpmemory.services/architecture/): the three ways into the service, with source references
 - [Tutorial: persistent memory for claude.ai](https://mcpmemory.services/blog/remote-mcp-tutorial): Remote MCP with OAuth, step by step
