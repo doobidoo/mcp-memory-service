@@ -41,11 +41,35 @@ _GROUPS = {
     "memory_health": {"health": "memory_health", "stats": "memory_stats"},
 }
 _DEFAULTS = {"memory_store": "store", "memory_health": "health"}
+# Inputs that grouped actions share under one name but read differently. The
+# union below would advertise only the first action's text and default.
+_SHARED_INPUTS: dict[str, dict[str, Any]] = {
+    "memory_maintain": {
+        "dry_run": {
+            "type": "boolean",
+            "description": (
+                "For run and distill: preview, write nothing. If omitted, run "
+                "writes and distill previews."
+            ),
+        },
+    },
+    "memory_session": {
+        "task_summary": {
+            "type": "string",
+            "description": (
+                "For commit: what was attempted (required). For bootstrap: "
+                "optional task context."
+            ),
+        },
+    },
+}
 _DESCRIPTIONS = {
     "memory_store": (
-        "Save one note as content with optional metadata.tags. To archive a raw "
-        "conversation use action=session with ordered turns (role and content). "
-        "For your own summary use memory_session action=commit."
+        "Save one note as content with optional metadata.tags. This is action=store, "
+        "the default. Duplicates are refused; conversation_id allows similar "
+        "follow-up notes. To archive a raw conversation use action=session with "
+        "ordered turns (role and content). For your own summary use memory_session "
+        "action=commit."
     ),
     "memory_session": (
         "Load rules at session start with action=bootstrap and agent_ids "
@@ -55,31 +79,51 @@ _DESCRIPTIONS = {
         "memory_store action=session."
     ),
     "memory_graph": (
-        "Group a topic query by entity with action=explore. Pass an entity_id "
-        "to memory_detail for its evidence. Use connected with hash for neighbors "
-        "or path with hash1 and hash2 for a route. For matching memories use "
-        "memory_search. Inspect the ontology with action=ontology_get or register "
-        "a memory type with action=ontology_add_type and name. "
-        "extract_entities writes links. "
-        "record_evidence writes the outcome of a remedy to an existing fixes edge."
+        "Explore what stored memories are about and how they connect: entities, "
+        "links between memories, and the ontology of allowed types. Returns JSON. "
+        "For matching memories use memory_search.\n"
+        "Entities: explore groups a topic query by entity; pass its entity_id to "
+        "memory_detail for more evidence. list_entities lists known entities. "
+        "entity_profile shows the memories linked to entity_name.\n"
+        "Links: connected finds neighbors of hash. path finds the shortest route "
+        "from hash1 to hash2. subgraph returns the nodes and edges around hash. "
+        "infer derives indirect links of one rel_type. suggest proposes links for "
+        "hash and abduct proposes common causes; neither saves anything.\n"
+        "Writes: extract_entities links hash to the entities in its text. "
+        "record_evidence adds the outcome of a remedy to an existing fixes edge.\n"
+        "Ontology: ontology_get and ontology_resolve_alias only read. All other "
+        "ontology_ actions change it for every client, e.g. ontology_add_type "
+        "registers a memory type by name.\n"
+        "Only changes need write access. Entities and links do not work on the "
+        "Cloudflare backend, ontology changes only on sqlite_vec."
     ),
     "memory_quality": (
-        "Check for conflicts and stale records with action=maintain (dry_run=true "
-        "by default). dry_run=false can resolve eligible conflicts. For duplicate "
-        "cleanup or consolidation use memory_maintain. List conflicts with "
-        "action=conflicts, resolve with winner_hash and loser_hash, or dismiss "
-        "a false conflict with hash_a and hash_b. Use get or rate by content_hash "
-        "or analyze scores. Before rebuild_entities, pause writers and back up "
-        "the database. For local files use HTTP POST /api/backup/now and check "
-        "success=true."
+        "Score memories and settle conflicts between them. For duplicate cleanup "
+        "or consolidation use memory_maintain.\n"
+        "Scores: get returns score, rating and access count for content_hash. rate "
+        "saves your rating for it. analyze reports the distribution of scores.\n"
+        "Conflicts: conflicts lists the open ones. resolve keeps winner_hash and "
+        "marks loser_hash superseded. dismiss closes a false conflict between "
+        "hash_a and hash_b; both stay current.\n"
+        "Checks: action=maintain looks for conflicts and stale records (dry_run=true "
+        "by default); dry_run=false can resolve eligible conflicts. maintain_status "
+        "returns the last result since the server started. rebuild_entities "
+        "rebuilds all entity links: first pause writers and back up the database "
+        "(local files: HTTP POST /api/backup/now and check success=true)."
     ),
     "memory_maintain": (
-        "Plan consolidation with action=recommend or start it with action=run. "
-        "Both require time_horizon and MCP_CONSOLIDATION_ENABLED=true. "
-        "For conflicts and stale records use memory_quality action=maintain. "
-        "action=cleanup removes duplicates immediately (no preview). "
-        "distill extracts new insights and keeps originals (dry_run=true by "
-        "default). merge stores merged_content then deletes sources in content_hashes."
+        "Merge, compress, archive or distill stored memories. For conflicts and "
+        "stale records use memory_quality action=maintain.\n"
+        "- recommend: reports whether a time_horizon needs consolidation.\n"
+        "- run: consolidates a time_horizon. dry_run=true only lists what would be "
+        "archived, compressed or deleted.\n"
+        "- status, scheduler: report health and jobs.\n"
+        "- pause, resume: control all jobs or one time_horizon.\n"
+        "- merge: stores merged_content, then deletes the sources in content_hashes.\n"
+        "- cleanup: removes exact duplicates immediately (no preview).\n"
+        "- distill: extracts new insights, keeps the originals (dry_run=true by "
+        "default).\n"
+        "All but merge, cleanup and distill need MCP_CONSOLIDATION_ENABLED=true."
     ),
     "memory_health": (
         "Check whether the memory database works, or inspect server caches. Use "
@@ -96,8 +140,9 @@ _DESCRIPTIONS = {
         + ORIGIN_NOTE
     ),
     "memory_detail": (
-        "Get ranked chunks for one entity_id from memory_graph action=explore. "
-        "For one memory by content_hash use memory_search."
+        "Read the evidence for one entity: ranked memory chunks plus related "
+        "entities. Takes the entity_id from memory_graph action=explore. To find "
+        "entities use memory_graph. For one memory by content_hash use memory_search."
     ),
     "memory_delete": (
         "Destructive. Use only for explicit deletion requests. To retrieve a memory "
@@ -216,7 +261,10 @@ def _group_schema(
     name: str, actions: list[str], targets: list[ToolDef],
 ) -> dict[str, Any]:
     """Expose the union of inputs. Dispatch validates the selected operation."""
-    selector: dict[str, Any] = {"type": "string", "enum": actions}
+    selector: dict[str, Any] = {
+        "type": "string", "enum": actions,
+        "description": "What to do. The tool description explains each action.",
+    }
     schema: dict[str, Any] = {"type": "object", "properties": {"action": selector}}
     if name in _DEFAULTS:
         selector["default"] = _DEFAULTS[name]
@@ -226,6 +274,7 @@ def _group_schema(
     for target in targets:
         for key, prop in target.input_schema["properties"].items():
             schema["properties"].setdefault(key, prop)
+    schema["properties"].update(_SHARED_INPUTS.get(name, {}))
     schema.update(_action_requirements(name, actions))
     return schema
 

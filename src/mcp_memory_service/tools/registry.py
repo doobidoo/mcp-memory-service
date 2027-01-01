@@ -923,7 +923,10 @@ Example: {"sessions":3,"types":["decision","bug"],"dry_run":true}""",
                 "auto_commit": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Bridge harvested candidates to memory_commit_session (feeds bootstrap profile)",
+                    "description": (
+                        "Also submit the harvested candidates as a session commit, "
+                        "which feeds the bootstrap profile"
+                    ),
                 },
                 "agent_id": {
                     "type": "string",
@@ -1037,7 +1040,10 @@ Examples:
                 },
                 "hash": {
                     "type": "string",
-                    "description": "Memory hash (for connected/subgraph)",
+                    "description": (
+                        "Memory hash (for connected, subgraph, extract_entities, "
+                        "suggest and abduct)"
+                    ),
                 },
                 "hash1": {
                     "type": "string",
@@ -1050,7 +1056,7 @@ Examples:
                 "max_hops": {
                     "type": "integer",
                     "default": 2,
-                    "description": "For 'connected': max traversal depth",
+                    "description": "For 'connected' and 'infer': max traversal depth",
                 },
                 "max_depth": {
                     "type": "integer",
@@ -1060,7 +1066,7 @@ Examples:
                 "radius": {
                     "type": "integer",
                     "default": 2,
-                    "description": "For 'subgraph': nodes to include",
+                    "description": "For 'subgraph': hops around the memory to include",
                 },
                 "rel_type": {
                     "type": "string",
@@ -1523,7 +1529,7 @@ Example: {"entity_id":"python","limit":20,"include_related":false}""",
             "properties": {
                 "entity_id": {
                     "type": "string",
-                    "description": "Canonical entity id (slug) returned by memory_explore",
+                    "description": "Entity id (slug) returned by an explore call",
                 },
                 "limit": {
                     "type": "integer",
