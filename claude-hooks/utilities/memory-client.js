@@ -58,6 +58,20 @@ function createdMs(item) {
     return Number(memory?.created_at) || Date.parse(memory?.created_at_iso ?? memory?.created_at) || 0;
 }
 
+const WINDOW_UNIT_DAYS = { day: 1, week: 7, month: 30 };
+
+/**
+ * Turn a configured window ("last-week", "last 2 weeks") into "last N days".
+ * The server rejects the hyphenated form, and it reads "last week" and "last
+ * month" as the previous calendar period, without anything from the current
+ * one. Any other time expression is passed on unchanged.
+ */
+function toRollingWindow(timeQuery) {
+    const match = /^last[\s-]+(?:(\d+)[\s-]+)?(day|week|month)s?$/i.exec(String(timeQuery).trim());
+    if (!match) return timeQuery;
+    return `last ${Number(match[1] || 1) * WINDOW_UNIT_DAYS[match[2].toLowerCase()]} days`;
+}
+
 /**
  * True when retrieval only reads the shared 'default' store. The Python
  * search path of session-start has no store parameter and is valid only then.
@@ -350,10 +364,11 @@ class MemoryClient {
      * Query memories by time using active protocol
      */
     async queryMemoriesByTime(timeQuery, limit = 10, semanticQuery = null) {
+        const timeRange = toRollingWindow(timeQuery);
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
-            return this._mergeStores(store => this.mcpClient.queryMemoriesByTime(timeQuery, limit, store), limit);
+            return this._mergeStores(store => this.mcpClient.queryMemoriesByTime(timeRange, limit, semanticQuery, store), limit, { byRank: Boolean(semanticQuery) });
         } else if (this.activeProtocol === 'http') {
-            return this._mergeStores(store => this.queryMemoriesByTimeHTTP(timeQuery, limit, semanticQuery, store), limit);
+            return this._mergeStores(store => this.queryMemoriesByTimeHTTP(timeRange, limit, semanticQuery, store), limit);
         } else {
             throw new Error('No active connection available');
         }
@@ -815,7 +830,7 @@ class MemoryClient {
     async queryMemoriesByTagsAndTime(tags, timeQuery, limit = 10, semanticQuery = false) {
         if (this.activeProtocol === 'mcp' && this.mcpClient) {
             // For MCP, fall back to time-based query (tag filtering not yet supported)
-            return this._mergeStores(store => this.mcpClient.queryMemoriesByTime(timeQuery, limit, store), limit);
+            return this.queryMemoriesByTime(timeQuery, limit, semanticQuery);
         } else if (this.activeProtocol === 'http') {
             try {
                 // HTTP API: Query by tag FIRST to get project-specific memories, then filter by time client-side

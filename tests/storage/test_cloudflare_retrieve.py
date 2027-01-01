@@ -1,7 +1,9 @@
 import logging
+import time
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 
 from mcp_memory_service.consolidation.run_log import RUN_LOG_TYPE
 from mcp_memory_service.models.memory import Memory
@@ -122,6 +124,54 @@ async def test_recall_keeps_the_search_text_out_of_info_logs(caplog):
 
     info = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
     assert not any("private search text" in m for m in info)
+
+
+@pytest.mark.parametrize("tags", [None, ["note"]], ids=["untagged", "tagged"])
+async def test_windowed_search_is_not_crowded_out_by_older_matches(
+    cloudflare_storage, d1, monkeypatch, tags
+):
+    # Vectorize cannot filter on time. Ten old memories rank ahead of the one
+    # recent memory, more than limit=2 (or its tag over-fetch of 6) lets through,
+    # so the window has to apply before the results are cut to the limit.
+    storage = cloudflare_storage
+    await storage._initialize_d1_schema()
+    now = time.time()
+    ranked = []
+    for i in range(11):
+        content = f"Sync hub decision {i}"
+        age_days = 1 if i == 10 else 60
+        memory = Memory(
+            content=content,
+            content_hash=generate_content_hash(content),
+            tags=["note"],
+            created_at=now - age_days * 86400,
+        )
+        ok, message = await storage.store(memory)
+        assert ok, message
+        ranked.append(memory.content_hash)
+    d1_request = storage._retry_request
+
+    async def request(method, url, **kwargs):
+        if url != f"{storage.vectorize_url}/query":
+            return await d1_request(method, url, **kwargs)
+        page = ranked[:kwargs["json"]["topK"]]
+        matches = [{"id": h, "score": 0.9 - n * 0.01} for n, h in enumerate(page)]
+        body = {"success": True, "result": {"matches": matches}}
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(storage, "_retry_request", request)
+    monkeypatch.setattr(storage, "_persist_access_metadata", AsyncMock())
+
+    response = await storage.search_memories(
+        query="sync hub", time_expr="last 7 days", tags=tags, limit=2
+    )
+    assert "error" not in response, response.get("error")
+    assert [m["content_hash"] for m in response["memories"]] == [ranked[-1]]
+
+    (result,) = await storage.retrieve(
+        "sync hub", n_results=2, tags=tags, start_time=now - 7 * 86400
+    )
+    assert result.debug_info["retrieval"]["dropped_outside_time_window"] == 10
 
 
 def _storage_with_matches(matches, memories):
