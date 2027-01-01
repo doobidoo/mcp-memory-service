@@ -94,6 +94,9 @@ for how to register multiple SessionEnd hooks alongside the existing
 4. `MCP_API_KEY` environment variable
 5. No `Authorization` header
 
+The key needs the `admin` scope, which the `MCP_API_KEY` has. The server answers
+HTTP 403 to anything less, including anonymous access with its default scope.
+
 ## Example output
 
 First run:

@@ -4,19 +4,19 @@ Server lifecycle management for MCP Memory Service.
 Provides cross-platform commands to launch, stop, restart, and monitor
 the HTTP server as a background daemon process.
 
-This module uses ONLY absolute imports from stdlib + click, so it can
+This module uses ONLY absolute imports from stdlib + click (plus the
+stdlib-only mcp_memory_service.env_files), so it can
 be loaded without triggering the heavy mcp_memory_service.__init__
 (which loads torch/transformers and takes 20+ seconds).
 
 ⚠️  Do not add an import of mcp_memory_service.config (or any submodule,
 e.g. config.transport) to this file. That import triggers load_dotenv
-as a side effect, populating os.environ from a stray .env file in
-whatever directory happens to be cwd. _is_https_enabled() and
-_cli_allow_self_signed_certs() below both deliberately read only
-os.environ for security-relevant decisions (which scheme to probe,
-whether to disable TLS verification) -- a config import anywhere in
-this file would silently reintroduce a .env fallback both functions
-are designed to exclude.
+as a side effect, populating os.environ from the service's .env file.
+_is_https_enabled() and _cli_allow_self_signed_certs() below both
+deliberately read only os.environ for security-relevant decisions
+(which scheme to probe, whether to disable TLS verification) -- a config
+import anywhere in this file would silently reintroduce a .env fallback
+both functions are designed to exclude.
 """
 
 import json
@@ -33,6 +33,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 import click
+
+# Stdlib only, unlike mcp_memory_service.config (see the module docstring).
+from mcp_memory_service.env_files import dotenv_candidates as _dotenv_candidates
 
 from .backends import STORAGE_BACKENDS
 
@@ -318,22 +321,6 @@ def _is_https_enabled() -> bool:
     check_http_server.py for the same duplication under the same
     constraint."""
     return os.environ.get("MCP_HTTPS_ENABLED", "").strip().lower() in ("1", "true", "yes", "on", "enabled")  # sync with config.base.safe_get_bool_env
-
-
-def _dotenv_candidates() -> list:
-    """The .env locations the server's own config will search, in the same
-    priority order. Mirrors config.base._find_and_load_dotenv() -- kept in
-    sync manually, since importing that module here would trigger its
-    load_dotenv side effect (see the module docstring)."""
-    here = Path(__file__)
-    return [
-        Path.cwd() / ".env",
-        here.parent.parent.parent.parent / ".env",
-        *[p.parent / ".env" for p in here.parents if (p / "pyproject.toml").exists()],
-        Path("C:/REPOSITORIES/personal/mcp-memory-service/.env"),
-        Path("C:/REPOSITORIES/mcp-memory-service/.env"),
-        Path.home() / ".mcp-memory" / ".env",
-    ]
 
 
 def _server_env(name: str) -> str | None:
