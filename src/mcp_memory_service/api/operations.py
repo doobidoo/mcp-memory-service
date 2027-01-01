@@ -404,20 +404,13 @@ async def _scheduler_status_async() -> CompactSchedulerStatus:
             # Scheduler is running
             jobs = scheduler.scheduler.get_jobs()
 
-            # Extract next run times for each horizon
-            next_daily = None
-            next_weekly = None
-            next_monthly = None
-
+            # Next run time per horizon. Match the scheduled job ids exactly: a
+            # pending one-off manual_consolidation_<horizon>_<ts> job is not the schedule.
+            next_runs = {}
             for job in jobs:
-                if job.next_run_time:
-                    timestamp = job.next_run_time.timestamp()
-                    if 'daily' in job.id.lower():
-                        next_daily = timestamp
-                    elif 'weekly' in job.id.lower():
-                        next_weekly = timestamp
-                    elif 'monthly' in job.id.lower():
-                        next_monthly = timestamp
+                horizon = job.id.removeprefix("consolidation_")
+                if job.next_run_time and horizon != job.id:
+                    next_runs[horizon] = job.next_run_time.timestamp()
 
             # Get execution statistics
             jobs_executed = scheduler.execution_stats.get('successful_jobs', 0)
@@ -425,11 +418,13 @@ async def _scheduler_status_async() -> CompactSchedulerStatus:
 
             return CompactSchedulerStatus(
                 running=True,
-                next_daily=next_daily,
-                next_weekly=next_weekly,
-                next_monthly=next_monthly,
+                next_daily=next_runs.get("daily"),
+                next_weekly=next_runs.get("weekly"),
+                next_monthly=next_runs.get("monthly"),
                 jobs_executed=jobs_executed,
-                jobs_failed=jobs_failed
+                jobs_failed=jobs_failed,
+                next_quarterly=next_runs.get("quarterly"),
+                next_yearly=next_runs.get("yearly"),
             )
         else:
             # Scheduler exists but not running
