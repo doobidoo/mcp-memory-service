@@ -413,6 +413,10 @@ async def test_core_explains_every_action_it_lists(monkeypatch):
         names = [a for a in action["enum"] if not a.startswith("ontology_")]
         words = set(re.findall(r"\w+", tool.description))
         assert [a for a in names if a not in words] == [], tool.name
+        # Many clients show the tools as "- name: description". An action in the
+        # same form reads like one more tool.
+        listed = re.findall(r"^- (\w+)", tool.description, flags=re.MULTILINE)
+        assert set(listed) & set(names) == set(), tool.name
 
 
 async def test_core_names_no_tool_it_hides(monkeypatch):
