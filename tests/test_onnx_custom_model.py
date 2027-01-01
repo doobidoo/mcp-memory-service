@@ -209,6 +209,9 @@ def test_init_model_enables_truncation_when_tokenizer_truncation_is_null(monkeyp
         def __init__(self, path, providers=None):
             self.path = path
 
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
         def get_outputs(self):
             return [_StubIO("last_hidden_state", [1, 512, 384])]
 

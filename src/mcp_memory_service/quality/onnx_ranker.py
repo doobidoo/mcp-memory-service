@@ -10,12 +10,14 @@ import logging
 import os
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import List, Optional, Tuple
 import numpy as np
 
 # Offline mode is already set up: the package __init__ does it (#2242)
 from ..compat import _sanitize_log_value
+from ..utils.onnx_session import DIRECTML_PROVIDER, run_guard
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +109,7 @@ class ONNXRankerModel:
     """
 
     ONNX_MODEL_FILE = "model.onnx"
+    _run_guard = nullcontext()  # Replaced when the session is created
 
     def __init__(self, model_name: str = "nvidia-quality-classifier-deberta", device: str = "auto", preferred_providers: Optional[list] = None):
         """
@@ -163,16 +166,16 @@ class ONNXRankerModel:
             # Prefer GPU providers if available
             if 'CUDAExecutionProvider' in available_providers:
                 preferred_providers.append('CUDAExecutionProvider')
-            if 'DirectMLExecutionProvider' in available_providers:
-                preferred_providers.append('DirectMLExecutionProvider')
+            if DIRECTML_PROVIDER in available_providers:
+                preferred_providers.append(DIRECTML_PROVIDER)
             if 'CoreMLExecutionProvider' in available_providers:
                 preferred_providers.append('CoreMLExecutionProvider')
         elif device == "cuda" and 'CUDAExecutionProvider' in available_providers:
             preferred_providers.append('CUDAExecutionProvider')
         elif device == "mps" and 'CoreMLExecutionProvider' in available_providers:
             preferred_providers.append('CoreMLExecutionProvider')
-        elif device == "directml" and 'DirectMLExecutionProvider' in available_providers:
-            preferred_providers.append('DirectMLExecutionProvider')
+        elif device == "directml" and DIRECTML_PROVIDER in available_providers:
+            preferred_providers.append(DIRECTML_PROVIDER)
 
         # Always include CPU as fallback
         preferred_providers.append('CPUExecutionProvider')
@@ -320,6 +323,7 @@ class ONNXRankerModel:
             sess_options=session_options,
             providers=self._preferred_providers
         )
+        self._run_guard = run_guard(self._model)
 
         # Initialize tokenizer - try tokenizers package first (no transformers needed!)
         tokenizer_json_path = self.MODEL_PATH / "tokenizer.json"
@@ -416,7 +420,7 @@ class ONNXRankerModel:
                 return 0.5
 
             # Run inference
-            outputs = self._model.run(None, self._accepted_ort_inputs(ort_inputs))
+            outputs = self._run(ort_inputs)
             logits = outputs[0][0]  # Shape: (num_classes,)
 
             # Convert logits to score based on model type
@@ -459,6 +463,12 @@ class ONNXRankerModel:
             "tokenize_ms": round((t_tokenized - t_start) * 1000, 1),
             "run_ms": round((t_done - t_tokenized) * 1000, 1),
         })
+
+    def _run(self, ort_inputs: dict) -> list:
+        """Run the model on the inputs its graph declares."""
+        feed = self._accepted_ort_inputs(ort_inputs)
+        with self._run_guard:
+            return self._model.run(None, feed)
 
     def _accepted_ort_inputs(self, ort_inputs: dict) -> dict:
         """Filter the feed to the inputs the loaded graph declares.
@@ -583,7 +593,7 @@ class ONNXRankerModel:
 
         ort_inputs = {"input_ids": input_ids, "attention_mask": attention_mask}
         t_tokenized = time.perf_counter()
-        outputs = self._model.run(None, self._accepted_ort_inputs(ort_inputs))
+        outputs = self._run(ort_inputs)
         self._record_chunk_timing(timing, input_ids, t_start, t_tokenized)
         logits = outputs[0]  # Shape: (batch_size, num_classes)
 
@@ -643,7 +653,7 @@ class ONNXRankerModel:
             "token_type_ids": token_type_ids,
         }
         t_tokenized = time.perf_counter()
-        outputs = self._model.run(None, self._accepted_ort_inputs(ort_inputs))
+        outputs = self._run(ort_inputs)
         self._record_chunk_timing(timing, input_ids, t_start, t_tokenized)
         logits = outputs[0]  # Shape: (batch_size, num_classes) or (batch_size,)
 
