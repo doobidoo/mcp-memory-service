@@ -1,6 +1,7 @@
 """Discovery profiles must preserve canonical routing and authorization."""
 
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -398,6 +399,42 @@ async def test_group_schemas_require_fields_for_the_selected_action(monkeypatch)
         for field in required:
             incomplete = {k: v for k, v in args.items() if k != field}
             assert not validator.is_valid(incomplete), (name, action, field)
+
+
+async def test_core_explains_every_action_it_lists(monkeypatch):
+    """An action that is only a name in the enum leaves the client guessing."""
+    server = make_server(monkeypatch, "core")
+    for tool in await server.list_tools():
+        action = tool.inputSchema["properties"].get("action")
+        if not action:
+            continue
+        assert action["description"], tool.name
+        # The ontology writes are described as one family.
+        names = [a for a in action["enum"] if not a.startswith("ontology_")]
+        words = set(re.findall(r"\w+", tool.description))
+        assert [a for a in names if a not in words] == [], tool.name
+
+
+async def test_core_names_no_tool_it_hides(monkeypatch):
+    server = make_server(monkeypatch, "core")
+    for tool in await server.list_tools():
+        text = tool.description + json.dumps(tool.inputSchema)
+        named = set(re.findall(r"\bmemory_[a-z_]+\b", text))
+        assert named & (FULL - CORE) == set(), tool.name
+
+
+async def test_core_shared_inputs_keep_each_actions_meaning(monkeypatch):
+    """distill previews by default and run does not, so neither default may
+    stand for both: a client that fills in defaults would write."""
+    server = make_server(monkeypatch, "core")
+    tools = {t.name: t.inputSchema["properties"] for t in await server.list_tools()}
+    dry_run = tools["memory_maintain"]["dry_run"]
+    assert "default" not in dry_run
+    assert "run" in dry_run["description"] and "distill" in dry_run["description"]
+    # A preview of run is partial. Who reads it as complete is in for a surprise.
+    assert "not_previewed" in dry_run["description"]
+    summary = tools["memory_session"]["task_summary"]["description"]
+    assert "commit" in summary and "bootstrap" in summary
 
 
 @pytest.mark.parametrize("profile", ["full", "core"])
