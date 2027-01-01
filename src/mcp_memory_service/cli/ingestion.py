@@ -152,7 +152,7 @@ def ingest_document(
                         )
                         
                         # Store the memory
-                        success, error = await storage.store(memory)
+                        success, error = await storage.store(memory, skip_semantic_dedup=True)
                         if success:
                             chunks_stored += 1
                         else:
