@@ -12,7 +12,7 @@ from mcp_memory_service.web.api import configuration as config_api
 async def test_delta_sync_settings_are_listed_and_peer_credentials_are_masked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, eventlog_value: str
 ) -> None:
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_api, "_find_env_path", lambda: tmp_path / ".env")
     configured = {
         "MCP_SYNC_EVENTLOG": eventlog_value,
         "MCP_SYNC_SCHEDULE": "15m",
