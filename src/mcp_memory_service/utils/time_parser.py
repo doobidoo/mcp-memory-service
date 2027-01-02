@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, date, time, timezone
 from typing import Tuple, Optional, Dict
 
 from ..compat import _sanitize_log_value
+from .time_locales import to_english
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +165,25 @@ _DAY_PHRASE = re.compile(
     r"|\bthis\s+(?=(?:morning|afternoon|evening)\b)",
     re.IGNORECASE,
 )
+
+
+_WEEKDAY = re.compile(rf"\b(?:{'|'.join(_WEEKDAYS)})\b")
+_LAST_WEEK_DAY = re.compile(rf"\b({'|'.join(_WEEKDAYS)})(?: of)? last week\b")
+
+
+def _resolve_last_week_days(query: str) -> str:
+    """Rewrite "friday of last week" as "N days ago".
+
+    "last friday" is the most recent one, which can be in this week. A weekday
+    without its week ("between monday and friday of last week") leaves the query
+    as it is, because the two days would be read in different weeks.
+    """
+    if len(_WEEKDAY.findall(query)) != len(_LAST_WEEK_DAY.findall(query)):
+        return query
+    week_ago = date.today().weekday() + 7
+    return _LAST_WEEK_DAY.sub(
+        lambda match: f"{week_ago - _WEEKDAYS.index(match[1])} days ago", query
+    )
 
 
 def _resolve_day_phrases(query: str) -> str:
@@ -480,6 +500,48 @@ def _calculate_season_date_range(
 
     return start_dt, end_dt
 
+_OPEN_RANGE = re.compile(r"(since|after|before|until|till) (.+)")
+_YEARLESS_DAY = re.compile(
+    rf"(?:the )?(?:{_ORDINAL_DAY} (?:of )?{_MONTH_TOKEN}|{_MONTH_TOKEN} {_ORDINAL_DAY})"
+)
+_INSTANT = 1e-6  # smallest step between a period and what comes before or after it
+
+
+def _yearless_day_to_numeric(expr: str) -> str:
+    """ "december 30" as "12/30": written out it is read as all of December."""
+    match = _YEARLESS_DAY.fullmatch(expr)
+    if match is None:
+        return expr
+    day, month = match[1] or match[4], match[2] or match[3]
+    names = PATTERNS["month_name"].pattern.strip("()").split("|")
+    number = next(i for i, name in enumerate(names, 1) if name.startswith(month[:3]))
+    return f"{number}/{day}"
+
+
+def _parse_open_range(
+    query: str, base_year: Optional[int]
+) -> Optional[Tuple[Optional[float], Optional[float]]]:
+    """Read "since monday" or "before 2026-12-01", which are open on one side.
+
+    Returns None when the rest is more than a time expression: in "after the
+    meeting yesterday" the word does not belong to the time.
+    """
+    match = _OPEN_RANGE.fullmatch(query)
+    if match is None:
+        return None
+    period = _yearless_day_to_numeric(match.group(2))
+    if extract_time_expression(period)[0]:
+        return None
+    start, end = parse_time_expression(period, base_year)
+    if start is None or end is None:
+        return None
+    return {
+        "since": (start, None),
+        "after": (end + _INSTANT, None),
+        "before": (None, start - _INSTANT),
+    }.get(match.group(1), (None, end))
+
+
 def parse_time_expression(
     query: str, base_year: Optional[int] = None
 ) -> Tuple[Optional[float], Optional[float]]:
@@ -495,10 +557,10 @@ def parse_time_expression(
         Tuple of (start_timestamp, end_timestamp), either may be None
     """
     # Truncate excessively long input to prevent ReDoS on pathological strings
-    if len(query) > _MAX_TIME_QUERY_LEN:
-        query = query[:_MAX_TIME_QUERY_LEN]
-
-    query = query.lower().strip()
+    query = _resolve_last_week_days(to_english(query[:_MAX_TIME_QUERY_LEN]))
+    open_range = _parse_open_range(query, base_year)
+    if open_range is not None:
+        return open_range
 
     # Check for multiple patterns in a single query
     try:
@@ -1220,10 +1282,8 @@ def extract_time_expression(query: str) -> Tuple[str, Tuple[Optional[float], Opt
                 query, max(previous_end, start - _TIME_CONTEXT_LOOKBACK), start
             )
             if lead is not None and _TIME_CONTEXT_TRAIL.match(query, end):
-                # The context word is part of the expression, so it leaves
-                # the search text with the date.
+                # The context word leaves the search text with the date.
                 start = lead.start()
-                expression = query[start:end]
             elif re.search(r"\w", query[:start] + query[end:]):
                 previous_end = end
                 continue

@@ -466,3 +466,56 @@ async def test_api_search_by_tag_time_filter_performance(temp_db):
     finally:
         app.dependency_overrides.clear()
         await storage.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.parametrize("time_filter", ["before {day}", "vor dem {day}"])
+async def test_api_search_by_tag_before_a_day_excludes_recent(temp_db, time_filter):
+    """A filter without a start ("before ...") must not return every memory."""
+    storage = await create_test_storage_with_data(temp_db)
+
+    try:
+        from mcp_memory_service.web.app import app
+        set_storage(storage)
+        app.dependency_overrides[get_current_user] = mock_get_current_user
+        app.dependency_overrides[require_read_access] = mock_get_current_user
+
+        day_ago = time.localtime(time.time() - 24 * 60 * 60)
+        yesterday = time.strftime("%Y-%m-%d", day_ago)
+        response = TestClient(app).post(
+            "/api/search/by-tag",
+            json={"tags": ["task"], "time_filter": time_filter.format(day=yesterday)},
+        )
+
+        assert response.status_code == 200
+        contents = [r["memory"]["content"] for r in response.json()["results"]]
+        assert contents == ["Old task from 2 days ago"]
+    finally:
+        app.dependency_overrides.clear()
+        await storage.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "time_expr, expected",
+    [
+        ("heute", {"Recent task from today"}),
+        ("vor 2 Tagen", {"Old task from 2 days ago"}),
+        ("до вчера", {"Old task from 2 days ago", "Old note from 3 days ago"}),
+        ("since yesterday", {"Recent task from today"}),
+        ("昨日から", {"Recent task from today"}),
+    ],
+)
+async def test_memory_search_filters_by_time_in_other_languages(
+    temp_db, time_expr, expected
+):
+    """An expression that is not understood searches all memories without a hint."""
+    storage = await create_test_storage_with_data(temp_db)
+    try:
+        for query in ("task", None):
+            result = await storage.search_memories(query=query, time_expr=time_expr)
+            assert {m["content"] for m in result["memories"]} == expected
+    finally:
+        await storage.close()

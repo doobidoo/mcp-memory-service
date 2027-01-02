@@ -332,6 +332,23 @@ async def semantic_search(
         raise HTTPException(status_code=500, detail="Search operation failed. Please try again.")
 
 
+def _apply_tag_time_filter(
+    memories: List[Memory], start: Optional[float], end: Optional[float]
+) -> List[Memory]:
+    """Keep memories since ``start``, or up to ``end`` when there is no start.
+
+    ``time_filter`` means "since" on this route: "yesterday" includes today. Only
+    "before ..." and "until ..." have no start.
+    """
+    if start is None and end is None:
+        return memories
+    low, high = (start, float("inf")) if start is not None else (0.0, end)
+    return [
+        m for m in memories
+        if m.created_at is not None and low <= m.created_at <= high
+    ]
+
+
 @router.post("/search/by-tag", response_model=SearchResponse, tags=["search"])
 async def tag_search(
     request: TagSearchRequest,
@@ -359,10 +376,9 @@ async def tag_search(
             raise HTTPException(status_code=400, detail="At least one tag must be specified")
 
         # Parse time filter if provided
-        time_start = None
+        time_start = time_end = None
         if request.time_filter:
-            start_ts, _ = parse_time_expression(request.time_filter)
-            time_start = start_ts if start_ts else None
+            time_start, time_end = parse_time_expression(request.time_filter)
 
         # Use the same store-scoped memory path as list/search. The legacy
         # storage.search_by_tag() query has no partition filter.
@@ -373,11 +389,7 @@ async def tag_search(
             exclude_pending=True,  # search surface: hide possibly-stale vectors (ADR-0016)
             include_superseded=False,  # search surface: current versions only (#1803)
         )
-        if time_start is not None:
-            memories = [
-                memory for memory in memories
-                if memory.created_at is not None and memory.created_at >= time_start
-            ]
+        memories = _apply_tag_time_filter(memories, time_start, time_end)
 
         # Convert to search results
         match_type = "ALL" if request.match_all else "ANY"
