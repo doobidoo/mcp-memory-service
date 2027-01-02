@@ -1198,15 +1198,10 @@ class HookInstaller:
             # Handle existing settings with intelligent merging
             final_config = hook_config
             if settings_file.exists():
-                # Backup existing settings
-                backup_settings = settings_file.with_suffix('.json.backup')
-                shutil.copy2(settings_file, backup_settings)
-                self.info("Existing settings.json backed up")
-
                 try:
-                    # Load existing settings
-                    with open(settings_file, 'r', encoding='utf-8') as f:
-                        existing_settings = json.load(f)
+                    # Load existing settings; Windows editors can add a byte order mark
+                    content = settings_file.read_text(encoding='utf-8-sig')
+                    existing_settings = json.loads(content) if content.strip() else {}
 
                     # Intelligent merging: preserve existing hooks while adding/updating memory awareness hooks
                     if 'hooks' not in existing_settings:
@@ -1324,15 +1319,20 @@ class HookInstaller:
                                 del existing_settings["hooks"]["PostToolUse"]
                             self.info("Migrated auto-capture from PostToolUse to Stop (removed legacy PostToolUse hook)")
 
+                    # Only settings that could be merged replace the backup
+                    backup_settings = settings_file.with_suffix('.json.backup')
+                    shutil.copy2(settings_file, backup_settings)
+                    self.info("Existing settings.json backed up")
+
                     final_config = existing_settings
                     self.success("Settings merged intelligently, preserving existing configuration")
 
-                except json.JSONDecodeError as e:
-                    self.warn(f"Existing settings.json invalid, using backup and creating new: {e}")
-                    final_config = hook_config
                 except Exception as e:
-                    self.warn(f"Error merging settings, creating new configuration: {e}")
-                    final_config = hook_config
+                    # A new file would drop everything else the user has set up:
+                    # permissions, environment, model, other hooks.
+                    self.error(f"Cannot add the hooks to {settings_file}: {e}")
+                    self.error("The file was not changed. Correct it, then run the installer again.")
+                    return False
 
             # Write final configuration
             with open(settings_file, 'w', encoding='utf-8') as f:
