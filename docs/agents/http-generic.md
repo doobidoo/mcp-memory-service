@@ -25,7 +25,7 @@ MCP_API_KEY=your-secret-key memory server --http
 | `GET` | `/api/memories/{hash}` | Get memory by hash |
 | `PUT` | `/api/memories/{hash}` | Update memory tags/type/metadata |
 | `DELETE` | `/api/memories/{hash}` | Delete a memory |
-| `POST` | `/api/search` | Semantic search (`query`, `n_results`) |
+| `POST` | `/api/search` | Search (`query`, `n_results`; `mode`: `semantic`, `hybrid` or `exact`; `after`, `before`: days) |
 | `POST` | `/api/search/by-tag` | Tag search (`tags`, `match_all`, `limit`) |
 | `POST` | `/api/search/by-time` | Natural-language time search |
 | `GET` | `/api/search/similar/{hash}` | Memories similar to one you have |
@@ -41,9 +41,9 @@ MCP_API_KEY=your-secret-key memory server --http
 This table is the subset agents reach for. The authoritative, always-current list is
 `/api/docs` on a running server, generated from the routes themselves.
 
-> **The two search endpoints each do half the job.** `POST /api/search` takes `query`
-> and `n_results`; any other field — `tags`, `limit` — is silently ignored rather than
-> rejected, so a request that looks filtered comes back unfiltered.
+> **The two search endpoints each do half the job.** `POST /api/search` takes `query`,
+> `n_results`, `mode`, `after` and `before`; `tags` and `limit` are silently ignored rather
+> than rejected, so a request that looks filtered comes back unfiltered.
 > `POST /api/search/by-tag` filters by tag but ignores any query. It returns matches
 > newest first, every one of them unless you pass `limit` (1-100), in which case you get
 > the newest `limit` matches while `total_found` still counts all of them. `match_all`

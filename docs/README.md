@@ -35,6 +35,7 @@ Welcome to the comprehensive documentation for MCP Memory Service - a Model Cont
 - **[MCP Protocol Enhancements](guides/mcp-enhancements.md)** - Resources, Prompts, and Progress Tracking (v4.1.0)
 - **[Storage Backends](guides/STORAGE_BACKENDS.md)** - SQLite-vec / Cloudflare / Hybrid comparison and configuration
 - **[Migration Guides](migration/README.md)** - Update client tools, switch storage backends, or migrate graph data
+- **[Ask Tab](guides/ask-tab.md)** - Questions answered from your memories, in the browser
 - **[Scripts Reference](guides/scripts.md)** - Available utility scripts
 
 ### 🎯 Natural Memory Triggers

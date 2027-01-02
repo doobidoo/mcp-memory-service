@@ -296,7 +296,8 @@ Full list, plus clients without OAuth such as Home Assistant:
 - 📊 **Web dashboard** — Search, browse, visualize, and manage memories at `http://localhost:8000`.
 
 The dashboard has eight tabs — Dashboard, Search, Browse, Documents, Manage, Analytics,
-Quality, API Docs. [Two-minute walkthrough on YouTube](https://youtu.be/W34r8VFoSdQ) ·
+Quality, API Docs — and an optional ninth, [Ask](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/guides/ask-tab.md),
+which answers questions from your memories. [Two-minute walkthrough on YouTube](https://youtu.be/W34r8VFoSdQ) ·
 [Web Dashboard Guide](https://github.com/doobidoo/mcp-memory-service/wiki/Web-Dashboard-Guide)
 
 When the service fits and when it does not, and deployments people run in production:

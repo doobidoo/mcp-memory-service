@@ -20,10 +20,11 @@ Provides semantic search, tag-based search, and time-based recall functionality.
 
 import logging
 from collections.abc import Callable
-from typing import Any, List, Optional
+from datetime import date
+from typing import Any, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from ...models.memory import Memory, MemoryQueryResult
 from ...services.memory_service import MemoryService
@@ -66,6 +67,35 @@ class SemanticSearchRequest(BaseModel):
         None,
         description="Point-in-time query (issue #1724): return what was known at this moment. ISO date/datetime, 'YYYY', or 'YYYY-MM' (period evaluated at its last second).",
     )
+    mode: Literal["semantic", "hybrid", "exact"] = Field(
+        default="semantic",
+        description="'semantic' (meaning), 'hybrid' (meaning plus keywords) "
+        "or 'exact' (literal text)",
+    )
+    after: Optional[date] = Field(
+        None,
+        description="Only memories created on or after this day "
+        "(YYYY-MM-DD, server time zone)",
+    )
+    before: Optional[date] = Field(
+        None,
+        description="Only memories created before this day "
+        "(YYYY-MM-DD, server time zone)",
+    )
+
+    @property
+    def is_plain(self) -> bool:
+        """True for a search by meaning alone, with no dates."""
+        return self.mode == "semantic" and self.after is None and self.before is None
+
+    @model_validator(mode="after")
+    def _needs_query_or_period(self) -> "SemanticSearchRequest":
+        has_period = self.after is not None or self.before is not None
+        if self.query.strip() or self.is_plain:
+            return self
+        if self.mode == "semantic" and has_period:
+            return self
+        raise ValueError("query is required for this mode")
 
 
 class TagSearchRequest(BaseModel):
@@ -211,6 +241,56 @@ async def _apply_retrieve_plugins(
     return restored
 
 
+# Memory.to_dict() flattens the memory into one level and search_memories() adds
+# to it. These keys are not metadata and must not come back as such.
+_NOT_METADATA = {
+    "tags", "similarity_score", "debug_info",
+    "status", "superseded_by", "superseded_at", "superseded_at_iso",
+}
+
+
+def _row_to_query_result(row: dict[str, Any]) -> MemoryQueryResult:
+    """Rebuild the result object from a search_memories() row."""
+    fields = {k: v for k, v in row.items() if k not in _NOT_METADATA}
+    return MemoryQueryResult(
+        memory=Memory.from_dict(fields),
+        relevance_score=row["similarity_score"],
+        superseded_by=row.get("superseded_by"),
+        superseded_at=row.get("superseded_at"),
+    )
+
+
+async def _find(
+    storage: MemoryStorage,
+    request: SemanticSearchRequest,
+    limit: int,
+    as_of: Optional[float],
+) -> List[MemoryQueryResult]:
+    """Run the search in the requested mode, limited to the requested days."""
+    store = resolve_store(request.store)
+    if request.is_plain:
+        return await storage.retrieve(
+            query=request.query,
+            n_results=limit,
+            store=store,
+            include_superseded=request.include_superseded,
+            as_of=as_of,
+        )
+    found = await storage.search_memories(
+        query=request.query.strip() or None,
+        mode=request.mode,
+        after=request.after and request.after.isoformat(),
+        before=request.before and request.before.isoformat(),
+        limit=limit,
+        include_superseded=request.include_superseded,
+        store=store,
+        as_of=request.as_of,
+    )
+    if found.get("error"):
+        raise RuntimeError(found["error"])
+    return [_row_to_query_result(row) for row in found["memories"]]
+
+
 @router.post("/search", response_model=SearchResponse, tags=["search"])
 async def semantic_search(
     request: SemanticSearchRequest,
@@ -222,7 +302,9 @@ async def semantic_search(
     Perform semantic similarity search on memory content.
 
     Uses vector embeddings to find memories with similar meaning to the query,
-    even if they don't share exact keywords.
+    even if they don't share exact keywords. ``mode`` adds keyword matches
+    ('hybrid') or asks for literal text only ('exact'). ``after`` and ``before``
+    limit the days; with one of them a semantic search needs no query.
 
     When quality_boost=True, results are reranked using a composite score:
     composite = (1 - quality_weight) * semantic_score + quality_weight * quality_score
@@ -252,12 +334,9 @@ async def semantic_search(
         fetch_limit = request.n_results * 3 if request.quality_boost else request.n_results
 
         # Perform semantic search using the storage layer
-        query_results = await storage.retrieve(
-            query=request.query,
-            n_results=fetch_limit,
-            store=resolve_store(request.store),
-            include_superseded=request.include_superseded,
-            as_of=as_of_ts,
+        query_results = await _find(storage, request, fetch_limit, as_of_ts)
+        search_type = (
+            "semantic_quality_boost" if request.quality_boost else request.mode
         )
 
         # Filter by similarity threshold if specified
@@ -311,7 +390,7 @@ async def semantic_search(
         try:
             event = create_search_completed_event(
                 query=request.query,
-                search_type="semantic_quality_boost" if request.quality_boost else "semantic",
+                search_type=search_type,
                 results_count=len(search_results),
                 processing_time_ms=processing_time
             )
@@ -323,7 +402,7 @@ async def semantic_search(
             results=search_results,
             total_found=len(search_results),
             query=request.query,
-            search_type="semantic_quality_boost" if request.quality_boost else "semantic",
+            search_type=search_type,
             processing_time_ms=processing_time
         )
 
