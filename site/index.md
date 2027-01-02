@@ -1,8 +1,10 @@
 # MCP Memory Service
 
-[MCP Memory Service](https://mcpmemory.services/) is an open-source, self-hosted service that stores memories and retrieves them by meaning. A client can save the reason behind an engineering decision and another client can find it later. A knowledge graph connects related memories.
+[MCP Memory Service](https://mcpmemory.services/) is an open-source, self-hosted service that stores memories and retrieves them by meaning. Ask Claude Code to save why Atlas uses SQLite. A fresh Codex session can retrieve the reason from the same local store. Review, edit or delete the note in your browser.
 
 ## Start here
+
+[Watch the 30-second handoff](https://mcpmemory.services/assets/videos/atlas-handoff.mp4) or [connect Claude Code and Codex](https://github.com/doobidoo/mcp-memory-service#try-it-with-claude-code-and-codex). The example uses explicit tool calls.
 
 Try [semantic search in the browser](https://mcpmemory.services/demo/) with sample data. For a local installation with Python 3.11 or newer, install the SQLite extra.
 
