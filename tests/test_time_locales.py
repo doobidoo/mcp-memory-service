@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from mcp_memory_service.utils import time_parser
 from mcp_memory_service.utils.time_parser import (
     extract_time_expression,
     parse_time_expression,
@@ -105,8 +106,8 @@ PHRASES = {
     "last monday": {
         "de": ["letzten Montag", "am Montag", "Montag"], "es": "el lunes pasado",
         "fr": "lundi dernier", "pt": ["na última segunda-feira", "segunda passada"],
-        "ru": "в прошлый понедельник", "zh": ["上周一", "星期一"],
-        "ja": "先週の月曜日", "ko": "지난 월요일", "hi": "पिछले सोमवार",
+        "ru": "в прошлый понедельник", "zh": ["周一", "星期一"],
+        "ja": ["月曜日", "この前の月曜日"], "ko": "지난 월요일", "hi": "पिछले सोमवार",
         "id": "senin lalu",
     },
     "last sunday": {
@@ -155,7 +156,27 @@ PHRASES = {
         "de": "zwischen März und Mai", "ru": "между мартом и маем",
         "ja": "3月から5月まで", "ko": "3월부터 5월까지",
     },
-    "last friday": {"ja": "先週金曜日", "ko": "지난주 금요일", "zh": "上周五"},
+    "friday of last week": {
+        "zh": ["上周五", "上个星期五", "上个礼拜五"],
+        "ja": ["先週の金曜日", "先週金曜日"],
+        "ko": ["지난주 금요일", "지난 주 금요일", "저번 주 금요일에"],
+    },
+    "since friday of last week": {
+        "zh": "上周五以来", "ja": "先週の金曜日から", "ko": "지난주 금요일부터",
+    },
+    "between monday of last week and friday of last week": {
+        "zh": "上周一到上周五", "ja": "先週の月曜日から先週の金曜日まで",
+        "ko": "지난주 월요일부터 지난주 금요일까지",
+    },
+    # These month names are spelled as in English.
+    "since april": {"de": "seit April", "id": "sejak April"},
+    "until september 2026": {
+        "de": "bis September 2026", "id": "sampai September 2026",
+    },
+    "between april and november": {
+        "de": ["zwischen April und November", "von April bis November"],
+        "id": "antara April dan November",
+    },
     "1 weeks ago": {
         "en": "a week ago",
 
@@ -353,6 +374,7 @@ def test_dashboard_time_labels_are_understood(path):
         "几天",
         "depuis la migration",
         "3.12",
+        "3.12!",
         "1.2.3",
         "31.02.2026",
         "after the meeting",
@@ -369,6 +391,59 @@ def test_a_day_the_month_does_not_have_leaves_the_month():
     assert parse_time_expression("30. Februar 2025") == (
         parse_time_expression("february 2025")
     )
+
+
+@pytest.mark.parametrize(
+    "today, friday",
+    [
+        (date(2027, 1, 2), date(2026, 12, 25)),  # Saturday: yesterday was a Friday too
+        (date(2027, 1, 1), date(2026, 12, 25)),  # Friday
+        (date(2027, 1, 4), date(2027, 1, 1)),  # Monday
+    ],
+)
+@pytest.mark.parametrize(
+    "phrase", ["friday of last week", "上周五", "先週の金曜日", "지난주 금요일"]
+)
+def test_a_weekday_of_last_week_is_that_day(monkeypatch, phrase, today, friday):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return today
+
+    monkeypatch.setattr(time_parser, "date", Today)
+    start, end = parse_time_expression(phrase)
+    assert start == day_start(friday)
+    assert 0 < day_start(friday + timedelta(days=1)) - end < 0.01
+
+
+def test_a_weekday_range_with_one_last_week_stays_the_whole_week():
+    """"monday" alone is the latest one, so the two days are in different weeks."""
+    assert parse_time_expression("between monday and friday of last week") == (
+        parse_time_expression("last week")
+    )
+
+
+@pytest.mark.parametrize(
+    "phrase, plain",
+    [
+        ("since 2026-12-03.", "since 2026-12-03"),
+        ("after yesterday!", "after yesterday"),
+        ("before 2026-12-03.", "before 2026-12-03"),
+        ("until yesterday?", "until yesterday"),
+        ("since march, ", "since march"),
+        ("seit gestern.", "since yesterday"),
+        ("昨日から。", "since yesterday"),
+        ("vorgestern?!", "day before yesterday"),
+        # The dot is part of the date here, "3.12" is none.
+        ("seit dem 3.12.", "since 12/3"),
+        ("seit dem 3.12.!", "since 12/3"),
+        ("कल तक।", "until yesterday"),
+    ],
+)
+def test_punctuation_at_the_end_changes_nothing(phrase, plain):
+    expected = parse_time_expression(plain)
+    assert expected != (None, None)
+    assert parse_time_expression(phrase) == expected
 
 
 def test_repeated_words_do_not_multiply_the_work():

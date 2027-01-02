@@ -167,6 +167,25 @@ _DAY_PHRASE = re.compile(
 )
 
 
+_WEEKDAY = re.compile(rf"\b(?:{'|'.join(_WEEKDAYS)})\b")
+_LAST_WEEK_DAY = re.compile(rf"\b({'|'.join(_WEEKDAYS)})(?: of)? last week\b")
+
+
+def _resolve_last_week_days(query: str) -> str:
+    """Rewrite "friday of last week" as "N days ago".
+
+    "last friday" is the most recent one, which can be in this week. A weekday
+    without its week ("between monday and friday of last week") leaves the query
+    as it is, because the two days would be read in different weeks.
+    """
+    if len(_WEEKDAY.findall(query)) != len(_LAST_WEEK_DAY.findall(query)):
+        return query
+    week_ago = date.today().weekday() + 7
+    return _LAST_WEEK_DAY.sub(
+        lambda match: f"{week_ago - _WEEKDAYS.index(match[1])} days ago", query
+    )
+
+
 def _resolve_day_phrases(query: str) -> str:
     """Rewrite "last tuesday" as "N days ago" and "this morning" as "today morning".
 
@@ -538,7 +557,7 @@ def parse_time_expression(
         Tuple of (start_timestamp, end_timestamp), either may be None
     """
     # Truncate excessively long input to prevent ReDoS on pathological strings
-    query = to_english(query[:_MAX_TIME_QUERY_LEN])
+    query = _resolve_last_week_days(to_english(query[:_MAX_TIME_QUERY_LEN]))
     open_range = _parse_open_range(query, base_year)
     if open_range is not None:
         return open_range

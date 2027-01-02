@@ -390,7 +390,8 @@ LOCALES: Dict[str, Dict[str, Any]] = {
         "last": r"(?:最近|过去|近) ?{n} ?{u}",
         "last_season": r"去年{s}",
         "weekdays": ("一", "二", "三", "四", "五", "六", "[日天]"),
-        "weekday": r"(?:上周|上?个?星期|上个?礼拜|周|礼拜){w}",
+        "weekday": r"(?:周|星期|礼拜){w}",
+        "weekday_last_week": r"(?:上周|上个?星期|上个?礼拜){w}",
         "months": _HAN_MONTHS,
         "dates": [r"(?:{y} ?年 ?)?{m}(?:份| ?{d} ?[日号])?"],
         "parts": ("早上|上午|早晨", "下午", "晚上|傍晚", "夜里|深夜"),
@@ -432,7 +433,8 @@ LOCALES: Dict[str, Dict[str, Any]] = {
         "last": r"(?:過去|直近の?|ここ) ?{n} ?{u}",
         "last_season": r"(?:去年|昨年)の{s}",
         "weekdays": tuple(f"{day}曜日?" for day in "月火水木金土日"),
-        "weekday": r"(?:先週の?|前の|この前の)?{w}",
+        "weekday": r"(?:前の|この前の)?{w}",
+        "weekday_last_week": r"先週の?{w}",
         "months": _HAN_MONTHS,
         "dates": [r"(?:{y} ?年 ?)?{m}(?: ?{d} ?日)?"],
         "parts": ("朝|午前", "午後", "夕方|晩", "夜"),
@@ -477,7 +479,8 @@ LOCALES: Dict[str, Dict[str, Any]] = {
         "last": r"(?:지난|최근) ?{n} ?{u}(?: ?동안|간)?",
         "last_season": r"(?:지난|작년) ?{s}",
         "weekdays": tuple(f"{day}요일" for day in "월화수목금토일"),
-        "weekday": r"(?:(?:지난|저번) ?주? ?)?{w}에?",
+        "weekday": r"(?:(?:지난|저번) ?)?{w}에?",
+        "weekday_last_week": r"(?:지난|저번) ?주 ?{w}에?",
         "months": tuple(f"0?{i}월" for i in range(1, 13)),
         "dates": [r"(?:{y} ?년 ?)?{m}(?: ?{d} ?일)?(?:에)?"],
         "parts": ("아침|오전", "오후", "저녁", "밤"),
@@ -599,8 +602,9 @@ LOCALES: Dict[str, Dict[str, Any]] = {
     },
 }
 
-_Translate = Callable[[str], str]
+_Translate = Callable[[str], Optional[str]]
 _Rule = Tuple["re.Pattern[str]", Callable[["re.Match[str]", _Translate], Optional[str]]]
+_SENTENCE_END = " ,;:!?。、।"
 _NUMERIC_DATE = re.compile(r"\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?")
 
 
@@ -655,9 +659,9 @@ def _nested(template: str) -> Callable[["re.Match[str]", _Translate], Optional[s
             if text is None:
                 continue
             english = translate(text)
-            if english == text and not _NUMERIC_DATE.fullmatch(text):
+            if english is None and not _NUMERIC_DATE.fullmatch(text):
                 return None
-            parts[name[0]] = english
+            parts[name[0]] = english or text
         return template.format(**parts)
 
     return build
@@ -709,6 +713,10 @@ def _rules(code: str) -> Tuple[List[_Rule], List[_Rule]]:
         ("last", lambda m, _: f"last {_period(m)}"),
         ("last_season", lambda m, _: f"last {_chosen(m, 's', _SEASONS)}"),
         ("weekday", lambda m, _: f"last {_chosen(m, 'w', _WEEKDAYS)}"),
+        (
+            "weekday_last_week",
+            lambda m, _: f"{_chosen(m, 'w', _WEEKDAYS)} of last week",
+        ),
         ("dates", _english_date),
         ("quarter", _english_quarter),
         (
@@ -727,13 +735,30 @@ def _rules(code: str) -> Tuple[List[_Rule], List[_Rule]]:
     return rules, combined
 
 
-def _translate(text: str, rules: Iterable[_Rule], inner: _Translate) -> str:
+def _translate(
+    text: str, rules: Iterable[_Rule], inner: _Translate
+) -> Optional[str]:
+    """None when no rule fits. The result can equal the text: "april" is also German."""
     for pattern, build in rules:
         match = pattern.fullmatch(text)
         english = match and build(match, inner)
         if english:
             return english
-    return text
+    return None
+
+
+def _translate_phrase(text: str, codes: Iterable[str]) -> Optional[str]:
+    """Single expressions first, then those built from them, in all languages."""
+    compiled = [_rules(code) for code in codes]
+    single = [rule for rules, _ in compiled for rule in rules]
+    combined = [rule for _, rules in compiled for rule in rules]
+
+    # One level only: "since" inside "since" is not a period, and trying every
+    # language again for each nested word would multiply the work.
+    def translate_single(part: str) -> Optional[str]:
+        return _translate(part, single, lambda unused: None)
+
+    return translate_single(text) or _translate(text, combined, translate_single)
 
 
 def to_english(text: str, codes: Optional[Iterable[str]] = None) -> str:
@@ -744,18 +769,16 @@ def to_english(text: str, codes: Optional[Iterable[str]] = None) -> str:
         codes: Languages to try, all of them by default.
 
     Returns:
-        The English expression, or the normalized text when it is not a time
-        expression in one of the languages.
+        The English expression, or the normalized text without punctuation at the
+        end when it is not a time expression in one of the languages.
     """
-    compiled = [_rules(code) for code in (LOCALES if codes is None else codes)]
-    single = [rule for rules, _ in compiled for rule in rules]
-    combined = [rule for _, rules in compiled for rule in rules]
-
-    def translate_single(part: str) -> str:
-        return _translate(part, single, lambda unused: unused)
-
+    codes = tuple(LOCALES if codes is None else codes)
     text = _normalize(text)
-    english = translate_single(text)
-    # One level only: "since" inside "since" is not a period, and trying every
-    # language again for each nested word would multiply the work.
-    return english if english != text else _translate(text, combined, translate_single)
+    text = text.rstrip(_SENTENCE_END)
+    bare = text.rstrip(_SENTENCE_END + ".")
+    # With the dot first: the last one in "3.12." belongs to the date.
+    for candidate in dict.fromkeys((text, bare)):
+        english = _translate_phrase(candidate, codes)
+        if english:
+            return english
+    return bare
