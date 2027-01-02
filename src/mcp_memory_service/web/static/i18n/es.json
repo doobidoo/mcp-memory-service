@@ -522,7 +522,7 @@
   "ask.question": "Tu pregunta",
   "ask.placeholder": "p. ej., ¿Qué decidimos la semana pasada sobre el lanzamiento?",
   "ask.send": "Preguntar",
-  "ask.privacy": "El modelo de lenguaje se ejecuta en este navegador. Tu pregunta y tus memorias no se envían a ningún otro servicio. El modelo se carga con la primera pregunta, lo que puede tardar un poco.",
+  "ask.privacy": "Qwen3 4B se ejecuta en este navegador. Tu pregunta y tus memorias no se envían a ningún otro servicio. El modelo se carga con la primera pregunta, lo que puede tardar un poco.",
   "ask.sources": "Memorias utilizadas",
   "ask.loading": "Cargando {model} ({size} GB): {percent} %",
   "ask.planning": "Planificando la búsqueda...",
