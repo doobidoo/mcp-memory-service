@@ -178,6 +178,8 @@ class CompactSchedulerStatus(NamedTuple):
         next_daily: Unix timestamp of next daily run (or None)
         next_weekly: Unix timestamp of next weekly run (or None)
         next_monthly: Unix timestamp of next monthly run (or None)
+        next_quarterly: Unix timestamp of next quarterly run (or None)
+        next_yearly: Unix timestamp of next yearly run (or None)
         jobs_executed: Total jobs executed since start
         jobs_failed: Total jobs that failed
 
@@ -199,6 +201,8 @@ class CompactSchedulerStatus(NamedTuple):
     next_monthly: float | None  # Next monthly run timestamp (~5 tokens)
     jobs_executed: int  # Total successful jobs (~3 tokens)
     jobs_failed: int    # Total failed jobs (~3 tokens)
+    next_quarterly: float | None = None  # Next quarterly run timestamp (~5 tokens)
+    next_yearly: float | None = None     # Next yearly run timestamp (~5 tokens)
 
     def __repr__(self) -> str:
         """Compact string representation for minimal token usage."""
