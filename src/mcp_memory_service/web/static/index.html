@@ -695,18 +695,16 @@
 
             <!-- Ask: removed by ask.js unless the server has a model installed (`memory ask-install`) -->
             <div id="askView" class="view-container">
-                <div class="view-header">
+                <section class="ask-panel">
                     <h2 data-i18n="ask.title">Ask your memories</h2>
-                    <p data-i18n="ask.subtitle">Ask a question and get a short answer with links to the memories behind it</p>
-                </div>
-                <div class="ask-panel">
+                    <p class="ask-subtitle" data-i18n="ask.subtitle">Ask a question and get a short answer with links to the memories behind it</p>
                     <form id="askForm" class="ask-form">
                         <input type="text" id="askQuestion" class="search-input" maxlength="500" required autocomplete="off"
                                placeholder="e.g. What did we decide about the release last week?" data-i18n-placeholder="ask.placeholder"
                                aria-label="Your question" data-i18n-aria="ask.question">
                         <button id="askSend" class="btn btn-primary" data-i18n="ask.send">Ask</button>
                     </form>
-                    <p class="help-text" data-i18n="ask.privacy">The language model runs in this browser. Your question and your memories are not sent to another service. The model loads with the first question, which can take a while.</p>
+                    <p class="help-text" data-i18n="ask.privacy">Qwen3 4B runs in this browser. Your question and your memories are not sent to another service. It loads with the first question, which can take a while.</p>
                     <p id="askSearched" class="ask-meta"></p>
                     <div id="askAnswer" class="ask-answer"></div>
                     <p id="askStatus" class="ask-meta" role="status"></p>
@@ -714,7 +712,7 @@
                         <h3 data-i18n="ask.sources">Memories used</h3>
                         <ol id="askSources" class="ask-sources"></ol>
                     </section>
-                </div>
+                </section>
             </div>
 
             <!-- Other views (Browse, Manage, Analytics) will be added in subsequent phases -->
