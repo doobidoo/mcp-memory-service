@@ -491,6 +491,10 @@ body.dark-mode .btn-danger {
     background: var(--neutral-50);
 }
 
+.nav-item[hidden] {
+    display: none;
+}
+
 .nav-item.active {
     color: var(--primary-text);
     border-bottom-color: var(--primary);
@@ -6961,4 +6965,65 @@ body.dark-mode .content-toggle-btn:hover {
     padding: 0.5rem 0.6rem;
     color: #94a3b8;
     font-style: italic;
+}
+
+/* Ask tab */
+.ask-panel {
+    max-width: 48rem;
+    margin: 0 auto;
+}
+
+.ask-form {
+    display: flex;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+}
+
+.ask-form .search-input {
+    flex: 1;
+    min-width: 0;
+    padding-right: var(--space-4);
+}
+
+.ask-meta {
+    margin: var(--space-3) 0;
+    color: var(--neutral-500);
+    font-size: var(--text-sm);
+}
+
+.ask-answer {
+    color: var(--neutral-800);
+    font-size: var(--text-lg);
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.ask-cite {
+    padding: 0 var(--space-1);
+    border: none;
+    background: none;
+    color: var(--primary-text);
+    font: inherit;
+    cursor: pointer;
+}
+
+.ask-cite:hover,
+.ask-cite:focus-visible {
+    color: var(--primary-text-hover);
+    text-decoration: underline;
+}
+
+.ask-sources {
+    margin: var(--space-3) 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ask-sources li {
+    padding: var(--space-2) 0;
+    border-top: 1px solid var(--neutral-200);
+    color: var(--neutral-600);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
 }

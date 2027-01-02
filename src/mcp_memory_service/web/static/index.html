@@ -140,6 +140,12 @@
                     </svg>
                     <span data-i18n="nav.search">Search</span>
                 </button>
+                <button class="nav-item" data-view="ask" id="askNav" hidden>
+                    <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
+                        <path d="M4 2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-6 4V4a2 2 0 0 1 2-2zm3 5v2h10V7H7zm0 4v2h7v-2H7z"/>
+                    </svg>
+                    <span data-i18n="nav.ask">Ask</span>
+                </button>
                 <button class="nav-item" data-view="browse">
                 <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24">
                 <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z"/>
@@ -659,6 +665,30 @@
                                 <!-- Results will be populated here -->
                             </div>
                         </div>
+                    </section>
+                </div>
+            </div>
+
+            <!-- Ask: removed by ask.js unless the server has a model installed (`memory ask-install`) -->
+            <div id="askView" class="view-container">
+                <div class="view-header">
+                    <h2 data-i18n="ask.title">Ask your memories</h2>
+                    <p data-i18n="ask.subtitle">Ask a question and get a short answer with links to the memories behind it</p>
+                </div>
+                <div class="ask-panel">
+                    <form id="askForm" class="ask-form">
+                        <input type="text" id="askQuestion" class="search-input" maxlength="500" required autocomplete="off"
+                               placeholder="e.g. What did we decide about the release last week?" data-i18n-placeholder="ask.placeholder"
+                               aria-label="Your question" data-i18n-aria="ask.question">
+                        <button id="askSend" class="btn btn-primary" data-i18n="ask.send">Ask</button>
+                    </form>
+                    <p class="help-text" data-i18n="ask.privacy">The language model runs in this browser. Your question and your memories are not sent to another service. The model loads with the first question, which can take a while.</p>
+                    <p id="askSearched" class="ask-meta"></p>
+                    <div id="askAnswer" class="ask-answer"></div>
+                    <p id="askStatus" class="ask-meta" role="status"></p>
+                    <section id="askSourcesBox" hidden>
+                        <h3 data-i18n="ask.sources">Memories used</h3>
+                        <ol id="askSources" class="ask-sources"></ol>
                     </section>
                 </div>
             </div>
@@ -1714,6 +1744,7 @@
     </div>
 
     <script src="static/status-island.js?v=status-island-1"></script>
+    <script src="static/ask.js"></script>
     <script src="static/app.js?v=status-island-1"></script>
     <link rel="stylesheet" href="static/style.css?v=status-island-1">
 </body>
