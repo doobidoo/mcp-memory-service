@@ -129,6 +129,12 @@ def test_functional_change_alongside_docs_needs_an_issue(path):
     assert claim.needs_issue(pr([], files=("README.md", path)))
 
 
+@pytest.mark.parametrize("path", ["AGENTS.md", "CLAUDE.md"])
+def test_agent_instructions_alone_need_an_issue(path):
+    assert claim.needs_issue(pr([], files=(path,)))
+    assert not claim.needs_issue(pr([], files=(f"docs/archive/guides/{path}",)))
+
+
 def test_docs_and_tests_in_multiple_components_need_no_issue():
     files = (
         "README.md", "docs/diagram.png", "changelog.d/123.fixed.md",

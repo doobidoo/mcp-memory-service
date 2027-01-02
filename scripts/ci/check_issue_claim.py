@@ -157,7 +157,9 @@ def is_doc_or_test(path: str) -> bool:
         return True
     if filename in {"LICENSE", "NOTICE", "README.md"}:
         return True
-    # Markdown also defines commands, skills and prompts that change agent behavior.
+    # Markdown can also supply instructions, commands and skills to agents.
+    if filename in {"AGENTS.md", "CLAUDE.md"}:
+        return False
     if "skills" in directories or path.startswith((".claude/", "claude_commands/")):
         return False
     return filename.endswith((".md", ".rst"))
