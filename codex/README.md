@@ -167,7 +167,7 @@ when both exist, only the response messages are used.
 - **`#skip`** in a user message excludes that turn, including the assistant's reply.
 - **`#remember`** forces capture of that user message even below the length threshold when `autoCapture` and/or `sessionSummary` is enabled (it does not override retrieval-only mode when both are `false`).
 - `contextualCapture: true` opts in to pairing a short user reply with the immediately
-  preceding assistant final response when their combined text matches a capture pattern (requires `autoCapture: true`, or `sessionSummary: true` when deferred by `maxCapturesPerRun`).
+  preceding assistant final response when their combined text matches a capture pattern (always requires `autoCapture: true`; also enabling `sessionSummary: true` lets pairs enter summaries when deferred by `maxCapturesPerRun`).
   The stored content includes the session ID, both turn indices, and available timestamps.
   This makes one bounded capture without an LLM call; the setting is off by default.
 - `autoCapture: true` opts in to individual captures (`false` by default).
