@@ -58,6 +58,12 @@ class SchedulerStatusResponse(BaseModel):
     next_daily: Optional[str] = Field(None, description="Next daily run time (ISO format)")
     next_weekly: Optional[str] = Field(None, description="Next weekly run time (ISO format)")
     next_monthly: Optional[str] = Field(None, description="Next monthly run time (ISO format)")
+    next_quarterly: Optional[str] = Field(
+        None, description="Next quarterly run time (ISO format)"
+    )
+    next_yearly: Optional[str] = Field(
+        None, description="Next yearly run time (ISO format)"
+    )
     jobs_executed: int = Field(description="Total successful jobs executed")
     jobs_failed: int = Field(description="Total failed jobs")
 
@@ -65,6 +71,9 @@ class SchedulerStatusResponse(BaseModel):
 class ConsolidationRunsResponse(BaseModel):
     """Response model for the consolidation run log."""
     runs: list[Dict[str, Any]] = Field(description="Recorded runs, newest first")
+    nodes: list[str] = Field(
+        description="Every node with a recorded run, whatever the filters"
+    )
 
 
 class RecommendationsResponse(BaseModel):
@@ -148,6 +157,8 @@ async def get_scheduler_status(user: AuthenticationResult = Depends(require_read
             "next_daily": "2025-11-10T02:00:00+01:00",
             "next_weekly": "2025-11-16T03:00:00+01:00",
             "next_monthly": "2025-12-01T04:00:00+01:00",
+            "next_quarterly": null,
+            "next_yearly": null,
             "jobs_executed": 42,
             "jobs_failed": 0
         }
@@ -159,12 +170,20 @@ async def get_scheduler_status(user: AuthenticationResult = Depends(require_read
         # Call the shared async implementation
         result = await _scheduler_status_async()
 
-        # Convert timestamps to ISO format for HTTP response
+        # ISO times with this server's UTC offset, so a browser in another
+        # timezone shows the right time.
+        def iso(timestamp: Optional[float]) -> Optional[str]:
+            if not timestamp:
+                return None
+            return datetime.fromtimestamp(timestamp).astimezone().isoformat()
+
         status_data = {
             "running": result.running,
-            "next_daily": datetime.fromtimestamp(result.next_daily).isoformat() if result.next_daily else None,
-            "next_weekly": datetime.fromtimestamp(result.next_weekly).isoformat() if result.next_weekly else None,
-            "next_monthly": datetime.fromtimestamp(result.next_monthly).isoformat() if result.next_monthly else None,
+            "next_daily": iso(result.next_daily),
+            "next_weekly": iso(result.next_weekly),
+            "next_monthly": iso(result.next_monthly),
+            "next_quarterly": iso(result.next_quarterly),
+            "next_yearly": iso(result.next_yearly),
             "jobs_executed": result.jobs_executed,
             "jobs_failed": result.jobs_failed
         }
@@ -189,7 +208,10 @@ async def list_consolidation_runs(
 
     Each run is the metadata of its run log memory: run_id, node, horizon,
     trigger, agent_id, hostname, started_at, ended_at, duration_seconds,
-    success, the five counters and errors.
+    success, the five counters and errors. ``nodes`` lists every node with a
+    recorded run, so a node whose runs are older than the newest *limit* can
+    still be picked as a filter. Retention keeps a bounded number of runs per
+    node, so reading them all stays small on sqlite-vec and hybrid.
 
     Example:
         GET /api/consolidation/runs?limit=20&node=mac-mini&horizon=daily
@@ -199,7 +221,9 @@ async def list_consolidation_runs(
     runs = await storage.get_all_memories(
         limit=limit, memory_type=RUN_LOG_TYPE, tags=tags or None, tag_match="all"
     )
-    return {"runs": [run.metadata for run in runs]}
+    every_run = await storage.get_all_memories(memory_type=RUN_LOG_TYPE)
+    nodes = sorted({run.metadata.get("node") for run in every_run} - {None})
+    return {"runs": [run.metadata for run in runs], "nodes": nodes}
 
 
 # Maps the consolidator's internal recommendation values onto this endpoint's
