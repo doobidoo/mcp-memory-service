@@ -131,7 +131,9 @@ def _foreign_listener(port):
     return _start_listener([sys.executable, "-c", code])
 
 
-def _memory_server_listener(tmp_path, port):
+def _memory_server_listener(tmp_path, port, launcher=False):
+    """Start a launcher-shaped listener; with launcher=True, as the child of a
+    parent process, like the venv python.exe launcher on Windows."""
     module_dir = tmp_path / "uvicorn"
     module_dir.mkdir()
     (module_dir / "__init__.py").write_text("")
@@ -154,19 +156,20 @@ def _memory_server_listener(tmp_path, port):
     )
     env = os.environ.copy()
     env["PYTHONPATH"] = str(tmp_path)
-    return _start_listener(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "mcp_memory_service.web.app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        env=env,
-    )
+    command = [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "mcp_memory_service.web.app:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+    ]
+    if launcher:
+        relay = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
+        command = [sys.executable, "-c", relay, *command]
+    return _start_listener(command, env=env)
 
 
 def test_memory_server_command_requires_launcher_app_position():
@@ -224,6 +227,38 @@ def test_stop_kills_untracked_memory_server_listener(monkeypatch, tmp_path):
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5)
+
+
+def test_stop_stops_listener_that_is_a_child_of_the_recorded_pid(monkeypatch, tmp_path):
+    """On Windows, launch records the venv launcher; the listener is its child."""
+    port = _unused_local_port()
+    launcher = _memory_server_listener(tmp_path, port, launcher=True)
+    pid_file = tmp_path / "server.pid"
+    pid_file.write_text(json.dumps({"pid": launcher.pid, "scheme": "http", "port": port}))
+    monkeypatch.setattr(lifecycle, "_pid_file", lambda: pid_file)
+    monkeypatch.setattr(lifecycle, "_kill_process", _REAL_KILL_PROCESS)
+    listener_pid = lifecycle._find_process_on_port(port)
+    assert listener_pid not in (None, launcher.pid)
+
+    try:
+        result = CliRunner().invoke(lifecycle.stop, ["--port", str(port)])
+
+        assert result.exit_code == 0, result.output
+        assert "Refusing" not in result.output
+        assert f"Stopping PID {listener_pid}" in result.output
+        assert "Server stopped" in result.output
+        assert not pid_file.exists()
+        launcher.wait(timeout=10)
+        assert not psutil.pid_exists(listener_pid) or (
+            psutil.Process(listener_pid).status() == psutil.STATUS_ZOMBIE
+        )
+    finally:
+        for pid in (listener_pid, launcher.pid):
+            try:
+                psutil.Process(pid).kill()
+            except psutil.Error:
+                pass
+        launcher.wait(timeout=5)
 
 
 def test_stop_force_kills_foreign_listener(monkeypatch, tmp_path):

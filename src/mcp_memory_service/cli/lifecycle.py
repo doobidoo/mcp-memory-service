@@ -250,6 +250,25 @@ def _process_command_line(pid: int) -> list[str]:
         return []
 
 
+def _is_recorded_server(port_pid: int | None, pid: int | None) -> bool:
+    """Return whether the port owner is the recorded process or its child.
+
+    On Windows, a virtual environment's Scripts/python.exe is a launcher that
+    runs the base interpreter as a child process. The PID that launch records
+    is then the launcher, and the process listening on the port is its child.
+    """
+    if port_pid is None or pid is None:
+        return False
+    if port_pid == pid:
+        return True
+    import psutil  # inline import: keep lifecycle module startup lightweight
+
+    try:
+        return any(parent.pid == pid for parent in psutil.Process(port_pid).parents())
+    except (psutil.Error, OSError):
+        return False
+
+
 def _is_memory_server_command(command_line: list[str]) -> bool:
     """Return whether a command line matches the detached launcher."""
     return any(
@@ -811,7 +830,7 @@ def _check_already_running(base_url: str, port: int) -> int | None:
 
     # PID exists but server is unhealthy — kill stale process on port
     port_pid = _find_process_on_port(port)
-    if port_pid and port_pid != existing_pid:
+    if port_pid and not _is_recorded_server(port_pid, existing_pid):
         _stop_process_on_port(port, port_pid, force=False)
         time.sleep(0.5)
     return None
@@ -883,7 +902,7 @@ def _poll_until_ready(proc: subprocess.Popen, base_url: str, port: int) -> None:
         if proc.poll() is not None:
             # Child has exited -- further polling is pointless.
             break
-        if tls_blocked and _find_process_on_port(port) == proc.pid:
+        if tls_blocked and _is_recorded_server(_find_process_on_port(port), proc.pid):
             # A cert-verification failure will never resolve itself by
             # polling again -- stop wasting the remaining time. Confirmed
             # via port ownership, not just "child hasn't exited": uvicorn
@@ -977,10 +996,14 @@ def stop(http_host, http_port, force):
 
     port_pid = _find_process_on_port(port)
     stopped = False
+    # The listener may be a child of the recorded PID (the venv launcher on
+    # Windows); stop the listener itself then.
+    recorded_listener = _is_recorded_server(port_pid, pid)
 
-    if pid and port_pid in (None, pid):
-        click.echo(f"Stopping PID {pid}...")
-        if _stop_process_on_port(port, pid, force):
+    if pid and (port_pid is None or recorded_listener):
+        target = port_pid if recorded_listener else pid
+        click.echo(f"Stopping PID {target}...")
+        if _stop_process_on_port(port, target, force):
             _remove_pid()
             stopped = True
     elif pid:
@@ -988,7 +1011,7 @@ def stop(http_host, http_port, force):
             f"Refusing to stop PID {pid}: it does not own port {port}."
         )
 
-    if port_pid and port_pid != pid:
+    if port_pid and not recorded_listener:
         stopped = _stop_process_on_port(port, port_pid, force) or stopped
 
     if stopped:
