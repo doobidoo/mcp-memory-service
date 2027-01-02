@@ -6,7 +6,7 @@ matches or "last week" had to go through the MCP tool, which answers in text.
 
 import os
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
@@ -16,6 +16,7 @@ from mcp_memory_service.models.memory import Memory
 from mcp_memory_service.storage.sqlite_vec import SqliteVecMemoryStorage
 from mcp_memory_service.utils.hashing import generate_content_hash
 from mcp_memory_service.web import dependencies
+from mcp_memory_service.web.api.search import SemanticSearchRequest
 from mcp_memory_service.web.app import app
 from mcp_memory_service.web.oauth import middleware
 
@@ -105,6 +106,43 @@ def test_dates_limit_exact_mode_and_before_is_exclusive(make_client):
     assert _contents(body) == {MEMORIES[1][0]}
 
 
+@pytest.mark.parametrize("mode", ["semantic", "hybrid", "exact"])
+def test_before_leaves_out_the_boundary_itself(make_client, mode):
+    noon = datetime.fromisoformat(MEMORIES[2][1]).astimezone().isoformat()
+    request = {"query": "router", "mode": mode}
+
+    assert MEMORIES[2][0] not in _contents(
+        _search(make_client(), **request, before=noon)
+    )
+    assert MEMORIES[2][0] in _contents(_search(make_client(), **request, after=noon))
+
+
+def test_an_offset_moves_the_boundary(make_client):
+    # 12:00 on the server is the stored time of both printers' days
+    stored = datetime.fromisoformat(MEMORIES[1][1]).astimezone()
+    zone = timezone(timedelta(hours=9))
+    before, after = (
+        (stored + timedelta(minutes=m)).astimezone(zone).isoformat() for m in (1, -1)
+    )
+    body = _search(
+        make_client(), query="Kyocera", mode="exact", after=after, before=before
+    )
+
+    assert _contents(body) == {MEMORIES[1][0]}
+
+
+@pytest.mark.parametrize("hours", [-11, 0, 13])
+def test_midnight_with_an_offset_is_an_instant_not_a_day(hours):
+    # A browser in UTC sends exactly this; read as a day it would move by the
+    # server's own offset.
+    midnight = datetime(2026, 10, 21, tzinfo=timezone(timedelta(hours=hours)))
+    request = SemanticSearchRequest.model_validate(
+        {"query": "x", "before": midnight.isoformat()}
+    )
+
+    assert request.before == midnight
+
+
 def test_dates_limit_the_default_mode(make_client):
     body = _search(make_client(), query="Kyocera", after="2026-10-01")
 
@@ -130,7 +168,11 @@ def test_as_of_counts_in_every_mode(make_client):
         assert _contents(body) == {MEMORIES[0][0]}, mode
 
 
-@pytest.mark.parametrize("field", [{"after": "31.12.2026"}, {"mode": "fuzzy"}])
+@pytest.mark.parametrize("field", [
+    {"after": "31.12.2026"},
+    {"after": "2026-10-20T12:00:00"},  # whose noon?
+    {"mode": "fuzzy"},
+])
 def test_unreadable_values_are_refused_not_ignored(make_client, field):
     response = make_client().post("/api/search", json={"query": "Kyocera", **field})
 

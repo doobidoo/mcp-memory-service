@@ -25,7 +25,7 @@ MCP_API_KEY=your-secret-key memory server --http
 | `GET` | `/api/memories/{hash}` | Get memory by hash |
 | `PUT` | `/api/memories/{hash}` | Update memory tags/type/metadata |
 | `DELETE` | `/api/memories/{hash}` | Delete a memory |
-| `POST` | `/api/search` | Search (`query`, `n_results`; `mode`: `semantic`, `hybrid` or `exact`; `after`, `before`: days) |
+| `POST` | `/api/search` | Search (`query`, `n_results`; `mode`: `semantic`, `hybrid` or `exact`; `after`, `before`: a day, or a time with offset) |
 | `POST` | `/api/search/by-tag` | Tag search (`tags`, `match_all`, `limit`) |
 | `POST` | `/api/search/by-time` | Natural-language time search |
 | `GET` | `/api/search/similar/{hash}` | Memories similar to one you have |

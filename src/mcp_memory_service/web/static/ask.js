@@ -166,15 +166,16 @@ ${example("Que s'est-il passé avec l'imprimante depuis hier ?", 'depuis hier', 
         return query.split(/[\s,]+/).filter((word) => word && !timeWords.includes(word.toLowerCase())).join(' ');
     }
 
-    /** Check the model's plan. `before` is exclusive in the API, `to` is the last day included. */
+    /** Check the model's plan. `before` is exclusive in the API, `to` is the last day included.
+     *  The API gets instants: a bare day would be read in the server's time zone. */
     function toSearch(raw, question, lang = 'en') {
         const plan = parsePlan(raw);
         const [first, last] = period(plan, question, lang);
         const query = topic(plan, Boolean(first || last));
         return {
             query: query || (first || last ? '' : question),
-            after: first && iso(first),
-            before: last && iso(shift(last, 1)),
+            after: first && first.toISOString(),
+            before: last && shift(last, 1).toISOString(),
             from: first && iso(first),
             to: last && iso(last),
         };

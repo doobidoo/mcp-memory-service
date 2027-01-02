@@ -20,11 +20,11 @@ Provides semantic search, tag-based search, and time-based recall functionality.
 
 import logging
 from collections.abc import Callable
-from datetime import date
-from typing import Any, List, Literal, Optional
+from datetime import date, datetime, time, timedelta
+from typing import Any, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, model_validator
 
 from ...models.memory import Memory, MemoryQueryResult
 from ...services.memory_service import MemoryService
@@ -72,15 +72,17 @@ class SemanticSearchRequest(BaseModel):
         description="'semantic' (meaning), 'hybrid' (meaning plus keywords) "
         "or 'exact' (literal text)",
     )
-    after: Optional[date] = Field(
+    after: Optional[Union[AwareDatetime, date]] = Field(
         None,
-        description="Only memories created on or after this day "
-        "(YYYY-MM-DD, server time zone)",
+        union_mode="left_to_right",  # midnight with an offset is no day
+        description="Only memories created on or after this day (YYYY-MM-DD, "
+        "server time zone) or this time (ISO datetime with offset)",
     )
-    before: Optional[date] = Field(
+    before: Optional[Union[AwareDatetime, date]] = Field(
         None,
-        description="Only memories created before this day "
-        "(YYYY-MM-DD, server time zone)",
+        union_mode="left_to_right",  # midnight with an offset is no day
+        description="Only memories created before this day (YYYY-MM-DD, "
+        "server time zone) or this time (ISO datetime with offset)",
     )
 
     @property
@@ -260,6 +262,13 @@ def _row_to_query_result(row: dict[str, Any]) -> MemoryQueryResult:
     )
 
 
+def _last_moment_before(end: Union[date, datetime]) -> str:
+    """search_memories() includes its end, so name the microsecond before it."""
+    if not isinstance(end, datetime):
+        end = datetime.combine(end, time.min).astimezone()
+    return (end - timedelta(microseconds=1)).isoformat()
+
+
 async def _find(
     storage: MemoryStorage,
     request: SemanticSearchRequest,
@@ -280,7 +289,7 @@ async def _find(
         query=request.query.strip() or None,
         mode=request.mode,
         after=request.after and request.after.isoformat(),
-        before=request.before and request.before.isoformat(),
+        before=request.before and _last_moment_before(request.before),
         limit=limit,
         include_superseded=request.include_superseded,
         store=store,

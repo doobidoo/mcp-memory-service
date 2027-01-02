@@ -11,6 +11,7 @@ const STATIC = path.join(__dirname, '../../src/mcp_memory_service/web/static');
 const Ask = require(path.join(STATIC, 'ask.js'));
 
 const NOW = new Date(2027, 0, 2, 9); // Saturday, 2 January 2027
+const midnight = (day) => new Date(`${day}T00:00`).toISOString(); // in the browser's time zone
 const plan = (fields) => JSON.stringify({ time: '', query: '', from: '', to: '', ...fields });
 const search = (fields, question) => Ask.toSearch(plan(fields), question);
 const memory = (n, content = `note ${n}`) => ({
@@ -35,7 +36,7 @@ async function run(replies, results, question = 'What about the printer?') {
 
 test('a closed period includes its last day', () => {
     assert.deepEqual(search({ time: 'in December', query: 'printer', from: '2026-12-01', to: '2026-12-31' }, 'Printer in December?'),
-        { query: 'printer', after: '2026-12-01', before: '2027-01-01', from: '2026-12-01', to: '2026-12-31' });
+        { query: 'printer', after: midnight('2026-12-01'), before: midnight('2027-01-01'), from: '2026-12-01', to: '2026-12-31' });
 });
 
 test('"since" has no end, whatever end the model names', () => {
@@ -43,7 +44,7 @@ test('"since" has no end, whatever end the model names', () => {
         '自周一以来', '月曜日以降', '월요일 이후', 'सोमवार से', 'sejak Senin'];
     for (const time of phrases) {
         const found = search({ time, query: 'hub', from: '2026-12-28', to: '2026-12-28' }, `Hub ${time}?`);
-        assert.deepEqual([found.after, found.before, found.to], ['2026-12-28', null, null], time);
+        assert.deepEqual([found.after, found.before, found.to], [midnight('2026-12-28'), null, null], time);
     }
 });
 
@@ -65,12 +66,12 @@ test('"with" and "from" elsewhere in the question do not open the period', () =>
 
 test('a word that only contains "since" letters closes nothing', () => {
     const found = search({ time: 'le 3 décembre', query: 'x', from: '2026-12-03', to: '2026-12-03' }, 'x le 3 décembre ?');
-    assert.equal(found.before, '2026-12-04');
+    assert.equal(found.before, midnight('2026-12-04'));
 });
 
 test('"before" has no start', () => {
     const found = search({ time: 'before December 10', query: 'hub', from: '', to: '2026-12-09' }, 'Hub before December 10?');
-    assert.deepEqual([found.after, found.before, found.to], [null, '2026-12-10', '2026-12-09']);
+    assert.deepEqual([found.after, found.before, found.to], [null, midnight('2026-12-10'), '2026-12-09']);
 });
 
 test('a period counts only when the question contains its words', () => {
@@ -113,7 +114,7 @@ test('impossible dates are dropped and swapped ones are put in order', () => {
     const broken = search({ time: 'then', query: 'x', from: '2026-02-30', to: 'yesterday' }, 'x then?');
     assert.deepEqual([broken.after, broken.before], [null, null]);
     const swapped = search({ time: 'early December', from: '2026-12-09', to: '2026-12-01' }, 'What was in early December?');
-    assert.deepEqual([swapped.after, swapped.before], ['2026-12-01', '2026-12-10']);
+    assert.deepEqual([swapped.after, swapped.before], [midnight('2026-12-01'), midnight('2026-12-10')]);
 });
 
 test('an unusable plan falls back to the question as typed', () => {
@@ -146,7 +147,7 @@ test('with a period, literal matches are searched too', async () => {
         [plan({ time: 'in December', query: 'printer', from: '2026-12-01', to: '2026-12-31' }), 'It jams [1].'],
         [memory(1)], 'What about the printer in December?');
     assert.deepEqual(calls.search.map((s) => [s.query, s.mode, s.after, s.before]),
-        [['printer', 'semantic', '2026-12-01', '2027-01-01'], ['printer', 'exact', '2026-12-01', '2027-01-01']]);
+        ['semantic', 'exact'].map((mode) => ['printer', mode, midnight('2026-12-01'), midnight('2027-01-01')]));
 });
 
 test('a memory found twice is one source', async () => {
