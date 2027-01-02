@@ -245,20 +245,21 @@ async def _apply_retrieve_plugins(
 
 # Memory.to_dict() flattens the memory into one level and search_memories() adds
 # to it. These keys are not metadata and must not come back as such.
-_NOT_METADATA = {
-    "tags", "similarity_score", "debug_info",
-    "status", "superseded_by", "superseded_at", "superseded_at_iso",
-}
+_NOT_METADATA = {"tags", "similarity_score", "debug_info"}
+# Added only with include_superseded; otherwise such a key is the memory's own.
+_LINEAGE = {"status", "superseded_by", "superseded_at", "superseded_at_iso"}
 
 
-def _row_to_query_result(row: dict[str, Any]) -> MemoryQueryResult:
+def _row_to_query_result(row: dict[str, Any], with_lineage: bool) -> MemoryQueryResult:
     """Rebuild the result object from a search_memories() row."""
-    fields = {k: v for k, v in row.items() if k not in _NOT_METADATA}
+    added = _NOT_METADATA | _LINEAGE if with_lineage else _NOT_METADATA
+    fields = {k: v for k, v in row.items() if k not in added}
+    lineage = row if with_lineage else {}
     return MemoryQueryResult(
         memory=Memory.from_dict(fields),
         relevance_score=row["similarity_score"],
-        superseded_by=row.get("superseded_by"),
-        superseded_at=row.get("superseded_at"),
+        superseded_by=lineage.get("superseded_by"),
+        superseded_at=lineage.get("superseded_at"),
     )
 
 
@@ -297,7 +298,10 @@ async def _find(
     )
     if found.get("error"):
         raise RuntimeError(found["error"])
-    return [_row_to_query_result(row) for row in found["memories"]]
+    return [
+        _row_to_query_result(row, request.include_superseded)
+        for row in found["memories"]
+    ]
 
 
 @router.post("/search", response_model=SearchResponse, tags=["search"])

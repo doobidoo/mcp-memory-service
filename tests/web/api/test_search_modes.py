@@ -39,7 +39,7 @@ async def storage(monkeypatch):
                 content=content,
                 content_hash=generate_content_hash(content),
                 tags=["device"],
-                metadata={"room": "office"},
+                metadata={"room": "office", "status": "active", "superseded_by": "me"},
                 created_at=datetime.fromisoformat(created).timestamp(),
             )
             ok, message = await s.store(memory, store=store)
@@ -187,6 +187,8 @@ def test_the_memory_keeps_its_shape(make_client):
     assert exact["results"]
     for row in exact["results"]:
         assert row["memory"] == by_hash[row["memory"]["content_hash"]]
+        assert row["memory"]["metadata"]["status"] == "active"
+        assert row["superseded_by"] is None
 
 
 @pytest.mark.parametrize("mode", ["semantic", "hybrid", "exact"])
