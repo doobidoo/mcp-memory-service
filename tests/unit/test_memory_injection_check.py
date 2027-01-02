@@ -48,28 +48,33 @@ def test_env_never_points_at_the_callers_memories(monkeypatch, tmp_path):
 
 
 def test_the_callers_env_file_is_not_read(tmp_path):
-    """Since 15.0.0 the server reads ~/.mcp-memory/.env wherever it was started."""
-    settings = tmp_path / "home" / ".mcp-memory"
-    settings.mkdir(parents=True)
-    (settings / ".env").write_text("MCP_MADE_UP_SETTING=mine\n", encoding="utf-8")
+    """Since 15.0.0 the server reads your own .env wherever it was started."""
+    settings = tmp_path / "settings.env"
+    settings.write_text("MCP_MADE_UP_SETTING=mine\n", encoding="utf-8")
     run = tmp_path / "run"
     run.mkdir()
-    env = {**check.prepare(run), "HOME": str(tmp_path / "home")}
+    # Only this file is a candidate. A .env in the checkout would come first and
+    # hide it.
     code = (
-        "import os, mcp_memory_service.config; "
+        "import os, sys; from pathlib import Path; "
+        "from mcp_memory_service import env_files; "
+        "env_files.dotenv_candidates = lambda: [Path(sys.argv[1])]; "
+        "import mcp_memory_service.config; "
         "print(os.environ.get('MCP_MADE_UP_SETTING'))"
     )
 
-    done = subprocess.run(
-        [sys.executable, "-c", code],
-        env=env,
-        cwd=run,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    def setting(env):
+        return subprocess.run(
+            [sys.executable, "-c", code, str(settings)],
+            env=env,
+            cwd=run,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
 
-    assert done.stdout.strip() == "None"
+    assert setting(check.isolated_env(run)) == "mine"
+    assert setting(check.prepare(run)) == "None"
 
 
 def test_claude_code_gets_the_same_isolation(monkeypatch, tmp_path):
