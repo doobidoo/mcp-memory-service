@@ -15,7 +15,7 @@ const DEFAULTS = {
     endpoint: 'http://127.0.0.1:8000', apiKey: '', timeoutMs: 1500,
     maxMemories: 8, contextChars: 6000, minCaptureLength: 300,
     maxCaptureLength: 4000, maxCapturesPerRun: 3,
-    autoCapture: true, contextualCapture: false, sessionSummary: true, projectName: '',
+    autoCapture: false, contextualCapture: false, sessionSummary: false, projectName: '',
     writeStore: 'default', readStores: null
 };
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -129,7 +129,11 @@ function validateConfig(input) {
     config.contextChars = Math.min(config.contextChars, 12000);
     config.maxCaptureLength = Math.min(config.maxCaptureLength, 8000);
     config.maxCapturesPerRun = Math.min(config.maxCapturesPerRun, 10);
-    if (typeof config.contextualCapture !== 'boolean') throw new Error('Invalid memory configuration');
+    if (typeof config.autoCapture !== 'boolean'
+        || typeof config.sessionSummary !== 'boolean'
+        || typeof config.contextualCapture !== 'boolean') {
+        throw new Error('Invalid memory configuration');
+    }
     if (typeof config.apiKey !== 'string' || /[\r\n]/.test(config.apiKey)) throw new Error('Invalid memory configuration');
     return normalizeStores(config);
 }

@@ -11,6 +11,8 @@ const GRAPH_RELATIONSHIP_TYPES = Object.freeze([
 
 // How many of the most connected loaded nodes carry a persistent 3D label (#2294).
 const GRAPH_HUB_LABEL_COUNT = 8;
+// Runs the dashboard's consolidation card asks for (#2097); the route allows up to 100.
+const CONSOLIDATION_RUNS_LIMIT = 20;
 
 // Jump-to-node search over the loaded graph (#1855): hits shown, how far the
 // 3D camera stops from the picked node, and how long the camera/zoom move takes.
@@ -587,6 +589,7 @@ class MemoryDashboard {
             switch (this.currentView) {
                 case 'dashboard':
                     this.renderRecentMemories(this.memories);
+                    this.renderConsolidationRuns();
                     break;
                 case 'search':
                     if (this.searchResults.length) this.renderSearchResults(this.searchResults);
@@ -876,6 +879,12 @@ class MemoryDashboard {
         // Knowledge Graph controls (v9.2.0)
         document.getElementById('refreshGraphBtn')?.addEventListener('click', this.handleGraphRefresh.bind(this));
         document.getElementById('graphLimitSelect')?.addEventListener('change', this.handleGraphRefresh.bind(this));
+
+        // Consolidation card (#2097): filters reload it, a run with errors opens its error row.
+        for (const id of ['consolidationRunsNode', 'consolidationRunsHorizon']) {
+            document.getElementById(id)?.addEventListener('change', () => this.loadConsolidationRuns());
+        }
+        document.getElementById('consolidationRunsList')?.addEventListener('click', this.handleConsolidationRunsClick.bind(this));
         document.getElementById('graphMinConnectionsSelect')?.addEventListener('change', this.handleGraphRefresh.bind(this));
         document.getElementById('graphDegreeSlider')?.addEventListener('input', this.handleGraphDegreeChange.bind(this));
         document.querySelectorAll('[data-graph-temporal-links]').forEach(control => {
@@ -1499,7 +1508,8 @@ class MemoryDashboard {
      * Load initial dashboard data
      */
     async loadDashboardData({ silent = false } = {}) {
-
+        // The consolidation card shows its own load error, so it loads beside the rest.
+        const consolidationRuns = this.loadConsolidationRuns();
         try {
             // Load recent memories for dashboard display
             const memoriesResponse = await this.apiCall('/memories?page=1&page_size=100');
@@ -1513,12 +1523,11 @@ class MemoryDashboard {
             if (statsResponse.storage) {
                 this.updateDashboardStats(statsResponse.storage);
             }
-
-
         } catch (error) {
             console.error('Error loading dashboard data:', error);
             if (!silent) this.showToast(this.t('toast.loadDashboardFail', 'Failed to load dashboard data'), 'error');
         }
+        await consolidationRuns;
     }
 
     /**
@@ -2541,6 +2550,234 @@ class MemoryDashboard {
 
     formatTimeDelta(seconds) {
         return this.t('time.ago', '{time} ago', { time: this.formatDuration(seconds) });
+    }
+
+    /**
+     * Load the consolidation card (#2097): the run logs of every node from
+     * GET /api/consolidation/runs, and this node's schedule from
+     * GET /api/consolidation/status. It loads with the dashboard, so the
+     * refresh after consolidation_completed (a local run) and
+     * sync_delta_completed (a run that arrived from another node) reloads it.
+     */
+    async loadConsolidationRuns() {
+        const node = document.getElementById('consolidationRunsNode')?.value || '';
+        const horizon = document.getElementById('consolidationRunsHorizon')?.value || '';
+        const params = new URLSearchParams({ limit: String(CONSOLIDATION_RUNS_LIMIT) });
+        if (node) params.set('node', node);
+        if (horizon) params.set('horizon', horizon);
+        // A filter change can overtake a live refresh; only the newest request renders.
+        const request = this._consolidationRunsRequest = (this._consolidationRunsRequest || 0) + 1;
+        let state;
+        try {
+            const [response, status] = await Promise.all([
+                this.apiCall(`/consolidation/runs?${params}`),
+                // Without a schedule the card still lists the runs of other nodes.
+                this.apiCall('/consolidation/status').catch(() => null),
+            ]);
+            state = { runs: response.runs || [], nodes: response.nodes || [], status, filtered: Boolean(node || horizon) };
+        } catch (error) {
+            console.error('Error loading consolidation runs:', error);
+            state = { runs: [], nodes: this.consolidationRuns?.nodes || [], status: null, filtered: false, failed: true };
+        }
+        if (request !== this._consolidationRunsRequest) return;
+        this.consolidationRuns = state;
+        // Callers such as loadDashboardData() do not catch, so a render error must not reject.
+        try {
+            this.renderConsolidationRuns();
+        } catch (error) {
+            console.error('Error rendering consolidation runs:', error);
+        }
+    }
+
+    /**
+     * Render the consolidation card from the last load. Also called after a
+     * language switch, so it builds every text from the catalog.
+     */
+    renderConsolidationRuns() {
+        const list = document.getElementById('consolidationRunsList');
+        if (!list || !this.consolidationRuns) return;
+        const { runs, nodes, status, filtered, failed } = this.consolidationRuns;
+        this._renderConsolidationNodeOptions(nodes);
+
+        const schedule = document.getElementById('consolidationRunsSchedule');
+        const next = this._nextConsolidationRun(status);
+        if (!status) {
+            this.setValueText(schedule, '');
+        } else if (next) {
+            this.setTranslatedText(schedule, 'consolidation.runs.nextRun', 'Next run on this node: {horizon}, {time}', {
+                horizon: this._horizonLabel(next.horizon),
+                time: next.time.toLocaleString(this.currentLang || undefined),
+            });
+        } else {
+            // Consolidation is off by default (#808): MCP_SCHEDULE_* only takes effect with
+            // MCP_CONSOLIDATION_ENABLED=true (web/app.py). `running` cannot tell the two
+            // apart, since sync and harvest jobs start the scheduler too, so name both.
+            this.setTranslatedText(schedule, 'consolidation.runs.notScheduled',
+                'Consolidation is not scheduled on this node. Set MCP_CONSOLIDATION_ENABLED=true and MCP_SCHEDULE_DAILY (or another MCP_SCHEDULE_* variable) to run it automatically.');
+        }
+
+        // Keep open error rows open across live refreshes, including keyboard focus.
+        const open = new Set([...list.querySelectorAll('button[aria-expanded="true"]')].map(button => button.dataset.runId));
+        const focused = document.activeElement?.dataset?.runId;
+        list.replaceChildren();
+        const text = (parent, tag, value, className, i18nKey) => {
+            const el = document.createElement(tag);
+            if (className) el.className = className;
+            if (i18nKey) el.dataset.i18n = i18nKey;
+            el.textContent = value;
+            parent.appendChild(el);
+            return el;
+        };
+
+        if (failed) {
+            text(list, 'p', this.t('consolidation.runs.loadFailed', 'Could not load the consolidation runs.'), 'consolidation-runs-error', 'consolidation.runs.loadFailed');
+            return;
+        }
+        if (!runs.length) {
+            const [key, fallback] = filtered
+                ? ['consolidation.runs.noMatch', 'No runs match these filters.']
+                : ['consolidation.runs.empty', 'No consolidation runs recorded yet.'];
+            text(list, 'p', this.t(key, fallback), 'consolidation-runs-meta', key);
+            return;
+        }
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'consolidation-runs-scroll';
+        const table = document.createElement('table');
+        table.className = 'consolidation-runs-table';
+        const head = document.createElement('tr');
+        // [catalog key, fallback, numeric]: numeric columns align right, header included.
+        const columns = [
+            ['consolidation.runs.col.time', 'Time'],
+            ['consolidation.runs.col.node', 'Node'],
+            ['consolidation.runs.col.horizon', 'Horizon'],
+            ['consolidation.runs.col.trigger', 'Trigger'],
+            ['consolidation.runs.col.duration', 'Duration', true],
+            ['consolidation.runs.col.processed', 'Processed', true],
+            ['consolidation.runs.col.associations', 'Associations', true],
+            ['consolidation.runs.col.clusters', 'Clusters', true],
+            ['consolidation.runs.col.compressed', 'Compressed', true],
+            ['consolidation.runs.col.archived', 'Archived', true],
+            ['consolidation.runs.col.status', 'Status'],
+        ];
+        for (const [key, fallback, numeric] of columns) {
+            text(head, 'th', this.t(key, fallback), numeric ? 'consolidation-run-number' : undefined, key).scope = 'col';
+        }
+        const thead = document.createElement('thead');
+        thead.appendChild(head);
+        const tbody = document.createElement('tbody');
+        table.append(thead, tbody);
+
+        runs.forEach((run, index) => {
+            const row = document.createElement('tr');
+            if (run.success === false) row.className = 'consolidation-run-failed';
+            const started = Number.isFinite(run.started_at) ? new Date(run.started_at * 1000) : null;
+            text(row, 'td', started ? started.toLocaleString(this.currentLang || undefined) : '—');
+            text(row, 'td', run.node ?? '—', 'consolidation-run-node');
+            text(row, 'td', run.horizon ? this._horizonLabel(run.horizon) : '—');
+            text(row, 'td', run.trigger ? this.t(`consolidation.trigger.${run.trigger}`, run.trigger) : '—');
+            text(row, 'td', Number.isFinite(run.duration_seconds) ? this.formatDuration(Math.round(run.duration_seconds)) : '—', 'consolidation-run-number');
+            for (const field of ['memories_processed', 'associations_discovered', 'clusters_created', 'memories_compressed', 'memories_archived']) {
+                text(row, 'td', String(run[field] ?? '—'), 'consolidation-run-number');
+            }
+            const statusCell = document.createElement('td');
+            row.appendChild(statusCell);
+            const [statusKey, statusFallback] = run.success === false
+                ? ['consolidation.runs.failed', 'Failed']
+                : ['consolidation.runs.ok', 'OK'];
+            const errors = Array.isArray(run.errors) ? run.errors : [];
+            tbody.appendChild(row);
+            if (!errors.length) {
+                text(statusCell, 'span', this.t(statusKey, statusFallback), 'consolidation-run-status', statusKey);
+                return;
+            }
+            // A run with errors opens a row below it that lists them.
+            const detailsId = `consolidationRunErrors${index}`;
+            const runId = String(run.run_id ?? index);
+            const [errorsKey, errorsFallback] = errors.length === 1
+                ? ['consolidation.runs.statusOneError', '{status} · 1 error']
+                : ['consolidation.runs.statusErrors', '{status} · {count} errors'];
+            const button = text(statusCell, 'button',
+                this.t(errorsKey, errorsFallback, { status: this.t(statusKey, statusFallback), count: errors.length }),
+                'consolidation-run-toggle');
+            button.type = 'button';
+            button.dataset.runId = runId;
+            button.setAttribute('aria-controls', detailsId);
+            const details = document.createElement('tr');
+            details.id = detailsId;
+            details.className = 'consolidation-run-errors';
+            const cell = document.createElement('td');
+            cell.colSpan = columns.length;
+            const items = document.createElement('ul');
+            for (const error of errors) text(items, 'li', String(error));
+            cell.appendChild(items);
+            details.appendChild(cell);
+            tbody.appendChild(details);
+            // Set directly: the table is not in the document yet, so getElementById cannot find the row.
+            button.setAttribute('aria-expanded', String(open.has(runId)));
+            details.hidden = !open.has(runId);
+        });
+        wrapper.appendChild(table);
+        list.appendChild(wrapper);
+        // Only an element in the document can take focus, so restore it after attaching.
+        if (focused) {
+            [...list.querySelectorAll('button[aria-expanded]')]
+                .find(button => button.dataset.runId === focused)
+                ?.focus({ preventScroll: true });
+        }
+    }
+
+    /** A click on a run's status button opens or closes its error row. */
+    handleConsolidationRunsClick(event) {
+        const button = event.target.closest?.('.consolidation-run-toggle');
+        if (button) this._setConsolidationRunOpen(button, button.getAttribute('aria-expanded') !== 'true');
+    }
+
+    /** Open or close the error row that belongs to *button*. */
+    _setConsolidationRunOpen(button, isOpen) {
+        button.setAttribute('aria-expanded', String(isOpen));
+        const details = document.getElementById(button.getAttribute('aria-controls'));
+        if (details) details.hidden = !isOpen;
+    }
+
+    /**
+     * Fill the node filter with the nodes the server reported. The selected
+     * node stays even after its last run is gone, so the filter still matches
+     * the table. An unchanged list is left alone, so a live refresh does not
+     * rebuild a dropdown the reader has open.
+     */
+    _renderConsolidationNodeOptions(reported) {
+        const select = document.getElementById('consolidationRunsNode');
+        if (!select) return;
+        const selected = select.value;
+        const nodes = [...new Set([...reported, selected].filter(Boolean))].sort();
+        const key = JSON.stringify(nodes);
+        if (select.dataset.nodes === key) return;
+        select.dataset.nodes = key;
+        const all = document.createElement('option');
+        all.value = '';
+        all.dataset.i18n = 'consolidation.runs.allNodes';
+        all.textContent = this.t('consolidation.runs.allNodes', 'All nodes');
+        select.replaceChildren(all, ...nodes.map(node => {
+            const option = document.createElement('option');
+            option.value = node;
+            option.textContent = node;
+            return option;
+        }));
+        select.value = selected;
+    }
+
+    /** The earliest scheduled run in a /consolidation/status payload, or null. */
+    _nextConsolidationRun(status) {
+        const next = ['daily', 'weekly', 'monthly', 'quarterly', 'yearly']
+            .filter(horizon => status?.[`next_${horizon}`])
+            .map(horizon => ({ horizon, time: new Date(status[`next_${horizon}`]) }))
+            .sort((a, b) => a.time - b.time);
+        return next[0] || null;
+    }
+
+    _horizonLabel(horizon) {
+        return this.t(`consolidation.horizon.${horizon}`, horizon);
     }
 
     /**

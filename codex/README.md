@@ -1,7 +1,7 @@
 # Codex Memory Hooks
 
-Automatic project memory retrieval, capture, and session write-back for Codex,
-using the MCP Memory Service HTTP API. The adapter reuses the Claude Code
+Project memory retrieval and opt-in automatic capture and session write-back for
+Codex, using the MCP Memory Service HTTP API. The adapter reuses the Claude Code
 integration's pattern classifier and understands Codex rollout messages.
 
 ## Requirements
@@ -35,10 +35,11 @@ The default destination is `$CODEX_HOME`, falling back to `~/.codex`. The instal
 - Copies the adapter and shared pattern classifier to `memory-service/`.
 - Adds hooks to `hooks.json`, retaining other events, matchers, and handlers.
 - Backs up an existing `hooks.json` before changing it.
-- Creates `memory-service/config.json` only when it does not already exist.
+- Creates `memory-service/config.json` only when it does not already exist, starting in retrieval-only mode (`"autoCapture": false`, `"sessionSummary": false`).
 
 Running it again updates the scripts without duplicating hooks or replacing your
-memory configuration. It does not modify `config.toml`. If that file also defines
+existing `memory-service/config.json`, so any `autoCapture` or `sessionSummary`
+settings you already enabled are preserved. It does not modify `config.toml`. If that file also defines
 hooks, Codex loads both sources; review them for overlapping memory integrations.
 
 Restart Codex and use **`/hooks` to review and trust the new or changed hooks**.
@@ -56,8 +57,15 @@ starts in a subdirectory. State still lives under `$CODEX_HOME/memory-service/st
 
 ## Configuration
 
-Edit the installed `memory-service/config.json`; see
-[config.example.json](config.example.json) for all defaults. For example:
+New user and project installations start in **retrieval-only mode**
+(`"autoCapture": false` and `"sessionSummary": false` in
+[config.example.json](config.example.json)): `SessionStart` retrieves tagged
+project memories into `additionalContext`, while `Stop`, `PreCompact`, and
+`SessionEnd` make no memory writes—even for pattern-matching turns or
+`#remember`.
+
+To opt into automatic writes, edit the installed `memory-service/config.json`
+and enable `"autoCapture"`, `"sessionSummary"`, or both:
 
 ```json
 {
@@ -69,6 +77,48 @@ Edit the installed `memory-service/config.json`; see
   "sessionSummary": true
 }
 ```
+
+### Opting in and what text gets stored
+
+`autoCapture` and `sessionSummary` work independently—enable either one on its
+own or both together:
+
+- **`"autoCapture": true` (individual memories):** On `Stop`, `PreCompact`, and
+  `SessionEnd`, sends up to `maxCapturesPerRun` (default `3`) new user or final
+  assistant messages per checkpoint that either match a capture pattern
+  (decisions, errors, learnings, implementations, and other configured signals
+  at or above `minCaptureLength`, default `300` characters, after stripping
+  fenced code blocks) or include `#remember` in a user message. Each stored
+  memory contains `Project: <project>` followed by the message text truncated to
+  `maxCaptureLength` (default `4000` characters), tagged with `[project, "codex",
+  "auto-captured", <pattern>]`. When `"contextualCapture": true` is also set, a
+  short user reply paired with the preceding final assistant message stores
+  `Project: <project>`, a `session=...; assistant_turn_index=...;
+  user_turn_index=...` locator line, and the bounded `Assistant: ...\nUser: ...`
+  exchange.
+- **`"sessionSummary": true` (incremental session summaries):** Independently of
+  `autoCapture`, sends one `session`-typed memory per checkpoint when new
+  `decision`, `error`, `learning`, or `implementation` matches—or `#remember`
+  user notes—were observed. The stored text is `Session outcomes - <project>`
+  followed by up to eight `- <excerpt>` bullets (each truncated to `1000`
+  characters), tagged with `[project, "codex", "session-consolidation"]`.
+  Turning off `autoCapture` alone still sends these summary excerpts when
+  `sessionSummary` is `true`; enabling both can store a qualifying turn as an
+  individual memory and as a bullet in the session summary.
+
+### Older and custom configurations
+
+- **Existing installations:** Rerunning `codex/install_hooks.py` never overwrites
+  an existing `memory-service/config.json`. Installations created before this
+  default change keep whatever explicit `"autoCapture"` and `"sessionSummary"`
+  booleans are already in their `config.json`.
+- **Missing keys or custom configs:** If `"autoCapture"` or `"sessionSummary"`
+  is omitted from an older or hand-written `config.json` (or if `config.json` is
+  absent), the adapter falls back to its built-in defaults (`false` for both,
+  plus `contextualCapture: false`), so omitted write flags stay retrieval-only
+  rather than implicitly enabling uploads. All three flags must be JSON booleans
+  when present; non-boolean values (for example `"false"`) fail configuration
+  validation.
 
 Environment overrides:
 
@@ -103,24 +153,25 @@ and 6,000 characters by default.
 | Event | Behavior |
 | --- | --- |
 | `SessionStart` | Retrieves project memories and returns Codex `additionalContext`. Also runs for `source: compact` after context compaction. |
-| `Stop` | Captures new decisions, errors, learnings, and other configured patterns after each response; saves an incremental outcome summary. |
-| `PreCompact` | Saves pending outcomes before compaction. |
-| `SessionEnd` | Attempts a final checkpoint within the short session-end deadline. |
+| `Stop` | When `autoCapture` and/or `sessionSummary` is enabled, captures new decisions, errors, learnings, and other configured patterns after each response and/or saves an incremental outcome summary. |
+| `PreCompact` | Saves pending captures and/or outcomes before compaction when writes are enabled. |
+| `SessionEnd` | Attempts a final checkpoint within the short session-end deadline when writes are enabled. |
 
-Capture runs at response boundaries, rather than on every tool call. It ignores
+Capture runs at response boundaries when `autoCapture` or `sessionSummary` is
+enabled, rather than on every tool call. It ignores
 developer/system messages, reasoning, tool output, assistant commentary phases,
 workspace instruction envelopes, and fenced code blocks. Both Codex
 `response_item` messages and older `event_msg` message records are supported;
 when both exist, only the response messages are used.
 
 - **`#skip`** in a user message excludes that turn, including the assistant's reply.
-- **`#remember`** forces capture of that user message even below the length threshold.
+- **`#remember`** forces capture of that user message even below the length threshold when `autoCapture` and/or `sessionSummary` is enabled (it does not override retrieval-only mode when both are `false`).
 - `contextualCapture: true` opts in to pairing a short user reply with the immediately
-  preceding assistant final response when their combined text matches a capture pattern.
+  preceding assistant final response when their combined text matches a capture pattern (always requires `autoCapture: true`; also enabling `sessionSummary: true` lets pairs enter summaries when deferred by `maxCapturesPerRun`).
   The stored content includes the session ID, both turn indices, and available timestamps.
   This makes one bounded capture without an LLM call; the setting is off by default.
-- `autoCapture: false` disables individual captures.
-- `sessionSummary: false` disables incremental summaries. Disable both for retrieval only.
+- `autoCapture: true` opts in to individual captures (`false` by default).
+- `sessionSummary: true` opts in to incremental summaries (`false` by default). Leave both `false` for retrieval-only mode.
 
 ### Status messages
 
@@ -174,9 +225,10 @@ execution, not hosted cloud hook execution.
 
 1. Use `/hooks` to check that all four memory hooks are trusted.
 2. Start Codex in a project with memories tagged with its project name.
-3. Confirm the `Memory: loaded ...` status and that prior context is available,
-   then make a substantive decision and check for a `Memory: saved ...` status
-   and `codex` memories in the Memory Service dashboard.
+3. Confirm the `Memory: loaded ...` status and that prior context is available.
+   To verify write-back, enable `autoCapture` and/or `sessionSummary` in
+   `memory-service/config.json`, make a substantive decision, and check for a
+   `Memory: saved ...` status and `codex` memories in the Memory Service dashboard.
 4. Repeat a checkpoint without new messages and confirm no additional writes or status.
 
 Disable the entries in `/hooks` to stop the integration. The installer does not

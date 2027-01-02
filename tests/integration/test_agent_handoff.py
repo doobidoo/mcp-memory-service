@@ -35,3 +35,28 @@ async def test_handoff_rejects_failed_search():
     )
     with pytest.raises(RuntimeError, match="memory_search failed"):
         await _call(session, "memory_search", LOOKUP)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hf_home", [None, "/models/hf"])
+async def test_the_server_still_finds_cached_models(tmp_path, monkeypatch, hf_home):
+    """HOME is replaced, so a server with the ml extra needs the cache by name."""
+    from scripts.demo import agent_handoff
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("HF_HOME", raising=False)
+    if hf_home:
+        monkeypatch.setenv("HF_HOME", hf_home)
+    started = []
+
+    def record(params):
+        started.append(params.env)
+        raise ConnectionAbortedError
+
+    monkeypatch.setattr(agent_handoff, "stdio_client", record)
+    with pytest.raises(ConnectionAbortedError):
+        await agent_handoff.run_handoff()
+
+    assert started[0]["HOME"] != str(tmp_path)
+    assert started[0]["HF_HOME"] == (hf_home or str(tmp_path / ".cache/huggingface"))

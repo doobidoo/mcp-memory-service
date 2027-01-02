@@ -261,8 +261,32 @@
                             <p id="deltaSyncSchedule" class="delta-sync-meta delta-sync-schedule"></p>
                             <div id="deltaSyncPeers"></div>
                         </section>
-                    </div>
+                    </section>
+
+                    <!-- Consolidation runs (#2097) -->
+                    <section id="consolidationRunsCard" class="consolidation-runs" aria-labelledby="consolidationRunsTitle">
+                        <div class="consolidation-runs-header">
+                            <h3 id="consolidationRunsTitle" data-i18n="consolidation.runs.title">Consolidation</h3>
+                            <div class="consolidation-runs-filters">
+                                <select id="consolidationRunsNode" class="form-control" aria-label="Node" data-i18n-aria="consolidation.runs.node">
+                                    <option value="" data-i18n="consolidation.runs.allNodes">All nodes</option>
+                                </select>
+                                <select id="consolidationRunsHorizon" class="form-control" aria-label="Horizon" data-i18n-aria="consolidation.runs.horizon">
+                                    <option value="" data-i18n="consolidation.runs.allHorizons">All horizons</option>
+                                    <option value="incremental" data-i18n="consolidation.horizon.incremental">Incremental</option>
+                                    <option value="daily" data-i18n="consolidation.horizon.daily">Daily</option>
+                                    <option value="weekly" data-i18n="consolidation.horizon.weekly">Weekly</option>
+                                    <option value="monthly" data-i18n="consolidation.horizon.monthly">Monthly</option>
+                                    <option value="quarterly" data-i18n="consolidation.horizon.quarterly">Quarterly</option>
+                                    <option value="yearly" data-i18n="consolidation.horizon.yearly">Yearly</option>
+                                </select>
+                            </div>
+                        </div>
+                        <p id="consolidationRunsSchedule" class="consolidation-runs-meta"></p>
+                        <div id="consolidationRunsList"></div>
+                    </section>
                 </div>
+            </div>
 
             <!-- Search View -->
             <div id="searchView" class="view-container">
