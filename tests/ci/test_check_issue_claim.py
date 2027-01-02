@@ -104,6 +104,58 @@ def test_docs_only_change_without_issue_does_not_need_one():
     assert not claim.needs_issue(pr([], files=("docs/guide.md", "tests/test_x.py")))
 
 
+def test_hook_installer_without_issue_gets_a_notice_but_passes(monkeypatch, capsys):
+    """PR #2613 changed the installer and its tests without touching src/."""
+    files = (
+        "claude-hooks/install_hooks.py",
+        "tests/unit/test_install_hooks_settings_merge.py",
+    )
+    code, fake = run_check(monkeypatch, with_state(pr([], files=files)))
+    assert code == 0
+    assert fake.writes() == [
+        ("api", "repos/o/r/issues/7/labels", "-f", "labels[]=no-issue"),
+        ("api", "repos/o/r/issues/7/comments", "-F", "body=@-"),
+    ]
+    assert "src/" not in fake.calls[-1][1]
+    assert "no-issue" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("path", [
+    "install.py", "scripts/ci/check_issue_claim.py", ".github/workflows/ci.yml",
+    "pyproject.toml", "opencode/plugin.js", "claude_commands/memory-store.md",
+    "src/mcp_memory_service/skills/remember-session/SKILL.md",
+])
+def test_functional_change_alongside_docs_needs_an_issue(path):
+    assert claim.needs_issue(pr([], files=("README.md", path)))
+
+
+def test_docs_and_tests_in_multiple_components_need_no_issue():
+    files = (
+        "README.md", "docs/diagram.png", "changelog.d/123.fixed.md",
+        "claude-hooks/README.md", "opencode/tests/hooks.test.js",
+        "scripts/testing/test_installation.py", "tests/ci/test_check_issue_claim.py",
+    )
+    assert not claim.needs_issue(pr([], files=files))
+
+
+def test_functional_change_after_first_page_needs_an_issue(monkeypatch):
+    first = pr([], files=[f"docs/{n}.md" for n in range(100)])
+    first["closingIssuesReferences"]["pageInfo"] = {"hasNextPage": False}
+    first["files"]["pageInfo"] = {"hasNextPage": True, "endCursor": "files-2"}
+
+    def graphql(query, repo, number, cursor=None):
+        if cursor is None:
+            return {"pullRequest": first}
+        assert cursor == "files-2"
+        return {"pullRequest": {"files": {
+            "nodes": [{"path": "claude-hooks/install_hooks.py"}],
+            "pageInfo": {"hasNextPage": False},
+        }}}
+
+    monkeypatch.setattr(claim, "graphql", graphql)
+    assert claim.needs_issue(claim.fetch_pr("o/r", 7))
+
+
 def test_linked_issue_satisfies_the_rule():
     assert not claim.needs_issue(pr([issue()]))
 
