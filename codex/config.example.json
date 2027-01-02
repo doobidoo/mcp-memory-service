@@ -5,12 +5,12 @@
   "projectName": "",
   "maxMemories": 8,
   "contextChars": 6000,
-  "autoCapture": true,
+  "autoCapture": false,
   "contextualCapture": false,
   "minCaptureLength": 300,
   "maxCaptureLength": 4000,
   "maxCapturesPerRun": 3,
-  "sessionSummary": true,
+  "sessionSummary": false,
   "writeStore": "default",
   "readStores": null
 }

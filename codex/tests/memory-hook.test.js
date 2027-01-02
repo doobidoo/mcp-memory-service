@@ -250,11 +250,65 @@ test('short-reply context remains disabled by default', async t => {
 test('contextualCapture configuration must be explicitly boolean', async t => {
     const f = await fixture(t);
 
-    await assert.rejects(
-        runHook(f.event, { ...f.config, contextualCapture: 'true' }),
-        /Invalid memory configuration/
-    );
+    for (const bad of [{ contextualCapture: 'true' }, { autoCapture: 'false' }, { sessionSummary: 'false' }]) {
+        await assert.rejects(
+            runHook(f.event, { ...f.config, ...bad }),
+            /Invalid memory configuration/
+        );
+    }
     assert.equal(f.requests.length, 0);
+});
+
+test('default configuration starts in retrieval-only mode and covers all four write combinations', async t => {
+    const exampleConfig = JSON.parse(await fs.readFile(path.resolve(__dirname, '../config.example.json'), 'utf8'));
+    assert.equal(exampleConfig.autoCapture, false);
+    assert.equal(exampleConfig.sessionSummary, false);
+
+    const defaults = validateConfig({});
+    assert.equal(defaults.autoCapture, false);
+    assert.equal(defaults.sessionSummary, false);
+    assert.equal(defaults.contextualCapture, false);
+
+    const f = await fixture(t);
+    const { autoCapture: _auto, sessionSummary: _summary, ...omittedWriteConfig } = f.config;
+    await f.write([
+        message('user', 'Investigating GitHub issue: HTTP 500 error in webhook handler.'),
+        message('assistant', decision, 'final_answer'),
+        message('user', '#remember Prefer retrieval-only mode by default.')
+    ]);
+
+    const start = await runHook({ ...f.event, hook_event_name: 'SessionStart' }, omittedWriteConfig);
+    assert.equal(start.systemMessage, 'Memory: loaded 2 project memories.');
+    assert.match(start.hookSpecificOutput.additionalContext, /Use transactions/);
+
+    for (const hookEventName of ['Stop', 'PreCompact', 'SessionEnd']) {
+        const out = await runHook({ ...f.event, hook_event_name: hookEventName }, omittedWriteConfig);
+        assert.equal(out, null, `${hookEventName} should not report writes when defaults apply`);
+    }
+    assert.equal(f.requests.filter(r => r.url === '/api/memories').length, 0);
+
+    const cases = [
+        { sessionId: 'combo-off-off', autoCapture: false, sessionSummary: false, expectedTypes: [], expectedMessage: null },
+        { sessionId: 'combo-on-off', autoCapture: true, sessionSummary: false, expectedTypes: ['error', 'decision', 'note'], expectedMessage: 'Memory: saved 3 memories.' },
+        { sessionId: 'combo-off-on', autoCapture: false, sessionSummary: true, expectedTypes: ['session'], expectedMessage: 'Memory: saved a session summary.' },
+        { sessionId: 'combo-on-on', autoCapture: true, sessionSummary: true, expectedTypes: ['error', 'decision', 'note', 'session'], expectedMessage: 'Memory: saved 3 memories and a session summary.' }
+    ];
+
+    for (const c of cases) {
+        const g = await fixture(t);
+        await g.write([
+            message('user', 'We hit an error when parsing empty JSON payloads in the webhook handler and fixed the fallback.'),
+            message('assistant', decision, 'final_answer'),
+            message('user', '#remember Keep automatic writes opt-in.')
+        ]);
+        const result = await runHook(
+            { ...g.event, session_id: c.sessionId, hook_event_name: 'Stop' },
+            { ...g.config, autoCapture: c.autoCapture, sessionSummary: c.sessionSummary }
+        );
+        const writes = g.requests.filter(r => r.url === '/api/memories');
+        assert.deepEqual(writes.map(r => r.body.memory_type), c.expectedTypes);
+        assert.deepEqual(result, c.expectedMessage ? { systemMessage: c.expectedMessage } : null);
+    }
 });
 
 async function fixture(t) {
@@ -309,7 +363,8 @@ async function fixture(t) {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(async () => { await new Promise(resolve => server.close(resolve)); await fs.rm(dir, { recursive: true }); });
     const config = { endpoint: `http://127.0.0.1:${server.address().port}`, apiKey: 'test-only',
-        projectName: 'project', stateDir: path.join(dir, 'state'), minCaptureLength: 40 };
+        projectName: 'project', stateDir: path.join(dir, 'state'), minCaptureLength: 40,
+        autoCapture: true, sessionSummary: true };
     const transcript = path.join(dir, 'rollout.jsonl');
     const event = { session_id: '../../untrusted-session', cwd: dir, transcript_path: transcript, hook_event_name: 'Stop' };
     const write = rows => fs.writeFile(transcript, rows.map(JSON.stringify).join('\n'));
