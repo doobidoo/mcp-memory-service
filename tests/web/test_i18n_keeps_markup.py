@@ -64,7 +64,7 @@ def test_no_translated_element_contains_other_elements():
 
 def test_every_navigation_button_keeps_its_icon_and_label():
     nav = _parsed().nav
-    assert len(nav) == 8
+    assert len(nav) == 9
     assert nav == {
         view: {"svg": 1, "keys": [("span", f"nav.{view}")]} for view in nav
     }

@@ -387,7 +387,11 @@ def run():
         .replace("__MARKUP__", json.dumps(markup))
         .replace("__METHODS__", methods)
     )
-    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60, check=True)
+    # Through stdin: Linux allows 128 KB for one argument, and the catalogs fill that.
+    result = subprocess.run(
+        [node, "-"], input=script, capture_output=True, encoding="utf-8",
+        timeout=60, check=True,
+    )
     results = json.loads(result.stdout)
 
     def scenario(name):

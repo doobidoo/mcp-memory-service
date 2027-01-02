@@ -53,6 +53,7 @@ def _get_version():
 # Lazy command map: these commands are imported only when invoked
 # (ingestion pulls in heavier dependencies).
 LAZY_COMMANDS = {
+    "ask-install": ("mcp_memory_service.cli.ask", "ask_install"),
     "ingest-document": ("mcp_memory_service.cli.ingestion", "ingest_document"),
     "ingest-directory": ("mcp_memory_service.cli.ingestion", "ingest_directory"),
     "list-formats": ("mcp_memory_service.cli.ingestion", "list_formats"),

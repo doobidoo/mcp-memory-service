@@ -37,6 +37,7 @@ try:
     from .. import __version__
 except (ImportError, AttributeError):
     __version__ = "0.0.0.dev0"
+from .. import ask_model
 from ..config.transport import reject_invalid_api_keys, reject_placeholder_api_key
 from ..config import (
     HTTP_PORT,
@@ -92,6 +93,11 @@ _SAME_ORIGIN_DASHBOARD_CSP = (
     "img-src 'self'; font-src 'self'; "
     "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 )
+# A worker takes its policy from its own response. Only the Ask tab's worker may
+# compile WebAssembly; the page that holds the credentials may not.
+_ASK_WORKER_CSP = (
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
+)
 
 
 class RootPathStaticFiles(StaticFiles):
@@ -116,6 +122,8 @@ class RootPathStaticFiles(StaticFiles):
                 response.headers["Content-Security-Policy"] = _DASHBOARD_CSP
             elif path == "sse_test.html":
                 response.headers["Content-Security-Policy"] = _SAME_ORIGIN_DASHBOARD_CSP
+            elif path == "ask-worker.js":
+                response.headers["Content-Security-Policy"] = _ASK_WORKER_CSP
         response.headers["Cache-Control"] = "no-cache"
         return response
 
@@ -502,6 +510,21 @@ def create_app() -> FastAPI:
             name="static",
         )
     
+    # The Ask tab exists only after `memory ask-install`.
+    body_tag = "<body>"
+    if ask_model.is_installed():
+        app.mount(
+            "/ask-model",
+            RootPathStaticFiles(
+                directory=str(ask_model.MODEL_DIR),
+                external_root_path=HTTP_ROOT_PATH,
+            ),
+            name="ask-model",
+        )
+        name = escape(ask_model.MANIFEST["name"], quote=True)
+        size = ask_model.size_gb()
+        body_tag = f'<body data-ask-model="{name}" data-ask-size="{size}">'
+
     @app.get("/api-overview", include_in_schema=False)
     async def api_overview():
         """Redirect legacy API overview bookmarks to Swagger UI."""
@@ -523,7 +546,7 @@ def create_app() -> FastAPI:
                 base_href = escape(f"{HTTP_ROOT_PATH}/" if HTTP_ROOT_PATH else "/", quote=True)
                 dashboard_html = dashboard_html.replace(
                     '<base href="../">', f'<base href="{base_href}">', 1
-                )
+                ).replace("<body>", body_tag, 1)
                 return HTMLResponse(
                     content=dashboard_html,
                     headers={"Content-Security-Policy": _DASHBOARD_CSP, "Cache-Control": "no-cache"},
