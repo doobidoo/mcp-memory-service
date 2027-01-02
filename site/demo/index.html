@@ -201,7 +201,8 @@ ul.mem-list{list-style:none}
     <header class="hero">
       <span class="hero-badge">Live Demo &mdash; fully client-side</span>
       <h1>Semantic memory, running entirely in your browser</h1>
-      <p>A real vector database (<strong>sqlite-vec</strong> compiled to WebAssembly) and a real embedding model (<strong>all-MiniLM-L6-v2</strong>, ONNX) run on this page. Store memories, search them by meaning &mdash; <strong>nothing is uploaded, ever</strong>.</p>
+      <p>This demo runs just one model, <strong>all-MiniLM-L6-v2</strong> (ONNX). It turns text into vectors so <strong>sqlite-vec</strong> can find similar memories. Your text stays in this tab.</p>
+      <p><strong>Search returns the four closest memories.</strong> It does not generate an answer. <a href="#real-service">How does this differ from Ask?</a></p>
     </header>
   </div>
 </div>
@@ -261,8 +262,9 @@ ul.mem-list{list-style:none}
 
 <section class="sec" id="real-service">
   <div class="wrap">
-    <h2>This is the real stack, shrunk to a page</h2>
-    <p class="lede">The demo uses the same components as the self-hosted MCP Memory Service &mdash; just without persistence, consolidation, or multi-client access.</p>
+    <h2>How the demo differs from the dashboard</h2>
+    <p class="lede">Try &ldquo;What did we decide last week?&rdquo; The demo compares the whole question with your notes by meaning. It does not filter by date, so an older note can rank first.</p>
+    <p class="lede">In the optional <strong>Ask tab</strong>, a separate language model identifies keywords and any date range in your question. The dashboard searches your stored memories. The model then uses the results to draft an answer with links to the notes it cites.</p>
     <div class="map-grid">
       <div class="map-row">
         <div class="cell"><span class="label">In this demo</span>sqlite-vec (WASM, in-memory)</div>
