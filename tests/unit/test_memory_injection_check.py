@@ -73,7 +73,9 @@ def test_the_callers_env_file_is_not_read(tmp_path):
             check=True,
         ).stdout.strip()
 
-    assert setting(check.isolated_env(run)) == "mine"
+    control_env = check.isolated_env(run)
+    control_env.pop("PYTHON_DOTENV_DISABLED", None)
+    assert setting(control_env) == "mine"
     assert setting(check.prepare(run)) == "None"
 
 
