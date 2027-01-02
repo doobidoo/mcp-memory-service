@@ -12,8 +12,8 @@ counts as claimed when the PR author is currently assigned to it: assignment
 is the maintainer's confirmation. A comment alone is not confirmation. Owners,
 members, collaborators and bots are exempt, as is a PR marked `skip-issue`.
 
-A PR that links no issue but changes src/ is labelled `no-issue` and gets one
-comment pointing at the same section (#1570). CONTRIBUTING.md asks for an issue
+A PR that links no issue and changes more than docs or tests gets the
+`no-issue` label and one comment (#1570, #2613). CONTRIBUTING.md asks for an issue
 first for any non-trivial change, and PR #1569 skipped that rule with a green
 check because it linked nothing. Linking means a closing reference or an open
 issue of this repository named in the description, since a partial fix says
@@ -72,14 +72,26 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
       body
       labels(first: 50) { nodes { name } }
       comments(first: 100) { nodes { body } }
-      # ponytail: first 100 files; a src/ change past the 100th file goes unseen.
-      files(first: 100) { nodes { path } }
+      files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path } }
       closingIssuesReferences(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes {
           number
           assignees(first: 20) { nodes { login } }
         }
+      }
+    }
+  }
+}
+"""
+
+FILES_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $cursor: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { path }
       }
     }
   }
@@ -101,7 +113,8 @@ for issues that someone else has claimed are usually closed.
 
 
 NO_ISSUE_COMMENT = f"""{NO_ISSUE_MARKER}
-This pull request changes code under `src/` but does not link an open issue (`Fixes #N`).
+This pull request changes more than documentation or tests and does not link
+an open issue. Use `Fixes #N` for a full fix or `Refs #N` for a partial one.
 
 CONTRIBUTING.md asks for an issue first for any non-trivial change, so that the approach can be agreed before the code is written: https://github.com/doobidoo/mcp-memory-service/blob/main/CONTRIBUTING.md#before-you-start-claim-the-issue
 
@@ -135,8 +148,25 @@ MAX_TEXT_REFS = 20
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
+def is_doc_or_test(path: str) -> bool:
+    """Identify documentation and tests, including those shipped with integrations."""
+    *directories, filename = path.split("/")
+    if "tests" in directories or path.startswith(
+        ("docs/", "changelog.d/", "scripts/test/", "scripts/testing/")
+    ):
+        return True
+    if filename in {"LICENSE", "NOTICE", "README.md"}:
+        return True
+    # Markdown can also supply instructions, commands and skills to agents.
+    if filename in {"AGENTS.md", "CLAUDE.md"}:
+        return False
+    if "skills" in directories or path.startswith((".claude/", "claude_commands/")):
+        return False
+    return filename.endswith((".md", ".rst"))
+
+
 def needs_issue(pr: dict) -> bool:
-    """A non-exempt PR that changes src/ and links no issue, unless marked skip-issue.
+    """Flag unlinked changes beyond docs and tests unless the PR is exempt.
 
     "Refs #N" or "part of #N" to an open issue counts as a link: a PR that fixes
     only part of an issue deliberately leaves out "Fixes #N" so the issue stays
@@ -151,7 +181,7 @@ def needs_issue(pr: dict) -> bool:
         return False
     if SKIP_ISSUE_LABEL in label_names(pr):
         return False
-    return any(f["path"].startswith("src/") for f in pr["files"]["nodes"])
+    return any(not is_doc_or_test(f["path"]) for f in pr["files"]["nodes"])
 
 
 def unclaimed_issues(pr: dict) -> list[int]:
@@ -271,6 +301,12 @@ def fetch_pr(repo: str, number: int) -> dict:
         connection = page["closingIssuesReferences"]
         pr["closingIssuesReferences"]["nodes"].extend(connection["nodes"])
     pr["closingIssuesReferences"]["pageInfo"] = connection["pageInfo"]
+    files = pr["files"]
+    while files.get("pageInfo", {}).get("hasNextPage"):
+        cursor = files["pageInfo"]["endCursor"]
+        page = graphql(FILES_QUERY, repo, number, cursor=cursor)["pullRequest"]["files"]
+        files["nodes"].extend(page["nodes"])
+        files["pageInfo"] = page["pageInfo"]
     pr["referencedIssues"] = referenced_issues(pr, repo, number)
     return pr
 
@@ -300,7 +336,7 @@ def sync_no_issue(pr: dict, issue_api: str, number: int, dry_run: bool) -> None:
         if labelled and not dry_run:
             gh("api", "-X", "DELETE", f"{issue_api}/labels/{NO_ISSUE_LABEL}")
         return
-    print(f"PR #{number}: changes src/ without a linked issue")
+    print(f"PR #{number}: no-issue (changes beyond docs and tests, no linked issue)")
     if dry_run:
         return
     if not labelled:
@@ -325,7 +361,7 @@ def check_pr(repo: str, number: int, dry_run: bool) -> int:
     labelled = LABEL in label_names(pr)
 
     if not issues:
-        print(f"PR #{number}: claimed, exempt, or closes no issue")
+        print(f"PR #{number}: no unclaimed issues to flag")
         if labelled and not dry_run:
             gh("api", "-X", "DELETE", f"{issue_api}/labels/{LABEL}")
         return 0

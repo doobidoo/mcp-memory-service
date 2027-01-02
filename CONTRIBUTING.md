@@ -161,7 +161,7 @@ when the PR is reviewed. The same situation gets the same answer, whoever is inv
 | The author had a PR closed under the row above and opens another unclaimed PR | The PR is closed and the account is blocked from the repository |
 | A claim is 3 days old with no PR, no draft and no update on the issue | A maintainer asks once on the issue |
 | No answer 2 days after that question | The claim expires, the assignment is removed, and the issue is free again |
-| A PR changes `src/` without an issue | Small and clearly scoped: `skip-issue`. Otherwise it waits until an issue is opened and agreed |
+| A PR changes more than docs or tests without an issue | Small and clearly scoped: `skip-issue`. Otherwise it waits until an issue is opened and agreed |
 
 A warning is given in writing on the PR, links to this section, and comes on the
 second unclaimed PR at the earliest; the first one only gets the pointer. A block
@@ -217,10 +217,13 @@ are assigned manually or through the automatic flow above, the check runs again
 and passes. Removing an
 assignment also refreshes the check against the current assignees.
 
-A pull request that changes `src/` without linking any issue is labelled
-`no-issue` the same way. Link the issue, or open one. Linking means a reference
-in the pull request description to an open issue of this repository: `Fixes #N`
-when the PR closes the issue, `Refs #N` when it covers only part of it. A closed
+If a pull request links no issue, the check adds the `no-issue` label and
+comments once, but still passes. This applies to hooks, installers, scripts,
+configuration and workflows as well as `src/`. Changes limited to documentation
+and tests are exempt from this notice.
+
+Link an open issue from this repository in the pull request description.
+Use `Fixes #N` when the PR closes the issue or `Refs #N` for a partial fix. A closed
 issue, another pull request or an issue number in the title alone does not link
 anything. A maintainer can mark a small
 or otherwise approved contribution `skip-issue`: this bypasses both checks and
