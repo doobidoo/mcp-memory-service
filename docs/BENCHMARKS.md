@@ -3,6 +3,43 @@
 Retrieval quality benchmarks for MCP Memory Service.
 All results use zero LLM API calls (retrieval-only mode) unless noted.
 
+## Local memory handoff
+
+From the repository root with [uv](https://docs.astral.sh/uv/) installed, run
+
+```sh
+uv run --script scripts/demo/agent_handoff.py
+```
+
+The [script](../scripts/demo/agent_handoff.py) uses the published 15.0.1
+package in an isolated environment. The first run needs network access for
+dependencies and tokenizer data. It uses temporary SQLite storage, allows
+hash embeddings and searches by exact text. No agent account is required.
+
+The first MCP client searches the empty store for `Atlas`, writes ten project
+notes and closes the server. A new client starts a second server on the same
+file and repeats the search. The check fails if the decision appears before
+storage or is missing after restart. The temporary directory is removed on exit.
+
+### How much context does the next session need?
+
+The question is “Why did we choose this database for Atlas?” The table counts
+text using `cl100k_base`. These example counts come from a run on 2 January 2027.
+
+| Input to the new session | Question and pasted text | Search arguments | Tool result | Sum |
+| --- | ---: | ---: | ---: | ---: |
+| Paste all ten notes | 220 | 0 | 0 | 220 |
+| Paste just the relevant sentence | 19 | 0 | 0 | 19 |
+| Look up Atlas over MCP | 9 | 12 | 98 | 119 |
+
+If you already know the right sentence, pasting it costs fewer tokens. The
+lookup saves you from finding it yourself or copying the whole handoff. The
+tool result includes metadata such as a hash and timestamp, so its token
+count can vary. The script measures one explicit lookup with a known key.
+It excludes the initial writes, tool definitions, message wrappers and
+model output. It cannot measure billed tokens, how often a model chooses
+the right tool, or how many follow-up questions it would ask.
+
 ## MCP tool discovery and first-call selection
 
 Run the same twelve requests against `full` and `core` with a fresh SQLite
