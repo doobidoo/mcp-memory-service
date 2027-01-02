@@ -91,9 +91,13 @@ def isolated_env(folder: Path) -> dict[str, str]:
 
 
 def prepare(folder: Path) -> dict[str, str]:
-    """Write an empty .env, so the server doesn't go on to load the real one."""
-    (folder / ".env").touch()
-    return isolated_env(folder)
+    """The environment for one run, without the settings in your own .env files."""
+    env = isolated_env(folder)
+    # Since 15.0.0 the server skips the .env in its working directory and reads your
+    # own ones, so an empty .env in ``folder`` doesn't keep them out.
+    # python-dotenv 1.2.0 and later know this switch. Older ones ignore it.
+    env["PYTHON_DOTENV_DISABLED"] = "1"
+    return env
 
 
 async def store_direct(folder: Path, env: dict[str, str], notes: list[str]) -> None:
@@ -169,7 +173,9 @@ def ask_claude(
     folder: Path, env: dict[str, str], task: str, model: str | None
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run the task in Claude Code with this server's note tools and nothing else."""
-    memory_env = {k: v for k, v in env.items() if k.startswith("MCP_")}
+    memory_env = {
+        k: v for k, v in env.items() if k.startswith(("MCP_", "PYTHON_DOTENV_"))
+    }
     server = {"command": sys.executable, "args": SERVER, "env": memory_env}
     config = folder / "claude-mcp.json"
     config.write_text(json.dumps({"mcpServers": {"memory": server}}), encoding="utf-8")
