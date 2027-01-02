@@ -39,7 +39,7 @@
   "ask.question": "Your question",
   "ask.placeholder": "e.g. What did we decide about the release last week?",
   "ask.send": "Ask",
-  "ask.privacy": "The language model runs in this browser. Your question and your memories are not sent to another service. The model loads with the first question, which can take a while.",
+  "ask.privacy": "Qwen3 4B runs in your browser using WebLLM. The first question can take a while as the model loads. Your questions and memories stay between your browser and your memory server.",
   "ask.sources": "Memories used",
   "ask.loading": "Loading {model} ({size} GB): {percent} %",
   "ask.planning": "Planning the search...",

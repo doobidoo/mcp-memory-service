@@ -39,7 +39,7 @@
   "ask.question": "Sua pergunta",
   "ask.placeholder": "ex.: O que decidimos na semana passada sobre o lançamento?",
   "ask.send": "Perguntar",
-  "ask.privacy": "O modelo de linguagem roda neste navegador. Sua pergunta e suas memórias não são enviadas a nenhum outro serviço. O modelo é carregado na primeira pergunta, o que pode demorar um pouco.",
+  "ask.privacy": "O Qwen3 4B roda no seu navegador usando WebLLM. A primeira pergunta pode demorar um pouco enquanto o modelo carrega. Suas perguntas e memórias ficam entre o seu navegador e o seu servidor de memória.",
   "ask.sources": "Memórias usadas",
   "ask.loading": "Carregando {model} ({size} GB): {percent} %",
   "ask.planning": "Planejando a pesquisa...",

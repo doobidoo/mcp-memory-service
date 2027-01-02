@@ -522,7 +522,7 @@
   "ask.question": "Ihre Frage",
   "ask.placeholder": "z. B. Was haben wir letzte Woche zum Release entschieden?",
   "ask.send": "Fragen",
-  "ask.privacy": "Das Sprachmodell läuft in diesem Browser. Ihre Frage und Ihre Erinnerungen werden an keinen anderen Dienst gesendet. Das Modell lädt mit der ersten Frage, das kann etwas dauern.",
+  "ask.privacy": "Qwen3 4B läuft in Ihrem Browser mit WebLLM. Die erste Frage kann etwas dauern, während das Modell lädt. Ihre Fragen und Erinnerungen bleiben zwischen Ihrem Browser und Ihrem Memory-Server.",
   "ask.sources": "Verwendete Erinnerungen",
   "ask.loading": "{model} wird geladen ({size} GB): {percent} %",
   "ask.planning": "Suche wird geplant...",

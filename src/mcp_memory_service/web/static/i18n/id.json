@@ -39,7 +39,7 @@
   "ask.question": "Pertanyaan Anda",
   "ask.placeholder": "mis. Apa yang kita putuskan minggu lalu tentang rilis?",
   "ask.send": "Tanya",
-  "ask.privacy": "Model bahasa berjalan di browser ini. Pertanyaan dan memori Anda tidak dikirim ke layanan lain. Model dimuat saat pertanyaan pertama, yang bisa memakan waktu.",
+  "ask.privacy": "Qwen3 4B berjalan di browser Anda menggunakan WebLLM. Pertanyaan pertama bisa memakan waktu saat model dimuat. Pertanyaan dan memori Anda tetap berada di antara browser dan server memori Anda.",
   "ask.sources": "Memori yang digunakan",
   "ask.loading": "Memuat {model} ({size} GB): {percent} %",
   "ask.planning": "Merencanakan pencarian...",

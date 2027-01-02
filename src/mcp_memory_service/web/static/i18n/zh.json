@@ -39,7 +39,7 @@
   "ask.question": "您的问题",
   "ask.placeholder": "例如：上周我们对发布做了什么决定？",
   "ask.send": "提问",
-  "ask.privacy": "语言模型在此浏览器中运行。您的问题和记忆不会发送到其他服务。模型会在首次提问时加载，可能需要一些时间。",
+  "ask.privacy": "Qwen3 4B 通过 WebLLM 在您的浏览器中运行。首次提问时模型加载可能需要一些时间。您的问题和记忆只会在浏览器与记忆服务器之间传输。",
   "ask.sources": "使用的记忆",
   "ask.loading": "正在加载 {model}（{size} GB）：{percent} %",
   "ask.planning": "正在规划搜索...",
