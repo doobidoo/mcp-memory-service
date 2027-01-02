@@ -1606,3 +1606,39 @@ class TestLastWeekdayAndThisMorning:
     )
     def test_other_text_stays_search_text(self, query):
         assert extract_time_expression(query) == (query, (None, None))
+
+
+class TestNamedPeriodWithYear:
+    """Regression tests for seasons and holidays followed by an explicit year."""
+
+    def test_season_with_year(self):
+        start_ts, end_ts = parse_time_expression("summer 2023")
+        assert datetime.fromtimestamp(start_ts).date() == date(2023, 6, 21)
+        assert datetime.fromtimestamp(end_ts).date() == date(2023, 9, 22)
+
+        cleaned, (ext_start, ext_end) = extract_time_expression("notes from summer 2023")
+        assert cleaned.strip() == "notes from"
+        assert (ext_start, ext_end) == (start_ts, end_ts)
+
+    def test_winter_with_year(self):
+        start_ts, end_ts = parse_time_expression("winter 2024")
+        assert datetime.fromtimestamp(start_ts).date() == date(2024, 12, 21)
+        assert datetime.fromtimestamp(end_ts).date() == date(2025, 3, 19)
+
+    def test_holiday_with_year(self):
+        start_ts, end_ts = parse_time_expression("christmas 2023")
+        assert datetime.fromtimestamp(start_ts).date() == date(2023, 12, 22)
+        assert datetime.fromtimestamp(end_ts).date() == date(2023, 12, 28)
+
+        cleaned, (ext_start, ext_end) = extract_time_expression("christmas 2023")
+        assert cleaned.strip() == ""
+        assert (ext_start, ext_end) == (start_ts, end_ts)
+
+    def test_between_named_periods_with_years(self):
+        cleaned, (start_ts, end_ts) = extract_time_expression(
+            "between summer 2023 and christmas 2023"
+        )
+        assert cleaned.strip() == ""
+        assert datetime.fromtimestamp(start_ts).date() == date(2023, 6, 21)
+        assert datetime.fromtimestamp(end_ts).date() == date(2023, 12, 28)
+
