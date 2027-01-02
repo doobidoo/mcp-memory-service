@@ -1,11 +1,12 @@
 # MCP Memory Service
 
-> Open-source, self-hosted memory service for AI agents. It stores memories, finds them again by meaning (semantic search) and links them in a knowledge graph. Clients reach it over MCP (stdio or Remote MCP with OAuth 2.1), a REST API or a CLI. License: Apache 2.0.
+> Open-source, self-hosted memory service for AI agents. It stores memories, finds them again by meaning (semantic search) and links them in a knowledge graph. Clients use MCP (stdio or Remote MCP with OAuth 2.1) or the REST API. The CLI manages the service and imports documents. License: Apache 2.0.
 
 Install with `pip install "mcp-memory-service[sqlite]"` on Python 3.11 or newer. The default backend is SQLite-vec with a local ONNX embedding model; Cloudflare, hybrid sync and Milvus are optional backends. The service returns stored memories; it is not a language model. Connecting it does not record conversations by itself: the client calls the store and recall tools.
 
 ## Site
 
+- [Share a decision between Claude Code and Codex](https://github.com/doobidoo/mcp-memory-service#try-it-with-claude-code-and-codex): two clients, one local SQLite store, explicit save and retrieval across sessions.
 - [Overview in Markdown](https://mcpmemory.services/index.md): installation, demo and client options
 - [Home](https://mcpmemory.services/): what the service is, how clients connect, when it fits, questions
 - [Live demo](https://mcpmemory.services/demo/): semantic search running in the browser with sqlite-vec and an ONNX model

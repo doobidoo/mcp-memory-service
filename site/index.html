@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Memory for AI Agents — REST, MCP, OAuth, CLI · mcp-memory-service v15.0.0</title>
-<meta name="description" content="Open-source, self-hosted memory for AI agents. Store decisions once and find them again by meaning, over MCP, REST or the CLI. Semantic search and a knowledge graph.">
+<title>Shared project memory for AI agents · mcp-memory-service v15.0.0</title>
+<meta name="description" content="Save a project decision in Claude Code and find it in a fresh Codex session. Keep the notes in SQLite on your machine and review them in your browser.">
 <meta property="og:title" content="MCP Memory Service v15.0.0">
-<meta property="og:description" content="Open-source, self-hosted memory for AI agents: MCP, REST API, OAuth 2.1, CLI and dashboard. Semantic search, knowledge graph, automatic consolidation.">
+<meta property="og:description" content="Save a project decision in Claude Code and find it in a fresh Codex session. Keep the notes in SQLite on your machine and review them in your browser.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="MCP Memory Service">
 <meta property="og:locale" content="en_US">
@@ -18,8 +18,8 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://mcpmemory.services/assets/images/og-home.jpg">
 <meta name="twitter:image:alt" content="Memory for AI agents: mcp-memory-service, a graph of linked memories beside the install command">
-<meta name="twitter:title" content="MCP Memory Service: self-hosted memory for AI agents">
-<meta name="twitter:description" content="Persistent memory for AI agents over MCP, REST API, OAuth 2.1 and CLI. Semantic search, knowledge graph, automatic consolidation.">
+<meta name="twitter:title" content="Shared project memory for AI agents | MCP Memory Service">
+<meta name="twitter:description" content="Save a project decision in Claude Code and find it in a fresh Codex session. Keep the notes in SQLite on your machine and review them in your browser.">
 <link rel="canonical" href="https://mcpmemory.services/">
 <!-- Structured data describes what the page itself says. No version here: nothing would keep it current. -->
 <script type="application/ld+json">
@@ -39,7 +39,7 @@
       "@id": "https://mcpmemory.services/#software",
       "name": "MCP Memory Service",
       "alternateName": "mcp-memory-service",
-      "description": "Open-source, self-hosted memory service for AI agents. It stores memories, finds them again by meaning and links them in a knowledge graph, and is reached over MCP, a REST API, OAuth 2.1 or a CLI.",
+      "description": "Self-hosted memory for AI agents. Save project decisions locally and retrieve them across tools and sessions using MCP or the REST API.",
       "url": "https://mcpmemory.services/",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Linux, macOS, Windows",
@@ -105,7 +105,7 @@
 .hero h1{font-family:var(--display);font-weight:700;font-stretch:92%;font-size:var(--text-hero);line-height:.98;letter-spacing:-.025em;margin-bottom:1.3rem}
 .hero .sub{color:var(--band-text);font-size:var(--text-lg);line-height:1.5;max-width:38ch;margin-bottom:1.9rem}
 .hero .req{font-family:var(--mono);font-size:var(--text-xs);color:var(--band-muted);margin-top:.7rem;max-width:31rem}
-.hero-links{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1.5rem;margin-top:1.6rem;font-size:1rem}
+.hero-links{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1.2rem;margin-bottom:1.6rem;font-size:1rem}
 .hero-links .btn{border-color:var(--band-line);background:rgba(255,255,255,.04)}
 .hero-links .btn:hover{border-color:var(--cyan);background:var(--cyan)}
 
@@ -325,29 +325,29 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
       <li>Apache 2.0</li>
       <li>Self-hosted</li>
     </ul>
-    <h1>Memory for AI agents</h1>
-    <p class="sub">One self-hosted service that keeps what your agents learn and finds it again by meaning, over MCP, REST, OAuth or the CLI.</p>
+    <h1>Memory your agents share</h1>
+    <p class="sub">Save a decision in Claude Code. Start a new session in Codex and ask why. Both agents can read the same notes in SQLite on your machine.</p>
+    <div class="hero-links">
+      <a class="btn" href="/assets/videos/atlas-handoff.mp4">Watch the demo (30s)</a>
+      <a href="https://github.com/doobidoo/mcp-memory-service#try-it-with-claude-code-and-codex">Connect both agents</a>
+      <a href="/demo/">Try search</a>
+    </div>
     <button class="cmd" type="button" data-copy="pip install &quot;mcp-memory-service[sqlite]&quot;">
       <span>pip install "mcp-memory-service[sqlite]"</span><span>copy</span>
     </button>
-    <p class="req">Python 3.11 or newer. The <code>sqlite</code> extra adds the local embedding model for semantic search.</p>
-    <div class="hero-links">
-      <a class="btn" href="/demo/">Try it in your browser</a>
-      <a href="https://github.com/doobidoo/mcp-memory-service" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://pypi.org/project/mcp-memory-service/" target="_blank" rel="noopener">PyPI</a>
-    </div>
+    <p class="req">Python 3.11 or newer. The <a href="https://pypi.org/project/mcp-memory-service/">PyPI package</a> with the <code>sqlite</code> extra adds local semantic search.</p>
     <span class="sr-only" role="status" id="copy-status"></span>
   </div>
 
   <div class="console" role="region" aria-label="Example of recalling memories by meaning">
-    <div class="c-bar"><span>recall</span><span>example data</span></div>
+    <div class="c-bar"><span>Example data · Atlas is a fictional project.</span></div>
     <div class="graph"><svg id="graph" viewBox="0 0 600 190" role="img" aria-label="Memory graph: the memories that match the query light up and are linked"></svg></div>
     <!-- The first example is in the HTML so it is readable without script; the script below replays it and adds the others. -->
-    <div class="c-q"><span class="p">&gt;</span><span id="q">why did we stop using the global sync lock?</span><span class="caret" aria-hidden="true"></span></div>
+    <div class="c-q"><span class="p">&gt;</span><span id="q">Why did we choose SQLite for Atlas?</span><span class="caret" aria-hidden="true"></span></div>
     <ol class="c-res" id="results" aria-live="polite">
-      <li><div class="score">0.91<i style="--s:.91"></i></div><div><p>Dropped the <mark class="on">global sync lock</mark>: the HTTP server is the only sync owner, the MCP server talks to SQLite directly.</p><p class="meta">decision · hybrid · 3 weeks ago</p></div></li>
-      <li><div class="score">0.84<i style="--s:.84"></i></div><div><p>Delta-sync <mark class="on">deadlocked</mark> on empty-content events; skip and log instead of retrying forever.</p><p class="meta">fix · sync · 5 weeks ago</p></div></li>
-      <li><div class="score">0.67<i style="--s:.67"></i></div><div><p>WAL mode is required, otherwise two servers on one file give "database is locked".</p><p class="meta">config · sqlite · 2 months ago</p></div></li>
+      <li><div class="score">0.91<i style="--s:.91"></i></div><div><p>Atlas uses <mark class="on">SQLite</mark> so field laptops can work <mark class="on">offline</mark>.</p><p class="meta">decision · Claude Code · yesterday</p></div></li>
+      <li><div class="score">0.84<i style="--s:.84"></i></div><div><p>Pause uploads on <mark class="on">metered connections</mark> until the operator approves the transfer.</p><p class="meta">requirement · Atlas · 3 days ago</p></div></li>
+      <li><div class="score">0.67<i style="--s:.67"></i></div><div><p>Store timestamps in UTC. Display reports in the local time zone of the survey site.</p><p class="meta">reports · Atlas · last week</p></div></li>
     </ol>
     <div class="c-chips" id="chips"></div>
   </div>
@@ -367,7 +367,7 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
 <section class="sec" id="watch">
   <div class="wrap">
     <h2>What it is</h2>
-    <p class="lede">MCP Memory Service is an open-source server that gives AI agents a memory that outlives the session. Agents and assistants forget everything when a conversation ends; this service stores what they learned on your own machine or server and hands it back when it is relevant. It is built for developers who work with coding agents, and for teams that run several agents on shared knowledge.</p>
+    <p class="lede">MCP Memory Service is an open-source server for storing and searching project notes. Connect your agents to the same store over MCP or the REST API. Ask one agent to save a decision and another to look it up. You can review, edit or delete the note in the dashboard. Automatic capture requires separate setup.</p>
     <ol class="pillars">
       <li>
         <h3>Persistent memory</h3>
@@ -658,10 +658,10 @@ blockquote{font-family:var(--serif);font-weight:400;font-size:1.2rem;line-height
 // ---- Recall console: scripted example, no backend ----
 // Words in [[double brackets]] are the matched terms that get highlighted.
 const EXAMPLES = [
-  { q: 'why did we stop using the global sync lock?', hits: [
-    { s: .91, t: 'Dropped the [[global sync lock]]: the HTTP server is the only sync owner, the MCP server talks to SQLite directly.', m: 'decision · hybrid · 3 weeks ago' },
-    { s: .84, t: 'Delta-sync [[deadlocked]] on empty-content events; skip and log instead of retrying forever.', m: 'fix · sync · 5 weeks ago' },
-    { s: .67, t: 'WAL mode is required, otherwise two servers on one file give "database is locked".', m: 'config · sqlite · 2 months ago' } ] },
+  { q: 'Why did we choose SQLite for Atlas?', hits: [
+    { s: .91, t: 'Atlas uses [[SQLite]] so field laptops can work [[offline]].', m: 'decision · Claude Code · yesterday' },
+    { s: .84, t: 'Pause uploads on [[metered connections]] until the operator approves the transfer.', m: 'requirement · Atlas · 3 days ago' },
+    { s: .67, t: 'Store timestamps in UTC. Display reports in the local time zone of the survey site.', m: 'reports · Atlas · last week' } ] },
   { q: 'how do two agents hand work to each other?', hits: [
     { s: .93, t: 'The cluster agent writes a [[sentinel tag]]; the local agent filters on it and treats the memory as a [[message]].', m: 'pattern · agents · 1 week ago' },
     { s: .78, t: 'Session summaries are committed at the end, so any agent can [[pick up where another left off]].', m: 'workflow · sessions · 2 weeks ago' },

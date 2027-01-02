@@ -2,13 +2,66 @@
 
 <!-- mcp-name: io.github.doobidoo/mcp-memory-service -->
 
-## Persistent Shared Memory for AI Agent Pipelines
+## Your AI remembers your projects across sessions and agents
 
 <img align="right" src="https://raw.githubusercontent.com/doobidoo/mcp-memory-service/f99e5eabd579346aba04edf1dc1a59a18174080f/docs/mcp-memory-logo.png" width="72" alt="MCP Memory logo">
 
-Open-source memory backend for AI agents — **REST API, MCP, OAuth, CLI, dashboard**. One self-hosted service, every transport.
-Agents store decisions, share causal knowledge graphs, and retrieve
-context in 5ms — without cloud lock-in or API costs.
+Save a decision in Claude Code. Ask Codex why you made it in a new session.
+MCP Memory Service gives both agents access to the same local SQLite database.
+You can inspect, edit and delete the notes in your browser.
+
+![Claude Code stores the reason the fictional project Atlas uses SQLite. Codex finds it in a new session. The local dashboard shows the same note.](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/e42d70ba617dff1969ae20eb2c5058812117b4a2/docs/assets/images/atlas-handoff.gif)
+
+*Atlas is a fictional project. The 30-second walkthrough shows example prompts and a dashboard capture.*
+[Run the handoff without either agent](https://github.com/doobidoo/mcp-memory-service/blob/e42d70ba617dff1969ae20eb2c5058812117b4a2/docs/BENCHMARKS.md#local-memory-handoff) ·
+[Try the browser demo](https://mcpmemory.services/demo/)
+
+### Try it with Claude Code and Codex
+
+With [uv](https://docs.astral.sh/uv/), Claude Code and Codex CLI installed,
+run this block from your project directory in a POSIX shell. Use a fresh
+setup with no existing `shared-memory` registration. Claude Code adds it
+for this project and Codex adds it globally. Both use your account's
+default memory store, which can contain notes from other projects.
+
+```sh
+claude mcp add -s local shared-memory -- uvx --from 'mcp-memory-service[sqlite]' memory server &&
+codex mcp add shared-memory -- uvx --from 'mcp-memory-service[sqlite]' memory server
+```
+
+Restart the clients. The first start may download the package and embedding model.
+Approve the tool calls when prompted.
+
+1. **Claude Code** — “Use shared-memory's `memory_store` to save this exact note. Atlas uses SQLite so field laptops can work offline.”
+2. **New Codex session** — “Use shared-memory's `memory_search` in exact mode for Atlas. Which database did we choose, and why?”
+
+Look for **SQLite** and **offline** in the returned note. These steps use
+explicit tool calls. [Automatic capture](https://github.com/doobidoo/mcp-memory-service/blob/main/claude-hooks/README.md) is optional.
+
+<details>
+<summary>Inspect the note and remove the example</summary>
+
+For a fresh local setup, start the dashboard on loopback and open
+[http://127.0.0.1:18773](http://127.0.0.1:18773). This example allows
+unauthenticated access from local processes. Use it only on a trusted machine.
+
+```sh
+MCP_ALLOW_ANONYMOUS_ACCESS=true uvx --from 'mcp-memory-service[sqlite]' memory server --http --http-host 127.0.0.1 --http-port 18773
+```
+
+Find the Atlas note under **Recent Memories**. Remove that note if you wish,
+then press Ctrl+C in the terminal to stop the dashboard. To unregister the
+two clients, run these commands in the same project directory. Removing a
+registration leaves the database intact.
+
+```sh
+claude mcp remove -s local shared-memory
+codex mcp remove shared-memory
+```
+
+</details>
+
+### More ways to connect
 
 **AI tools** · Claude Code · Codex CLI · Gemini CLI · OpenCode · Claude Desktop · VS Code · Cursor · [More integrations](https://github.com/doobidoo/mcp-memory-service/blob/main/docs/integrations.md)<br>
 **REST API** · LangGraph · CrewAI · AutoGen · OpenClaw · Nanobot · any HTTP client
@@ -39,26 +92,13 @@ Getting started: [English](https://mcpmemory.services/) · [Deutsch](https://mcp
 
 ---
 
-<div align="center">
-  <video src="https://mcpmemory.services/assets/videos/knowledge-graph-3d.mp4" poster="https://mcpmemory.services/assets/images/knowledge-graph-3d-poster.png" width="820" autoplay loop muted playsinline controls>
-    <a href="https://mcpmemory.services/"><img src="https://mcpmemory.services/assets/images/knowledge-graph-3d.png" alt="3D knowledge graph — memories as a glowing, interactive galaxy" width="820"></a>
-  </video>
-  <p><em>▶ <a href="https://mcpmemory.services/">The 3D knowledge graph in motion</a></em> — every memory a glowing node, every relationship a curved edge.</p>
-</div>
-
----
-
 ## Why Agents Need This
 
-Your AI assistant forgets everything when you start a new chat. You spend 10 minutes re-explaining your architecture. **Again.** MCP Memory Service captures project context, architecture decisions, and code patterns automatically — new sessions start with everything already known.
-
-| Without mcp-memory-service | With mcp-memory-service |
-|---|---|
-| Each agent run starts from zero | Agents retrieve prior decisions in 5ms |
-| Memory is local to one graph/run | Memory is shared across all agents and runs |
-| You manage Redis + Pinecone + glue code | One self-hosted service, zero cloud cost |
-| No causal relationships between facts | Knowledge graph with typed edges (causes, fixes, contradicts) |
-| Context window limits create amnesia | Autonomous consolidation compresses old memories |
+When a project moves between tools, the reasoning behind a change often
+stays in one chat. A shared store lets a coding agent save a decision over
+MCP and a pipeline retrieve it through the REST API. The
+[knowledge graph video](https://mcpmemory.services/assets/videos/knowledge-graph-3d.mp4)
+shows how related decisions, fixes and observations connect.
 
 **Key capabilities for agent pipelines:**
 - **Framework-agnostic REST API** — no MCP client library needed; the live endpoint list is at `/api/docs`
