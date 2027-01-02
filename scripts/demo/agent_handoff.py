@@ -6,6 +6,7 @@
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -81,6 +82,9 @@ async def run_handoff() -> dict[str, str | int]:
                 "MCP_MEMORY_STORAGE_BACKEND": "sqlite_vec",
                 "MCP_MEMORY_USE_ONNX": "0",
                 "HF_HUB_OFFLINE": "1",
+                # The ml extra loads a model; HOME above hides its cache.
+                "HF_HOME": os.environ.get("HF_HOME")
+                or str(Path.home() / ".cache/huggingface"),
                 "MCP_MEMORY_ALLOW_HASH_EMBEDDINGS": "1",
             },
         )
