@@ -17,7 +17,7 @@
   "store_example": "“현장에서 노트북으로 오프라인 작업을 할 수 있도록 Atlas에 SQLite를 도입했다는 점을 기억해 줘.”",
   "recall_heading": "Codex에서 찾아보기",
   "recall_example": "“Atlas 메모를 검색해 줘. 어떤 데이터베이스를 선택했고 그 이유는 뭐야?”",
-  "example_note": "두 에이전트가 같은 저장소에 연결되어 있어야 하며 각각 저장 도구와 검색 도구를 호출해야 합니다.",
+  "example_note": "Atlas는 가상의 프로젝트입니다. 두 에이전트가 같은 저장소에 연결되어 있어야 하며 각각 저장 도구와 검색 도구를 호출해야 합니다.",
   "use_cases_heading": "매번 다시 설명하지 말고 프로젝트 지식을 보관하세요",
   "use_cases_intro": "AI 어시스턴트와 함께 작업할 때 사용할 공통 지식 저장소입니다. MCP, REST API, CLI로 접근할 수 있습니다.",
   "case_1_title": "결정의 이유를 다시 확인하세요",

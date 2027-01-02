@@ -1,6 +1,6 @@
 # MCP Memory Service
 
-[MCP Memory Service](https://mcpmemory.services/) is an open-source, self-hosted service that stores memories and retrieves them by meaning. Ask Claude Code to save why Atlas uses SQLite. A fresh Codex session can retrieve the reason from the same local store. Review, edit or delete the note in your browser.
+[MCP Memory Service](https://mcpmemory.services/) is an open-source, self-hosted service that stores memories and retrieves them by meaning. Ask Claude Code to save why the fictional project Atlas uses SQLite. A fresh Codex session can retrieve the reason from the same local store. Review, edit or delete the note in your browser.
 
 ## Start here
 

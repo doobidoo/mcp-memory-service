@@ -17,7 +17,7 @@
   "store_example": "“请记住，Atlas 采用 SQLite 是为了让现场人员能用笔记本电脑离线工作。”",
   "recall_heading": "在 Codex 中查找",
   "recall_example": "“请搜索 Atlas 的笔记。我们选了哪个数据库？为什么？”",
-  "example_note": "两个智能体需要连接同一个存储库，并分别调用保存和搜索工具。",
+  "example_note": "Atlas 是一个虚构的示例项目。两个智能体需要连接同一个存储库，并分别调用保存和搜索工具。",
   "use_cases_heading": "把项目知识留下来，不必每次重新交代一遍",
   "use_cases_intro": "与 AI 助手协作时共用的一份知识库，可以通过 MCP、REST API 或命令行访问。",
   "case_1_title": "找回当初的决定",

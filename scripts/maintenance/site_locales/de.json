@@ -17,7 +17,7 @@
   "store_example": "„Merke dir, dass Atlas SQLite nutzt, damit die Laptops im Außendienst auch offline funktionieren.“",
   "recall_heading": "In Codex nachfragen",
   "recall_example": "„Suche in den Notizen zu Atlas. Welche Datenbank haben wir gewählt und warum?“",
-  "example_note": "Beide Agenten brauchen Zugriff auf denselben Speicher und müssen die Werkzeuge zum Speichern und Suchen aufrufen.",
+  "example_note": "Atlas ist ein fiktives Beispielprojekt. Beide Agenten brauchen Zugriff auf denselben Speicher und müssen die Werkzeuge zum Speichern und Suchen aufrufen.",
   "use_cases_heading": "Projektwissen behalten, statt es immer neu zu erklären",
   "use_cases_intro": "Ein gemeinsamer Wissensspeicher für deine Arbeit mit KI-Assistenten, erreichbar über MCP, REST API oder CLI.",
   "case_1_title": "Entscheidungen wiederfinden",

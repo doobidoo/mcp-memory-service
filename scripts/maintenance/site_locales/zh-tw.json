@@ -17,7 +17,7 @@
   "store_example": "「請記住，Atlas 採用 SQLite 是為了讓現場人員能用筆電離線工作。」",
   "recall_heading": "在 Codex 中查詢",
   "recall_example": "「請搜尋 Atlas 的筆記。我們選了哪個資料庫？為什麼？」",
-  "example_note": "兩個代理程式必須連上同一個儲存空間，並分別呼叫儲存和搜尋工具。",
+  "example_note": "Atlas 是一個虛構的範例專案。兩個代理程式必須連上同一個儲存空間，並分別呼叫儲存和搜尋工具。",
   "use_cases_heading": "專案知識留下來，不必每次從頭交代",
   "use_cases_intro": "你和 AI 助理共用的一份知識庫，可以透過 MCP、REST API 或命令列存取。",
   "case_1_title": "找回當初的決定",

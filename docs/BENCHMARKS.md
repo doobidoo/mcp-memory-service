@@ -16,10 +16,11 @@ package in an isolated environment. The first run needs network access for
 dependencies and tokenizer data. It uses temporary SQLite storage, allows
 hash embeddings and searches by exact text. No agent account is required.
 
-The first MCP client searches the empty store for `Atlas`, writes ten project
-notes and closes the server. A new client starts a second server on the same
-file and repeats the search. The check fails if the decision appears before
-storage or is missing after restart. The temporary directory is removed on exit.
+Atlas is a fictional project. The first MCP client searches the empty store
+for `Atlas`, writes ten project notes and closes the server. A new client
+starts a second server on the same file and repeats the search. The check
+fails if the decision appears before storage or is missing after restart.
+The temporary directory is removed on exit.
 
 ### How much context does the next session need?
 
