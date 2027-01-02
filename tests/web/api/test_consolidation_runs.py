@@ -60,7 +60,9 @@ async def test_runs_are_listed_newest_first_and_filtered(storage, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_nodes_lists_every_node_whatever_the_limit_and_filters(storage, monkeypatch):
+async def test_nodes_lists_every_node_whatever_the_limit_and_filters(
+    storage, monkeypatch
+):
     # The dashboard's node filter reads `nodes`. Taken from the returned runs, a
     # node whose runs are older than the newest `limit` could never be picked.
     consolidator = DreamInspiredConsolidator(storage, ConsolidationConfig())

@@ -405,7 +405,8 @@ async def _scheduler_status_async() -> CompactSchedulerStatus:
             jobs = scheduler.scheduler.get_jobs()
 
             # Next run time per horizon. Match the scheduled job ids exactly: a
-            # pending one-off manual_consolidation_<horizon>_<ts> job is not the schedule.
+            # pending one-off manual_consolidation_<horizon>_<ts> job is not the
+            # schedule.
             next_runs = {}
             for job in jobs:
                 horizon = job.id.removeprefix("consolidation_")

@@ -58,8 +58,12 @@ class SchedulerStatusResponse(BaseModel):
     next_daily: Optional[str] = Field(None, description="Next daily run time (ISO format)")
     next_weekly: Optional[str] = Field(None, description="Next weekly run time (ISO format)")
     next_monthly: Optional[str] = Field(None, description="Next monthly run time (ISO format)")
-    next_quarterly: Optional[str] = Field(None, description="Next quarterly run time (ISO format)")
-    next_yearly: Optional[str] = Field(None, description="Next yearly run time (ISO format)")
+    next_quarterly: Optional[str] = Field(
+        None, description="Next quarterly run time (ISO format)"
+    )
+    next_yearly: Optional[str] = Field(
+        None, description="Next yearly run time (ISO format)"
+    )
     jobs_executed: int = Field(description="Total successful jobs executed")
     jobs_failed: int = Field(description="Total failed jobs")
 
@@ -67,7 +71,9 @@ class SchedulerStatusResponse(BaseModel):
 class ConsolidationRunsResponse(BaseModel):
     """Response model for the consolidation run log."""
     runs: list[Dict[str, Any]] = Field(description="Recorded runs, newest first")
-    nodes: list[str] = Field(description="Every node with a recorded run, whatever the filters")
+    nodes: list[str] = Field(
+        description="Every node with a recorded run, whatever the filters"
+    )
 
 
 class RecommendationsResponse(BaseModel):
@@ -166,8 +172,10 @@ async def get_scheduler_status(user: AuthenticationResult = Depends(require_read
 
         # ISO times with this server's UTC offset, so a browser in another
         # timezone shows the right time.
-        def iso(timestamp):
-            return datetime.fromtimestamp(timestamp).astimezone().isoformat() if timestamp else None
+        def iso(timestamp: Optional[float]) -> Optional[str]:
+            if not timestamp:
+                return None
+            return datetime.fromtimestamp(timestamp).astimezone().isoformat()
 
         status_data = {
             "running": result.running,

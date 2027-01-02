@@ -8,9 +8,8 @@ Quick Actions landed outside the grid and its ``grid-area`` did nothing.
 from html.parser import HTMLParser
 from pathlib import Path
 
-INDEX_HTML = (
-    Path(__file__).resolve().parents[2] / "src" / "mcp_memory_service" / "web" / "static" / "index.html"
-)
+WEB = Path(__file__).resolve().parents[2] / "src" / "mcp_memory_service" / "web"
+INDEX_HTML = WEB / "static" / "index.html"
 VOID_ELEMENTS = {
     "area", "base", "br", "col", "embed", "hr", "img", "input",
     "link", "meta", "param", "source", "track", "wbr",
