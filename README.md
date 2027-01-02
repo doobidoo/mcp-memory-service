@@ -10,10 +10,10 @@ Save a decision in Claude Code. Ask Codex why you made it in a new session.
 MCP Memory Service gives both agents access to the same local SQLite database.
 You can inspect, edit and delete the notes in your browser.
 
-![Claude Code stores the reason Atlas uses SQLite. Codex finds it in a new session. The local dashboard shows the same note.](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/f96587274d1e0e711844278aa0dbbe1652e6fe83/docs/assets/images/atlas-handoff.gif)
+![Claude Code stores the reason the fictional project Atlas uses SQLite. Codex finds it in a new session. The local dashboard shows the same note.](https://raw.githubusercontent.com/doobidoo/mcp-memory-service/e42d70ba617dff1969ae20eb2c5058812117b4a2/docs/assets/images/atlas-handoff.gif)
 
-*30-second walkthrough with example prompts and a dashboard capture.*
-[Run the handoff without either agent](https://github.com/doobidoo/mcp-memory-service/blob/f22750b0d2e5e0defdbbcc13e9d3a98fa1bcec88/docs/BENCHMARKS.md#local-memory-handoff) ·
+*Atlas is a fictional project. The 30-second walkthrough shows example prompts and a dashboard capture.*
+[Run the handoff without either agent](https://github.com/doobidoo/mcp-memory-service/blob/e42d70ba617dff1969ae20eb2c5058812117b4a2/docs/BENCHMARKS.md#local-memory-handoff) ·
 [Try the browser demo](https://mcpmemory.services/demo/)
 
 ### Try it with Claude Code and Codex
