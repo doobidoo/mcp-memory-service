@@ -489,6 +489,37 @@ async def handle_resume_consolidation(
         return [types.TextContent(type="text", text=error_msg)]
 
 
+_CONSOLIDATE_ACTIONS = (
+    "run",
+    "status",
+    "recommend",
+    "scheduler",
+    "pause",
+    "resume",
+    "merge",
+)
+
+
+def _consolidate_argument_error(arguments: dict) -> Optional[str]:
+    """Return why memory_consolidate must refuse these arguments, or None."""
+    action = arguments.get("action")
+    if not action:
+        return "Error: action parameter is required"
+    if action not in _CONSOLIDATE_ACTIONS:
+        return (
+            f"Error: Invalid action '{action}'. "
+            f"Must be one of: {', '.join(_CONSOLIDATE_ACTIONS)}"
+        )
+    # Only run has a preview. All actions share one schema, so the others accept
+    # the flag as well, and ignoring it would write despite the dry run.
+    if arguments.get("dry_run") and action in ("merge", "pause", "resume"):
+        return (
+            f"Error: {action} has no dry run. Nothing was changed. "
+            f"Call it without dry_run to {action}."
+        )
+    return None
+
+
 async def handle_memory_consolidate(server, arguments: dict) -> List[types.TextContent]:
     """
     Unified handler for memory consolidation management.
@@ -496,30 +527,10 @@ async def handle_memory_consolidate(server, arguments: dict) -> List[types.TextC
     Routes to appropriate handler based on action parameter.
     Consolidates all consolidation operations into a single tool.
     """
-    action = arguments.get("action")
-
-    if not action:
-        return [
-            types.TextContent(type="text", text="Error: action parameter is required")
-        ]
-
-    # Validate action
-    valid_actions = [
-        "run",
-        "status",
-        "recommend",
-        "scheduler",
-        "pause",
-        "resume",
-        "merge",
-    ]
-    if action not in valid_actions:
-        return [
-            types.TextContent(
-                type="text",
-                text=f"Error: Invalid action '{action}'. Must be one of: {', '.join(valid_actions)}",
-            )
-        ]
+    error = _consolidate_argument_error(arguments)
+    if error:
+        return [types.TextContent(type="text", text=error)]
+    action = arguments["action"]
 
     try:
         # Skip CONSOLIDATION_ENABLED check for merge (it doesn't need the consolidator)
