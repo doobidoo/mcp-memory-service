@@ -749,6 +749,14 @@ async def handle_memory_resolve(server, arguments: dict) -> List[types.TextConte
 
 async def handle_dismiss(server, arguments: dict) -> List[types.TextContent]:
     """Dismiss a conflict that is not a contradiction; both memories stay current."""
+    # The flag is for maintain and rebuild_entities. The schema default is true, so
+    # a client that fills in defaults needs to know which value to send.
+    if arguments.get("dry_run"):
+        text = (
+            "Error: dismiss has no dry run. Nothing was changed. "
+            "Call it with dry_run=false to dismiss."
+        )
+        return [types.TextContent(type="text", text=text)]
     hash_a = arguments.get("hash_a", "")
     hash_b = arguments.get("hash_b", "")
     if not hash_a or not hash_b:
