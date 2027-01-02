@@ -185,7 +185,7 @@ automatic memory hooks.
 
 ## Path 1B: Codex Memory Hooks
 
-**For whom:** Codex users who want automatic project context and session capture.
+**For whom:** Codex users who want project context at session start, with optional automatic capture.
 
 **Prerequisites:** A current Codex runtime with `/hooks`, Node.js 18+, Python 3.11+,
 and a repository checkout.
@@ -201,6 +201,14 @@ python3 codex/install_hooks.py
 Restart Codex and review and trust the new hooks with `/hooks`. Existing hooks
 are preserved. For an authenticated endpoint, set `CODEX_MEMORY_ENDPOINT` and
 `CODEX_MEMORY_API_KEY` in the environment used to launch Codex.
+
+With the default configuration, new installations load context and store nothing
+in the Memory Service. To save messages or session summaries automatically, set
+`autoCapture`, `sessionSummary` or both to `true` in `memory-service/config.json`;
+see [what text gets stored](../codex/README.md#opting-in-and-what-text-gets-stored).
+Running the installer again does not overwrite an existing
+`memory-service/config.json`. A capture option missing from that file counts as
+`false`.
 
 See [Codex hook setup](../codex/README.md) for project-local installation,
 configuration, `#skip` / `#remember`, and verification steps.
