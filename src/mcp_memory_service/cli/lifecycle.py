@@ -269,6 +269,20 @@ def _is_recorded_server(port_pid: int | None, pid: int | None) -> bool:
         return False
 
 
+def _recorded_stop_target(pid: int | None, port_pid: int | None) -> int | None:
+    """Return the process stop treats as the recorded server, or None.
+
+    That is the recorded PID when nothing is found on the port, and the port
+    owner when it is the recorded process or its child (the venv launcher on
+    Windows). A port owned by anything else is not the recorded server.
+    """
+    if not pid:
+        return None
+    if port_pid is None:
+        return pid
+    return port_pid if _is_recorded_server(port_pid, pid) else None
+
+
 def _is_memory_server_command(command_line: list[str]) -> bool:
     """Return whether a command line matches the detached launcher."""
     return any(
@@ -830,7 +844,7 @@ def _check_already_running(base_url: str, port: int) -> int | None:
 
     # PID exists but server is unhealthy — kill stale process on port
     port_pid = _find_process_on_port(port)
-    if port_pid and not _is_recorded_server(port_pid, existing_pid):
+    if port_pid and port_pid != existing_pid:
         _stop_process_on_port(port, port_pid, force=False)
         time.sleep(0.5)
     return None
@@ -996,12 +1010,9 @@ def stop(http_host, http_port, force):
 
     port_pid = _find_process_on_port(port)
     stopped = False
-    # The listener may be a child of the recorded PID (the venv launcher on
-    # Windows); stop the listener itself then.
-    recorded_listener = _is_recorded_server(port_pid, pid)
+    target = _recorded_stop_target(pid, port_pid)
 
-    if pid and (port_pid is None or recorded_listener):
-        target = port_pid if recorded_listener else pid
+    if target:
         click.echo(f"Stopping PID {target}...")
         if _stop_process_on_port(port, target, force):
             _remove_pid()
@@ -1011,7 +1022,7 @@ def stop(http_host, http_port, force):
             f"Refusing to stop PID {pid}: it does not own port {port}."
         )
 
-    if port_pid and not recorded_listener:
+    if port_pid and port_pid != target:
         stopped = _stop_process_on_port(port, port_pid, force) or stopped
 
     if stopped:

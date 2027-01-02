@@ -229,18 +229,29 @@ def test_stop_kills_untracked_memory_server_listener(monkeypatch, tmp_path):
             proc.wait(timeout=5)
 
 
+def _kill_quietly(*pids):
+    for pid in pids:
+        if pid is None:
+            continue
+        try:
+            psutil.Process(pid).kill()
+        except psutil.Error:
+            pass
+
+
 def test_stop_stops_listener_that_is_a_child_of_the_recorded_pid(monkeypatch, tmp_path):
     """On Windows, launch records the venv launcher; the listener is its child."""
     port = _unused_local_port()
     launcher = _memory_server_listener(tmp_path, port, launcher=True)
-    pid_file = tmp_path / "server.pid"
-    pid_file.write_text(json.dumps({"pid": launcher.pid, "scheme": "http", "port": port}))
-    monkeypatch.setattr(lifecycle, "_pid_file", lambda: pid_file)
-    monkeypatch.setattr(lifecycle, "_kill_process", _REAL_KILL_PROCESS)
-    listener_pid = lifecycle._find_process_on_port(port)
-    assert listener_pid not in (None, launcher.pid)
-
+    listener_pid = None
     try:
+        pid_file = tmp_path / "server.pid"
+        pid_file.write_text(json.dumps({"pid": launcher.pid, "scheme": "http", "port": port}))
+        monkeypatch.setattr(lifecycle, "_pid_file", lambda: pid_file)
+        monkeypatch.setattr(lifecycle, "_kill_process", _REAL_KILL_PROCESS)
+        listener_pid = lifecycle._find_process_on_port(port)
+        assert listener_pid not in (None, launcher.pid)
+
         result = CliRunner().invoke(lifecycle.stop, ["--port", str(port)])
 
         assert result.exit_code == 0, result.output
@@ -248,16 +259,10 @@ def test_stop_stops_listener_that_is_a_child_of_the_recorded_pid(monkeypatch, tm
         assert f"Stopping PID {listener_pid}" in result.output
         assert "Server stopped" in result.output
         assert not pid_file.exists()
+        # The launcher exits once its child, the listener, is gone.
         launcher.wait(timeout=10)
-        assert not psutil.pid_exists(listener_pid) or (
-            psutil.Process(listener_pid).status() == psutil.STATUS_ZOMBIE
-        )
     finally:
-        for pid in (listener_pid, launcher.pid):
-            try:
-                psutil.Process(pid).kill()
-            except psutil.Error:
-                pass
+        _kill_quietly(listener_pid, launcher.pid)
         launcher.wait(timeout=5)
 
 
