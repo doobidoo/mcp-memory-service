@@ -269,6 +269,21 @@ async def test_mcp_dismiss_needs_both_hashes(storage, pair):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("dry_run", "dismissed"), [(True, False), (False, True)])
+async def test_mcp_dismiss_refuses_a_dry_run(storage, pair, dry_run, dismissed):
+    server = MagicMock(storage=storage, _ensure_storage_initialized=AsyncMock())
+    arguments = {
+        "action": "dismiss", "hash_a": pair[0], "hash_b": pair[1], "dry_run": dry_run,
+    }
+
+    result = await quality.handle_memory_quality(server, arguments)
+
+    assert ("Nothing was changed" in result[0].text) is not dismissed
+    expected = set() if dismissed else {frozenset(pair)}
+    assert _listed(await storage.get_conflicts()) == expected
+
+
+@pytest.mark.asyncio
 async def test_rest_dismiss(storage, pair):
     app = FastAPI()
     app.include_router(conflicts_api.router, prefix="/api")
