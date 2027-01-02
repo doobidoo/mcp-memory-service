@@ -375,3 +375,29 @@ async def test_mistake_note_delete_wrong_type(memory_service):
     result = await memory_service.mistake_note_delete(content_hash=content_hash)
     assert result["status"] == "error"
     assert "not a mistake note" in result["message"].lower()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_mistake_note_update_keeps_every_line_of_other_fields(memory_service):
+    """Changing one field must not cut the multi-line values of the others."""
+    memory_service.storage.semantic_dedup_enabled = False
+    added = await memory_service.mistake_note_add(
+        error_pattern="Build fails:\n  KeyError: 'x'",
+        context_signature="ci runner",
+        incorrect_action="ran it",
+        correct_action="1. set X\n2. rerun the build",
+    )
+
+    result = await memory_service.mistake_note_update(
+        added["content_hash"], context_signature="ci runner linux"
+    )
+
+    assert result["status"] == "updated"
+    note = await memory_service.storage.get_by_hash(result["content_hash"])
+    assert note.content == (
+        "Pattern: Build fails:\n  KeyError: 'x'\n"
+        "Context: ci runner linux\n"
+        "Wrong: ran it\n"
+        "Right: 1. set X\n2. rerun the build"
+    )

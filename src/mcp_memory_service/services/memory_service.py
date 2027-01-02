@@ -1584,20 +1584,24 @@ class MemoryService:
 
 
 def _parse_mistake_content(content: str) -> Dict[str, str]:
-    """Parse structured mistake note content into fields."""
-    fields = {
-        "error_pattern": "",
-        "context_signature": "",
-        "incorrect_action": "",
-        "correct_action": "",
+    """Parse structured mistake note content into fields.
+
+    A field runs until the next marker, so a traceback or a numbered list of
+    steps keeps all of its lines.
+    """
+    pending = {
+        "Pattern: ": "error_pattern",
+        "Context: ": "context_signature",
+        "Wrong: ": "incorrect_action",
+        "Right: ": "correct_action",
     }
+    fields = dict.fromkeys(pending.values(), "")
+    current = None
     for line in content.split("\n"):
-        if line.startswith("Pattern: "):
-            fields["error_pattern"] = line[9:]
-        elif line.startswith("Context: "):
-            fields["context_signature"] = line[9:]
-        elif line.startswith("Wrong: "):
-            fields["incorrect_action"] = line[7:]
-        elif line.startswith("Right: "):
-            fields["correct_action"] = line[7:]
+        prefix = line[: line.find(": ") + 2]
+        if prefix in pending:
+            current = pending.pop(prefix)
+            fields[current] = line[len(prefix):]
+        elif current:
+            fields[current] += "\n" + line
     return fields
