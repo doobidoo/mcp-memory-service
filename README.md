@@ -215,7 +215,7 @@ command and the endpoint override:
 </details>
 
 <details>
-<summary><strong>Codex (automatic memory hooks)</strong></summary>
+<summary><strong>Codex (memory hooks)</strong></summary>
 
 Start the Memory Service HTTP API, then install the hooks from this repository:
 
@@ -223,8 +223,10 @@ Start the Memory Service HTTP API, then install the hooks from this repository:
 python3 codex/install_hooks.py
 ```
 
-Restart Codex and review the hooks with `/hooks`. They retrieve project context,
-capture new learnings, and checkpoint outcomes before compaction and at session end.
+Restart Codex and review the hooks with `/hooks`. With the default configuration,
+new installations load project context at session start and store nothing in the
+Memory Service. To save messages or session summaries automatically,
+[turn on the capture options](codex/README.md#opting-in-and-what-text-gets-stored).
 See [Codex hook setup](codex/README.md) for prerequisites, authentication, and project-local installation.
 
 </details>

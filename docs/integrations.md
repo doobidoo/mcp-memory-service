@@ -27,8 +27,8 @@ Goose · Aider · GitHub Copilot CLI · Amp · Continue · Zed · Cody
 Automatic lifecycle integrations are also available for
 [Claude Code](../claude-hooks/README.md), [OpenCode](../opencode/README.md), and
 [Codex](../codex/README.md). The Codex adapter uses the HTTP API to retrieve
-project context, capture learnings, and checkpoint session outcomes. DeepSeek Harness
-connects over MCP and ships a Cordis bundle in [`dsh/`](../dsh/README.md) for
+project context; capturing learnings and checkpointing session outcomes are opt-in.
+DeepSeek Harness connects over MCP and ships a Cordis bundle in [`dsh/`](../dsh/README.md) for
 project context and turn capture.
 
 Hermes has an installer that registers the server and verifies a round trip:
