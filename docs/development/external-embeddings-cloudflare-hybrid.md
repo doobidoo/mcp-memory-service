@@ -24,7 +24,8 @@ This is what we already settled in the issue, and I'm building on it:
   nothing.
 - In external mode, hybrid uses one model for both sides.
 - If the API fails, that's an error. We never switch provider quietly.
-- The model name and dimension are recorded in D1. A mismatch raises `EmbeddingModelMismatchError`.
+- The model name, dimension and index name are recorded in D1. A mismatch raises
+  `EmbeddingModelMismatchError`.
 - Migration happens offline with every writer stopped, and it extends `regenerate_embeddings.py`.
 - Users create and delete Vectorize indexes themselves. The tool never does.
 
@@ -76,7 +77,12 @@ It's a single row so that it changes in one statement and can't be half written.
 an insert that does nothing if the row exists, followed by a read. Two instances starting at the
 same moment then agree.
 
-In Workers AI mode nothing asks the model for its dimension today, so `dim` comes from the index.
+`dim` comes from a test embedding in both modes. Its length has to match the index before the marker
+is written, so a Workers AI model that doesn't fit the index is caught as well. Once the marker is
+there, later starts compare its `dim` with the index and don't need another call.
+
+If Workers AI happens to be down on that first start, nothing is recorded and the service starts
+like it does today. The check then runs before the first write, which needs an embedding anyway.
 
 Model names are compared exactly, like in `remote_http.py`. That means `nomic-embed-text` from
 Ollama and `nomic-ai/nomic-embed-text-v1.5` from vLLM count as different models, and every machine
@@ -84,29 +90,35 @@ has to use the same spelling. I'd rather be strict here than guess. Even the sam
 compatible with itself: Workers AI runs `bge-base-en-v1.5` with mean pooling by default, and
 Cloudflare says those vectors don't work with CLS pooling.
 
-The `index` field is my addition, see [question 1](#open-questions).
+The index name is compared literally and nothing is read into it. We need it for this case: machine
+A moves to a new 768-dimension index. Machine B gets the new model but keeps the old index name.
+Model and dimension match, so without the name B would start and write new vectors into the old
+index.
 
 ### On startup
 
-`CloudflareStorage.initialize()` checks the dimension of the index first, then the marker:
+`CloudflareStorage.initialize()` checks the dimension first, then the marker:
 
 | Marker | Mode | What happens |
 | --- | --- | --- |
 | none | Workers AI | Write the configured model, log that it was assumed, start |
 | none, store is empty | external | Write the model, start |
 | none, store has memories | external | Refuse |
-| `ready`, same model | either | Start |
-| `ready`, different model, store is empty | either | Write the new model, start |
-| `ready`, different model, store has memories | either | Refuse |
+| `ready`, same model and index | either | Start |
+| `ready`, different model or index, store is empty | either | Write the new values, start |
+| `ready`, different model or index, store has memories | either | Refuse |
 | `migrating` | either | Refuse, even if the target is the model we're configured for |
 
-"Empty" means no live rows in D1. The row about a different model and an empty
-store matters more than it looks. Someone installs hybrid, starts it once, and only then turns on
-the external API. Without that row they'd be refused with nothing stored.
+"Empty" means no live rows in D1. The `ready` row about an empty store matters more than it looks.
+Someone installs hybrid, starts it once, and only then turns on the external API. Without that row
+they'd be refused with nothing stored.
 
-A wrong index dimension has to raise `EmbeddingModelMismatchError` too. Hybrid only stops for that
-error. For anything else it drops Cloudflare and carries on with the local database, so a plain
-`ValueError` would end up as one warning in the log.
+A marker that was assumed during an upgrade counts like any other. The first start records the index
+that was configured at that moment, so if it's different later, that's worth stopping for.
+
+A wrong dimension has to raise `EmbeddingModelMismatchError` too, on both backends. Hybrid only
+stops for that error. For anything else it drops Cloudflare and carries on with the local database,
+so a plain `ValueError` would end up as one warning in the log.
 
 If D1 can't be reached, hybrid keeps running locally like today. That's fine here, because nothing
 gets written to Vectorize in that case.
@@ -119,25 +131,46 @@ first PR. `delete_orphaned_vectors_fixed.py` and `find_cloudflare_duplicates.py`
 model name to `CloudflareStorage`. `migrate_to_cloudflare.py` and
 `add_relationship_type_column_cloudflare.py` pass none and get the default.
 
+### Before each write
+
+Checking at startup isn't enough. A laptop can sleep through a whole migration, wake up, and send a
+queued upload with the old model. So `CloudflareStorage` reads the marker again right before every
+upsert, and raises `EmbeddingModelMismatchError` if it changed. All upserts go through
+`_store_vectorize_vector()`, so one check there covers both backends. It costs one small D1 read per
+stored memory.
+
+Once per sync cycle would be cheaper, and it works if the marker changes while sync is paused. It
+doesn't help if the laptop falls asleep in the middle of a write. In the prototype, the old vector
+still got through in that case. With the check right before the upsert, it didn't.
+
+Today that error would get lost on the way. `_store_vectorize_vector()` and `store()` turn every
+exception into something else, and the sync worker retries a failed upload a few times and then
+drops it. On this error the worker should pause, keep its queue and show the reason in the sync
+status, until the service is restarted with the right settings.
+
+The migration script checks for its own `migrating` marker at that point.
+
 ### In the local database
 
 The D1 row says nothing about the SQLite file on each machine, and other `sqlite_vec` processes can
-open that file without ever talking to Cloudflare. So I'd put the same row in the local `metadata`
-table, without the index name.
+open that file without ever talking to Cloudflare. So the local `metadata` table gets the same row,
+without the index name.
 
 It's written in external mode and by the scripts that re-embed. Any process that opens the file
-checks it if it's there. If it isn't, `sqlite_vec` behaves like today, and external mode refuses if
-the database already has memories.
+checks it if it's there. If it isn't, plain `sqlite_vec` behaves like today. External hybrid refuses
+an unmarked database that already has memories, and it has to be embedded again. That's also true
+for someone who used `sqlite_vec` with the same external model before. It costs them one extra run,
+but we don't have to guess which model wrote those vectors.
 
 Two things in the current code get in the way. An empty database that was created with a
 384-dimension model can't be opened with a 768 one, which is exactly the "installed first,
-configured later" case again. If there are no memories, we should just recreate the vector
-table and rewrite the marker.
-And `SqliteVecMemoryStorage.initialize()` turns every exception into a plain `RuntimeError`, so the
-mismatch error has to be let through.
+configured later" case again. If there are no memories, we should just recreate the vector table and
+rewrite the marker. And `SqliteVecMemoryStorage.initialize()` turns every exception into a plain
+`RuntimeError`, so the mismatch error has to be let through.
 
-`migrate_embeddings.py` already saves an `embedding_model` key, but nothing reads it and
-`regenerate_embeddings.py` doesn't update it. It can't be trusted, so this is a new key.
+`migrate_embeddings.py` already saves an `embedding_model` key, but nothing reads it,
+`regenerate_embeddings.py` doesn't update it, and it can be wrong after an interruption (see
+[below](#the-two-prs)). So this is a new key.
 
 ### On each vector
 
@@ -158,7 +191,8 @@ possible.
 5. Run `regenerate_embeddings.py --dry-run`, then run it for real.
 6. On each other machine, change the same settings and run the script. The Cloudflare side is
    already done, so it only redoes the local database.
-7. Start everything again and try a few searches.
+7. Start everything again and try a few searches. If a machine was still running during the
+   migration, also call `/api/sync/force` there once. Its upload queue was only in memory.
 8. Delete the old index once you're happy.
 
 The script migrates to whatever is configured, so going back to Workers AI is the same command. The
@@ -180,8 +214,8 @@ Vectorize stops at 1536 dimensions, so `text-embedding-3-large` won't fit at its
 2. Set the marker to `migrating`, but only if it hasn't changed since we read it. If it already says
    `migrating` to the same target, we're resuming. If it names another target, stop, unless the user
    passes `--switch-target`.
-3. Go through the live rows in D1 page by page. Read their vectors back with `get_by_ids`, skip the
-   ones that already carry the new model name, and embed and upsert the rest.
+3. Go through the live rows in D1 page by page. Read their vectors back with `get_by_ids`, 20 at a
+   time, skip the ones that already carry the new model name, and embed and upsert the rest.
 4. Do that again until a pass finds nothing to do. Vectorize needs a few seconds before a new vector
    can be read back, so the script pauses between passes. If it never settles, give up with an error
    and stay in `migrating`.
@@ -193,7 +227,8 @@ at all.
 
 Then the local database. All vectors are computed first. After that, a single transaction recreates
 `memory_embeddings`, fills it, clears `embedding_pending` and writes the local marker. This part
-always redoes everything, because local vectors don't carry a model name. Graph edges are kept.
+always redoes everything, because local vectors don't carry a model name. Graph edges are kept. It's
+the same function that `migrate_embeddings.py` uses.
 
 A few things the script has to get right:
 
@@ -276,9 +311,11 @@ reading vectors back turns out too slow on a real index, the list is my fallback
 - Old releases don't know about the marker. If someone starts one after the migration, it still
   writes Workers AI vectors. `--dry-run` finds those memories and running the script again fixes
   them.
-- The check only runs at startup. A laptop that slept through the migration wakes up and keeps
-  writing with the old model. Same fix. `health_probe()` could look at the marker later on, but I'd
-  leave that out for now.
+- There's still a tiny gap between reading the marker and the upsert, because Vectorize has no
+  conditional writes. If an old vector slips through there, the same fix applies.
+- Searches don't read the marker again. On `cloudflare`, a process that was never restarted can
+  search a migrated index with the old model and find the wrong things. Hybrid searches locally, so
+  it isn't affected.
 - We record the name of a model, not its weights. If a model changes under the same name, nothing
   notices, and the script sees nothing to do. Migrating into a new, empty index redoes everything.
 - Nomic models expect `search_document:` and `search_query:` in front of the text. We don't add them
@@ -289,13 +326,21 @@ reading vectors back turns out too slow on a real index, the list is my fallback
 ## The two PRs
 
 The first one has the setting, the external path in `CloudflareStorage`, the retries, both markers,
-the model name on each vector, the startup checks, the script fixes and the user docs.
+the model name on each vector, the checks at startup and before each write, the script fixes and the
+user docs. It also removes the `ALLOWED_UNKNOWN` entry for the setting again.
 
-It also has to teach the scripts that write local vectors about the local marker, because they open
-the file directly and skip the startup check. Otherwise someone runs `migrate_embeddings.py` with
-another 768-dimension model, the marker still names the old one, and we have the mixed state you
-wanted to rule out between the two PRs. So `migrate_embeddings.py` writes the marker, and the three
-`repair_*` scripts that fill in vectors refuse if their model is a different one.
+`migrate_embeddings.py` needs more than writing the new marker. Today it commits after dropping the
+table, after the vectors, after clearing the graph and after the metadata. In a test it was stopped at every SQL
+statement, going from one 768-dimension model to another. In 45 of 105 cases the database was broken
+afterwards: no table, missing vectors, or all vectors from model B with model A's name on them. With the table, the vectors, the graph and the marker in one transaction, it was always
+completely A or completely B (102 cases). A comment in the script says virtual table DDL has to be
+outside transactions, but for `vec0` that isn't true.
+
+That rewrite goes into one shared function, which `regenerate_embeddings.py` then uses in the second
+PR. Both scripts stay, because the backup and the graph options are useful.
+
+The three `repair_*` scripts that fill in vectors open the file directly and skip the startup check.
+They have to refuse if the marker names a different model than theirs.
 
 The second one is the migration itself. `regenerate_embeddings.py` needs a few changes for it:
 
@@ -313,11 +358,20 @@ Tests for the first PR:
 
 - every row of the startup table, for `cloudflare` and `hybrid`
 - start once with the defaults, then switch to external mode while nothing is stored
-- a wrong index dimension stops hybrid and doesn't leave it running locally
+- a wrong dimension stops both backends, also with Workers AI, and doesn't leave hybrid running
+  locally
+- Workers AI is down on the first start: nothing is recorded, and the check runs before the first
+  write
+- same model but a different index name is refused, also if the marker was assumed
+- the marker changes while sync is paused, and nothing old reaches Vectorize after it resumes
+- the marker changes between the embedding and the upsert, same result
+- after such a refusal the upload is still in the queue
 - the URL without the setting changes nothing
 - in external mode both sides call the API, and Workers AI is never called
 - when the API fails, a write fails and stores no vector, and a search raises an error
-- `migrate_embeddings.py` updates the marker, and the `repair_*` scripts refuse a different model
+- `migrate_embeddings.py` is interrupted at every statement, between two models with the same
+  dimension
+- the `repair_*` scripts refuse a different model
 - a plain SQLite process under `MCP_HYBRID_SYNC_OWNER` uses the external model
 
 And for the second:
@@ -332,29 +386,14 @@ And for the second:
 All of them use real sqlite-vec storage. `_cloudflare_fakes.py` already runs the D1 statements as
 real SQL, so it only needs a fake Vectorize that can be slow and can fail on a chosen request.
 
-## Open questions
+## Still to check
 
-1. Can I add the index name to the marker? You didn't want to read meaning out of it, and this
-   doesn't, it only checks whether it's the same. Here's the case I'm worried about: machine A moves
-   to a new 768-dimension index. Machine B gets the new model but keeps the old index name. Model
-   and dimension match, so B starts and writes new vectors into the old index. I'd refuse when the
-   name is different. Only for a marker we assumed during an upgrade I'd log a warning, so upgrades
-   stay quiet. Those markers would carry `"assumed": true`.
+Before the second PR, on a real Vectorize index:
 
-2. Is the marker in the local database okay? It adds a check to `SqliteVecMemoryStorage`, but only
-   where the row exists. The downside is for people who already use `sqlite_vec` with an external
-   API and want to move to hybrid. Their database has no marker, so they have to embed it once more
-   even though the vectors are fine. We could avoid that by letting `sqlite_vec` record its external
-   model on first start, like you decided for Workers AI. But then those users also get the strict
-   check when they change models.
+- how many ids `get_by_ids` takes. Other projects report 20, so we start with that.
+- how long it takes from an upsert until the new vector can be read back.
 
-3. What should happen to `migrate_embeddings.py`? After the second PR, `regenerate_embeddings.py`
-   can change the dimension too. But the old script also makes a backup and clears the graph edges
-   by default, so they aren't quite the same. I'd keep both for now.
-
-4. How many ids does `get_by_ids` take? Other projects report a limit of 20, and I couldn't find a
-   number in Cloudflare's docs. That needs a try on a real index before
-   the second PR, and so does how long a new vector takes to show up.
+The results go into that PR.
 
 ## Links
 
