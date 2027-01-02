@@ -265,7 +265,11 @@ def _is_recorded_server(port_pid: int | None, pid: int | None) -> bool:
 
     try:
         return any(parent.pid == pid for parent in psutil.Process(port_pid).parents())
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, RuntimeError, ValueError):
+        # On Linux psutil reads /proc, and raises RuntimeError or ValueError
+        # when it cannot parse it (e.g. "line 'btime' not found in
+        # /proc/stat"). If the parents can't be read, the port owner is not
+        # known to be ours.
         return False
 
 

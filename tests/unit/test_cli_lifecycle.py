@@ -31,6 +31,7 @@ from collections import deque
 from unittest.mock import MagicMock, call, patch
 
 import psutil
+import pytest
 from click import Command
 from click.testing import CliRunner
 
@@ -237,6 +238,25 @@ def _kill_quietly(*pids):
             psutil.Process(pid).kill()
         except psutil.Error:
             pass
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("line 'btime' not found in /proc/stat"), ValueError("bad /proc data"), OSError("denied")],
+)
+def test_port_owner_whose_parents_cannot_be_read_is_not_the_recorded_server(monkeypatch, error):
+    """psutil raises RuntimeError or ValueError when it cannot parse /proc on
+    Linux. The launch poll loop asks this for every port owner, so it must
+    answer False rather than let the error end the command."""
+
+    def unreadable(pid):
+        raise error
+
+    monkeypatch.setattr(psutil, "Process", unreadable)
+
+    assert lifecycle._is_recorded_server(424242, 99999) is False
+    # Equal PIDs never need psutil
+    assert lifecycle._is_recorded_server(99999, 99999) is True
 
 
 def test_stop_stops_listener_that_is_a_child_of_the_recorded_pid(monkeypatch, tmp_path):
